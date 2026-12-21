@@ -2,8 +2,9 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
-use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::legal_wire::{scoped_headers, valid_command_scope};
+use erpx_client::wire::{data_envelope, error_code, error_message, escape, valid_command_key};
+use erpx_client::{Context, ContextIdentity, Transport, TransportResponse};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -748,6 +749,7 @@ pub struct FinancialPage {
 pub struct FinancialDetailView {
     pub detail: FinancialDetail,
     pub context_key: Option<String>,
+    pub can_register_physical: bool,
     pub disposals: Vec<FinancialDisposal>,
     pub events: Vec<FinancialEvent>,
     pub depreciations: Vec<FinancialDepreciation>,
@@ -1124,6 +1126,10 @@ impl std::error::Error for AssetsError {}
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, AssetsError>> + Send + 'a>>;
 
 pub trait AssetsPort: Send + Sync {
+    fn scope_stamp(&self) -> String {
+        String::new()
+    }
+
     fn list_assets<'a>(&'a self) -> Fut<'a, AssetPage>;
 
     fn list_assets_filtered<'a>(&'a self, query: &'a AssetQuery) -> Fut<'a, AssetPage> {
@@ -1730,35 +1736,28 @@ impl<T: Transport> HttpAssetsPort<T> {
             && user_id.chars().all(|ch| (' '..='~').contains(&ch))
         {
             self.context_user = Some(user_id);
+        } else {
+            self.context_user = None;
         }
         self
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !CTX_HEADERS
+        let mut out = scoped_headers(
+            &self.headers,
+            self.context.as_ref(),
+            self.context_user.as_deref(),
+        );
+        out.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("x-erpx-context-user")
+                && !CTX_HEADERS[6..]
                     .iter()
                     .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
+        });
+        if let Some(user_id) = &self.context_user {
+            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
+        }
         if let Some(context) = &self.context {
-            out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
-            out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((CTX_HEADERS[2].to_owned(), context.revision().to_string()));
-            out.push((
-                CTX_HEADERS[3].to_owned(),
-                context.assignment_version().to_string(),
-            ));
-            if let Some(branch) = context.branch() {
-                out.push((CTX_HEADERS[4].to_owned(), branch.to_owned()));
-            }
-            if let Some(department) = context.department() {
-                out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
-            }
             if let Some(module) = context.module() {
                 out.push((CTX_HEADERS[6].to_owned(), module.to_owned()));
             }
@@ -1768,16 +1767,6 @@ impl<T: Transport> HttpAssetsPort<T> {
             if let Some(proof) = context.proof() {
                 out.push((CTX_HEADERS[8].to_owned(), proof.to_owned()));
             }
-        }
-        if let Some(user_id) = &self.context_user {
-            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
-            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
-        }
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
         }
         out
     }
@@ -1824,6 +1813,10 @@ impl<T: Transport> HttpAssetsPort<T> {
             return Err(AssetsError::Invalid("holding slug is required".into()));
         }
         let mut headers = self.send_headers();
+        headers.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("idempotency-key")
+                && !name.eq_ignore_ascii_case("content-type")
+        });
         headers.push(("content-type".to_owned(), "application/json".to_owned()));
         headers.push(("idempotency-key".to_owned(), idempotency_key.to_owned()));
         let reply = self
@@ -1846,6 +1839,10 @@ impl<T: Transport> HttpAssetsPort<T> {
             return Err(AssetsError::Invalid("holding slug is required".into()));
         }
         let mut headers = self.send_headers();
+        headers.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("idempotency-key")
+                && !name.eq_ignore_ascii_case("content-type")
+        });
         headers.push(("content-type".to_owned(), "application/json".to_owned()));
         headers.push(("idempotency-key".to_owned(), idempotency_key.to_owned()));
         if !headers
@@ -3506,10 +3503,7 @@ pub(crate) fn valid_rate_quote(value: &str) -> bool {
 }
 
 pub(crate) fn valid_context_key(value: &str) -> bool {
-    value.chars().count() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    valid_command_scope(value)
 }
 
 pub(crate) fn decimal_minor_exact(value: &str) -> Option<i64> {
@@ -4469,13 +4463,35 @@ fn financial_detail_view_of(
 ) -> Result<FinancialDetailView, AssetsError> {
     let detail = row_of(workspace, "detail", "financial detail")?;
     let asset = financial_detail_of(row_of(detail, "asset", "financial detail")?)?;
+    let disposals = fin_rows(detail, "disposals", "disposal")?
+        .iter()
+        .map(disposal_of)
+        .collect::<Result<Vec<FinancialDisposal>, AssetsError>>()?;
+    if disposals.iter().any(|disposal| disposal.asset_id != asset.id) {
+        return Err(AssetsError::Unavailable(
+            "financial disposal asset mismatch".into(),
+        ));
+    }
+    let physical_links = fin_rows(detail, "physicalLinks", "physical link")?
+        .iter()
+        .map(financial_link_of)
+        .collect::<Result<Vec<FinancialLink>, AssetsError>>()?;
+    let can_read_physical_register =
+        bool_of(workspace, "canReadPhysicalRegister", "financial workspace")?;
+    if !can_read_physical_register && !physical_links.is_empty() {
+        return Err(AssetsError::Unavailable(
+            "financial physical link register mismatch".into(),
+        ));
+    }
     Ok(FinancialDetailView {
         detail: asset,
         context_key: context_key_of(workspace, "financial workspace")?,
-        disposals: fin_rows(detail, "disposals", "disposal")?
-            .iter()
-            .map(disposal_of)
-            .collect::<Result<Vec<FinancialDisposal>, AssetsError>>()?,
+        can_register_physical: match workspace.get("canRegisterPhysical") {
+            None => false,
+            Some(Value::Bool(value)) => *value,
+            Some(_) => return Err(malformed("financial workspace")),
+        },
+        disposals,
         events: fin_rows(detail, "events", "financial event")?
             .iter()
             .map(financial_event_of)
@@ -4484,10 +4500,7 @@ fn financial_detail_view_of(
             .iter()
             .map(depreciation_of)
             .collect::<Result<Vec<FinancialDepreciation>, AssetsError>>()?,
-        physical_links: fin_rows(detail, "physicalLinks", "physical link")?
-            .iter()
-            .map(financial_link_of)
-            .collect::<Result<Vec<FinancialLink>, AssetsError>>()?,
+        physical_links,
         accounts: fin_rows(workspace, "accounts", "account")?
             .iter()
             .map(account_of)
@@ -4522,11 +4535,7 @@ fn actor_of(body: &str) -> Result<String, AssetsError> {
 }
 
 fn data_of(body: &str) -> Result<Value, AssetsError> {
-    let root: Value =
-        serde_json::from_str(body).map_err(|error| AssetsError::Unavailable(error.to_string()))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| AssetsError::Unavailable("missing data envelope".into()))
+    data_envelope(body).map_err(AssetsError::Unavailable)
 }
 
 fn rows_of<'a>(data: &'a Value, kind: &str) -> Result<&'a Vec<Value>, AssetsError> {
@@ -4541,32 +4550,84 @@ fn row_of<'a>(data: &'a Value, key: &str, kind: &str) -> Result<&'a Value, Asset
         .ok_or_else(|| AssetsError::Unavailable(format!("missing {kind}")))
 }
 
+const ASSET_PAGE_LIMIT: usize = 1_000;
+
 impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
+    fn scope_stamp(&self) -> String {
+        ContextIdentity::stamp_with_selector(
+            &format!(
+                "{}:{};{}",
+                self.slug.len(),
+                self.slug,
+                ContextIdentity::stamp_with_user(&self.context, self.context_user.as_deref())
+            ),
+            &self.send_headers(),
+        )
+    }
+
     fn list_assets<'a>(&'a self) -> Fut<'a, AssetPage> {
         Box::pin(async move {
-            let reply = self.get("/assets")?;
-            let data = data_of(&reply.body)?;
-            let items = rows_of(&data, "asset")?
-                .iter()
-                .map(asset_of)
-                .collect::<Result<Vec<Asset>, AssetsError>>()?;
-            Ok(AssetPage { items })
+            let mut items: Vec<Asset> = Vec::new();
+            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut cursor: Option<String> = None;
+            for _ in 0..ASSET_PAGE_LIMIT {
+                let suffix = match &cursor {
+                    Some(value) => format!("/assets?cursor={}", escape(value)),
+                    None => "/assets".to_owned(),
+                };
+                let reply = self.get(&suffix)?;
+                let data = data_of(&reply.body)?;
+                let page = rows_of(&data, "asset")?
+                    .iter()
+                    .map(asset_of)
+                    .collect::<Result<Vec<Asset>, AssetsError>>()?;
+                for asset in page {
+                    if !items.iter().any(|existing| existing.id == asset.id) {
+                        items.push(asset);
+                    }
+                }
+                let next = match data.get("nextCursor") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+                    _ => return Err(malformed("asset page")),
+                };
+                let has_more = match data.get("hasMore") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Bool(value)) => Some(*value),
+                    _ => return Err(malformed("asset page")),
+                };
+                if has_more == Some(true) && next.is_none() {
+                    return Err(malformed("asset page"));
+                }
+                match next {
+                    None => return Ok(AssetPage { items }),
+                    Some(value) => {
+                        if !seen.insert(value.clone()) {
+                            return Err(AssetsError::Unavailable(
+                                "asset list pagination cycle".into(),
+                            ));
+                        }
+                        cursor = Some(value);
+                    }
+                }
+            }
+            Err(AssetsError::Unavailable(
+                "asset list pagination limit".into(),
+            ))
         })
     }
 
     fn list_assets_filtered<'a>(&'a self, query: &'a AssetQuery) -> Fut<'a, AssetPage> {
         Box::pin(async move {
-            let suffix = query.suffix()?;
-            let reply = self.get(&suffix)?;
-            let data = data_of(&reply.body)?;
-            let items = rows_of(&data, "asset")?
-                .iter()
-                .map(asset_of)
-                .collect::<Result<Vec<Asset>, AssetsError>>()?
-                .into_iter()
-                .filter(|asset| asset_matches_query(asset, query))
-                .collect();
-            Ok(AssetPage { items })
+            query.suffix()?;
+            let page = self.list_assets().await?;
+            Ok(AssetPage {
+                items: page
+                    .items
+                    .into_iter()
+                    .filter(|asset| asset_matches_query(asset, query))
+                    .collect(),
+            })
         })
     }
 
@@ -4714,7 +4775,11 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 return Err(AssetsError::Invalid("asset version is required".into()));
             }
             let suffix = format!("/assets?id={}", escape(id));
-            let Some(reply) = self.get_opt(&suffix, &["ASSET_NOT_FOUND"])? else {
+            let reply = match self.get_opt(&suffix, &["ASSET_NOT_FOUND"]) {
+                Err(AssetsError::Forbidden) => return Ok(None),
+                result => result?,
+            };
+            let Some(reply) = reply else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
@@ -5107,7 +5172,16 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 return Err(AssetsError::Invalid("work id is required".into()));
             }
             let suffix = format!("/maintenance?id={}", escape(id));
-            let Some(reply) = self.get_opt(&suffix, &["MAINTENANCE_WORK_NOT_FOUND"])? else {
+            let reply = match self.get_opt(&suffix, &["MAINTENANCE_WORK_NOT_FOUND"]) {
+                Err(AssetsError::Forbidden) => {
+                    return Ok(WorkJournalView {
+                        can_read_finance: false,
+                        journals: Vec::new(),
+                    });
+                }
+                result => result?,
+            };
+            let Some(reply) = reply else {
                 return Ok(WorkJournalView {
                     can_read_finance: false,
                     journals: Vec::new(),
@@ -5461,13 +5535,16 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                     ));
                 }
             };
-            if query
-                .record_id
-                .as_ref()
-                .is_some_and(|id| id.is_empty() || id.chars().count() > 200)
-            {
-                return Err(AssetsError::Invalid("Choose a valid work order.".into()));
-            }
+            let record_id = match &query.record_id {
+                None => None,
+                Some(id) => {
+                    let trimmed = id.trim();
+                    if trimmed.is_empty() || trimmed.chars().count() > 200 {
+                        return Err(AssetsError::Invalid("Choose a valid work order.".into()));
+                    }
+                    Some(trimmed.to_owned())
+                }
+            };
             let mut suffix = format!(
                 "/maintenance/downtime-evidence?from={}&to={}&query={}&limit={}",
                 query.from_ms,
@@ -5482,7 +5559,7 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                     escape(id)
                 ));
             }
-            if let Some(record_id) = &query.record_id {
+            if let Some(record_id) = &record_id {
                 suffix.push_str(&format!("&recordId={}", escape(record_id)));
             }
             let reply = self.get(&suffix)?;
@@ -5494,7 +5571,9 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 .iter()
                 .map(downtime_of)
                 .collect::<Result<Vec<DowntimeEvidence>, AssetsError>>()?;
-            if query.record_id.is_some() && items.len() > 1 {
+            if let Some(record_id) = &record_id
+                && (items.len() > 1 || items.iter().any(|item| item.id != *record_id))
+            {
                 return Err(malformed("downtime"));
             }
             let cap = usize::try_from(query.limit).unwrap_or(usize::MAX);
@@ -6235,7 +6314,22 @@ mod downtime_tests {
         let port = HttpAssetsPort::new(
             "http://127.0.0.1:4100",
             "acme",
-            vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+            vec![
+                ("x-erpx-context-company".to_owned(), "stale-co".to_owned()),
+                ("x-erpx-workspace-branch".to_owned(), "stale-branch".to_owned()),
+                (
+                    "x-erpx-workspace-department".to_owned(),
+                    "stale-department".to_owned(),
+                ),
+                ("x-erpx-context-module".to_owned(), "stale-module".to_owned()),
+                (
+                    "x-erpx-context-destination".to_owned(),
+                    "stale-destination".to_owned(),
+                ),
+                ("x-erpx-context-proof".to_owned(), "stale-proof".to_owned()),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+                ("X-Erpx-Context-User".to_owned(), "stale-user-2".to_owned()),
+            ],
             HeadRec {
                 seen: Arc::new(Mutex::new(Vec::new())),
             },
@@ -6243,7 +6337,14 @@ mod downtime_tests {
         .with_context(Context::new("co1", "asg1", 7, 3, None, None).expect("context"))
         .with_context_user("");
         let sent = port.send_headers();
-        assert_eq!(head(&sent, "x-erpx-context-user"), Some("stale-user"));
+        assert_eq!(head(&sent, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(head(&sent, "x-erpx-workspace-branch"), None);
+        assert_eq!(head(&sent, "x-erpx-workspace-department"), None);
+        assert_eq!(head(&sent, "x-erpx-context-module"), None);
+        assert_eq!(head(&sent, "x-erpx-context-destination"), None);
+        assert_eq!(head(&sent, "x-erpx-context-proof"), None);
+        assert_eq!(head_count(&sent, "x-erpx-context-user"), 0);
+        assert_eq!(head(&sent, "x-erpx-context-user"), None);
     }
 
     #[test]
@@ -6277,6 +6378,341 @@ mod downtime_tests {
             assert_eq!(head(headers, "x-erpx-context-destination"), Some("assets"));
             assert_eq!(head(headers, "x-erpx-context-proof"), Some("proof-1"));
         }
+    }
+
+    #[test]
+    fn http_stale_idempotency_and_content_type_stripped_from_assets_post_and_financial_post() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let port = HttpAssetsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                ("idempotency-key".to_owned(), "stale-key-0001".to_owned()),
+                ("IDEMPOTENCY-KEY".to_owned(), "stale-key-0002".to_owned()),
+                ("Content-Type".to_owned(), "text/plain".to_owned()),
+            ],
+            HeadRec {
+                seen: seen.clone(),
+            },
+        );
+        port.post(
+            "/assets",
+            "assets-place-0123456789abcdef0123456789abcdef",
+            "{}",
+        )
+        .expect("post");
+        port.financial_post(
+            "/assets/financial-assets",
+            "assets-financial-0123456789abcdef0123456789abcdef",
+            "{}",
+        )
+        .expect("financial post");
+        let sent = seen.lock().expect("seen lock");
+        assert_eq!(sent.len(), 2);
+        assert_eq!(head_count(&sent[0], "idempotency-key"), 1);
+        assert_eq!(
+            head(&sent[0], "idempotency-key"),
+            Some("assets-place-0123456789abcdef0123456789abcdef")
+        );
+        assert_eq!(head_count(&sent[0], "content-type"), 1);
+        assert_eq!(head(&sent[0], "content-type"), Some("application/json"));
+        assert_eq!(head_count(&sent[1], "idempotency-key"), 1);
+        assert_eq!(
+            head(&sent[1], "idempotency-key"),
+            Some("assets-financial-0123456789abcdef0123456789abcdef")
+        );
+        assert_eq!(head_count(&sent[1], "content-type"), 1);
+        assert_eq!(head(&sent[1], "content-type"), Some("application/json"));
+    }
+
+    #[test]
+    fn http_stale_context_record_stripped_from_assets_get_and_post() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let context = Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None)
+            .expect("context")
+            .with_module("assets")
+            .with_destination("assets")
+            .with_proof("proof-1");
+        let port = HttpAssetsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                ("authorization".to_owned(), "Bearer token".to_owned()),
+                (
+                    "x-erpx-context-record".to_owned(),
+                    "stale-record".to_owned(),
+                ),
+                (
+                    "X-Erpx-Context-Record".to_owned(),
+                    "stale-record-2".to_owned(),
+                ),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+                ("x-erpx-context-company".to_owned(), "stale-co".to_owned()),
+            ],
+            HeadRec { seen: seen.clone() },
+        )
+        .with_context(context)
+        .with_context_user("u-1");
+        port.get("/assets").expect("get");
+        port.post("/assets", "idem-record", "{}").expect("post");
+        let sent = seen.lock().expect("seen lock");
+        assert_eq!(sent.len(), 2);
+        for headers in sent.iter() {
+            assert_eq!(head_count(headers, "x-erpx-context-record"), 0);
+            assert_eq!(head(headers, "x-erpx-context-record"), None);
+            assert_eq!(head_count(headers, "x-erpx-context-user"), 1);
+            assert_eq!(head(headers, "x-erpx-context-user"), Some("u-1"));
+            assert_eq!(head(headers, "x-erpx-context-company"), Some("co1"));
+            assert_eq!(head(headers, "x-erpx-context-module"), Some("assets"));
+            assert_eq!(head(headers, "authorization"), Some("Bearer token"));
+        }
+        drop(sent);
+        let port = HttpAssetsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                (
+                    "x-erpx-context-record".to_owned(),
+                    "stale-record".to_owned(),
+                ),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ],
+            HeadRec {
+                seen: Arc::new(Mutex::new(Vec::new())),
+            },
+        );
+        let sent = port.send_headers();
+        assert_eq!(head_count(&sent, "x-erpx-context-record"), 0);
+        assert_eq!(head_count(&sent, "x-erpx-context-user"), 0);
+        assert_eq!(head(&sent, "x-erpx-context-company"), None);
+    }
+
+    #[test]
+    fn http_context_user_rejected_second_stamp_clears_prior_actor() {
+        let port = HttpAssetsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                ("authorization".to_owned(), "Bearer token".to_owned()),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ],
+            HeadRec {
+                seen: Arc::new(Mutex::new(Vec::new())),
+            },
+        )
+        .with_context(Context::new("co1", "asg1", 7, 3, None, None).expect("context"))
+        .with_context_user("u-1");
+        let sent = port.send_headers();
+        assert_eq!(head_count(&sent, "x-erpx-context-user"), 1);
+        assert_eq!(head(&sent, "x-erpx-context-user"), Some("u-1"));
+        let port = port.with_context_user("");
+        let sent = port.send_headers();
+        assert_eq!(head_count(&sent, "x-erpx-context-user"), 0);
+        assert_eq!(head(&sent, "x-erpx-context-user"), None);
+        assert_eq!(head(&sent, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(head(&sent, "authorization"), Some("Bearer token"));
+        let port = port.with_context_user("u-2");
+        let sent = port.send_headers();
+        assert_eq!(head_count(&sent, "x-erpx-context-user"), 1);
+        assert_eq!(head(&sent, "x-erpx-context-user"), Some("u-2"));
+        let port = port.with_context_user("bäd");
+        let sent = port.send_headers();
+        assert_eq!(head_count(&sent, "x-erpx-context-user"), 0);
+        assert_eq!(head(&sent, "x-erpx-context-user"), None);
+        assert_eq!(head(&sent, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(head(&sent, "authorization"), Some("Bearer token"));
+        let port = port.with_context_user("u-3");
+        let sent = port.send_headers();
+        assert_eq!(head_count(&sent, "x-erpx-context-user"), 1);
+        assert_eq!(head(&sent, "x-erpx-context-user"), Some("u-3"));
+        let port = port.with_context_user("a".repeat(257));
+        let sent = port.send_headers();
+        assert_eq!(head_count(&sent, "x-erpx-context-user"), 0);
+        assert_eq!(head(&sent, "x-erpx-context-user"), None);
+        assert_eq!(head(&sent, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(head(&sent, "authorization"), Some("Bearer token"));
+    }
+
+    #[test]
+    fn scope_stamp_tracks_slug_company_assignment_branch_actor_and_proof() {
+        fn build(
+            slug: &str,
+            company: &str,
+            assignment: &str,
+            branch: Option<String>,
+            user: Option<&str>,
+            proof: bool,
+        ) -> HttpAssetsPort<HeadRec> {
+            let mut context =
+                Context::new(company, assignment, 7, 3, branch, None).expect("context");
+            if proof {
+                context = context.with_proof("proof-1");
+            }
+            let port = HttpAssetsPort::new(
+                "http://127.0.0.1:4100",
+                slug,
+                Vec::new(),
+                HeadRec {
+                    seen: Arc::new(Mutex::new(Vec::new())),
+                },
+            )
+            .with_context(context);
+            match user {
+                Some(user) => port.with_context_user(user),
+                None => port,
+            }
+        }
+        let base = build(
+            "acme",
+            "co1",
+            "asg1",
+            Some("bkk".to_owned()),
+            Some("u-1"),
+            false,
+        );
+        assert_eq!(
+            base.scope_stamp(),
+            build(
+                "acme",
+                "co1",
+                "asg1",
+                Some("bkk".to_owned()),
+                Some("u-1"),
+                false,
+            )
+            .scope_stamp()
+        );
+        for variant in [
+            build(
+                "northstar",
+                "co1",
+                "asg1",
+                Some("bkk".to_owned()),
+                Some("u-1"),
+                false,
+            ),
+            build(
+                "acme",
+                "co2",
+                "asg1",
+                Some("bkk".to_owned()),
+                Some("u-1"),
+                false,
+            ),
+            build(
+                "acme",
+                "co1",
+                "asg2",
+                Some("bkk".to_owned()),
+                Some("u-1"),
+                false,
+            ),
+            build("acme", "co1", "asg1", None, Some("u-1"), false),
+            build(
+                "acme",
+                "co1",
+                "asg1",
+                Some("bkk".to_owned()),
+                Some("u-2"),
+                false,
+            ),
+            build(
+                "acme",
+                "co1",
+                "asg1",
+                Some("bkk".to_owned()),
+                None,
+                false,
+            ),
+            build(
+                "acme",
+                "co1",
+                "asg1",
+                Some("bkk".to_owned()),
+                Some("u-1"),
+                true,
+            ),
+        ] {
+            assert_ne!(base.scope_stamp(), variant.scope_stamp());
+        }
+        let plain = HttpAssetsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            HeadRec {
+                seen: Arc::new(Mutex::new(Vec::new())),
+            },
+        );
+        assert_eq!(plain.scope_stamp(), "8:4:acme;||0|");
+        assert_ne!(plain.scope_stamp(), base.scope_stamp());
+    }
+
+    #[test]
+    fn plain_requested_company_changes_scope_stamp() {
+        fn plain(selector: Option<&str>) -> HttpAssetsPort<HeadRec> {
+            let mut headers =
+                vec![("authorization".to_owned(), "Bearer secret-token".to_owned())];
+            if let Some(value) = selector {
+                headers.push(("x-erpx-requested-company".to_owned(), value.to_owned()));
+            }
+            HttpAssetsPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                headers,
+                HeadRec {
+                    seen: Arc::new(Mutex::new(Vec::new())),
+                },
+            )
+        }
+        let missing = plain(None).scope_stamp();
+        let first = plain(Some("co-a")).scope_stamp();
+        let second = plain(Some("co-b")).scope_stamp();
+        assert_eq!(missing, "8:4:acme;||0|");
+        assert_eq!(first, "8:4:acme;||1|4:co-a;");
+        assert_eq!(second, "8:4:acme;||1|4:co-b;");
+        assert_ne!(missing, first);
+        assert_ne!(first, second);
+        assert_eq!(plain(Some("")).scope_stamp(), "8:4:acme;||1|0:;");
+        assert_ne!(missing, plain(Some("")).scope_stamp());
+        assert_ne!(missing, plain(Some("0|")).scope_stamp());
+        assert_ne!(first, plain(Some("4:co-a;")).scope_stamp());
+        assert!(!first.contains("secret-token"));
+        let crafted = HttpAssetsPort::new(
+            "http://127.0.0.1:4100",
+            "8:4:acme;||0|",
+            Vec::new(),
+            HeadRec {
+                seen: Arc::new(Mutex::new(Vec::new())),
+            },
+        );
+        assert_ne!(missing, crafted.scope_stamp());
+    }
+
+    #[test]
+    fn scope_stamp_guard_discards_pending_success_and_error_replies() {
+        let old = port(Fake::new(
+            500,
+            "{\"error\":{\"code\":\"INTERNAL\",\"message\":\"co1-only asset detail\"}}",
+        ));
+        let started = old.scope_stamp();
+        let reply = run(old.list_assets());
+        assert_eq!(
+            reply.unwrap_err().to_string(),
+            "unavailable: co1-only asset detail"
+        );
+        let switched = port(Fake::new(
+            200,
+            "{\"data\":{\"items\":[],\"nextCursor\":null,\"hasMore\":false}}",
+        ))
+        .with_context_user("u-2");
+        assert_ne!(started, switched.scope_stamp());
+        let guarded = started == switched.scope_stamp();
+        assert!(!guarded);
+        let current = run(switched.list_assets()).expect("current scope read");
+        assert!(current.items.is_empty());
     }
 
     fn port(fake: Fake) -> HttpAssetsPort<Fake> {
@@ -6383,6 +6819,26 @@ mod downtime_tests {
     }
 
     #[test]
+    fn downtime_record_id_mismatch_and_blank_fail_closed() {
+        let body = format!("{{\"data\":[{}],\"context\":{{}}}}", row("w7", 1000, 5000));
+        let mut request = query();
+        request.record_id = Some("w9".to_owned());
+        request.cursor_ended_at = None;
+        request.cursor_id = None;
+        let err = run(port(Fake::new(200, &body)).list_downtime(&request))
+            .expect_err("mismatched downtime record");
+        assert!(matches!(err, AssetsError::Unavailable(_)));
+        let mut blank = query();
+        blank.record_id = Some("   ".to_owned());
+        blank.cursor_ended_at = None;
+        blank.cursor_id = None;
+        let fake = Fake::new(200, r#"{"data":[],"context":{}}"#);
+        let err = run(port(fake.clone()).list_downtime(&blank)).expect_err("blank record id");
+        assert!(matches!(err, AssetsError::Invalid(_)));
+        assert!(fake.urls().is_empty());
+    }
+
+    #[test]
     fn downtime_malformed_status_fails_closed() {
         let body = r#"{"data":[{"id":"w1","version":"1","status":"open","title":"Fix","asset_code":"A","asset_name":"Pump","downtime_started_at":"1000","downtime_ended_at":"2000"}],"context":{}}"#;
         let fake = Fake::new(200, body);
@@ -6427,6 +6883,70 @@ mod downtime_tests {
         assert!(!detail.work.owner_eligible);
         assert!(detail.work.can_review);
         assert!(!detail.can_create);
+    }
+
+    #[test]
+    fn asset_detail_mismatch_and_denied_fail_closed() {
+        let body = r#"{"data":{"asset":{"id":"ast9","code":"AST-9","name":"Other","category":"pump","cost_minor":100,"currency":"THB","condition":"good","lifecycle_status":"in_service","placement":"Bangkok","custodian_name":"Sam"}},"context":{}}"#;
+        let err = run(port(Fake::new(200, body)).get_asset_detail("ast1"))
+            .expect_err("mismatched asset detail");
+        assert_eq!(err, AssetsError::Unavailable("asset id mismatch".to_owned()));
+        let denied = run(port(Fake::new(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#,
+        ))
+        .get_asset_detail("ast1"))
+        .expect_err("denied asset detail");
+        assert_eq!(denied, AssetsError::Forbidden);
+    }
+
+    #[test]
+    fn financial_detail_disposal_mismatch_and_denied_fail_closed() {
+        let body = r#"{"data":{"workspace":{"companyId":"co1","available":true,"contextKey":null,"canCreate":true,"canReadPhysicalRegister":true,"canRegisterPhysical":false,"assets":[],"detail":{"asset":{"id":"fa1","assetNumber":"FA-1","name":"Pump","status":"draft","version":2,"currency":"THB","costMinor":186400,"bookValueMinor":186400,"chartId":"ch1","accountId":"acc1","depreciationAccountId":null,"depreciationExpenseAccountId":null,"residualMinor":0,"usefulLifeMonths":60,"inServiceDate":"2026-01-15","accumulatedDepreciationMinor":0,"activationJournalId":null,"canEdit":false,"canCancel":true,"canRecognize":true,"canPrepareDisposal":false},"disposals":[{"id":"d1","assetId":"fa9","status":"draft","version":1,"assetVersion":2,"entryDate":"2026-02-01","proceedsMinor":50000,"journalId":null,"canPost":true,"canCancel":false}],"events":[],"depreciations":[],"physicalLinks":[]},"accounts":[],"periods":[],"dimensions":[],"dimensionValues":[],"unavailableReason":null},"prerequisites":{"companyId":"co1","available":true,"contextKey":null,"canCreateChart":false,"canCreateAccount":true,"canCreatePeriod":false,"canConfirmRate":false,"charts":[],"accounts":[],"periods":[],"rates":[],"unavailableReason":null}},"context":{}}"#;
+        let err = run(port(Fake::new(200, body)).get_financial_detail("fa1"))
+            .expect_err("mismatched financial disposal");
+        assert_eq!(
+            err,
+            AssetsError::Unavailable("financial disposal asset mismatch".to_owned())
+        );
+        let denied = run(port(Fake::new(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#,
+        ))
+        .get_financial_detail("fa1"))
+        .expect_err("denied financial detail");
+        assert_eq!(denied, AssetsError::Forbidden);
+    }
+
+    #[test]
+    fn financial_detail_matching_disposal_reads() {
+        let body = r#"{"data":{"workspace":{"companyId":"co1","available":true,"contextKey":null,"canCreate":true,"canReadPhysicalRegister":true,"canRegisterPhysical":false,"assets":[],"detail":{"asset":{"id":"fa1","assetNumber":"FA-1","name":"Pump","status":"draft","version":2,"currency":"THB","costMinor":186400,"bookValueMinor":186400,"chartId":"ch1","accountId":"acc1","depreciationAccountId":null,"depreciationExpenseAccountId":null,"residualMinor":0,"usefulLifeMonths":60,"inServiceDate":"2026-01-15","accumulatedDepreciationMinor":0,"activationJournalId":null,"canEdit":false,"canCancel":true,"canRecognize":true,"canPrepareDisposal":false},"disposals":[{"id":"d1","assetId":"fa1","status":"draft","version":1,"assetVersion":2,"entryDate":"2026-02-01","proceedsMinor":50000,"journalId":null,"canPost":true,"canCancel":false}],"events":[],"depreciations":[],"physicalLinks":[]},"accounts":[],"periods":[],"dimensions":[],"dimensionValues":[],"unavailableReason":null},"prerequisites":{"companyId":"co1","available":true,"contextKey":null,"canCreateChart":false,"canCreateAccount":true,"canCreatePeriod":false,"canConfirmRate":false,"charts":[],"accounts":[],"periods":[],"rates":[],"unavailableReason":null}},"context":{}}"#;
+        let view = run(port(Fake::new(200, body)).get_financial_detail("fa1"))
+            .expect("matching financial detail")
+            .expect("financial detail present");
+        assert_eq!(view.detail.id, "fa1");
+        assert_eq!(view.disposals.len(), 1);
+        assert_eq!(view.disposals[0].id, "d1");
+        assert_eq!(view.disposals[0].asset_id, "fa1");
+        assert_eq!(view.disposals[0].status, "draft");
+        assert_eq!(view.disposals[0].version, 1);
+        assert_eq!(view.disposals[0].asset_version, 2);
+        assert_eq!(view.disposals[0].entry_date, "2026-02-01");
+        assert_eq!(view.disposals[0].proceeds_minor, 50000);
+        assert_eq!(view.disposals[0].journal_id, None);
+        assert!(view.disposals[0].can_post);
+        assert!(!view.disposals[0].can_cancel);
+    }
+
+    #[test]
+    fn financial_detail_denied_fails_closed() {
+        let denied = run(port(Fake::new(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#,
+        ))
+        .get_financial_detail("fa1"))
+        .expect_err("denied financial detail");
+        assert_eq!(denied, AssetsError::Forbidden);
     }
 }
 
@@ -6878,6 +7398,18 @@ mod work_journal_tests {
     }
 
     #[test]
+    fn work_journals_forbidden_falls_back_empty() {
+        let denied = run(port(Rec::new(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#,
+        ))
+        .get_work_journals("w1"))
+        .expect("denied journals fall back");
+        assert!(!denied.can_read_finance);
+        assert!(denied.journals.is_empty());
+    }
+
+    #[test]
     fn work_journals_not_found_is_empty_and_generic_404_fails_closed() {
         let missing = run(port(Rec::new(
             404,
@@ -7044,6 +7576,17 @@ mod support_issue_tests {
             .expect_err("version required");
         assert!(matches!(stale, AssetsError::Invalid(_)));
         assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn support_issue_forbidden_reads_none() {
+        let denied = run(port(Rec::new(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#,
+        ))
+        .support_issue_path("ast1", 3))
+        .expect("denied support read");
+        assert_eq!(denied, None);
     }
 
     #[test]
@@ -7267,6 +7810,167 @@ mod asset_filter_tests {
         assert!(fake.urls().is_empty());
     }
 
+    #[derive(Clone)]
+    struct PagedFake {
+        first: String,
+        rest: String,
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl PagedFake {
+        fn new(first: &str, rest: &str) -> Self {
+            Self {
+                first: first.to_owned(),
+                rest: rest.to_owned(),
+                calls: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+
+        fn urls(&self) -> Vec<String> {
+            self.calls.lock().expect("calls lock").clone()
+        }
+    }
+
+    impl Transport for PagedFake {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.calls.lock().expect("calls lock").push(url.to_owned());
+            let body = if url.contains("cursor=") {
+                &self.rest
+            } else {
+                &self.first
+            };
+            Ok(TransportResponse {
+                status: 200,
+                body: body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("post is not used by asset filters".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used by asset filters".to_owned())
+        }
+    }
+
+    fn paged_port(fake: PagedFake) -> HttpAssetsPort<PagedFake> {
+        HttpAssetsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            fake,
+        )
+    }
+
+    fn paged_body(rows: &[String], next: Option<&str>, has_more: bool) -> String {
+        let next = next.map_or_else(|| "null".to_owned(), |value| format!("\"{value}\""));
+        format!(
+            "{{\"data\":{{\"items\":[{}],\"canCreate\":false,\"nextCursor\":{},\"hasMore\":{}}},\"context\":{{}}}}",
+            rows.join(","),
+            next,
+            has_more
+        )
+    }
+
+    #[test]
+    fn http_list_assets_filtered_reaches_match_on_later_page() {
+        let first = paged_body(
+            &[row("ast1", "Desk", "office", "registered")],
+            Some("c2"),
+            true,
+        );
+        let rest = paged_body(
+            &[
+                row("ast1", "Desk", "office", "registered"),
+                row("ast2", "Pump", "machinery", "in_service"),
+                row("ast3", "Valve pump", "machinery", "retired"),
+            ],
+            None,
+            false,
+        );
+        let fake = PagedFake::new(&first, &rest);
+        let query = AssetQuery {
+            term: "pump".to_owned(),
+            category: "machinery".to_owned(),
+            status: "in_service".to_owned(),
+        };
+        let page = run(paged_port(fake.clone()).list_assets_filtered(&query))
+            .expect("filtered page");
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<&str>>(),
+            vec!["ast2"]
+        );
+        assert_eq!(
+            fake.urls(),
+            vec![
+                "http://127.0.0.1:4100/api/v1/holdings/acme/assets".to_owned(),
+                "http://127.0.0.1:4100/api/v1/holdings/acme/assets?cursor=c2".to_owned(),
+            ]
+        );
+        let all = run(paged_port(PagedFake::new(&first, &rest)).list_assets())
+            .expect("full page");
+        assert_eq!(
+            all.items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<&str>>(),
+            vec!["ast1", "ast2", "ast3"]
+        );
+    }
+
+    #[test]
+    fn http_list_assets_rejects_cyclic_next_cursor() {
+        let body = paged_body(
+            &[row("ast1", "Pump", "machinery", "in_service")],
+            Some("c1"),
+            true,
+        );
+        let fake = Fake::new(&body);
+        let err = run(port(fake.clone()).list_assets()).expect_err("cycle must fail");
+        assert_eq!(
+            err,
+            AssetsError::Unavailable("asset list pagination cycle".to_owned())
+        );
+        assert_eq!(
+            fake.urls(),
+            vec![
+                "http://127.0.0.1:4100/api/v1/holdings/acme/assets".to_owned(),
+                "http://127.0.0.1:4100/api/v1/holdings/acme/assets?cursor=c1".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn http_list_assets_rejects_has_more_without_cursor() {
+        let body = paged_body(
+            &[row("ast1", "Pump", "machinery", "in_service")],
+            None,
+            true,
+        );
+        let fake = Fake::new(&body);
+        let err = run(port(fake.clone()).list_assets()).expect_err("cursorless page must fail");
+        assert!(matches!(err, AssetsError::Unavailable(_)));
+        assert_eq!(fake.urls().len(), 1);
+    }
+
     #[test]
     fn asset_matches_query_searches_fields_and_requires_exact_category_status() {
         let item = asset("ast1", "Water Pump", "machinery", "in_service");
@@ -7343,5 +8047,121 @@ mod asset_filter_tests {
         let first = page_items(&page.items, 0);
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].id, "ast29");
+    }
+}
+
+#[cfg(test)]
+mod financial_detail_view_tests {
+    use super::*;
+
+    fn workspace(can_register_physical: Option<bool>) -> Value {
+        let mut value = serde_json::json!({
+            "contextKey": null,
+            "canReadPhysicalRegister": true,
+            "detail": {
+                "asset": {
+                    "id": "fa1",
+                    "version": 1,
+                    "assetNumber": "FA-1",
+                    "name": "Pump",
+                    "status": "in_service",
+                    "currency": "THB",
+                    "costMinor": 1000,
+                    "bookValueMinor": 1000,
+                    "chartId": "ch1",
+                    "accountId": "acc1",
+                    "depreciationAccountId": null,
+                    "depreciationExpenseAccountId": null,
+                    "residualMinor": 0,
+                    "usefulLifeMonths": 60,
+                    "inServiceDate": "2026-01-15",
+                    "accumulatedDepreciationMinor": 0,
+                    "activationJournalId": null,
+                    "canEdit": false,
+                    "canCancel": false,
+                    "canRecognize": false,
+                    "canPrepareDisposal": false
+                },
+                "disposals": [],
+                "events": [],
+                "depreciations": [],
+                "physicalLinks": []
+            },
+            "accounts": [],
+            "periods": [],
+            "dimensions": [],
+            "dimensionValues": []
+        });
+        if let Some(flag) = can_register_physical {
+            value["canRegisterPhysical"] = Value::Bool(flag);
+        }
+        value
+    }
+
+    fn prerequisites() -> Value {
+        serde_json::from_str(
+            r#"{"available":true,"contextKey":null,"unavailableReason":null,"canCreateChart":false,"canCreateAccount":false,"canCreatePeriod":false,"canConfirmRate":false,"charts":[],"accounts":[],"periods":[],"rates":[]}"#,
+        )
+        .expect("prerequisites")
+    }
+
+    #[test]
+    fn financial_detail_view_carries_trusted_can_register_physical() {
+        let allowed = workspace(Some(true));
+        assert!(
+            financial_detail_view_of(&allowed, &prerequisites())
+                .expect("allowed detail")
+                .can_register_physical
+        );
+        let denied = workspace(Some(false));
+        assert!(
+            !financial_detail_view_of(&denied, &prerequisites())
+                .expect("denied detail")
+                .can_register_physical
+        );
+        let absent = workspace(None);
+        assert!(
+            !financial_detail_view_of(&absent, &prerequisites())
+                .expect("absent detail")
+                .can_register_physical
+        );
+    }
+
+    #[test]
+    fn financial_detail_view_pins_physical_links_to_register_read_flag() {
+        let link = r#"{"id":"ast1","code":"AST-1","name":"Pump","status":"in_service","version":4}"#;
+        let linked = |read_flag: &str| -> Value {
+            let raw = workspace(Some(false))
+                .to_string()
+                .replace(
+                    "\"canReadPhysicalRegister\":true",
+                    &format!("\"canReadPhysicalRegister\":{read_flag}"),
+                )
+                .replace("\"physicalLinks\":[]", &format!("\"physicalLinks\":[{link}]"));
+            serde_json::from_str(&raw).expect("linked workspace")
+        };
+        let err = financial_detail_view_of(&linked("false"), &prerequisites())
+            .expect_err("denied register read with links");
+        assert_eq!(
+            err,
+            AssetsError::Unavailable("financial physical link register mismatch".to_owned())
+        );
+        let allowed = financial_detail_view_of(&linked("true"), &prerequisites())
+            .expect("allowed register read with links");
+        assert_eq!(allowed.physical_links.len(), 1);
+        assert_eq!(allowed.physical_links[0].code, "AST-1");
+        let denied_empty = workspace(Some(false))
+            .to_string()
+            .replace(
+                "\"canReadPhysicalRegister\":true",
+                "\"canReadPhysicalRegister\":false",
+            );
+        let denied_empty: Value = serde_json::from_str(&denied_empty).expect("denied workspace");
+        assert!(
+            financial_detail_view_of(&denied_empty, &prerequisites())
+                .expect("denied register read without links")
+                .physical_links
+                .is_empty()
+        );
     }
 }

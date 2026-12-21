@@ -18,7 +18,7 @@ use erpx_support_product_ui::port::{
 use erpx_support_product_ui::screens::{
     build_bind_evidence, build_portal_decision, build_portal_prepare, build_portal_respond,
     build_create_general, build_revoke_evidence, build_service_team_input, case_tickets,
-    desk_tickets, error_line,
+    customer_portal_href, desk_tickets, error_line,
     evidence_ready, incident_actions, incident_event_row, incident_rows, is_case_ticket,
     is_desk_ticket, key_plan, portal_actions, portal_ready, portal_row, retryable,
     same_create_desk_request, same_create_sla_policy, same_incident_create, same_portal_decision,
@@ -872,12 +872,12 @@ fn http_validation_errors_stay_local() {
 fn http_get_ticket_detail_parse_row_and_request() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"row":{"id":"t1","title":"Cannot print","issue":"Printer down","status":"open","due_date":"2026-12-20","owner_id":"u1","owner_name":"Nok","customer_name":"Acme Co","order_number":"SO-9","resolution":"","source_kind":"sales_order","version":4},"managedInFieldService":false,"canWork":true,"canManage":true,"canReport":false,"canConfirm":true,"canReopen":true,"slaClock":{"state":"running"},"slaPolicies":[{"id":"p1","name":"Standard","version":2}],"recipients":[{"id":"u2","name":"Mali"}],"notes":[{"id":"n1","version":1,"channel":"phone","occurred_at":10,"body":"Customer called"}],"history":[{"id":"h1","version":4,"action":"start","status":"in_progress","reason":"Accepted"}]}}"#,
+        r#"{"data":{"row":{"id":"t/1","title":"Cannot print","issue":"Printer down","status":"open","due_date":"2026-12-20","owner_id":"u1","owner_name":"Nok","customer_name":"Acme Co","order_number":"SO-9","resolution":"","source_kind":"sales_order","version":4},"managedInFieldService":false,"canWork":true,"canManage":true,"canReport":false,"canConfirm":true,"canReopen":true,"slaClock":{"state":"running"},"slaPolicies":[{"id":"p1","name":"Standard","version":2}],"recipients":[{"id":"u2","name":"Mali"}],"notes":[{"id":"n1","version":1,"channel":"phone","occurred_at":10,"body":"Customer called"}],"history":[{"id":"h1","version":4,"action":"start","status":"in_progress","reason":"Accepted"}]}}"#,
     );
     let port = http(rec.clone());
     let got = run(port.get_ticket_detail("t/1")).expect("ticket detail");
     let detail = got.expect("some detail");
-    assert_eq!(detail.ticket.id, "t1");
+    assert_eq!(detail.ticket.id, "t/1");
     assert_eq!(detail.ticket.version, 4);
     assert!(detail.can_work);
     assert!(detail.can_manage);
@@ -937,18 +937,34 @@ fn http_ticket_detail_error_semantics() {
         matches!(err, SupportError::Unavailable(_)),
         "malformed detail: {err:?}"
     );
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"row":{"id":"t1","title":"Printer down","issue":"Branch printer is down","status":"in_progress","source_kind":"general","version":3},"managedInFieldService":false,"canWork":true,"canManage":false,"canReport":false,"canConfirm":false,"canReopen":false,"recipients":[],"notes":[],"slaPolicies":[]}}"#,
+    );
+    let err = run(http(rec.clone()).get_ticket_detail("t/1"))
+        .expect_err("reply for another ticket must fail");
+    assert!(
+        matches!(err, SupportError::Unavailable(_)),
+        "mismatched ticket reply: {err:?}"
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support?id=t%2F1"
+    );
 }
 
 #[test]
 fn http_get_incident_detail_parse_row_and_request() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"row":{"id":"i1","title":"Branch outage","impact":"Branch offline","severity":"critical","status":"investigating","owner_id":"u2","due_date":"2026-12-21","version":5,"root_cause":"Power cut","mitigation":"Generator started","mitigated_by":"u2"},"links":[{"id":"t1","title":"Cannot print","status":"open","version":4}],"recipients":[{"id":"u3","name":"Ana"}],"candidates":[{"id":"t2","title":"VPN slow","version":1}],"history":[{"id":"h1","version":5,"action":"mitigate","reason":"Generator on"}],"canManage":true,"canWork":true,"canReview":false,"canReopen":true}}"#,
+        r#"{"data":{"row":{"id":"i/1","title":"Branch outage","impact":"Branch offline","severity":"critical","status":"investigating","owner_id":"u2","due_date":"2026-12-21","version":5,"root_cause":"Power cut","mitigation":"Generator started","mitigated_by":"u2"},"links":[{"id":"t1","title":"Cannot print","status":"open","version":4}],"recipients":[{"id":"u3","name":"Ana"}],"candidates":[{"id":"t2","title":"VPN slow","version":1}],"history":[{"id":"h1","version":5,"action":"mitigate","reason":"Generator on"}],"canManage":true,"canWork":true,"canReview":false,"canReopen":true}}"#,
     );
     let port = http(rec.clone());
     let got = run(port.get_incident_detail("i/1")).expect("incident detail");
     let detail = got.expect("some detail");
-    assert_eq!(detail.incident.id, "i1");
+    assert_eq!(detail.incident.id, "i/1");
     assert_eq!(detail.incident.severity, "critical");
     assert_eq!(detail.root_cause, "Power cut");
     assert_eq!(detail.mitigation, "Generator started");
@@ -999,6 +1015,22 @@ fn http_incident_detail_error_semantics() {
     assert!(
         matches!(err, SupportError::Unavailable(_)),
         "malformed detail: {err:?}"
+    );
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"row":{"id":"i1","title":"Branch outage","impact":"Branch offline","severity":"critical","status":"investigating","owner_id":"u2","due_date":"2026-12-21","version":5,"root_cause":"Power cut","mitigation":"Generator started","mitigated_by":"u2"},"links":[{"id":"t1","title":"Cannot print","status":"open","version":4}],"recipients":[{"id":"u3","name":"Ana"}],"candidates":[{"id":"t2","title":"VPN slow","version":1}],"history":[{"id":"h1","version":5,"action":"mitigate","reason":"Generator on"}],"canManage":true,"canWork":true,"canReview":false,"canReopen":true}}"#,
+    );
+    let err = run(http(rec.clone()).get_incident_detail("i/1"))
+        .expect_err("reply for another incident must fail");
+    assert!(
+        matches!(err, SupportError::Unavailable(_)),
+        "mismatched incident reply: {err:?}"
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/incidents?id=i%2F1"
     );
 }
 
@@ -1076,14 +1108,15 @@ fn http_session_workspace_parse_and_request() {
 
 #[test]
 fn http_get_session_detail_parse_row_and_request() {
+    let row = SESSION_ROW.replace("\"id\":\"s1\"", "\"id\":\"s/1\"");
     let body = format!(
-        r#"{{"data":{{"row":{SESSION_ROW},"capabilities":[{{"id":"c1","code":"customer_order_context","status":"active","reason":"View order","issued_by":"u1","version":1}}],"history":[{{"id":"h1","version":2,"action":"approve","reason":"Confirmed","status":"approved"}}]}}}}"#
+        r#"{{"data":{{"row":{row},"capabilities":[{{"id":"c1","code":"customer_order_context","status":"active","reason":"View order","issued_by":"u1","version":1}}],"history":[{{"id":"h1","version":2,"action":"approve","reason":"Confirmed","status":"approved"}}]}}}}"#
     );
     let rec = Rec::new(200, &body);
     let port = http(rec.clone());
     let got = run(port.get_session_detail("s/1")).expect("session detail");
     let detail = got.expect("some detail");
-    assert_eq!(detail.session.id, "s1");
+    assert_eq!(detail.session.id, "s/1");
     assert_eq!(detail.session.version, 2);
     assert_eq!(detail.capabilities.len(), 1);
     assert_eq!(detail.capabilities[0].code, "customer_order_context");
@@ -1141,6 +1174,22 @@ fn http_session_detail_error_semantics() {
     assert!(
         matches!(err, SupportError::Unavailable(_)),
         "malformed detail: {err:?}"
+    );
+    let body = format!(
+        r#"{{"data":{{"row":{SESSION_ROW},"capabilities":[{{"id":"c1","code":"customer_order_context","status":"active","reason":"View order","issued_by":"u1","version":1}}],"history":[{{"id":"h1","version":2,"action":"approve","reason":"Confirmed","status":"approved"}}]}}}}"#
+    );
+    let rec = Rec::new(200, &body);
+    let err = run(http(rec.clone()).get_session_detail("s/1"))
+        .expect_err("reply for another session must fail");
+    assert!(
+        matches!(err, SupportError::Unavailable(_)),
+        "mismatched session reply: {err:?}"
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/support/sessions?id=s%2F1"
     );
 }
 
@@ -2364,12 +2413,12 @@ fn http_service_team_list_parse_and_request() {
 fn http_service_team_preview_create_and_update_requests() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"previousVersion":3,"newVersion":4,"previous":null,"proposed":{},"warnings":["Sales already covers it at this scope."],"effect":"New intake uses current coverage."}}"#,
+        r#"{"data":{"previousVersion":0,"newVersion":1,"previous":null,"proposed":{},"warnings":["Sales already covers it at this scope."],"effect":"New intake uses current coverage."}}"#,
     );
     let port = http(rec.clone());
     let preview = run(port.preview_service_team(None, &team_input())).expect("create preview");
-    assert_eq!(preview.previous_version, 3);
-    assert_eq!(preview.new_version, 4);
+    assert_eq!(preview.previous_version, 0);
+    assert_eq!(preview.new_version, 1);
     assert_eq!(preview.warnings.len(), 1);
     assert!(preview.effect.contains("New intake"));
     let calls = rec.calls();
@@ -4405,4 +4454,317 @@ fn sibling_resubmit_after_reload_reuses_kept_key_for_identical_intent() {
         false,
     );
     assert_eq!(plan, KeyPlan::ReuseKept);
+}
+
+#[test]
+fn http_window_switch_replaces_scoped_context_and_invalid_window_sends_nothing() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[],"sources":[],"canCreate":false,"canCreateOrder":false,"ownReportsOnly":false}}"#,
+    );
+    let poison: Vec<(String, String)> = [
+        "x-erpx-context-company",
+        "x-erpx-context-assignment",
+        "x-erpx-context-revision",
+        "x-erpx-context-assignment-version",
+        "x-erpx-workspace-branch",
+        "x-erpx-workspace-department",
+    ]
+    .iter()
+    .map(|name| (name.to_string(), "stale".to_string()))
+    .collect();
+    let first = HttpSupportPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        poison.clone(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    run(first.list_tickets()).expect("first window page");
+    let second_ctx =
+        Context::new("co2", "asg2", 9, 5, None, Some("ops".to_owned())).expect("second window");
+    let second = HttpSupportPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        poison,
+        rec.clone(),
+    )
+    .with_context(second_ctx);
+    run(second.list_tickets()).expect("second window page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    for call in &calls {
+        assert_eq!(
+            call.1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/support"
+        );
+        assert_eq!(header(&call.2, "host"), None);
+        for (_, value) in &call.2 {
+            assert_ne!(value, "stale");
+        }
+    }
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment"),
+        Some("asg1")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-revision"), Some("7"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment-version"),
+        Some("3")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+    assert_eq!(header(&calls[1].2, "x-erpx-context-company"), Some("co2"));
+    assert_eq!(
+        header(&calls[1].2, "x-erpx-context-assignment"),
+        Some("asg2")
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-context-revision"), Some("9"));
+    assert_eq!(
+        header(&calls[1].2, "x-erpx-context-assignment-version"),
+        Some("5")
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-workspace-branch"), None);
+    assert_eq!(
+        header(&calls[1].2, "x-erpx-workspace-department"),
+        Some("ops")
+    );
+    for name in [
+        "x-erpx-context-company",
+        "x-erpx-context-assignment",
+        "x-erpx-context-revision",
+        "x-erpx-context-assignment-version",
+        "x-erpx-workspace-branch",
+        "x-erpx-workspace-department",
+    ] {
+        assert_eq!(
+            calls[1]
+                .2
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .count(),
+            if name == "x-erpx-workspace-branch" {
+                0
+            } else {
+                1
+            },
+            "{name}"
+        );
+    }
+    assert!(Context::new("co2", "asg2", 9, 0, None, None).is_none());
+    assert!(Context::new("co2", "asg2", 9, 5, Some("Bad Branch".to_owned()), None).is_none());
+    assert!(Context::new("", "asg2", 9, 5, None, None).is_none());
+    assert_eq!(rec.calls().len(), 2);
+}
+
+#[test]
+fn stale_context_user_dropped_without_valid_replacement() {
+    let body = r#"{"data":{"items":[],"sources":[],"canCreate":false,"canCreateOrder":false,"ownReportsOnly":false}}"#;
+    let stale: Vec<(String, String)> = vec![
+        ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+        ("X-ErPx-CoNtExT-UsEr".to_owned(), "stale-user".to_owned()),
+    ];
+    let replacements: Vec<Option<String>> = vec![
+        None,
+        Some(String::new()),
+        Some("bad\nuser".to_owned()),
+        Some("x".repeat(257)),
+    ];
+    for replacement in replacements {
+        let rec = Rec::new(200, body);
+        let mut port = HttpSupportPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale.clone(),
+            rec.clone(),
+        )
+        .with_context(ctx());
+        if let Some(user) = &replacement {
+            port = port.with_context_user(user.clone());
+        }
+        let page = run(port.list_tickets()).expect("ticket list");
+        assert!(page.items.is_empty());
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0]
+                .2
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                .count(),
+            0,
+            "{replacement:?} must transmit no context user"
+        );
+        assert!(
+            calls[0].2.iter().all(|(_, value)| value != "stale-user"),
+            "{replacement:?} must not transmit stale-user"
+        );
+        assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    }
+    let rec = Rec::new(200, body);
+    let port = HttpSupportPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        stale,
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u-1");
+    let page = run(port.list_tickets()).expect("ticket list");
+    assert!(page.items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .count(),
+        1
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u-1"));
+    assert!(calls[0].2.iter().all(|(_, value)| value != "stale-user"));
+}
+
+#[test]
+fn sequential_user_switch_clears_prior_actor_then_valid_stamps_once() {
+    let body = r#"{"data":{"items":[],"sources":[],"canCreate":false,"canCreateOrder":false,"ownReportsOnly":false}}"#;
+    let rec = Rec::new(200, body);
+    let port = http(rec.clone())
+        .with_context_user("actor-a")
+        .with_context_user("bad\nactor-b");
+    let page = run(port.list_tickets()).expect("ticket list after invalid switch");
+    assert!(page.items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .count(),
+        0,
+        "invalid second stamp must transmit no context user"
+    );
+    assert!(
+        calls[0].2.iter().all(|(_, value)| value != "actor-a"),
+        "outgoing request must not retain actor-a"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let port = port.with_context_user("actor-c");
+    let page = run(port.list_tickets()).expect("ticket list after valid switch");
+    assert!(page.items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[1]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .count(),
+        1
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-context-user"), Some("actor-c"));
+    assert!(calls[1].2.iter().all(|(_, value)| value != "actor-a"));
+}
+
+#[test]
+fn customer_portal_href_escapes_slug_and_binding_id() {
+    let binding = portal_binding("p 2#x?y", "approved");
+    assert_eq!(
+        customer_portal_href("acme", &binding).as_deref(),
+        Some("/customer-portal/acme/tickets#support-ticket-p%202%23x%3Fy")
+    );
+    let unicode = portal_binding("p-é", "approved");
+    assert_eq!(
+        customer_portal_href("acme", &unicode).as_deref(),
+        Some("/customer-portal/acme/tickets#support-ticket-p-%C3%A9")
+    );
+    let plain = portal_binding("p.2-3_4~5", "approved");
+    assert_eq!(
+        customer_portal_href("north-star_1", &plain).as_deref(),
+        Some("/customer-portal/north-star_1/tickets#support-ticket-p.2-3_4~5")
+    );
+    for bad in ["acme/hq west", "café", "north-star_1.~x", "Acme", "a/b", "a b", "..", ".", ""] {
+        assert_eq!(customer_portal_href(bad, &binding), None, "{bad}");
+    }
+    assert_eq!(customer_portal_href(&"a".repeat(129), &binding), None);
+    assert!(customer_portal_href(&"a".repeat(128), &binding).is_some());
+    for status in ["Approved", "APPROVED", " approved", "approved "] {
+        let candidate = portal_binding("p9", status);
+        assert_eq!(customer_portal_href("acme", &candidate), None, "{status}");
+    }
+}
+
+#[test]
+fn http_customer_portal_never_sends_scoped_or_stale_authority() {
+    let body = r#"{"data":{"schemaAvailable":true,"contextKey":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","items":[{"id":"pb1","ticketId":"t1","subject":"Printer updates","summary":"Printer is down on floor 3","customerName":"Acme Co","version":2,"expiresAt":1767225600000,"response":{"id":"resp1","version":1,"message":"We replaced the fuser.","publishedAt":1767225600000},"acknowledgedAt":null,"sharedFiles":[{"linkId":"link1","label":"Printer photo","previewAvailable":true}]}]}}"#;
+    let poison: Vec<(String, String)> = [
+        ("x-erpx-context-company", "stale-co"),
+        ("x-erpx-context-assignment", "stale-asg"),
+        ("x-erpx-context-revision", "99"),
+        ("x-erpx-context-assignment-version", "99"),
+        ("x-erpx-workspace-branch", "stale-branch"),
+        ("x-erpx-workspace-department", "stale-dept"),
+        ("x-erpx-context-module", "stale-module"),
+        ("x-erpx-context-destination", "stale-dest"),
+        ("x-erpx-context-proof", "stale-proof"),
+        ("x-erpx-context-role", "stale-role"),
+        ("x-erpx-context-roles", "stale-roles"),
+        ("x-erpx-requested-company", "stale-req"),
+        ("x-erpx-context-user", "stale-user"),
+        ("X-ERPX-CONTEXT-COMPANY", "stale-co-2"),
+        ("host", "acme.jesadakorn.com"),
+        ("authorization", "Bearer current"),
+        ("x-custom", "kept"),
+    ]
+    .iter()
+    .map(|(name, value)| (name.to_string(), value.to_string()))
+    .collect();
+    let rec = Rec::new(200, body);
+    let port = HttpSupportPort::new("http://127.0.0.1:4100", "acme", poison, rec.clone())
+        .with_context(ctx())
+        .with_context_user("u-1");
+    let workspace = run(port.customer_portal_workspace()).expect("customer portal");
+    assert!(workspace.schema_available);
+    assert_eq!(workspace.items.len(), 1);
+    assert_eq!(workspace.items[0].id, "pb1");
+    assert_eq!(workspace.items[0].ticket_id, "t1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/customer-portal/acme/tickets"
+    );
+    for name in [
+        "x-erpx-context-company",
+        "x-erpx-context-assignment",
+        "x-erpx-context-revision",
+        "x-erpx-context-assignment-version",
+        "x-erpx-workspace-branch",
+        "x-erpx-workspace-department",
+        "x-erpx-context-module",
+        "x-erpx-context-destination",
+        "x-erpx-context-proof",
+        "x-erpx-context-role",
+        "x-erpx-context-roles",
+        "x-erpx-requested-company",
+        "x-erpx-context-user",
+    ] {
+        assert_eq!(
+            calls[0]
+                .2
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .count(),
+            0,
+            "{name}"
+        );
+    }
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "authorization"), Some("Bearer current"));
+    assert_eq!(header(&calls[0].2, "x-custom"), Some("kept"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
 }

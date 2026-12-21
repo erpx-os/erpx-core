@@ -5,7 +5,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use erpx_client::{Context, Transport, TransportResponse};
-use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
+use erpx_client::wire::{
+    data_envelope, error_fields, escape, public_headers, text_of, valid_command_key,
+};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -845,6 +847,87 @@ impl fmt::Display for LearnError {
 
 impl std::error::Error for LearnError {}
 
+fn encoded_path_bad(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let mut index = 0;
+    while index + 2 < bytes.len() {
+        if bytes[index] == b'%' {
+            if let Ok(hex) = std::str::from_utf8(&bytes[index + 1..index + 3]) {
+                if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                    if byte == 0x2f || byte == 0x5c || byte <= 0x1f {
+                        return true;
+                    }
+                }
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
+fn dot_kind(segment: &str) -> u8 {
+    let lowered = segment.replace("%2e", ".").replace("%2E", ".");
+    match lowered.as_str() {
+        "." => 1,
+        ".." => 2,
+        _ => 0,
+    }
+}
+
+pub fn safe_return_path(value: &str) -> Option<String> {
+    if value.encode_utf16().count() > 2000 || value.chars().any(|character| character <= ' ') {
+        return None;
+    }
+    let (before_hash, hash) = match value.split_once('#') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (value, None),
+    };
+    let (path, query) = match before_hash.split_once('?') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (before_hash, None),
+    };
+    if !path.starts_with('/') || path.contains('\\') || encoded_path_bad(path) {
+        return None;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in parts.iter().skip(1) {
+        match dot_kind(segment) {
+            1 => {}
+            2 => {
+                segments.pop();
+            }
+            _ => segments.push(segment),
+        }
+    }
+    if parts.len() > 1 && dot_kind(parts[parts.len() - 1]) != 0 {
+        segments.push("");
+    }
+    if !matches!(segments.first(), Some(&"holdings") | Some(&"platform")) {
+        return None;
+    }
+    if segments.get(1).is_none_or(|slug| slug.is_empty()) {
+        return None;
+    }
+    let mut out = format!("/{}", segments.join("/"));
+    if let Some(query) = query {
+        out.push('?');
+        out.push_str(query);
+    }
+    if let Some(fragment) = hash {
+        out.push('#');
+        out.push_str(fragment);
+    }
+    Some(out)
+}
+
+pub fn login_href(current: &str) -> String {
+    match safe_return_path(current) {
+        Some(next) => format!("/login?next={}", escape(&next)),
+        None => "/login".to_owned(),
+    }
+}
+
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, LearnError>> + Send + 'a>>;
 
 pub trait LearnPort: Send + Sync {
@@ -1173,7 +1256,7 @@ pub trait LearnPort: Send + Sync {
     }
 }
 
-const CTX_HEADERS: [&str; 13] = [
+const CTX_HEADERS: [&str; 24] = [
     "x-erpx-context-company",
     "x-erpx-context-assignment",
     "x-erpx-context-revision",
@@ -1187,6 +1270,17 @@ const CTX_HEADERS: [&str; 13] = [
     "x-erpx-context-proof",
     "x-erpx-context-user",
     "x-erpx-context-permissions",
+    "x-erpx-context-role",
+    "x-erpx-context-roles",
+    "x-erpx-context-branch-id",
+    "x-erpx-context-department-id",
+    "x-erpx-context-actor",
+    "x-erpx-context-holding",
+    "x-erpx-context-session",
+    "x-erpx-context-expires-at",
+    "x-erpx-context-record",
+    "idempotency-key",
+    "content-type",
 ];
 
 pub struct HttpLearnPort<T: Transport> {
@@ -1226,16 +1320,7 @@ impl<T: Transport> HttpLearnPort<T> {
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
+        let mut out = public_headers(&self.headers, &CTX_HEADERS);
         if let Some(context) = &self.context {
             out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
             out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
@@ -1253,12 +1338,6 @@ impl<T: Transport> HttpLearnPort<T> {
             if let Some(department) = context.department() {
                 out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
             }
-        }
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
         }
         out
     }
@@ -1435,11 +1514,11 @@ impl<T: Transport> HttpLearnPort<T> {
             .map_err(FetchError::Transport)
             .map_err(FetchError::into_error)?;
         if !(200..300).contains(&reply.status) {
+            let (code, message) = error_fields(&reply.body);
             return Err(FetchError::Http {
                 status: reply.status,
-                code: error_code(&reply.body),
-                message: error_message(&reply.body)
-                    .unwrap_or_else(|| format!("http {}", reply.status)),
+                code,
+                message: message.unwrap_or_else(|| format!("http {}", reply.status)),
             }
             .into_error());
         }
@@ -1503,12 +1582,18 @@ impl<T: Transport> HttpLearnPort<T> {
             key.as_str(),
         ]);
         let reservation = self.reserve_document_file(&set_id, file, &reserve_key)?;
-        self.upload_document_bytes(&reservation, file)?;
+        let upload = self.upload_document_bytes(&reservation, file)?;
         let page = self.list_documents(target_type, target_id, purpose, expected_version)?;
-        let appeared = page
-            .items
-            .iter()
-            .any(|set| set.links.iter().any(|link| link.id == reservation.attachment_link_id));
+        let appeared = page.items.iter().any(|set| {
+            set.id == set_id
+                && set.links.iter().any(|link| {
+                    link.id == reservation.attachment_link_id
+                        && link.filename == file.name.trim()
+                        && link.media_type == file.media_type
+                        && link.bytes == Some(file.bytes.len() as i64)
+                        && link.source_state.as_deref() == Some(upload.state.as_str())
+                })
+        });
         if !appeared {
             return Err(LearnError::Unavailable(
                 "The uploaded document did not appear after saving. Refresh the documents."
@@ -1595,10 +1680,11 @@ impl<T: Transport> HttpLearnPort<T> {
             return Ok(reply);
         }
         let status = reply.status;
+        let (code, message) = error_fields(&reply.body);
         Err(FetchError::Http {
             status,
-            code: error_code(&reply.body),
-            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+            code,
+            message: message.unwrap_or_else(|| format!("http {status}")),
         })
     }
 
@@ -1649,11 +1735,11 @@ impl<T: Transport> HttpLearnPort<T> {
             .map_err(FetchError::Transport)
             .map_err(FetchError::into_error)?;
         if !(200..300).contains(&reply.status) {
+            let (code, message) = error_fields(&reply.body);
             return Err(FetchError::Http {
                 status: reply.status,
-                code: error_code(&reply.body),
-                message: error_message(&reply.body)
-                    .unwrap_or_else(|| format!("http {}", reply.status)),
+                code,
+                message: message.unwrap_or_else(|| format!("http {}", reply.status)),
             }
             .into_error());
         }
@@ -1713,11 +1799,11 @@ impl<T: Transport> HttpLearnPort<T> {
             .map_err(FetchError::Transport)
             .map_err(FetchError::into_error)?;
         if !(200..300).contains(&reply.status) {
+            let (code, message) = error_fields(&reply.body);
             return Err(FetchError::Http {
                 status: reply.status,
-                code: error_code(&reply.body),
-                message: error_message(&reply.body)
-                    .unwrap_or_else(|| format!("http {}", reply.status)),
+                code,
+                message: message.unwrap_or_else(|| format!("http {}", reply.status)),
             }
             .into_error());
         }
@@ -1726,7 +1812,7 @@ impl<T: Transport> HttpLearnPort<T> {
     }
 
     fn check_record(&self, id: &str, missing: &str) -> Result<(), LearnError> {
-        if id.is_empty() {
+        if id.trim().is_empty() {
             return Err(LearnError::Invalid(missing.into()));
         }
         if self.slug.is_empty() {
@@ -1755,6 +1841,11 @@ impl FetchError {
                 code: Some(code), ..
             } if code == "PACKAGE_REQUIRED" || code == "LEARNING_PURCHASE_REQUIRED" => {
                 LearnError::PackageRequired
+            }
+            FetchError::Http {
+                code: Some(code), ..
+            } if code == "UNAUTHENTICATED" || code == "SESSION_EXPIRED" => {
+                LearnError::Unauthorized
             }
             FetchError::Http {
                 status, message, ..
@@ -2374,15 +2465,137 @@ fn evidence_one_of(root: &Value) -> Result<Option<EvidenceRow>, LearnError> {
     }
 }
 
-fn evidence_rows_of(root: &Value) -> Result<Vec<EvidenceRow>, LearnError> {
+fn evidence_as_of(root: &Value) -> Result<Option<String>, LearnError> {
+    match root.get("as_of") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if valid_due(text) => Ok(Some(text.clone())),
+        _ => Err(LearnError::Unavailable(
+            "malformed learning evidence response".into(),
+        )),
+    }
+}
+
+fn overdue_due(due_date: &str, as_of: &str) -> bool {
+    due_date < as_of
+}
+
+fn evidence_rows_of(
+    root: &Value,
+    query: &EvidenceSearchQuery,
+) -> Result<Vec<EvidenceRow>, LearnError> {
     let malformed = || LearnError::Unavailable("malformed learning evidence response".into());
+    let as_of = evidence_as_of(root)?;
     let rows = root
         .get("rows")
         .and_then(Value::as_array)
         .ok_or_else(malformed)?;
-    rows.iter()
-        .map(|row| evidence_row_of(row).ok_or_else(malformed))
-        .collect()
+    if rows.len() as i64 > query.limit + 1 {
+        return Err(malformed());
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let parsed = evidence_row_of(row).ok_or_else(malformed)?;
+        if !evidence_row_scoped(query, &parsed)
+            || out
+                .last()
+                .is_some_and(|prev| !evidence_row_after(query.kind, prev, &parsed))
+        {
+            return Err(malformed());
+        }
+        if query.kind == ExecutiveMetricKind::OverdueRequired {
+            if let Some(as_of) = &as_of {
+                let past_due = parsed
+                    .due_date
+                    .as_deref()
+                    .is_some_and(|due| overdue_due(due, as_of));
+                if !past_due {
+                    return Err(malformed());
+                }
+            }
+        }
+        out.push(parsed);
+    }
+    Ok(out)
+}
+
+fn evidence_utc_date(ms: i64) -> String {
+    let days = ms.div_euclid(86_400_000);
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let doe = shifted - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn evidence_row_scoped(query: &EvidenceSearchQuery, row: &EvidenceRow) -> bool {
+    let needle = query.query.trim().to_lowercase();
+    match query.kind {
+        ExecutiveMetricKind::Completions => {
+            let Some(created_at) = row.created_at else {
+                return false;
+            };
+            row.status == "completed"
+                && row.assignment_id.is_some()
+                && row.event_version.is_some()
+                && row.version.is_none()
+                && row.due_date.is_none()
+                && row.updated_at.is_none()
+                && row.required_for.is_none()
+                && query.from_ms.is_some_and(|from| from <= created_at)
+                && query.to_ms.is_some_and(|to| created_at < to)
+                && (needle.is_empty()
+                    || row.course_title.to_lowercase().contains(&needle)
+                    || evidence_utc_date(created_at).contains(&needle))
+                && query.cursor.as_ref().map_or(true, |cursor| {
+                    cursor.created_at.is_some_and(|at| {
+                        created_at < at || (created_at == at && row.id < cursor.id)
+                    })
+                })
+        }
+        ExecutiveMetricKind::OverdueRequired => {
+            let Some(due_date) = &row.due_date else {
+                return false;
+            };
+            matches!(row.status.as_str(), "assigned" | "in_progress")
+                && row.assignment_id.is_none()
+                && row.event_version.is_none()
+                && row.version.is_some()
+                && row.created_at.is_none()
+                && row.required_for.is_some()
+                && (needle.is_empty()
+                    || row.course_title.to_lowercase().contains(&needle)
+                    || row.status.to_lowercase().contains(&needle)
+                    || due_date.contains(&needle)
+                    || row.required_for
+                        .as_deref()
+                        .is_some_and(|value| value.to_lowercase().contains(&needle)))
+                && query.cursor.as_ref().map_or(true, |cursor| {
+                    cursor.due_date.as_deref().is_some_and(|at| {
+                        due_date.as_str() > at
+                            || (due_date.as_str() == at && row.id > cursor.id)
+                    })
+                })
+        }
+    }
+}
+
+fn evidence_row_after(kind: ExecutiveMetricKind, prev: &EvidenceRow, row: &EvidenceRow) -> bool {
+    match kind {
+        ExecutiveMetricKind::Completions => match (prev.created_at, row.created_at) {
+            (Some(before), Some(after)) => before > after || (before == after && prev.id > row.id),
+            _ => false,
+        },
+        ExecutiveMetricKind::OverdueRequired => match (&prev.due_date, &row.due_date) {
+            (Some(before), Some(after)) => before < after || (before == after && prev.id < row.id),
+            _ => false,
+        },
+    }
 }
 
 fn consumption_of(row: &Value) -> Option<EligibilityConsumption> {
@@ -2546,7 +2759,7 @@ fn person_of(row: &Value) -> Option<Person> {
 }
 
 fn req_text(row: &Value, key: &str) -> Option<String> {
-    row.get(key).and_then(Value::as_str).map(str::to_owned)
+    text_of(row, key).map(str::to_owned)
 }
 
 fn req_nullable_text(row: &Value, key: &str) -> Option<String> {
@@ -2879,6 +3092,7 @@ fn upload_of(
     };
     if upload.upload_intent_id != reservation.upload_intent_id
         || upload.attachment_link_id != reservation.attachment_link_id
+        || upload.state != "quarantined"
         || req_text(data, "status").as_deref() != Some("scan_pending")
     {
         return Err(malformed());
@@ -3489,11 +3703,7 @@ fn worker_receipt_of(data: &Value) -> Result<WorkerReceipt, LearnError> {
 }
 
 fn data_of(body: &str) -> Result<Value, LearnError> {
-    let root: Value =
-        serde_json::from_str(body).map_err(|error| LearnError::Unavailable(error.to_string()))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| LearnError::Unavailable("missing data envelope".into()))
+    data_envelope(body).map_err(LearnError::Unavailable)
 }
 
 fn purchases_of(data: &Value) -> Result<Option<PurchaseControls>, LearnError> {
@@ -3577,6 +3787,7 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
 
     fn get_course<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Course>> {
         Box::pin(async move {
+            let id = id.trim();
             self.check_record(id, "course id is required")?;
             let suffix = format!("/courses/{}", escape(id));
             let Some(reply) = self.get_opt(&suffix, &["LEARNING_COURSE_NOT_FOUND"])? else {
@@ -3587,6 +3798,14 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
                 .ok_or_else(|| LearnError::Unavailable("malformed course row".into()))?;
             if course.id != id {
                 return Err(LearnError::Unavailable("course id mismatch".into()));
+            }
+            if let Some(context) = &self.context {
+                let company_id = req_text(&data, "company_id").unwrap_or_default();
+                if company_id.trim().is_empty() || company_id.trim() != context.company() {
+                    return Err(LearnError::Unavailable(
+                        "course company mismatch".into(),
+                    ));
+                }
             }
             Ok(Some(course))
         })
@@ -3604,6 +3823,7 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
 
     fn get_assignment<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Assignment>> {
         Box::pin(async move {
+            let id = id.trim();
             self.check_record(id, "assignment id is required")?;
             let suffix = format!("/assignments/{}", escape(id));
             let Some(reply) = self.get_opt(&suffix, &["LEARNING_ASSIGNMENT_NOT_FOUND"])? else {
@@ -3643,6 +3863,7 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
         id: &'a str,
     ) -> Fut<'a, Option<AssignmentDetail>> {
         Box::pin(async move {
+            let id = id.trim();
             self.check_record(id, "assignment id is required")?;
             let suffix = format!("/assignments/{}", escape(id));
             let Some(reply) = self.get_opt(&suffix, &["LEARNING_ASSIGNMENT_NOT_FOUND"])? else {
@@ -3917,6 +4138,7 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
         key: &'a str,
     ) -> Fut<'a, AssignmentDetail> {
         Box::pin(async move {
+            let id = id.trim();
             self.check_record(id, "assignment id is required")?;
             let key = key.trim();
             if !valid_command_key(key) {
@@ -3948,6 +4170,8 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
         key: &'a str,
     ) -> Fut<'a, AssignmentDetail> {
         Box::pin(async move {
+            let id = id.trim();
+            let certificate_id = certificate_id.trim();
             self.check_record(id, "assignment id is required")?;
             self.check_record(certificate_id, "certificate id is required")?;
             let key = key.trim();
@@ -4123,6 +4347,7 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
         key: &'a str,
     ) -> Fut<'a, Course> {
         Box::pin(async move {
+            let id = id.trim();
             self.check_record(id, "course id is required")?;
             let key = key.trim();
             if !valid_command_key(key) {
@@ -4222,7 +4447,25 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
             let body = evidence_body(query)?;
             let reply = self.post_evidence("/evidence-detail", &body)?;
             let root = evidence_root(&reply.body)?;
-            evidence_one_of(&root)
+            let as_of = evidence_as_of(&root)?;
+            let row = evidence_one_of(&root)?;
+            if row.as_ref().is_some_and(|found| found.id != query.id.trim()) {
+                return Err(LearnError::Unavailable("evidence id mismatch".into()));
+            }
+            if query.kind == ExecutiveMetricKind::OverdueRequired {
+                if let (Some(found), Some(as_of)) = (&row, &as_of) {
+                    let past_due = found
+                        .due_date
+                        .as_deref()
+                        .is_some_and(|due| overdue_due(due, as_of));
+                    if !past_due {
+                        return Err(LearnError::Unavailable(
+                            "malformed learning evidence response".into(),
+                        ));
+                    }
+                }
+            }
+            Ok(row)
         })
     }
 
@@ -4234,7 +4477,7 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
             let body = evidence_search_body(query)?;
             let reply = self.post_evidence("/evidence-search", &body)?;
             let root = evidence_root(&reply.body)?;
-            evidence_rows_of(&root)
+            evidence_rows_of(&root, query)
         })
     }
 
@@ -4760,6 +5003,38 @@ mod tests {
             ev_run(malformed.get_evidence(&query)),
             Err(LearnError::Unavailable(_))
         ));
+    }
+
+    #[test]
+    fn http_evidence_detail_mismatched_id_and_denied_are_closed() {
+        let query = EvidenceQuery {
+            kind: ExecutiveMetricKind::Completions,
+            id: "event-1".to_owned(),
+            from_ms: Some(100),
+            to_ms: Some(200),
+        };
+        let mismatched = ev_port(EvRec::new(
+            200,
+            r#"{"row":{"id":"event-2","assignment_id":"a1","event_version":2,"status":"completed","created_at":1700000000000,"course_title":"Safety","required_for":null}}"#,
+        ));
+        assert!(matches!(
+            ev_run(mismatched.get_evidence(&query)),
+            Err(LearnError::Unavailable(_))
+        ));
+        let overdue_query = EvidenceQuery {
+            kind: ExecutiveMetricKind::OverdueRequired,
+            id: "assignment-1".to_owned(),
+            from_ms: None,
+            to_ms: None,
+        };
+        let overdue_mismatched = ev_port(EvRec::new(
+            200,
+            r#"{"row":{"id":"assignment-2","version":3,"status":"assigned","due_date":"2026-11-25","updated_at":1700000000000,"course_title":"Safety","required_for":"Staff"}}"#,
+        ));
+        assert!(matches!(
+            ev_run(overdue_mismatched.get_evidence(&overdue_query)),
+            Err(LearnError::Unavailable(_))
+        ));
         let denied = ev_port(EvRec::new(
             403,
             r#"{"error":{"code":"FORBIDDEN","message":"no"}}"#,
@@ -4978,6 +5253,248 @@ mod tests {
     }
 
     #[test]
+    fn http_get_course_rejects_blank_id_and_foreign_company_reply() {
+        let blank_rec = DocRec::new(Vec::new(), Vec::new(), 200, "{}");
+        let blank_port = doc_port(blank_rec.clone());
+        assert_eq!(
+            ev_run(blank_port.get_course("   ")).expect_err("blank course id rejected"),
+            LearnError::Invalid("course id is required".to_owned())
+        );
+        assert!(blank_rec.calls().is_empty());
+
+        let row = |company_id: &str| {
+            format!(
+                r#"{{"id":"course-1","company_id":"{company_id}","title":"Safety basics","description":"Basics","provider":"Internal","duration_minutes":60,"required_for":"all_staff","status":"draft","created_by":"user-1","version":1}}"#
+            )
+        };
+        let detail = |company_id: &str| {
+            doc_reply(
+                200,
+                &format!(r#"{{"data":{},"context":{{}}}}"#, row(company_id)),
+            )
+        };
+        let rec = DocRec::new(
+            vec![detail("co2"), detail("co1")],
+            Vec::new(),
+            200,
+            "{}",
+        );
+        let scoped = HttpLearnPort::new(
+            "https://acme.test",
+            "acme",
+            Vec::new(),
+            rec.clone(),
+        )
+        .with_context(
+            Context::new("co1", "asg1", 7, 3, None, None).expect("context"),
+        );
+        assert_eq!(
+            ev_run(scoped.get_course(" course-1 "))
+                .expect_err("foreign company rejected"),
+            LearnError::Unavailable("course company mismatch".to_owned())
+        );
+        let own = ev_run(scoped.get_course(" course-1 "))
+            .expect("own company accepted")
+            .expect("course present");
+        assert_eq!(own.id, "course-1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        for call in &calls {
+            assert_eq!(
+                call.1,
+                "https://acme.test/api/v1/holdings/acme/learning/courses/course-1"
+            );
+        }
+
+        let raw_detail = |company: &str| {
+            doc_reply(
+                200,
+                &format!(
+                    r#"{{"data":{{"id":"course-1","company_id":{company},"title":"Safety basics","description":"Basics","provider":"Internal","duration_minutes":60,"required_for":"all_staff","status":"draft","created_by":"user-1","version":1}},"context":{{}}}}"#
+                ),
+            )
+        };
+        let missing_detail = doc_reply(
+            200,
+            r#"{"data":{"id":"course-1","title":"Safety basics","description":"Basics","provider":"Internal","duration_minutes":60,"required_for":"all_staff","status":"draft","created_by":"user-1","version":1},"context":{}}"#,
+        );
+        let bad_rec = DocRec::new(
+            vec![
+                missing_detail,
+                raw_detail("\"\""),
+                raw_detail("\"   \""),
+                raw_detail("null"),
+                raw_detail("42"),
+                raw_detail("\" co1 \""),
+            ],
+            Vec::new(),
+            200,
+            "{}",
+        );
+        let bad_scoped = HttpLearnPort::new(
+            "https://acme.test",
+            "acme",
+            Vec::new(),
+            bad_rec.clone(),
+        )
+        .with_context(
+            Context::new("co1", "asg1", 7, 3, None, None).expect("context"),
+        );
+        for _ in 0..5 {
+            assert_eq!(
+                ev_run(bad_scoped.get_course("course-1"))
+                    .expect_err("missing or malformed company rejected"),
+                LearnError::Unavailable("course company mismatch".to_owned())
+            );
+        }
+        let padded_own = ev_run(bad_scoped.get_course("course-1"))
+            .expect("padded own company accepted")
+            .expect("course present");
+        assert_eq!(padded_own.id, "course-1");
+        assert_eq!(bad_rec.calls().len(), 6);
+    }
+
+    #[test]
+    fn http_change_course_success_posts_then_rereads() {
+        let receipt = doc_reply(
+            200,
+            r#"{"data":{"id":"course-1","status":"published","version":2},"context":{}}"#,
+        );
+        let reread = doc_reply(
+            200,
+            r#"{"data":{"id":"course-1","company_id":"co1","title":"Safety basics","description":"Basics","provider":"Internal","duration_minutes":60,"required_for":"all_staff","status":"published","created_by":"user-1","version":2},"context":{}}"#,
+        );
+        let assignment_row = r#"{"id":"a1","course_id":"course-1","course_title":"Safety basics","learner_name":"Niran","due_date":"2026-01-15","status":"assigned","score_bps":null,"attendance":null,"result_evidence":null,"completion_reason":null,"required_for":"all_staff","version":1,"learner_id":"p1","learner_eligible":true}"#;
+        let assignment_reply = doc_reply(
+            200,
+            &format!(r#"{{"data":{{"assignment":{assignment_row}}},"context":{{}}}}"#),
+        );
+        let detail_reply = doc_reply(
+            200,
+            &format!(
+                r#"{{"data":{{"assignment":{assignment_row},"canWrite":true,"canReview":false,"actorId":"user-1","history":[],"handoff":null,"certificate":null,"benefitContinuation":null}},"context":{{}}}}"#
+            ),
+        );
+        let rec = DocRec::new(
+            vec![reread, assignment_reply, detail_reply],
+            vec![receipt],
+            200,
+            "{}",
+        );
+        let port = doc_port(rec.clone());
+        let change = CourseChange {
+            action: CourseAction::Publish,
+            expected_version: 1,
+            reason: "Ready to publish now".to_owned(),
+        };
+        let course = ev_run(port.change_course(" course-1 ", &change, "review-key-12345"))
+            .expect("padded course id review succeeds");
+        assert_eq!(course.id, "course-1");
+        assert_eq!(course.state, "published");
+        assert_eq!(course.version, 2);
+        let assignment = ev_run(port.get_assignment(" a1 "))
+            .expect("padded assignment id accepted")
+            .expect("assignment present");
+        assert_eq!(assignment.id, "a1");
+        let detail = ev_run(port.get_assignment_detail(" a1 "))
+            .expect("padded assignment detail id accepted")
+            .expect("detail present");
+        assert_eq!(detail.assignment.id, "a1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(calls[0].0, "POST");
+        for call in &calls {
+            assert!(!call.1.contains("%20"), "{}", call.1);
+        }
+        assert!(
+            calls[0].1.ends_with("/learning/courses/course-1"),
+            "{}",
+            calls[0].1
+        );
+        assert!(
+            calls[1].1.ends_with("/learning/courses/course-1"),
+            "{}",
+            calls[1].1
+        );
+        assert!(
+            calls[2].1.ends_with("/learning/assignments/a1"),
+            "{}",
+            calls[2].1
+        );
+        assert!(
+            calls[3].1.ends_with("/learning/assignments/a1"),
+            "{}",
+            calls[3].1
+        );
+    }
+
+    #[test]
+    fn http_previous_scope_reply_never_enters_new_scope() {
+        let course = r#"{"id":"c1","company_id":"co2","title":"Safety basics","description":"Basics","provider":"Internal","duration_minutes":60,"required_for":"all_staff","status":"draft","created_by":"user-2","reviewed_by":null,"reviewed_at":null,"version":1,"created_at":1,"updated_at":1}"#;
+        let workspace = format!(
+            r#"{{"data":{{"courses":[{course}],"assignments":[],"people":[],"canWrite":true,"canReview":false,"actorId":"user-2"}},"context":{{}}}}"#
+        );
+        let rec = DocRec::new(
+            vec![
+                doc_reply(
+                    409,
+                    r#"{"error":{"code":"LEARNING_CONFLICT","message":"co1 asg1 a1 already completed"}}"#,
+                ),
+                doc_reply(200, &workspace),
+            ],
+            Vec::new(),
+            200,
+            "{}",
+        );
+        let forged = vec![("x-erpx-context-company".to_owned(), "co-evil".to_owned())];
+        let old = HttpLearnPort::new("https://acme.test", "acme", forged.clone(), rec.clone())
+            .with_context(
+                Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None)
+                    .expect("old context"),
+            );
+        let new = HttpLearnPort::new("https://acme.test", "acme", forged, rec.clone())
+            .with_context(
+                Context::new(
+                    "co2",
+                    "asg2",
+                    9,
+                    5,
+                    Some("sin".to_owned()),
+                    Some("ops".to_owned()),
+                )
+                .expect("new context"),
+            );
+        assert_eq!(
+            ev_run(old.list_courses()).expect_err("old scope keeps its failure"),
+            LearnError::Conflict("co1 asg1 a1 already completed".to_owned())
+        );
+        let page = ev_run(new.list_courses()).expect("new scope read");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "c1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        let sent = |idx: usize, name: &str| -> Vec<String> {
+            calls[idx]
+                .3
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+                .collect()
+        };
+        assert_eq!(sent(0, "x-erpx-context-company"), vec!["co1".to_owned()]);
+        assert_eq!(sent(0, "x-erpx-context-assignment"), vec!["asg1".to_owned()]);
+        assert_eq!(sent(0, "x-erpx-workspace-branch"), vec!["bkk".to_owned()]);
+        assert!(sent(0, "x-erpx-workspace-department").is_empty());
+        assert_eq!(sent(1, "x-erpx-context-company"), vec!["co2".to_owned()]);
+        assert_eq!(sent(1, "x-erpx-context-assignment"), vec!["asg2".to_owned()]);
+        assert_eq!(sent(1, "x-erpx-workspace-branch"), vec!["sin".to_owned()]);
+        assert_eq!(
+            sent(1, "x-erpx-workspace-department"),
+            vec!["ops".to_owned()]
+        );
+    }
+
+    #[test]
     fn http_assignment_detail_accepts_server_envelope_without_document_flags() {
         let assignment = r#"{"id":"a1","company_id":"local-co","branch_id":"branch-276","department_id":"dept-276","course_id":"learning-course-lane276-course-1","course_version":1,"learner_id":"p1","due_date":"2026-01-15","status":"in_progress","attendance":null,"score_bps":9000,"result_evidence":null,"completion_reason":null,"created_by":"user-1","version":2,"created_at":1,"updated_at":2,"course_title":"Lane276 safety basics","required_for":"all_staff","learner_name":"Niran","learner_eligible":true}"#;
         let body = format!(
@@ -5005,7 +5522,7 @@ mod tests {
             limit: 25,
             cursor: Some(EvidenceCursor {
                 created_at: None,
-                due_date: Some("2026-11-30".to_owned()),
+                due_date: Some("2026-11-20".to_owned()),
                 id: "a0".to_owned(),
             }),
         };
@@ -5019,8 +5536,232 @@ mod tests {
         assert!(calls[0].0.contains(r#""kind":"overdue-required-learning""#), "{}", calls[0].0);
         assert!(calls[0].0.contains(r#""query":"saf""#), "{}", calls[0].0);
         assert!(calls[0].0.contains(r#""limit":25"#), "{}", calls[0].0);
-        assert!(calls[0].0.contains(r#""dueDate":"2026-11-30""#), "{}", calls[0].0);
+        assert!(calls[0].0.contains(r#""dueDate":"2026-11-20""#), "{}", calls[0].0);
         assert!(!calls[0].0.contains("toExclusive"), "{}", calls[0].0);
+    }
+
+    #[test]
+    fn http_evidence_search_rejects_out_of_scope_rows() {
+        let run = |body: String, query: EvidenceSearchQuery| {
+            let port = ev_port(EvRec::new(200, &body));
+            ev_run(port.search_evidence(&query))
+        };
+        let completions = |cursor: Option<EvidenceCursor>| EvidenceSearchQuery {
+            kind: ExecutiveMetricKind::Completions,
+            query: String::new(),
+            from_ms: Some(1_699_999_999_000),
+            to_ms: Some(1_700_000_001_000),
+            limit: 25,
+            cursor,
+        };
+        let overdue = |cursor: Option<EvidenceCursor>| EvidenceSearchQuery {
+            kind: ExecutiveMetricKind::OverdueRequired,
+            query: String::new(),
+            from_ms: None,
+            to_ms: None,
+            limit: 25,
+            cursor,
+        };
+        let overdue_row = |id: &str, due: &str| {
+            format!(
+                r#"{{"id":"{id}","version":3,"status":"assigned","due_date":"{due}","updated_at":1700000000000,"course_title":"Safety","required_for":"Staff"}}"#
+            )
+        };
+        let valid = format!(r#"{{"rows":[{}]}}"#, completion_row());
+        assert_eq!(
+            run(valid, completions(None)).expect("in-scope completion").len(),
+            1
+        );
+        let cross_kind = format!(r#"{{"rows":[{}]}}"#, overdue_row("a1", "2026-11-25"));
+        assert!(matches!(
+            run(cross_kind, completions(None)),
+            Err(LearnError::Unavailable(_))
+        ));
+        let out_of_range = r#"{"rows":[{"id":"event-1","assignment_id":"a1","event_version":2,"status":"completed","created_at":1700000001000,"course_title":"Safety"}]}"#.to_owned();
+        assert!(matches!(
+            run(out_of_range, completions(None)),
+            Err(LearnError::Unavailable(_))
+        ));
+        let stale_cursor = format!(r#"{{"rows":[{}]}}"#, completion_row());
+        let cursor = Some(EvidenceCursor {
+            created_at: Some(1_699_999_999_999),
+            due_date: None,
+            id: "event-0".to_owned(),
+        });
+        assert!(matches!(
+            run(stale_cursor, completions(cursor)),
+            Err(LearnError::Unavailable(_))
+        ));
+        let before_cursor = format!(r#"{{"rows":[{}]}}"#, overdue_row("a1", "2026-11-25"));
+        let cursor = Some(EvidenceCursor {
+            created_at: None,
+            due_date: Some("2026-11-30".to_owned()),
+            id: "a0".to_owned(),
+        });
+        assert!(matches!(
+            run(before_cursor, overdue(cursor)),
+            Err(LearnError::Unavailable(_))
+        ));
+        let unordered = format!(
+            r#"{{"rows":[{},{}]}}"#,
+            overdue_row("a1", "2026-11-25"),
+            overdue_row("a2", "2026-11-24")
+        );
+        assert!(matches!(
+            run(unordered, overdue(None)),
+            Err(LearnError::Unavailable(_))
+        ));
+        let mut small = overdue(None);
+        small.limit = 1;
+        let over_limit = format!(
+            r#"{{"rows":[{}, {}, {}]}}"#,
+            overdue_row("a1", "2026-11-25"),
+            overdue_row("a2", "2026-11-26"),
+            overdue_row("a3", "2026-11-27")
+        );
+        assert!(matches!(
+            run(over_limit, small),
+            Err(LearnError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn http_evidence_search_text_scope() {
+        let run = |body: String, query: EvidenceSearchQuery| {
+            let port = ev_port(EvRec::new(200, &body));
+            ev_run(port.search_evidence(&query))
+        };
+        let completions = |text: &str| EvidenceSearchQuery {
+            kind: ExecutiveMetricKind::Completions,
+            query: text.to_owned(),
+            from_ms: Some(1_699_999_999_000),
+            to_ms: Some(1_700_000_001_000),
+            limit: 25,
+            cursor: None,
+        };
+        let overdue = |text: &str| EvidenceSearchQuery {
+            kind: ExecutiveMetricKind::OverdueRequired,
+            query: text.to_owned(),
+            from_ms: None,
+            to_ms: None,
+            limit: 25,
+            cursor: None,
+        };
+        let valid = format!(r#"{{"rows":[{}]}}"#, completion_row());
+        assert!(matches!(
+            run(valid.clone(), completions("missing")),
+            Err(LearnError::Unavailable(_))
+        ));
+        assert_eq!(
+            run(valid.clone(), completions("  SAF "))
+                .expect("title text")
+                .len(),
+            1
+        );
+        assert_eq!(
+            run(valid.clone(), completions("2023-11"))
+                .expect("date text")
+                .len(),
+            1
+        );
+        assert_eq!(
+            run(valid, completions("   ")).expect("blank text").len(),
+            1
+        );
+        let unicode_row = r#"{"rows":[{"id":"event-9","assignment_id":"a9","event_version":2,"status":"completed","created_at":1700000000000,"course_title":"Café Safety"}]}"#;
+        assert_eq!(
+            run(unicode_row.to_owned(), completions("CAFÉ"))
+                .expect("unicode text")
+                .len(),
+            1
+        );
+        let overdue_row = r#"{"rows":[{"id":"a1","version":3,"status":"in_progress","due_date":"2026-11-25","updated_at":1700000000000,"course_title":"Safety","required_for":"Staff"}]}"#;
+        assert!(matches!(
+            run(overdue_row.to_owned(), overdue("missing")),
+            Err(LearnError::Unavailable(_))
+        ));
+        assert_eq!(
+            run(overdue_row.to_owned(), overdue("IN_PROG"))
+                .expect("status text")
+                .len(),
+            1
+        );
+        assert_eq!(
+            run(overdue_row.to_owned(), overdue("2026-11-2"))
+                .expect("due text")
+                .len(),
+            1
+        );
+        assert_eq!(
+            run(overdue_row.to_owned(), overdue("staff"))
+                .expect("required text")
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn http_evidence_search_overdue_as_of_boundary() {
+        let run = |body: String, query: EvidenceSearchQuery| {
+            let port = ev_port(EvRec::new(200, &body));
+            ev_run(port.search_evidence(&query))
+        };
+        let overdue = EvidenceSearchQuery {
+            kind: ExecutiveMetricKind::OverdueRequired,
+            query: String::new(),
+            from_ms: None,
+            to_ms: None,
+            limit: 25,
+            cursor: None,
+        };
+        let row = |due: &str| {
+            format!(
+                r#"{{"id":"a1","version":3,"status":"assigned","due_date":"{due}","updated_at":1700000000000,"course_title":"Safety","required_for":"Staff"}}"#
+            )
+        };
+        let with_as_of = |due: &str, as_of: &str| {
+            format!(r#"{{"rows":[{}],"as_of":"{as_of}"}}"#, row(due))
+        };
+        assert_eq!(
+            run(with_as_of("2026-11-25", "2026-11-26"), overdue.clone())
+                .expect("due before as_of")
+                .len(),
+            1
+        );
+        assert!(matches!(
+            run(with_as_of("2026-11-26", "2026-11-26"), overdue.clone()),
+            Err(LearnError::Unavailable(_))
+        ));
+        assert!(matches!(
+            run(with_as_of("2026-11-27", "2026-11-26"), overdue.clone()),
+            Err(LearnError::Unavailable(_))
+        ));
+        assert!(matches!(
+            run(with_as_of("2026-11-25", "2026-13-26"), overdue.clone()),
+            Err(LearnError::Unavailable(_))
+        ));
+        let no_as_of = format!(r#"{{"rows":[{}]}}"#, row("2026-11-27"));
+        assert_eq!(
+            run(no_as_of, overdue.clone()).expect("no as_of").len(),
+            1
+        );
+        let detail = EvidenceQuery {
+            kind: ExecutiveMetricKind::OverdueRequired,
+            id: "a1".to_owned(),
+            from_ms: None,
+            to_ms: None,
+        };
+        let at_boundary = format!(r#"{{"row":{},"as_of":"2026-11-25"}}"#, row("2026-11-25"));
+        let detail_port = ev_port(EvRec::new(200, &at_boundary));
+        assert!(matches!(
+            ev_run(detail_port.get_evidence(&detail)),
+            Err(LearnError::Unavailable(_))
+        ));
+        let past_boundary = format!(r#"{{"row":{},"as_of":"2026-11-26"}}"#, row("2026-11-25"));
+        let detail_port = ev_port(EvRec::new(200, &past_boundary));
+        assert!(ev_run(detail_port.get_evidence(&detail))
+            .expect("detail due before as_of")
+            .is_some());
     }
 
     #[test]
@@ -5075,6 +5816,252 @@ mod tests {
         assert_eq!(sent("x-erpx-workspace-department"), vec!["ops".to_owned()]);
         assert!(sent("x-erpx-context-branch").is_empty());
         assert!(sent("x-erpx-context-department").is_empty());
+    }
+
+    #[test]
+    fn http_send_strips_stale_role_and_id_headers_and_preserves_allowed() {
+        let rec = EvRec::new(
+            200,
+            &format!(r#"{{"row":{}}}"#, completion_row()),
+        );
+        let context = Context::new("co1", "asg1", 7, 3, None, None).expect("context");
+        let port = HttpLearnPort::new(
+            "https://acme.test",
+            "acme",
+            vec![
+                ("x-erpx-context-company".to_owned(), "co-evil".to_owned()),
+                (
+                    "X-ERPX-CONTEXT-COMPANY".to_owned(),
+                    "co-evil-2".to_owned(),
+                ),
+                (
+                    "x-erpx-workspace-branch".to_owned(),
+                    "branch-evil".to_owned(),
+                ),
+                (
+                    "x-erpx-workspace-department".to_owned(),
+                    "department-evil".to_owned(),
+                ),
+                ("x-erpx-context-role".to_owned(), "owner".to_owned()),
+                ("x-erpx-context-roles".to_owned(), "owner".to_owned()),
+                (
+                    "x-erpx-context-branch-id".to_owned(),
+                    "branch-evil".to_owned(),
+                ),
+                (
+                    "x-erpx-context-department-id".to_owned(),
+                    "department-evil".to_owned(),
+                ),
+                ("x-erpx-context-actor".to_owned(), "user-evil".to_owned()),
+                (
+                    "x-erpx-context-holding".to_owned(),
+                    "hold-evil".to_owned(),
+                ),
+                (
+                    "x-erpx-context-session".to_owned(),
+                    "session-evil".to_owned(),
+                ),
+                (
+                    "x-erpx-context-expires-at".to_owned(),
+                    "0".to_owned(),
+                ),
+                ("x-erpx-context-record".to_owned(), "stale-record".to_owned()),
+                (
+                    "X-ERPX-CONTEXT-RECORD".to_owned(),
+                    "stale-record-2".to_owned(),
+                ),
+                ("cookie".to_owned(), "session=test".to_owned()),
+                ("authorization".to_owned(), "Bearer test".to_owned()),
+                (
+                    "x-erpx-requested-company".to_owned(),
+                    "co1".to_owned(),
+                ),
+            ],
+            rec.clone(),
+        )
+        .with_context(context);
+        let query = EvidenceQuery {
+            kind: ExecutiveMetricKind::Completions,
+            id: "event-1".to_owned(),
+            from_ms: Some(100),
+            to_ms: Some(200),
+        };
+        let row = ev_run(port.get_evidence(&query))
+            .expect("detail read")
+            .expect("row present");
+        assert_eq!(row.id, "event-1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        let headers = &calls[0].1;
+        let sent = |name: &str| -> Vec<String> {
+            headers
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+                .collect()
+        };
+        assert_eq!(sent("x-erpx-context-company"), vec!["co1".to_owned()]);
+        for name in [
+            "x-erpx-workspace-branch",
+            "x-erpx-workspace-department",
+            "x-erpx-context-role",
+            "x-erpx-context-roles",
+            "x-erpx-context-branch-id",
+            "x-erpx-context-department-id",
+            "x-erpx-context-actor",
+            "x-erpx-context-holding",
+            "x-erpx-context-session",
+            "x-erpx-context-expires-at",
+            "x-erpx-context-record",
+        ] {
+            assert!(sent(name).is_empty(), "{name}");
+        }
+        assert_eq!(sent("cookie"), vec!["session=test".to_owned()]);
+        assert_eq!(sent("authorization"), vec!["Bearer test".to_owned()]);
+        assert_eq!(
+            sent("x-erpx-requested-company"),
+            vec!["co1".to_owned()]
+        );
+    }
+
+    #[test]
+    fn http_get_post_put_strip_stale_record_preserve_fresh_and_auth() {
+        let rec = DocRec::new(
+            vec![doc_reply(200, "{}")],
+            vec![doc_reply(200, r#"{"data":{}}"#)],
+            200,
+            doc_upload_body(),
+        );
+        let context = Context::new(
+            "co1",
+            "asg1",
+            7,
+            3,
+            Some("bkk".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context");
+        let port = HttpLearnPort::new(
+            "https://acme.test",
+            "acme",
+            vec![
+                ("x-erpx-context-record".to_owned(), "stale-record-1".to_owned()),
+                (
+                    "X-ERPX-CONTEXT-RECORD".to_owned(),
+                    "stale-record-2".to_owned(),
+                ),
+                ("x-erpx-context-company".to_owned(), "stale-co".to_owned()),
+                ("authorization".to_owned(), "Bearer test".to_owned()),
+                ("cookie".to_owned(), "session=test".to_owned()),
+                (
+                    "x-erpx-context-record-extra".to_owned(),
+                    "keep-1".to_owned(),
+                ),
+                ("x-erpx-context-records".to_owned(), "keep-2".to_owned()),
+            ],
+            rec.clone(),
+        )
+        .with_context(context)
+        .with_document_transport(Arc::new(rec.clone()));
+        port.get("/workspace").expect("get workspace");
+        port.post_read("/workspace", "{}").expect("post workspace");
+        let reservation = DocumentReservation {
+            upload_intent_id: "up-1".to_owned(),
+            attachment_link_id: "link-1".to_owned(),
+            upload_url: "/api/v1/holdings/acme/uploads/up-1/content".to_owned(),
+            expires_at: 9999,
+        };
+        let upload = port
+            .upload_document_bytes(&reservation, &doc_file())
+            .expect("put document");
+        assert_eq!(upload.state, "quarantined");
+        let sent = |headers: &[(String, String)], name: &str| -> Vec<String> {
+            headers
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+                .collect()
+        };
+        let check = |headers: &[(String, String)]| {
+            assert!(sent(headers, "x-erpx-context-record").is_empty());
+            assert_eq!(
+                sent(headers, "x-erpx-context-company"),
+                vec!["co1".to_owned()]
+            );
+            assert_eq!(
+                sent(headers, "authorization"),
+                vec!["Bearer test".to_owned()]
+            );
+            assert_eq!(
+                sent(headers, "x-erpx-context-record-extra"),
+                vec!["keep-1".to_owned()]
+            );
+            assert_eq!(
+                sent(headers, "x-erpx-context-records"),
+                vec!["keep-2".to_owned()]
+            );
+            for (_, value) in headers {
+                assert!(!value.starts_with("stale-"), "stale value {value}");
+            }
+        };
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0.as_str(), "GET");
+        assert_eq!(calls[1].0.as_str(), "POST");
+        check(&calls[0].3);
+        check(&calls[1].3);
+        assert_eq!(
+            sent(&calls[0].3, "cookie"),
+            vec!["session=test".to_owned()]
+        );
+        assert_eq!(
+            sent(&calls[1].3, "cookie"),
+            vec!["session=test".to_owned()]
+        );
+        let puts = rec.put_calls();
+        assert_eq!(puts.len(), 1);
+        check(&puts[0].1);
+        assert_eq!(
+            sent(&puts[0].1, "content-type"),
+            vec!["application/pdf".to_owned()]
+        );
+    }
+
+    #[test]
+    fn http_mutation_sends_single_fresh_idempotency_key_over_stale_base_headers() {
+        let rec = DocRec::new(
+            vec![],
+            vec![doc_reply(200, r#"{"data":{}}"#)],
+            200,
+            doc_upload_body(),
+        );
+        let port = HttpLearnPort::new(
+            "https://acme.test",
+            "acme",
+            vec![
+                ("idempotency-key".to_owned(), "stale-key-0001".to_owned()),
+                ("IDEMPOTENCY-KEY".to_owned(), "stale-key-0002".to_owned()),
+                ("content-type".to_owned(), "text/plain".to_owned()),
+                ("authorization".to_owned(), "Bearer test".to_owned()),
+            ],
+            rec.clone(),
+        );
+        port.post("/courses", "{}", "fresh-key-00001")
+            .expect("mutation reply");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0.as_str(), "POST");
+        let sent = |name: &str| -> Vec<String> {
+            calls[0]
+                .3
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+                .collect()
+        };
+        assert_eq!(sent("idempotency-key"), vec!["fresh-key-00001".to_owned()]);
+        assert_eq!(sent("content-type"), vec!["application/json".to_owned()]);
+        assert_eq!(sent("authorization"), vec!["Bearer test".to_owned()]);
     }
 
     #[test]
@@ -5340,7 +6327,7 @@ mod tests {
     }
 
     fn doc_link_json(id: &str, source: &str, link_state: &str) -> String {
-        format!("{{\"id\":\"{id}\",\"filename\":\"material.pdf\",\"mediaType\":\"application/pdf\",\"bytes\":12,\"sourceState\":\"{source}\",\"linkState\":\"{link_state}\",\"previewAvailable\":false,\"createdAt\":10,\"expiresAt\":9999999999}}")
+        format!("{{\"id\":\"{id}\",\"filename\":\"material.pdf\",\"mediaType\":\"application/pdf\",\"bytes\":15,\"sourceState\":\"{source}\",\"linkState\":\"{link_state}\",\"previewAvailable\":false,\"createdAt\":10,\"expiresAt\":9999999999}}")
     }
 
     fn doc_set_json(
@@ -5528,6 +6515,108 @@ mod tests {
     }
 
     #[test]
+    fn upload_receipt_binds_reservation_and_quarantined_state() {
+        let reservation = DocumentReservation {
+            upload_intent_id: "up-1".to_owned(),
+            attachment_link_id: "link-1".to_owned(),
+            upload_url: "/api/v1/holdings/acme/uploads/up-1/content".to_owned(),
+            expires_at: 9999,
+        };
+        let receipt = |state: &str, intent: &str| {
+            serde_json::json!({
+                "uploadIntentId": intent,
+                "attachmentLinkId": "link-1",
+                "sourceId": "src-1",
+                "state": state,
+                "status": "scan_pending",
+            })
+        };
+        assert!(upload_of(&receipt("quarantined", "up-1"), &reservation).is_ok());
+        for state in ["available", "destroyed", "unknown"] {
+            assert!(
+                upload_of(&receipt(state, "up-1"), &reservation).is_err(),
+                "{state}"
+            );
+        }
+        assert!(upload_of(&receipt("quarantined", "up-9"), &reservation).is_err());
+    }
+
+    #[test]
+    fn http_add_document_rejects_replayed_receipt_without_rereading_as_success() {
+        let replayed = "{\"data\":{\"uploadIntentId\":\"up-1\",\"attachmentLinkId\":\"link-1\",\"sourceId\":\"src-1\",\"state\":\"available\",\"status\":\"scan_pending\"},\"context\":{\"holdingSlug\":\"acme\"}}";
+        let rec = DocRec::new(
+            vec![doc_list_reply("")],
+            vec![
+                doc_reply(
+                    201,
+                    &doc_data(&doc_set_json(
+                        "set-1",
+                        "learning_course",
+                        "course-1",
+                        "course_material",
+                        3,
+                        "draft",
+                        "[]",
+                    ))
+                    .body,
+                ),
+                doc_reply(201, &doc_data(&doc_reserve_body()).body),
+            ],
+            202,
+            replayed,
+        );
+        let port = doc_port(rec.clone());
+        assert!(matches!(
+            ev_run(port.add_course_document(&doc_file(), "course-1", 3, "learn-doc-add-key-1")),
+            Err(LearnError::Unavailable(_))
+        ));
+        assert_eq!(rec.put_calls().len(), 1);
+        assert_eq!(rec.calls().len(), 3);
+    }
+
+    #[test]
+    fn http_add_document_rejects_reread_link_mismatching_reserved_bytes() {
+        let mismatch = "{\"id\":\"link-1\",\"filename\":\"material.pdf\",\"mediaType\":\"application/pdf\",\"bytes\":999,\"sourceState\":\"quarantined\",\"linkState\":\"draft\",\"previewAvailable\":false,\"createdAt\":10,\"expiresAt\":9999999999}";
+        let draft = doc_set_json(
+            "set-1",
+            "learning_course",
+            "course-1",
+            "course_material",
+            3,
+            "draft",
+            &format!("[{mismatch}]"),
+        );
+        let rec = DocRec::new(
+            vec![doc_list_reply(""), doc_list_reply(&draft)],
+            vec![
+                doc_reply(
+                    201,
+                    &doc_data(&doc_set_json(
+                        "set-1",
+                        "learning_course",
+                        "course-1",
+                        "course_material",
+                        3,
+                        "draft",
+                        "[]",
+                    ))
+                    .body,
+                ),
+                doc_reply(201, &doc_data(&doc_reserve_body()).body),
+            ],
+            202,
+            doc_upload_body(),
+        );
+        let port = doc_port(rec.clone());
+        assert!(matches!(
+            ev_run(port.add_course_document(&doc_file(), "course-1", 3, "learn-doc-add-key-1")),
+            Err(LearnError::Unavailable(_))
+        ));
+        assert_eq!(rec.put_calls().len(), 1);
+        assert_eq!(rec.calls().len(), 4);
+    }
+
+    #[test]
     fn http_add_document_forbidden_and_upload_lock_map_errors() {
         let rec = DocRec::new(
             vec![doc_list_reply("")],
@@ -5592,7 +6681,7 @@ mod tests {
             &format!("[{}]", doc_link_json("link-1", "available", "bound")),
         );
         let checksum = "a".repeat(64);
-        let bind_body = format!("{{\"setId\":\"set-1\",\"version\":4,\"manifest\":[{{\"linkId\":\"link-1\",\"sourceId\":\"src-1\",\"purposeKey\":\"course_material\",\"checksumSha256\":\"{checksum}\",\"mediaType\":\"application/pdf\",\"bytes\":12}}]}}");
+        let bind_body = format!("{{\"setId\":\"set-1\",\"version\":4,\"manifest\":[{{\"linkId\":\"link-1\",\"sourceId\":\"src-1\",\"purposeKey\":\"course_material\",\"checksumSha256\":\"{checksum}\",\"mediaType\":\"application/pdf\",\"bytes\":15}}]}}");
         let rec = DocRec::new(
             vec![doc_list_reply(&draft), doc_list_reply(&bound)],
             vec![doc_reply(200, &doc_data(&bind_body).body)],
@@ -5883,5 +6972,84 @@ mod tests {
             Err(LearnError::Unavailable(message)) if message == "curl failed"
         ));
         assert_eq!(rec.calls().len(), 3);
+    }
+
+    #[test]
+    fn safe_return_path_mirrors_login_next_contract() {
+        assert_eq!(
+            safe_return_path("/holdings/acme/learn?tab=assignments#top").as_deref(),
+            Some("/holdings/acme/learn?tab=assignments#top")
+        );
+        assert_eq!(
+            safe_return_path("/platform/admin/users").as_deref(),
+            Some("/platform/admin/users")
+        );
+        assert_eq!(
+            safe_return_path("/holdings/acme/learn/../assignments").as_deref(),
+            Some("/holdings/acme/assignments")
+        );
+        assert_eq!(
+            safe_return_path("/holdings/acme/%2e%2e/login").as_deref(),
+            Some("/holdings/login")
+        );
+        for rejected in [
+            "",
+            "https://evil.test/holdings/acme/learn",
+            "//evil.test/holdings/acme/learn",
+            "/login?next=%2Fholdings%2Facme%2Flearn",
+            "/api/auth/session",
+            "/holdings",
+            "/holdings/",
+            "/holdings//learn",
+            "/holdings/acme/%2Fetc",
+            "/holdings/acme/learn tab",
+            "/holdings/acme\\learn",
+            "/holdings/acme/../../login",
+        ] {
+            assert_eq!(safe_return_path(rejected), None, "{rejected}");
+        }
+        assert_eq!(
+            safe_return_path(&format!("/holdings/acme/{}", "a".repeat(2000))),
+            None
+        );
+    }
+
+    #[test]
+    fn login_href_escapes_safe_next_and_drops_unsafe() {
+        assert_eq!(
+            login_href("/holdings/acme/learn?tab=assignments"),
+            "/login?next=%2Fholdings%2Facme%2Flearn%3Ftab%3Dassignments"
+        );
+        assert_eq!(login_href("https://evil.test/holdings/acme/learn"), "/login");
+        assert_eq!(login_href("/login"), "/login");
+    }
+
+    #[test]
+    fn session_expired_code_maps_unauthorized_on_any_status() {
+        for (status, code) in [
+            (401, None),
+            (403, Some("SESSION_EXPIRED")),
+            (409, Some("UNAUTHENTICATED")),
+            (503, Some("SESSION_EXPIRED")),
+        ] {
+            let error = FetchError::Http {
+                status,
+                code: code.map(str::to_owned),
+                message: "sign in".to_owned(),
+            }
+            .into_error();
+            assert_eq!(error, LearnError::Unauthorized, "{status} {code:?}");
+        }
+        let query = EvidenceQuery {
+            kind: ExecutiveMetricKind::Completions,
+            id: "event-1".to_owned(),
+            from_ms: Some(100),
+            to_ms: Some(200),
+        };
+        let port = ev_port(EvRec::new(
+            503,
+            r#"{"error":{"code":"SESSION_EXPIRED","message":"expired"}}"#,
+        ));
+        assert_eq!(ev_run(port.get_evidence(&query)), Err(LearnError::Unauthorized));
     }
 }

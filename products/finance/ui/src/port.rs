@@ -2,11 +2,12 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
+use erpx_client::wire::booking::date_days;
 use erpx_client::wire::{
-    command_key as wire_command_key, cursor_suffix, error_code, error_message, escape,
-    valid_command_key,
+    command_key as wire_command_key, cursor_suffix, data_envelope, error_code, error_message,
+    escape, public_headers, text_of, valid_command_key,
 };
-use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::{Context, ContextIdentity, Transport, TransportResponse};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -404,6 +405,26 @@ pub struct PaymentPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupplierBatch {
+    pub id: String,
+    pub company_id: String,
+    pub currency: String,
+    pub bank_account_id: String,
+    pub planned_date: String,
+    pub status: String,
+    pub version: i64,
+    pub pending_count: i64,
+    pub failed_count: i64,
+    pub unknown_count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupplierBatchPage {
+    pub items: Vec<SupplierBatch>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaymentAllocation {
     pub id: String,
     pub invoice_id: String,
@@ -461,6 +482,29 @@ pub struct CreatedPayment {
     pub version: i64,
     pub settlement_invoice_id: Option<String>,
     pub correction_payment_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpenseCreateInput {
+    pub request_kind: String,
+    pub person_id: Option<String>,
+    pub expense_date: Option<String>,
+    pub merchant: Option<String>,
+    pub receipt_reference: Option<String>,
+    pub business_purpose: String,
+    pub currency: Option<String>,
+    pub amount: String,
+    pub tax: Option<String>,
+    pub category_account_id: Option<String>,
+    pub payee_party_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatedExpense {
+    pub id: String,
+    pub status: String,
+    pub stage: Option<String>,
+    pub version: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -800,6 +844,38 @@ pub struct PostedAccrualRun {
     pub status: String,
     pub version: i64,
     pub journal_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccrualScheduleDetail {
+    pub schedule: AccrualSchedule,
+    pub runs: Vec<AccrualRun>,
+    pub access: Access,
+    pub current_user_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccrualScheduleDetailOutcome {
+    Found(AccrualScheduleDetail),
+    Missing,
+    Denied,
+    Duplicate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccrualRunDetail {
+    pub run: AccrualRun,
+    pub schedule: Option<AccrualSchedule>,
+    pub access: Access,
+    pub current_user_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccrualRunDetailOutcome {
+    Found(AccrualRunDetail),
+    Missing,
+    Denied,
+    Duplicate,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1839,6 +1915,27 @@ pub struct Today {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TodayTeamItem {
+    pub id: String,
+    pub kind: String,
+    pub queue: String,
+    pub can_act: Option<bool>,
+    pub action_kind: Option<String>,
+    pub relationships: Vec<String>,
+    pub updated_at: i64,
+    pub source_id: Option<String>,
+    pub href: String,
+    pub category: Option<String>,
+    pub setup_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TodayTeam {
+    pub items: Vec<TodayTeamItem>,
+    pub unavailable_sources: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatementPackage {
     pub id: String,
     pub start_date: String,
@@ -2764,6 +2861,9 @@ pub trait FinancePort: Send + Sync {
     fn access<'a>(&'a self) -> Fut<'a, Access> {
         Box::pin(async move { Ok(Access::none()) })
     }
+    fn expense_access<'a>(&'a self) -> Fut<'a, Access> {
+        Box::pin(async move { Ok(Access::none()) })
+    }
     fn get_journal_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<JournalDetail>> {
         let _ = id;
         Box::pin(async move {
@@ -3034,6 +3134,13 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
+    fn list_supplier_batches<'a>(&'a self) -> Fut<'a, SupplierBatchPage> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "supplier batch list is not available on this connection".into(),
+            ))
+        })
+    }
     fn get_payment_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<PaymentDetail>> {
         let _ = id;
         Box::pin(async move {
@@ -3079,6 +3186,18 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "payment create is not available on this connection".into(),
+            ))
+        })
+    }
+    fn create_expense<'a>(
+        &'a self,
+        input: &'a ExpenseCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, CreatedExpense> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "expense create is not available on this connection".into(),
             ))
         })
     }
@@ -3331,6 +3450,13 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "today is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_today_team<'a>(&'a self) -> Fut<'a, TodayTeam> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "today team is not available on this connection".into(),
             ))
         })
     }
@@ -4019,6 +4145,25 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
+    fn get_accrual_schedule_detail<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, AccrualScheduleDetailOutcome> {
+        let _ = id;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "accrual schedule detail is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_accrual_run_detail<'a>(&'a self, id: &'a str) -> Fut<'a, AccrualRunDetailOutcome> {
+        let _ = id;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "accrual run detail is not available on this connection".into(),
+            ))
+        })
+    }
     fn get_year_closing_workspace<'a>(
         &'a self,
         chart_id: &'a str,
@@ -4282,6 +4427,9 @@ pub trait FinancePort: Send + Sync {
     }
 }
 
+const STALE_SCOPE: &str =
+    "work context changed (WORK_CONTEXT_CHANGED): reload before reading or writing";
+
 const CTX_HEADERS: [&str; 9] = [
     "x-erpx-context-company",
     "x-erpx-context-assignment",
@@ -4329,12 +4477,11 @@ impl<T: Transport> HttpFinancePort<T> {
 
     pub fn with_context_user(mut self, user_id: impl Into<String>) -> Self {
         let user_id = user_id.into();
-        if !user_id.is_empty()
-            && user_id.len() <= 256
-            && user_id.chars().all(|ch| (' '..='~').contains(&ch))
-        {
-            self.context_user = Some(user_id);
-        }
+        self.context_user =
+            (!user_id.is_empty()
+                && user_id.len() <= 256
+                && user_id.chars().all(|ch| (' '..='~').contains(&ch)))
+            .then_some(user_id);
         self
     }
 
@@ -4378,18 +4525,13 @@ impl<T: Transport> HttpFinancePort<T> {
         }
     }
 
-    fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
-        if let Some(context) = self.held_context() {
+    fn stamp_and_headers(&self) -> (String, Vec<(String, String)>) {
+        let held = self.held_context();
+        let stamp = ContextIdentity::stamp_with_user(&held, self.context_user.as_deref());
+        let mut blocked: Vec<&str> = CTX_HEADERS.to_vec();
+        blocked.push("x-erpx-context-user");
+        let mut out = public_headers(&self.headers, &blocked);
+        if let Some(context) = &held {
             out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
             out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
             out.push((CTX_HEADERS[2].to_owned(), context.revision().to_string()));
@@ -4412,18 +4554,24 @@ impl<T: Transport> HttpFinancePort<T> {
             if let Some(proof) = context.proof() {
                 out.push((CTX_HEADERS[8].to_owned(), proof.to_owned()));
             }
+            if let Some(user_id) = &self.context_user {
+                out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
+            }
         }
-        if let Some(user_id) = &self.context_user {
-            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
-            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
-        }
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
-        }
-        out
+        (stamp, out)
+    }
+
+    fn send_headers(&self) -> Vec<(String, String)> {
+        self.stamp_and_headers().1
+    }
+
+    fn stamp_live(&self, stamp: &str) -> bool {
+        ContextIdentity::stamp_with_user(&self.held_context(), self.context_user.as_deref())
+            == stamp
+    }
+
+    fn expense_context_ready(&self) -> bool {
+        self.context_user.is_some() && self.held_context().is_some()
     }
 
     fn url(&self, suffix: &str) -> String {
@@ -4435,14 +4583,143 @@ impl<T: Transport> HttpFinancePort<T> {
         )
     }
 
+    fn expenses_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/expenses{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
+    fn work_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/work{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
+    fn get_work(&self, suffix: &str) -> Result<TransportResponse, FinanceError> {
+        if self.slug.is_empty() {
+            return Err(FinanceError::Invalid("holding slug is required".into()));
+        }
+        let (stamp, headers) = self.stamp_and_headers();
+        let reply = match self.transport.get(&self.work_url(suffix), &headers) {
+            Ok(reply) => reply,
+            Err(message) => {
+                return Err(if self.stamp_live(&stamp) {
+                    FetchError::Transport(message).into_error()
+                } else {
+                    FinanceError::Unavailable(STALE_SCOPE.into())
+                });
+            }
+        };
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        }
+        .into_error())
+    }
+
+    fn get_expenses(&self, suffix: &str) -> Result<TransportResponse, FinanceError> {
+        if self.slug.is_empty() {
+            return Err(FinanceError::Invalid("holding slug is required".into()));
+        }
+        let (stamp, headers) = self.stamp_and_headers();
+        let reply = match self.transport.get(&self.expenses_url(suffix), &headers) {
+            Ok(reply) => reply,
+            Err(message) => {
+                return Err(if self.stamp_live(&stamp) {
+                    FetchError::Transport(message).into_error()
+                } else {
+                    FinanceError::Unavailable(STALE_SCOPE.into())
+                });
+            }
+        };
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        }
+        .into_error())
+    }
+
+    fn post_expenses(
+        &self,
+        suffix: &str,
+        body: &str,
+        extra: &[(String, String)],
+    ) -> Result<TransportResponse, FinanceError> {
+        if self.slug.is_empty() {
+            return Err(FinanceError::Invalid("holding slug is required".into()));
+        }
+        let (stamp, mut headers) = self.stamp_and_headers();
+        headers.extend(
+            extra
+                .iter()
+                .filter(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-record"))
+                .cloned(),
+        );
+        let reply = match self.transport.post(&self.expenses_url(suffix), &headers, body) {
+            Ok(reply) => reply,
+            Err(message) => {
+                return Err(if self.stamp_live(&stamp) {
+                    FetchError::Transport(message).into_error()
+                } else {
+                    FinanceError::Unavailable(STALE_SCOPE.into())
+                });
+            }
+        };
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        }
+        .into_error())
+    }
+
     fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
         if self.slug.is_empty() {
             return Err(FetchError::Invalid("holding slug is required".into()));
         }
-        let reply = self
-            .transport
-            .get(&self.url(suffix), &self.send_headers())
-            .map_err(FetchError::Transport)?;
+        let (stamp, headers) = self.stamp_and_headers();
+        let reply = match self.transport.get(&self.url(suffix), &headers) {
+            Ok(reply) => reply,
+            Err(message) => {
+                return Err(if self.stamp_live(&stamp) {
+                    FetchError::Transport(message)
+                } else {
+                    FetchError::Stale
+                });
+            }
+        };
+        if !self.stamp_live(&stamp) {
+            return Err(FetchError::Stale);
+        }
         if (200..300).contains(&reply.status) {
             if let Some(access) = access_of_body(&reply.body) {
                 if let Ok(mut slot) = self.seen.lock() {
@@ -4472,12 +4749,26 @@ impl<T: Transport> HttpFinancePort<T> {
         if self.slug.is_empty() {
             return Err(FinanceError::Invalid("holding slug is required".into()));
         }
-        let mut headers = self.send_headers();
-        headers.extend(extra.iter().cloned());
-        let reply = self
-            .transport
-            .post(&self.url(suffix), &headers, body)
-            .map_err(|message| FetchError::Transport(message).into_error())?;
+        let (stamp, mut headers) = self.stamp_and_headers();
+        headers.extend(
+            extra
+                .iter()
+                .filter(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-record"))
+                .cloned(),
+        );
+        let reply = match self.transport.post(&self.url(suffix), &headers, body) {
+            Ok(reply) => reply,
+            Err(message) => {
+                return Err(if self.stamp_live(&stamp) {
+                    FetchError::Transport(message).into_error()
+                } else {
+                    FinanceError::Unavailable(STALE_SCOPE.into())
+                });
+            }
+        };
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
         if (200..300).contains(&reply.status) {
             return Ok(reply);
         }
@@ -4804,6 +5095,39 @@ impl<T: Transport> HttpFinancePort<T> {
         })
     }
 
+    fn supplier_batch_page(&self) -> Result<SupplierBatchPage, FinanceError> {
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let stamp = ContextIdentity::stamp_with_user(&held, self.context_user.as_deref());
+        let reply = self.get("/supplier-batches")?;
+        let data = data_of(&reply.body)?;
+        let rows = data
+            .as_array()
+            .ok_or_else(|| FinanceError::Unavailable("missing supplier batch list".into()))?;
+        let items = supplier_batches_of(rows, company.as_deref())?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        Ok(SupplierBatchPage {
+            items,
+            access: supplier_batch_access_of_body(&reply.body),
+        })
+    }
+
+    fn expense_access_data(&self) -> Result<Access, FinanceError> {
+        if !self.expense_context_ready() {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let stamp = ContextIdentity::stamp_with_user(&held, self.context_user.as_deref());
+        let reply = self.get_expenses("")?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        expense_access_of_body(&reply.body, company.as_deref())
+    }
+
     fn payment_by_id(&self, id: &str) -> Result<Option<PaymentDetail>, FinanceError> {
         if id.is_empty() {
             return Err(FinanceError::Invalid("payment id is required".into()));
@@ -4869,6 +5193,34 @@ impl<T: Transport> HttpFinancePort<T> {
         ];
         let reply = self.post("/payments", &body, &extra)?;
         created_payment_of(&data_of(&reply.body)?)
+    }
+
+    fn create_expense_record(
+        &self,
+        input: &ExpenseCreateInput,
+        key: &str,
+    ) -> Result<CreatedExpense, FinanceError> {
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = expense_create_body(input).map_err(FinanceError::Invalid)?;
+        if !self.expense_context_ready() {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = match self.post_expenses("", &body, &extra) {
+            Ok(reply) => reply,
+            Err(FinanceError::Unavailable(message)) => {
+                return Err(FinanceError::Unavailable(format!(
+                    "{message}; expense create outcome unknown; retry with the same idempotency key"
+                )));
+            }
+            Err(error) => return Err(error),
+        };
+        created_expense_of(&data_of(&reply.body)?)
     }
 
     fn fixed_asset_page(&self) -> Result<FixedAssetPage, FinanceError> {
@@ -5232,6 +5584,17 @@ impl<T: Transport> HttpFinancePort<T> {
         today_of(&data)
     }
 
+    fn today_team_data(&self) -> Result<TodayTeam, FinanceError> {
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let stamp = ContextIdentity::stamp_with_user(&held, self.context_user.as_deref());
+        let reply = self.get_work("/native-snapshot")?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        today_team_of(&reply.body, company.as_deref())
+    }
+
     fn statement_packages_data(
         &self,
         chart_id: &str,
@@ -5251,6 +5614,10 @@ impl<T: Transport> HttpFinancePort<T> {
         chart_id: Option<&str>,
         filing_month: Option<&str>,
     ) -> Result<TaxWorkspace, FinanceError> {
+        let chart_id = chart_id.map(str::trim).filter(|value| !value.is_empty());
+        let filing_month = filing_month
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
         let mut suffix = "/tax-register".to_owned();
         let mut query: Vec<String> = Vec::new();
         if let Some(chart_id) = chart_id {
@@ -5269,6 +5636,8 @@ impl<T: Transport> HttpFinancePort<T> {
             &data,
             access_of_body(&reply.body).unwrap_or_default(),
             context_user_id(&reply.body),
+            chart_id,
+            filing_month,
         )
     }
 
@@ -5554,6 +5923,8 @@ impl<T: Transport> HttpFinancePort<T> {
         cash_forecast_of(
             &data,
             access_of_body(&reply.body).unwrap_or_default(),
+            chart_id,
+            as_of,
         )
     }
 
@@ -6293,6 +6664,41 @@ impl<T: Transport> HttpFinancePort<T> {
         posted_run_of(&data_of(&reply.body)?, id, expected_version)
     }
 
+    fn accrual_detail_source(&self) -> Result<Option<AccrualWorkspace>, FinanceError> {
+        match self.accrual_workspace() {
+            Ok(workspace) => Ok(Some(workspace)),
+            Err(FinanceError::Forbidden(_) | FinanceError::Unauthorized) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn accrual_schedule_detail(
+        &self,
+        id: &str,
+    ) -> Result<AccrualScheduleDetailOutcome, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid(
+                "accrual schedule id is required".into(),
+            ));
+        }
+        match self.accrual_detail_source()? {
+            Some(workspace) => Ok(accrual_schedule_detail_of(&workspace, id)),
+            None => Ok(AccrualScheduleDetailOutcome::Denied),
+        }
+    }
+
+    fn accrual_run_detail(&self, id: &str) -> Result<AccrualRunDetailOutcome, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("accrual run id is required".into()));
+        }
+        match self.accrual_detail_source()? {
+            Some(workspace) => Ok(accrual_run_detail_of(&workspace, id)),
+            None => Ok(AccrualRunDetailOutcome::Denied),
+        }
+    }
+
     fn year_workspace(&self, chart_id: &str) -> Result<YearClosingWorkspace, FinanceError> {
         let chart_id = chart_id.trim();
         if chart_id.is_empty() {
@@ -6459,17 +6865,26 @@ impl<T: Transport> HttpFinancePort<T> {
         if id.is_empty() {
             return Err(FinanceError::Invalid("period id is required".into()));
         }
+        let held = self.held_context();
+        let company = held.as_ref().map(|held| held.company().to_owned());
+        let stamp = ContextIdentity::stamp_with_user(&held, self.context_user.as_deref());
         let suffix = format!("/periods/{}/workspace", escape(id));
         let Some(reply) = self.get_opt(&suffix, &["PERIOD_NOT_FOUND"])? else {
             return Err(FinanceError::NotFound);
         };
         let data = data_of(&reply.body)?;
-        period_close_workspace_of(
+        let workspace = period_close_workspace_of(
             &data,
             id,
+            company.as_deref(),
             access_of_body(&reply.body).unwrap_or_default(),
             context_user_id(&reply.body),
-        )
+        )?;
+        if self.stamp_live(&stamp) {
+            Ok(workspace)
+        } else {
+            Err(FinanceError::Unavailable(STALE_SCOPE.into()))
+        }
     }
 
     fn period_create_call(
@@ -6762,6 +7177,7 @@ impl<T: Transport> HttpFinancePort<T> {
 }
 
 enum FetchError {
+    Stale,
     Transport(String),
     Http {
         status: u16,
@@ -6774,6 +7190,7 @@ enum FetchError {
 impl FetchError {
     fn into_error(self) -> FinanceError {
         match self {
+            FetchError::Stale => FinanceError::Unavailable(STALE_SCOPE.into()),
             FetchError::Transport(message) => FinanceError::Unavailable(message),
             FetchError::Invalid(message) => FinanceError::Invalid(message),
             FetchError::Http {
@@ -6791,7 +7208,7 @@ impl FetchError {
 }
 
 fn req_text(row: &Value, key: &str) -> Option<String> {
-    row.get(key).and_then(Value::as_str).map(str::to_owned)
+    text_of(row, key).map(str::to_owned)
 }
 
 fn req_minor(row: &Value, key: &str) -> Option<i64> {
@@ -7089,40 +7506,7 @@ fn fx_text(micros: i64) -> String {
 }
 
 pub fn valid_date(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return false;
-    }
-    if !bytes
-        .iter()
-        .enumerate()
-        .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
-    {
-        return false;
-    }
-    let year: i64 = match text[0..4].parse() {
-        Ok(value) => value,
-        Err(_) => return false,
-    };
-    let month: u32 = match text[5..7].parse() {
-        Ok(value) => value,
-        Err(_) => return false,
-    };
-    let day: u32 = match text[8..10].parse() {
-        Ok(value) => value,
-        Err(_) => return false,
-    };
-    if year < 1 || !(1..=12).contains(&month) || day < 1 {
-        return false;
-    }
-    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-    let days = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        _ if leap => 29,
-        _ => 28,
-    };
-    day <= days
+    date_days(text).is_some_and(|_| !text.starts_with("0000-"))
 }
 
 pub fn draft_totals(lines: &[JournalLineDraft]) -> Option<(i64, i64)> {
@@ -7300,7 +7684,7 @@ fn account_of(row: &Value) -> Option<AccountRef> {
     })
 }
 
-fn created_of(data: &Value) -> Result<CreatedJournal, FinanceError> {
+fn created_of(data: &Value, key: &str) -> Result<CreatedJournal, FinanceError> {
     let malformed = || FinanceError::Unavailable("malformed created journal".into());
     let text = |key: &str| -> Result<String, FinanceError> {
         req_text(data, key)
@@ -7316,7 +7700,7 @@ fn created_of(data: &Value) -> Result<CreatedJournal, FinanceError> {
     if base_currency.len() != 3 || !base_currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
         return Err(malformed());
     }
-    Ok(CreatedJournal {
+    let created = CreatedJournal {
         id: text("id")?,
         number: text("number")?,
         status: text("status")?,
@@ -7326,7 +7710,11 @@ fn created_of(data: &Value) -> Result<CreatedJournal, FinanceError> {
         debit_minor,
         credit_minor,
         base_currency,
-    })
+    };
+    if created.id != format!("journal-{key}") || created.number != format!("J-{key}") {
+        return Err(malformed());
+    }
+    Ok(created)
 }
 
 fn edited_of(data: &Value, id: &str, expected_version: i64) -> Result<EditedJournal, FinanceError> {
@@ -7520,6 +7908,54 @@ fn payment_of(row: &Value) -> Option<Payment> {
         currency: req_text(row, "currency").filter(|value| !value.is_empty())?,
         status: req_text(row, "status").filter(|value| !value.is_empty())?,
     })
+}
+
+fn supplier_batch_of(row: &Value) -> Option<SupplierBatch> {
+    let count = |key: &str| match row.get(key) {
+        None | Some(Value::Null) => Some(0),
+        Some(value) => value
+            .as_i64()
+            .filter(|amount| (0..=MAX_MINOR).contains(amount)),
+    };
+    Some(SupplierBatch {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        company_id: req_text(row, "company_id").filter(|value| !value.is_empty())?,
+        currency: req_text(row, "currency").filter(|value| !value.is_empty())?,
+        bank_account_id: req_text(row, "bank_account_id").filter(|value| !value.is_empty())?,
+        planned_date: req_text(row, "planned_date").filter(|value| valid_date(value))?,
+        status: req_text(row, "status").filter(|value| {
+            matches!(
+                value.as_str(),
+                "draft" | "approved" | "exported" | "cancelled"
+            )
+        })?,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+        pending_count: count("pending_count")?,
+        failed_count: count("failed_count")?,
+        unknown_count: count("unknown_count")?,
+    })
+}
+
+fn supplier_batches_of(
+    rows: &[Value],
+    company: Option<&str>,
+) -> Result<Vec<SupplierBatch>, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed supplier batch row".into());
+    if rows.len() > 200 {
+        return Err(malformed());
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let batch = supplier_batch_of(row).ok_or_else(malformed)?;
+        if company.is_some_and(|wanted| wanted != batch.company_id) {
+            return Err(malformed());
+        }
+        if out.iter().any(|seen: &SupplierBatch| seen.id == batch.id) {
+            return Err(malformed());
+        }
+        out.push(batch);
+    }
+    Ok(out)
 }
 
 fn allocation_of(row: &Value) -> Option<PaymentAllocation> {
@@ -7779,6 +8215,143 @@ fn created_payment_of(data: &Value) -> Result<CreatedPayment, FinanceError> {
             .map_err(|_| malformed())?,
         correction_payment_id: opt_present_text(data, "correctionPaymentId")
             .map_err(|_| malformed())?,
+    };
+    if created.status != "draft" {
+        return Err(malformed());
+    }
+    Ok(created)
+}
+
+pub fn validate_expense_create(input: &ExpenseCreateInput) -> Result<(), String> {
+    let kind = input.request_kind.trim();
+    if !kind.is_empty() && !matches!(kind, "expense" | "payment") {
+        return Err("Choose expense or payment.".into());
+    }
+    let optional = |value: &Option<String>, max: usize, message: &str| -> Result<(), String> {
+        if let Some(text) = value {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() && trimmed.encode_utf16().count() > max {
+                return Err(message.into());
+            }
+        }
+        Ok(())
+    };
+    optional(
+        &input.person_id,
+        200,
+        "Person is too long - shorten it, then try again.",
+    )?;
+    optional(
+        &input.merchant,
+        200,
+        "Merchant is too long - shorten it, then try again.",
+    )?;
+    optional(
+        &input.receipt_reference,
+        100,
+        "Receipt reference is too long - shorten it, then try again.",
+    )?;
+    optional(
+        &input.category_account_id,
+        200,
+        "Category account is too long - shorten it, then try again.",
+    )?;
+    optional(
+        &input.payee_party_id,
+        160,
+        "Payee is too long - shorten it, then try again.",
+    )?;
+    if let Some(date) = input.expense_date.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        if !valid_date(date) {
+            return Err("Enter the expense date as YYYY-MM-DD, or leave it blank.".into());
+        }
+    }
+    if input.business_purpose.trim().encode_utf16().count() > 2000 {
+        return Err("Business purpose is too long - shorten it, then try again.".into());
+    }
+    if let Some(currency) = input
+        .currency
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        if currency.chars().count() != 3 || !currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+            return Err("Use a three-letter currency code.".into());
+        }
+    }
+    let amount = input.amount.trim();
+    if !amount.is_empty() && !parse_minor(amount).is_some_and(|minor| minor > 0) {
+        return Err(
+            "Enter an amount greater than zero, with at most two decimal places.".into(),
+        );
+    }
+    if let Some(tax) = input.tax.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        if parse_minor(tax).is_none() {
+            return Err("Enter tax as an amount with at most two decimal places.".into());
+        }
+    }
+    Ok(())
+}
+
+pub fn expense_create_body(input: &ExpenseCreateInput) -> Result<String, String> {
+    validate_expense_create(input)?;
+    let mut body = serde_json::json!({
+        "businessPurpose": input.business_purpose.trim(),
+    });
+    let kind = input.request_kind.trim();
+    if !kind.is_empty() {
+        body["requestKind"] = Value::String(kind.to_owned());
+    }
+    let put = |body: &mut Value, key: &str, value: &Option<String>| {
+        if let Some(text) = value
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            body[key] = Value::String(text.to_owned());
+        }
+    };
+    put(&mut body, "personId", &input.person_id);
+    put(&mut body, "expenseDate", &input.expense_date);
+    put(&mut body, "merchant", &input.merchant);
+    put(&mut body, "receiptReference", &input.receipt_reference);
+    put(&mut body, "categoryAccountId", &input.category_account_id);
+    put(&mut body, "payeePartyId", &input.payee_party_id);
+    if let Some(currency) = input
+        .currency
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        body["currency"] = Value::String(currency.to_uppercase());
+    }
+    let amount = input.amount.trim();
+    if !amount.is_empty() {
+        body["amount"] = Value::String(amount.to_owned());
+    }
+    if let Some(tax) = input.tax.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
+        body["tax"] = Value::String(tax.to_owned());
+    }
+    Ok(body.to_string())
+}
+
+fn created_expense_of(data: &Value) -> Result<CreatedExpense, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed created expense".into());
+    let stage = opt_present_text(data, "stage").map_err(|_| malformed())?;
+    if stage.as_deref().is_some_and(|value| value != "draft") {
+        return Err(malformed());
+    }
+    let created = CreatedExpense {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        stage,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
     };
     if created.status != "draft" {
         return Err(malformed());
@@ -10390,13 +10963,15 @@ fn tax_workspace_of(
     data: &Value,
     access: Access,
     viewer_id: Option<String>,
+    chart_id: Option<&str>,
+    filing_month: Option<&str>,
 ) -> Result<TaxWorkspace, FinanceError> {
     let malformed = || FinanceError::Unavailable("malformed tax register".into());
     let reconciliation = match data.get("reconciliation") {
         None | Some(Value::Null) => None,
         Some(row) => Some(tax_reconciliation_of(row).ok_or_else(malformed)?),
     };
-    Ok(TaxWorkspace {
+    let workspace = TaxWorkspace {
         chart_id: req_text(data, "chartId").ok_or_else(malformed)?,
         filing_month: req_text(data, "filingMonth")
             .filter(|value| tax_month_ok(value))
@@ -10411,7 +10986,13 @@ fn tax_workspace_of(
         reconciliation,
         access,
         viewer_id,
-    })
+    };
+    if chart_id.is_some_and(|want| workspace.chart_id != want)
+        || filing_month.is_some_and(|want| workspace.filing_month != want)
+    {
+        return Err(malformed());
+    }
+    Ok(workspace)
 }
 
 fn trial_balance_row_of(row: &Value) -> Option<TrialBalanceRow> {
@@ -10559,6 +11140,148 @@ fn today_of(data: &Value) -> Result<Today, FinanceError> {
         currency,
         total_attention,
         attention,
+    })
+}
+
+const FINANCE_TEAM_KINDS: [&str; 8] = [
+    "invoice",
+    "journal",
+    "expense",
+    "supplier_bill",
+    "supplier_batch",
+    "refund",
+    "payroll",
+    "finance_review",
+];
+
+fn today_team_item_of(row: &Value) -> Option<TodayTeamItem> {
+    let queue = req_text(row, "queue")?;
+    if !matches!(queue.as_str(), "todo" | "waiting" | "completed") {
+        return None;
+    }
+    let can_act = match row.get("canAct") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(value)) => Some(*value),
+        Some(_) => return None,
+    };
+    let action_kind = match row.get("actionKind") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        Some(_) => return None,
+    };
+    let category = match row.get("category") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if matches!(value.as_str(), "operational" | "setup") => {
+            Some(value.clone())
+        }
+        Some(_) => return None,
+    };
+    let setup_reason = match row.get("setupReason") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(_) => return None,
+    };
+    let source_id = match row.get("sourceId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        Some(_) => return None,
+    };
+    let mut relationships = Vec::new();
+    match row.get("relationships") {
+        Some(Value::Array(rows)) => {
+            for relationship in rows {
+                let relationship = relationship.as_str()?;
+                if !matches!(
+                    relationship,
+                    "requested" | "assigned" | "approval" | "team"
+                ) || relationships.contains(&relationship.to_owned())
+                {
+                    return None;
+                }
+                relationships.push(relationship.to_owned());
+            }
+        }
+        _ => return None,
+    }
+    Some(TodayTeamItem {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        kind: req_text(row, "type").filter(|value| !value.is_empty())?,
+        queue,
+        can_act,
+        action_kind,
+        relationships,
+        updated_at: req_minor(row, "updatedAt").filter(|value| *value >= 0)?,
+        source_id,
+        href: req_text(row, "href").filter(|value| !value.is_empty())?,
+        category,
+        setup_reason,
+    })
+}
+
+fn today_team_of(body: &str, company: Option<&str>) -> Result<TodayTeam, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed finance today team".into());
+    let root: Value = serde_json::from_str(body).map_err(|_| malformed())?;
+    let context = root
+        .get("context")
+        .filter(|value| value.is_object())
+        .ok_or_else(malformed)?;
+    let claimed = text_of(context, "companyId").ok_or_else(malformed)?;
+    if company != Some(claimed) {
+        return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+    }
+    let data = root.get("data").filter(|value| value.is_object()).ok_or_else(malformed)?;
+    let rows = data
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let mut items = Vec::new();
+    for row in rows {
+        let item = today_team_item_of(row).ok_or_else(malformed)?;
+        if FINANCE_TEAM_KINDS.contains(&item.kind.as_str())
+            && item.queue != "completed"
+            && (item.relationships.iter().any(|value| value == "team")
+                || item.category.as_deref() == Some("setup"))
+        {
+            items.push(item);
+        }
+    }
+    items.sort_by(|left, right| {
+        right
+            .updated_at
+            .cmp(&left.updated_at)
+            .then_with(|| {
+                format!(
+                    "{}:{}:{}",
+                    left.kind,
+                    left.id,
+                    left.action_kind.as_deref().unwrap_or("work")
+                )
+                .cmp(&format!(
+                    "{}:{}:{}",
+                    right.kind,
+                    right.id,
+                    right.action_kind.as_deref().unwrap_or("work")
+                ))
+            })
+    });
+    let mut seen = std::collections::HashSet::new();
+    items.retain(|item| seen.insert(format!("{}:{}", item.kind, item.id)));
+    let mut unavailable_sources = Vec::new();
+    match data.get("unavailableSources") {
+        Some(Value::Array(rows)) => {
+            for source in rows {
+                let source = source
+                    .as_str()
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(malformed)?;
+                unavailable_sources.push(source.to_owned());
+            }
+        }
+        _ => return Err(malformed()),
+    }
+    Ok(TodayTeam {
+        items,
+        unavailable_sources,
     })
 }
 
@@ -11169,6 +11892,8 @@ fn signed_money_ok(text: &str) -> bool {
 fn cash_forecast_of(
     data: &Value,
     access: Access,
+    chart_id: &str,
+    as_of: Option<&str>,
 ) -> Result<CashForecast, FinanceError> {
     let malformed = || FinanceError::Unavailable("malformed cash forecast".into());
     let rows_raw = data
@@ -11203,7 +11928,7 @@ fn cash_forecast_of(
             invoice_ids,
         });
     }
-    Ok(CashForecast {
+    let forecast = CashForecast {
         chart_id: req_text(data, "chartId")
             .filter(|value| !value.is_empty())
             .ok_or_else(malformed)?,
@@ -11219,7 +11944,13 @@ fn cash_forecast_of(
         basis: req_text(data, "basis").ok_or_else(malformed)?,
         months,
         access,
-    })
+    };
+    if forecast.chart_id != chart_id
+        || as_of.is_some_and(|want| forecast.as_of != want.trim())
+    {
+        return Err(malformed());
+    }
+    Ok(forecast)
 }
 
 fn prepared_collection_of(data: &Value) -> Result<PreparedCollection, FinanceError> {
@@ -13597,6 +14328,56 @@ fn accrual_workspace_of(
     })
 }
 
+fn accrual_schedule_detail_of(
+    workspace: &AccrualWorkspace,
+    id: &str,
+) -> AccrualScheduleDetailOutcome {
+    let mut found = workspace
+        .schedules
+        .iter()
+        .filter(|schedule| schedule.id == id);
+    let schedule = match (found.next(), found.next()) {
+        (None, _) => return AccrualScheduleDetailOutcome::Missing,
+        (Some(_), Some(_)) => return AccrualScheduleDetailOutcome::Duplicate,
+        (Some(schedule), None) => schedule,
+    };
+    AccrualScheduleDetailOutcome::Found(AccrualScheduleDetail {
+        schedule: schedule.clone(),
+        runs: workspace
+            .runs
+            .iter()
+            .filter(|run| run.schedule_id == id)
+            .cloned()
+            .collect(),
+        access: workspace.access.clone(),
+        current_user_id: workspace.current_user_id.clone(),
+    })
+}
+
+fn accrual_run_detail_of(workspace: &AccrualWorkspace, id: &str) -> AccrualRunDetailOutcome {
+    let mut found = workspace.runs.iter().filter(|run| run.id == id);
+    let run = match (found.next(), found.next()) {
+        (None, _) => return AccrualRunDetailOutcome::Missing,
+        (Some(_), Some(_)) => return AccrualRunDetailOutcome::Duplicate,
+        (Some(run), None) => run,
+    };
+    let mut schedules = workspace
+        .schedules
+        .iter()
+        .filter(|schedule| schedule.id == run.schedule_id);
+    let schedule = match (schedules.next(), schedules.next()) {
+        (None, _) => None,
+        (Some(schedule), None) => Some(schedule.clone()),
+        (Some(_), Some(_)) => return AccrualRunDetailOutcome::Duplicate,
+    };
+    AccrualRunDetailOutcome::Found(AccrualRunDetail {
+        run: run.clone(),
+        schedule,
+        access: workspace.access.clone(),
+        current_user_id: workspace.current_user_id.clone(),
+    })
+}
+
 fn created_accrual_of(
     data: &Value,
     input: &AccrualScheduleInput,
@@ -14306,14 +15087,19 @@ fn close_reconciliations_of(
 fn period_close_workspace_of(
     data: &Value,
     id: &str,
+    company: Option<&str>,
     access: Access,
     current_user_id: Option<String>,
 ) -> Result<PeriodCloseWorkspace, FinanceError> {
     let malformed = || FinanceError::Unavailable("malformed period close workspace".into());
-    let period = data
-        .get("period")
-        .ok_or_else(malformed)
-        .and_then(|row| period_close_period_of(row).ok_or_else(malformed))?;
+    let period_row = data.get("period").ok_or_else(malformed)?;
+    let period_company = req_text(period_row, "company_id")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?;
+    if company.is_some_and(|wanted| wanted != period_company) {
+        return Err(malformed());
+    }
+    let period = period_close_period_of(period_row).ok_or_else(malformed)?;
     if period.id != id {
         return Err(malformed());
     }
@@ -15599,6 +16385,63 @@ fn access_of_body(body: &str) -> Option<Access> {
     })
 }
 
+fn supplier_batch_access_of_body(body: &str) -> Access {
+    if let Some(access) = access_of_body(body) {
+        return access;
+    }
+    let root: Value = match serde_json::from_str(body) {
+        Ok(root) => root,
+        Err(_) => return Access::none(),
+    };
+    let Some(context) = root.get("context") else {
+        return Access::none();
+    };
+    let flag = |name: &str| context.get(name).and_then(Value::as_bool).unwrap_or(false);
+    Access {
+        read: flag("canRead"),
+        write: flag("canCreate"),
+        approve: flag("canApprove"),
+        pay: flag("canPay"),
+        role: None,
+    }
+}
+
+fn expense_access_of_body(body: &str, company: Option<&str>) -> Result<Access, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed expense access reply".into());
+    let root: Value = serde_json::from_str(body).map_err(|_| malformed())?;
+    if root.get("data").is_none() {
+        return Err(malformed());
+    }
+    let context = root
+        .get("context")
+        .filter(|value| value.is_object())
+        .ok_or_else(malformed)?;
+    let claimed = text_of(context, "companyId").ok_or_else(malformed)?;
+    if company != Some(claimed) {
+        return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+    }
+    let permissions = context
+        .get("permissions")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if permissions.iter().any(|item| item.as_str().is_none()) {
+        return Err(malformed());
+    }
+    let has = |name: &str| permissions.iter().any(|item| item.as_str() == Some(name));
+    let manage = has("people.manage");
+    Ok(Access {
+        read: has("expense.read") || has("expense.approve") || has("expense.pay") || manage,
+        write: has("expense.prepare") || manage,
+        approve: has("expense.approve"),
+        pay: has("expense.pay"),
+        role: Some(
+            req_text(context, "role")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+        ),
+    })
+}
+
 fn context_user_id(body: &str) -> Option<String> {
     let root: Value = serde_json::from_str(body).ok()?;
     let context = root.get("context")?;
@@ -15606,11 +16449,7 @@ fn context_user_id(body: &str) -> Option<String> {
 }
 
 fn data_of(body: &str) -> Result<Value, FinanceError> {
-    let root: Value =
-        serde_json::from_str(body).map_err(|error| FinanceError::Unavailable(error.to_string()))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| FinanceError::Unavailable("missing data envelope".into()))
+    data_envelope(body).map_err(FinanceError::Unavailable)
 }
 
 impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
@@ -15622,6 +16461,10 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
                 .map(|slot| slot.clone())
                 .unwrap_or_default())
         })
+    }
+
+    fn expense_access<'a>(&'a self) -> Fut<'a, Access> {
+        Box::pin(async move { self.expense_access_data() })
     }
 
     fn list_invoices<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, InvoicePage> {
@@ -15722,6 +16565,14 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
             let suffix = format!("/charts/{}/accounts", escape(chart_id.trim()));
             let reply = self.get(&suffix)?;
             let data = data_of(&reply.body)?;
+            let returned_chart = data
+                .get("chart")
+                .and_then(|chart| req_text(chart, "id"))
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| FinanceError::Unavailable("missing chart".into()))?;
+            if returned_chart != chart_id.trim() {
+                return Err(FinanceError::Unavailable("chart id mismatch".into()));
+            }
             let rows = data
                 .get("accounts")
                 .and_then(Value::as_array)
@@ -15754,7 +16605,7 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
                 ("idempotency-key".to_owned(), key.to_owned()),
             ];
             let reply = self.post("/journals", &body, &extra)?;
-            created_of(&data_of(&reply.body)?)
+            created_of(&data_of(&reply.body)?, key)
         })
     }
 
@@ -15997,6 +16848,10 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         Box::pin(async move { self.payment_page() })
     }
 
+    fn list_supplier_batches<'a>(&'a self) -> Fut<'a, SupplierBatchPage> {
+        Box::pin(async move { self.supplier_batch_page() })
+    }
+
     fn get_payment_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<PaymentDetail>> {
         Box::pin(async move { self.payment_by_id(id) })
     }
@@ -16027,6 +16882,14 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         key: &'a str,
     ) -> Fut<'a, CreatedPayment> {
         Box::pin(async move { self.create_payment_record(input, key) })
+    }
+
+    fn create_expense<'a>(
+        &'a self,
+        input: &'a ExpenseCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, CreatedExpense> {
+        Box::pin(async move { self.create_expense_record(input, key) })
     }
 
     fn list_fixed_assets<'a>(&'a self) -> Fut<'a, FixedAssetPage> {
@@ -16208,6 +17071,10 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
 
     fn get_today<'a>(&'a self) -> Fut<'a, Today> {
         Box::pin(async move { self.today_data() })
+    }
+
+    fn get_today_team<'a>(&'a self) -> Fut<'a, TodayTeam> {
+        Box::pin(async move { self.today_team_data() })
     }
 
     fn list_statement_packages<'a>(
@@ -16708,6 +17575,17 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         key: &'a str,
     ) -> Fut<'a, PostedAccrualRun> {
         Box::pin(async move { self.post_run(id, expected_version, reason, key) })
+    }
+
+    fn get_accrual_schedule_detail<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, AccrualScheduleDetailOutcome> {
+        Box::pin(async move { self.accrual_schedule_detail(id) })
+    }
+
+    fn get_accrual_run_detail<'a>(&'a self, id: &'a str) -> Fut<'a, AccrualRunDetailOutcome> {
+        Box::pin(async move { self.accrual_run_detail(id) })
     }
 
     fn get_year_closing_workspace<'a>(
@@ -17255,6 +18133,194 @@ mod detail_tests {
         assert!(seen.lock().expect("lock").is_empty());
     }
 
+    fn expense_create_input() -> ExpenseCreateInput {
+        ExpenseCreateInput {
+            request_kind: "expense".to_owned(),
+            person_id: None,
+            expense_date: Some("2026-01-05".to_owned()),
+            merchant: Some("Cafe".to_owned()),
+            receipt_reference: None,
+            business_purpose: "Team lunch".to_owned(),
+            currency: Some("thb".to_owned()),
+            amount: "250.00".to_owned(),
+            tax: None,
+            category_account_id: None,
+            payee_party_id: None,
+        }
+    }
+
+    #[test]
+    fn expense_create_validates_server_rules() {
+        assert!(validate_expense_create(&expense_create_input()).is_ok());
+        let mut bad_kind = expense_create_input();
+        bad_kind.request_kind = "transfer".to_owned();
+        assert!(validate_expense_create(&bad_kind).is_err());
+        let mut bad_date = expense_create_input();
+        bad_date.expense_date = Some("2026-02-30".to_owned());
+        assert!(validate_expense_create(&bad_date).is_err());
+        let mut bad_currency = expense_create_input();
+        bad_currency.currency = Some("TH".to_owned());
+        assert!(validate_expense_create(&bad_currency).is_err());
+        let mut zero = expense_create_input();
+        zero.amount = "0.00".to_owned();
+        assert!(validate_expense_create(&zero).is_err());
+        let mut negative = expense_create_input();
+        negative.amount = "-1".to_owned();
+        assert!(validate_expense_create(&negative).is_err());
+        let mut scale = expense_create_input();
+        scale.amount = "1.234".to_owned();
+        assert!(validate_expense_create(&scale).is_err());
+        let mut bad_tax = expense_create_input();
+        bad_tax.tax = Some("1.234".to_owned());
+        assert!(validate_expense_create(&bad_tax).is_err());
+        let mut long_merchant = expense_create_input();
+        long_merchant.merchant = Some("x".repeat(201));
+        assert!(validate_expense_create(&long_merchant).is_err());
+        let mut long_receipt = expense_create_input();
+        long_receipt.receipt_reference = Some("x".repeat(101));
+        assert!(validate_expense_create(&long_receipt).is_err());
+        let mut long_payee = expense_create_input();
+        long_payee.payee_party_id = Some("x".repeat(161));
+        assert!(validate_expense_create(&long_payee).is_err());
+        let mut long_purpose = expense_create_input();
+        long_purpose.business_purpose = "x".repeat(2001);
+        assert!(validate_expense_create(&long_purpose).is_err());
+        let mut blank_kind = expense_create_input();
+        blank_kind.request_kind = String::new();
+        assert!(validate_expense_create(&blank_kind).is_ok());
+    }
+
+    #[test]
+    fn expense_create_body_is_exact() {
+        assert_eq!(
+            expense_create_body(&expense_create_input()).expect("body"),
+            r#"{"amount":"250.00","businessPurpose":"Team lunch","currency":"THB","expenseDate":"2026-01-05","merchant":"Cafe","requestKind":"expense"}"#
+        );
+        let mut full = expense_create_input();
+        full.person_id = Some("person-1".to_owned());
+        full.receipt_reference = Some("RCPT-1".to_owned());
+        full.tax = Some("12.50".to_owned());
+        full.category_account_id = Some("acct-6100".to_owned());
+        full.payee_party_id = Some("party-9".to_owned());
+        assert_eq!(
+            expense_create_body(&full).expect("body"),
+            r#"{"amount":"250.00","businessPurpose":"Team lunch","categoryAccountId":"acct-6100","currency":"THB","expenseDate":"2026-01-05","merchant":"Cafe","payeePartyId":"party-9","personId":"person-1","receiptReference":"RCPT-1","requestKind":"expense","tax":"12.50"}"#
+        );
+        let mut minimal = expense_create_input();
+        minimal.request_kind = String::new();
+        minimal.expense_date = None;
+        minimal.merchant = None;
+        minimal.currency = None;
+        minimal.amount = String::new();
+        assert_eq!(
+            expense_create_body(&minimal).expect("body"),
+            r#"{"businessPurpose":"Team lunch"}"#
+        );
+    }
+
+    #[test]
+    fn created_expense_parser_requires_draft_shape() {
+        let body = r#"{"data":{"id":"expense-1","status":"draft","stage":"draft","version":1},"context":{}}"#;
+        let created = created_expense_of(&data(body)).expect("created");
+        assert_eq!(created.id, "expense-1");
+        assert_eq!(created.stage.as_deref(), Some("draft"));
+        let no_stage = r#"{"data":{"id":"expense-1","status":"draft","version":1},"context":{}}"#;
+        assert_eq!(
+            created_expense_of(&data(no_stage)).expect("created").stage,
+            None
+        );
+        let approved = r#"{"data":{"id":"expense-1","status":"approved","stage":"draft","version":1},"context":{}}"#;
+        assert!(created_expense_of(&data(approved)).is_err());
+        let wrong_stage = r#"{"data":{"id":"expense-1","status":"draft","stage":"payment","version":1},"context":{}}"#;
+        assert!(created_expense_of(&data(wrong_stage)).is_err());
+        let bad_version = r#"{"data":{"id":"expense-1","status":"draft","stage":"draft","version":0},"context":{}}"#;
+        assert!(created_expense_of(&data(bad_version)).is_err());
+        let missing = r#"{"data":{"status":"draft","stage":"draft","version":1},"context":{}}"#;
+        assert!(created_expense_of(&data(missing)).is_err());
+    }
+
+    #[test]
+    fn create_expense_posts_exact_shape_with_key() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 201,
+                body: r#"{"data":{"id":"expense-1","status":"draft","stage":"draft","version":1},"context":{}}"#
+                    .to_owned(),
+                seen: seen.clone(),
+            },
+        )
+        .with_context(
+            Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None).expect("context"),
+        )
+        .with_context_user("u-1");
+        let key = "expense-create-0123456789abcdef";
+        let created = run(port.create_expense(&expense_create_input(), key)).expect("created");
+        assert_eq!(created.id, "expense-1");
+        assert_eq!(created.status, "draft");
+        assert_eq!(created.version, 1);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/holdings/acme/expenses"), "{}", calls[0].0);
+        assert!(!calls[0].0.contains("/finance/"), "{}", calls[0].0);
+        assert_eq!(
+            calls[0].1,
+            r#"{"amount":"250.00","businessPurpose":"Team lunch","currency":"THB","expenseDate":"2026-01-05","merchant":"Cafe","requestKind":"expense"}"#
+        );
+        assert_eq!(calls[0].2, key);
+    }
+
+    #[test]
+    fn create_expense_rejects_bad_key_and_input_without_posting() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 201,
+                body: r#"{"data":{"id":"expense-1","status":"draft","stage":"draft","version":1},"context":{}}"#
+                    .to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let bad_key = run(port.create_expense(&expense_create_input(), "short"))
+            .expect_err("bad key");
+        assert!(matches!(bad_key, FinanceError::Invalid(_)), "{bad_key}");
+        let mut input = expense_create_input();
+        input.amount = "0".to_owned();
+        let err = run(port.create_expense(&input, "expense-create-0123456789abcdef"))
+            .expect_err("zero amount");
+        assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+        assert!(seen.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn create_expense_transport_failure_is_unknown_outcome() {
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            GetFake {
+                status: 201,
+                body: String::new(),
+            },
+        )
+        .with_context(
+            Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None).expect("context"),
+        )
+        .with_context_user("u-1");
+        let err = run(port.create_expense(&expense_create_input(), "expense-create-0123456789abcdef"))
+            .expect_err("transport failure");
+        assert!(
+            matches!(&err, FinanceError::Unavailable(message) if message.contains("outcome unknown") && message.contains("same idempotency key")),
+            "{err}"
+        );
+    }
+
     fn fixed_asset_row(id: &str) -> Value {
         serde_json::json!({
             "id": id,
@@ -17608,6 +18674,75 @@ mod detail_tests {
         assert!(today_of(&data(mismatch)).is_err());
         let missing_flag = r#"{"data":{"canPay":false,"canPrepare":false,"currency":null,"totalAttention":0,"attention":[]}}"#;
         assert!(today_of(&data(missing_flag)).is_err());
+    }
+
+    #[test]
+    fn today_team_parses_team_filter_and_calls_work_route() {
+        let body = serde_json::json!({
+            "data": {
+                "items": [
+                    {"id": "inv-1", "type": "invoice", "queue": "todo", "canAct": true, "actionKind": null, "relationships": ["team"], "updatedAt": 200, "sourceId": "inv-1", "href": "finance/invoices/inv-1"},
+                    {"id": "j-1", "type": "journal", "queue": "waiting", "canAct": null, "actionKind": "work", "relationships": [], "updatedAt": 300, "sourceId": null, "href": "finance/accounting/j-1", "category": "setup", "setupReason": "Chart required"},
+                    {"id": "inv-1", "type": "invoice", "queue": "todo", "canAct": false, "actionKind": "approval", "relationships": ["assigned", "team"], "updatedAt": 100, "sourceId": "inv-1", "href": "finance/invoices/inv-1"},
+                    {"id": "exp-1", "type": "expense", "queue": "todo", "canAct": true, "actionKind": null, "relationships": ["assigned"], "updatedAt": 400, "sourceId": null, "href": "expenses/exp-1"},
+                    {"id": "rf-1", "type": "refund", "queue": "completed", "canAct": null, "actionKind": null, "relationships": ["team"], "updatedAt": 500, "sourceId": null, "href": "finance/refunds/rf-1"},
+                    {"id": "t-1", "type": "support_ticket", "queue": "todo", "canAct": true, "actionKind": null, "relationships": ["team"], "updatedAt": 600, "sourceId": null, "href": "support/t-1"}
+                ],
+                "unavailableSources": ["refunds"]
+            },
+            "context": {"companyId": "co-a", "holdingId": "hold-1", "userId": "u-1", "assignmentId": "asg-a", "revision": 1, "expiresAt": 9}
+        })
+        .to_string();
+        let (port, seen) = get_port(vec![reply(&body)]);
+        let port = port.with_context(
+            Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None).expect("context"),
+        );
+        let team = run(port.get_today_team()).expect("team");
+        assert_eq!(team.items.len(), 2);
+        assert_eq!(team.items[0].id, "j-1");
+        assert_eq!(team.items[0].category.as_deref(), Some("setup"));
+        assert_eq!(team.items[0].setup_reason.as_deref(), Some("Chart required"));
+        assert_eq!(team.items[1].id, "inv-1");
+        assert_eq!(team.items[1].can_act, Some(true));
+        assert_eq!(team.items[1].source_id.as_deref(), Some("inv-1"));
+        assert_eq!(team.unavailable_sources, vec!["refunds".to_owned()]);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains("/work/native-snapshot"), "{}", calls[0]);
+    }
+
+    #[test]
+    fn today_team_rejects_wrong_company_and_malformed_rows() {
+        let body = |company: &str, queue: &str| {
+            serde_json::json!({
+                "data": {
+                    "items": [
+                        {"id": "inv-1", "type": "invoice", "queue": queue, "canAct": true, "actionKind": null, "relationships": ["team"], "updatedAt": 1, "sourceId": null, "href": "finance/invoices/inv-1"}
+                    ],
+                    "unavailableSources": []
+                },
+                "context": {"companyId": company}
+            })
+            .to_string()
+        };
+        let (port, _seen) = get_port(vec![reply(&body("co-b", "todo"))]);
+        let port = port.with_context(
+            Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None).expect("context"),
+        );
+        assert_eq!(
+            run(port.get_today_team()).expect_err("wrong company"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        assert!(matches!(
+            today_team_of(&body("co-a", "later"), Some("co-a")),
+            Err(FinanceError::Unavailable(_))
+        ));
+        assert!(matches!(
+            today_team_of(&body("co-a", "todo"), None),
+            Err(FinanceError::Unavailable(_))
+        ));
+        let no_context = r#"{"data":{"items":[],"unavailableSources":[]}}"#;
+        assert!(today_team_of(no_context, Some("co-a")).is_err());
     }
 
     #[test]
@@ -18260,6 +19395,38 @@ mod detail_tests {
     }
 
     #[test]
+    fn tax_workspace_binds_requested_chart_and_month() {
+        let (port, _seen) = get_port(vec![reply(&tax_workspace_body())]);
+        let ws = run(port.get_tax_workspace(Some("chart-1"), Some("2026-02")))
+            .expect("matching workspace");
+        assert_eq!(ws.chart_id, "chart-1");
+        assert_eq!(ws.filing_month, "2026-02");
+        assert_eq!(ws.entries.len(), 1);
+        let (port, _seen) = get_port(vec![reply(&tax_workspace_body())]);
+        let ws = run(port.get_tax_workspace(Some("chart-1"), None))
+            .expect("unspecified month keeps server default");
+        assert_eq!(ws.filing_month, "2026-02");
+        let (port, seen) = get_port(vec![reply(&tax_workspace_body())]);
+        let ws = run(port.get_tax_workspace(Some("  "), Some("")))
+            .expect("blank selectors keep server defaults");
+        assert_eq!(ws.chart_id, "chart-1");
+        assert_eq!(ws.filing_month, "2026-02");
+        assert!(seen.lock().expect("lock")[0].ends_with("/finance/tax-register"));
+        let (port, _seen) = get_port(vec![reply(&tax_workspace_body())]);
+        assert_eq!(
+            run(port.get_tax_workspace(Some("chart-1"), Some("2026-03")))
+                .expect_err("mismatched month"),
+            FinanceError::Unavailable("malformed tax register".into())
+        );
+        let (port, _seen) = get_port(vec![reply(&tax_workspace_body())]);
+        assert_eq!(
+            run(port.get_tax_workspace(Some("chart-2"), Some("2026-02")))
+                .expect_err("mismatched chart"),
+            FinanceError::Unavailable("malformed tax register".into())
+        );
+    }
+
+    #[test]
     fn tax_entry_detail_parses_history_and_source_version() {
         let body = serde_json::json!({
             "data": {
@@ -18620,6 +19787,35 @@ mod detail_tests {
         assert_eq!(forecast.months[1].movement, "-200.00");
         let calls = seen.lock().expect("lock");
         assert!(calls[0].ends_with("/finance/cash-forecast?chartId=chart-1&asOf=2026-02-10"));
+    }
+
+    #[test]
+    fn cash_forecast_rejects_wrong_scope_reply() {
+        let body = |chart_id: &str, as_of: &str| {
+            serde_json::json!({
+                "data": {
+                    "chartId": chart_id,
+                    "asOf": as_of,
+                    "currency": "THB",
+                    "opening": "500.00",
+                    "basis": "Due dates and recorded amounts.",
+                    "months": []
+                },
+                "context": {"permissions": ["finance.read"]}
+            })
+            .to_string()
+        };
+        let (port, _) = get_port(vec![reply(&body("chart-2", "2026-02-10"))]);
+        let err = run(port.get_cash_forecast("chart-1", Some("2026-02-10")))
+            .expect_err("wrong chart");
+        assert!(matches!(err, FinanceError::Unavailable(_)), "{err}");
+        let (port, _) = get_port(vec![reply(&body("chart-1", "2026-02-11"))]);
+        let err = run(port.get_cash_forecast("chart-1", Some("2026-02-10")))
+            .expect_err("wrong as-of");
+        assert!(matches!(err, FinanceError::Unavailable(_)), "{err}");
+        let (port, _) = get_port(vec![reply(&body("chart-1", "2026-02-11"))]);
+        let forecast = run(port.get_cash_forecast("chart-1", None)).expect("unscoped as-of");
+        assert_eq!(forecast.as_of, "2026-02-11");
     }
 
     #[test]
@@ -19597,7 +20793,213 @@ mod detail_tests {
         )
         .with_context_user("");
         let sent = port.send_headers();
-        assert_eq!(head(&sent, "x-erpx-context-user"), Some("stale-user"));
+        assert_eq!(head(&sent, "x-erpx-context-user"), None);
+    }
+
+    #[test]
+    fn send_headers_strip_stale_record_on_get_and_post() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            vec![
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                ("Authorization".to_owned(), "Bearer kept".to_owned()),
+                (
+                    "X-ERPX-CONTEXT-RECORD".to_owned(),
+                    "stale-1".to_owned(),
+                ),
+                ("x-erpx-context-record".to_owned(), "stale-2".to_owned()),
+                (
+                    "X-ErPx-CoNtExT-ReCoRd".to_owned(),
+                    "stale-3".to_owned(),
+                ),
+                ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ],
+            FakeH {
+                seen: seen.clone(),
+            },
+        )
+        .with_context(
+            erpx_client::Context::new("co-a", "asg-a", 7, 3, Some("bkk".to_owned()), None)
+                .expect("context"),
+        )
+        .with_context_user("u-1");
+        let sent = port.send_headers();
+        assert_eq!(head_count(&sent, "x-erpx-context-record"), 0);
+        assert_eq!(head_count(&sent, "x-erpx-context-company"), 1);
+        assert_eq!(head(&sent, "x-erpx-context-company"), Some("co-a"));
+        assert_eq!(head_count(&sent, "x-erpx-context-user"), 1);
+        assert_eq!(head(&sent, "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(head(&sent, "host"), Some("acme.jesadakorn.com"));
+        assert_eq!(head(&sent, "Authorization"), Some("Bearer kept"));
+        assert_eq!(head(&sent, "accept"), Some("application/json"));
+        run(port.void_invoice("inv1", 3, &command_key("inv1", 3))).expect("void");
+        port.post(
+            "/invoices/inv1/void",
+            "{}",
+            &[
+                (
+                    "X-ERPX-CONTEXT-RECORD".to_owned(),
+                    "stale-extra".to_owned(),
+                ),
+                (
+                    "content-type".to_owned(),
+                    "application/json".to_owned(),
+                ),
+            ],
+        )
+        .expect("post extra");
+        port.set_context(None);
+        let sent = port.send_headers();
+        assert_eq!(head_count(&sent, "x-erpx-context-record"), 0);
+        assert_eq!(head_count(&sent, "x-erpx-context-user"), 0);
+        assert_eq!(head_count(&sent, "x-erpx-context-company"), 0);
+        let sent = seen.lock().expect("lock");
+        assert_eq!(sent.len(), 2);
+        for headers in sent.iter() {
+            assert_eq!(head_count(headers, "x-erpx-context-record"), 0);
+            assert_eq!(head_count(headers, "x-erpx-context-company"), 1);
+            assert_eq!(head(headers, "x-erpx-context-company"), Some("co-a"));
+            assert_eq!(head_count(headers, "x-erpx-context-user"), 1);
+            assert_eq!(head(headers, "x-erpx-context-user"), Some("u-1"));
+        }
+        assert_eq!(head(&sent[1], "content-type"), Some("application/json"));
+    }
+
+    #[test]
+    fn context_loss_withholds_user_from_transport_and_restore_restamps_it() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            vec![
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ],
+            FakeH {
+                seen: seen.clone(),
+            },
+        )
+        .with_context(
+            erpx_client::Context::new("co-a", "asg-a", 7, 3, Some("bkk".to_owned()), None)
+                .expect("context")
+                .with_proof("proof-1"),
+        )
+        .with_context_user("u-1");
+        run(port.void_invoice("inv1", 3, &command_key("inv1", 3))).expect("void held");
+        port.set_context(None);
+        run(port.void_invoice("inv1", 3, &command_key("inv1", 3))).expect("void lost");
+        port.set_context(Some(
+            erpx_client::Context::new("co-b", "asg-b", 8, 1, None, None).expect("context b"),
+        ));
+        run(port.void_invoice("inv1", 3, &command_key("inv1", 3))).expect("void restored");
+        let sent = seen.lock().expect("lock");
+        assert_eq!(sent.len(), 3);
+        assert_eq!(head_count(&sent[0], "x-erpx-context-user"), 1);
+        assert_eq!(head(&sent[0], "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(head(&sent[0], "x-erpx-context-company"), Some("co-a"));
+        assert_eq!(head_count(&sent[1], "x-erpx-context-user"), 0);
+        for name in CTX_HEADERS {
+            assert_eq!(head_count(&sent[1], name), 0, "{name}");
+        }
+        assert_eq!(head(&sent[1], "host"), Some("acme.jesadakorn.com"));
+        assert_eq!(head_count(&sent[2], "x-erpx-context-user"), 1);
+        assert_eq!(head(&sent[2], "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(head(&sent[2], "x-erpx-context-company"), Some("co-b"));
+        assert_eq!(head(&sent[2], "x-erpx-context-proof"), None);
+        drop(sent);
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+            FakeH {
+                seen: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            },
+        )
+        .with_context(
+            erpx_client::Context::new("co-a", "asg-a", 7, 3, None, None).expect("context"),
+        )
+        .with_context_user("u-1")
+        .with_context_user("");
+        let sent = port.send_headers();
+        assert_eq!(head_count(&sent, "x-erpx-context-user"), 0);
+    }
+
+    #[test]
+    fn invalid_context_user_replacement_never_retransmits_prior_actor() {
+        fn build(
+            seen: std::sync::Arc<std::sync::Mutex<Vec<Vec<(String, String)>>>>,
+        ) -> HttpFinancePort<FakeH> {
+            HttpFinancePort::new(
+                "http://bank.test",
+                "acme",
+                vec![
+                    ("Authorization".to_owned(), "Bearer kept".to_owned()),
+                    ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+                ],
+                FakeH { seen },
+            )
+            .with_context(
+                erpx_client::Context::new("co-a", "asg-a", 7, 3, None, None).expect("context"),
+            )
+            .with_context_user("u-1")
+        }
+        let mut rejected: Vec<String> = ["", "bad\nuser", "bad\tuser", "bäd"]
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect();
+        rejected.push("a".repeat(257));
+        for replacement in rejected {
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let port = build(seen.clone()).with_context_user(replacement.as_str());
+            let sent = port.send_headers();
+            assert_eq!(
+                head_count(&sent, "x-erpx-context-user"),
+                0,
+                "{replacement:?}"
+            );
+            assert_eq!(head(&sent, "x-erpx-context-user"), None, "{replacement:?}");
+            assert_eq!(head(&sent, "Authorization"), Some("Bearer kept"));
+            assert_eq!(head(&sent, "x-erpx-context-company"), Some("co-a"));
+            run(port.void_invoice("inv1", 3, &command_key("inv1", 3))).expect("void");
+            let sent = seen.lock().expect("lock");
+            assert_eq!(sent.len(), 1);
+            assert_eq!(
+                head_count(&sent[0], "x-erpx-context-user"),
+                0,
+                "{replacement:?}"
+            );
+            assert_eq!(head(&sent[0], "x-erpx-context-user"), None, "{replacement:?}");
+            assert_eq!(head(&sent[0], "x-erpx-context-company"), Some("co-a"));
+            drop(sent);
+        }
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = build(seen.clone())
+            .with_context_user("")
+            .with_context_user("u-2");
+        let sent = port.send_headers();
+        assert_eq!(head_count(&sent, "x-erpx-context-user"), 1);
+        assert_eq!(head(&sent, "x-erpx-context-user"), Some("u-2"));
+        run(port.void_invoice("inv1", 3, &command_key("inv1", 3))).expect("void restamped");
+        let sent = seen.lock().expect("lock");
+        assert_eq!(head(&sent[0], "x-erpx-context-user"), Some("u-2"));
+        drop(sent);
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = build(seen.clone());
+        port.set_context(Some(
+            erpx_client::Context::new("co-b", "asg-b", 8, 1, None, None).expect("context b"),
+        ));
+        let sent = port.send_headers();
+        assert_eq!(head_count(&sent, "x-erpx-context-user"), 1);
+        assert_eq!(head(&sent, "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(head(&sent, "x-erpx-context-company"), Some("co-b"));
+        run(port.void_invoice("inv1", 3, &command_key("inv1", 3))).expect("void preserved");
+        let sent = seen.lock().expect("lock");
+        assert_eq!(head(&sent[0], "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(head(&sent[0], "x-erpx-context-company"), Some("co-b"));
     }
 
     #[test]
@@ -19661,6 +21063,122 @@ mod detail_tests {
         assert_eq!(head(&sent[1], "x-erpx-context-company"), Some("co-b"));
         assert_eq!(head(&sent[1], "x-erpx-context-assignment"), Some("asg-b"));
         assert_eq!(head(&sent[2], "x-erpx-context-company"), None);
+    }
+
+    struct Switch {
+        slot: std::sync::Arc<std::sync::Mutex<Option<Context>>>,
+        next: Option<Context>,
+        status: u16,
+        body: String,
+        fail: bool,
+    }
+
+    impl Transport for Switch {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            *self.slot.lock().expect("lock") = self.next.clone();
+            if self.fail {
+                return Err("network down".into());
+            }
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            *self.slot.lock().expect("lock") = self.next.clone();
+            if self.fail {
+                return Err("network down".into());
+            }
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used here".into())
+        }
+    }
+
+    #[test]
+    fn scope_switch_during_request_discards_old_reply_and_error_details() {
+        fn held(company: &str, assignment: &str) -> Context {
+            Context::new(company, assignment, 1, 1, Some("bkk".to_owned()), None)
+                .expect("context")
+        }
+        fn make(
+            status: u16,
+            body: &str,
+            next: Option<Context>,
+            fail: bool,
+        ) -> HttpFinancePort<Switch> {
+            let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(held("co-a", "asg-a"))));
+            HttpFinancePort::new(
+                "http://bank.test",
+                "acme",
+                Vec::new(),
+                Switch {
+                    slot: slot.clone(),
+                    next,
+                    status,
+                    body: body.to_owned(),
+                    fail,
+                },
+            )
+            .with_shared_context(slot)
+            .with_context_user("u-1")
+        }
+        let stale = FinanceError::Unavailable(STALE_SCOPE.into());
+        let page = r#"{"data":{"items":[],"nextCursor":null},"context":{"role":"accountant","permissions":["finance.read","finance.write"]}}"#;
+        let port = make(200, page, Some(held("co-b", "asg-b")), false);
+        assert_eq!(run(port.list_invoices(None)).expect_err("stale get"), stale);
+        assert_eq!(run(port.access()).expect("access"), Access::none());
+        let voided_body = r#"{"data":{"id":"inv1","status":"voided","version":4},"context":{}}"#;
+        let port = make(200, voided_body, Some(held("co-b", "asg-b")), false);
+        assert_eq!(
+            run(port.void_invoice("inv1", 3, &command_key("inv1", 3))).expect_err("stale post"),
+            stale
+        );
+        let denied = r#"{"error":{"code":"FORBIDDEN","message":"old-scope invoice detail"},"context":{}}"#;
+        let port = make(403, denied, None, false);
+        assert_eq!(
+            run(port.void_invoice("inv1", 3, &command_key("inv1", 3)))
+                .expect_err("stale denied"),
+            stale
+        );
+        let port = make(200, voided_body, None, true);
+        assert_eq!(
+            run(port.void_invoice("inv1", 3, &command_key("inv1", 3))).expect_err("stale fail"),
+            stale
+        );
+        let port = make(200, voided_body, Some(held("co-a", "asg-a")), false);
+        assert_eq!(
+            run(port.void_invoice("inv1", 3, &command_key("inv1", 3))).expect("live void").version,
+            4
+        );
+        let port = make(200, page, Some(held("co-a", "asg-a")), false);
+        assert!(run(port.list_invoices(None)).expect("live page").items.is_empty());
+        assert!(run(port.access()).expect("access").read);
+        let port = make(200, voided_body, Some(held("co-a", "asg-a")), true);
+        assert_eq!(
+            run(port.void_invoice("inv1", 3, &command_key("inv1", 3))).expect_err("live fail"),
+            FinanceError::Unavailable("network down".into())
+        );
     }
 
     #[test]
@@ -19824,14 +21342,17 @@ mod detail_tests {
 
     #[test]
     fn created_parses_and_rejects_split_totals() {
-        let body = r#"{"data":{"id":"journal-1","number":"J-1","status":"draft","version":1,"debit":"100.00","credit":"100.00","fxRateMicros":1000000,"baseCurrency":"THB"},"context":{}}"#;
-        let created = created_of(&data(body)).expect("created");
-        assert_eq!(created.number, "J-1");
+        let key = "test-create-key-1";
+        let body = format!(r#"{{"data":{{"id":"journal-{key}","number":"J-{key}","status":"draft","version":1,"debit":"100.00","credit":"100.00","fxRateMicros":1000000,"baseCurrency":"THB"}},"context":{{}}}}"#);
+        let created = created_of(&data(&body), key).expect("created");
+        assert_eq!(created.number, format!("J-{key}"));
         assert_eq!(created.debit_minor, 10_000);
-        let split = r#"{"data":{"id":"journal-1","number":"J-1","status":"draft","version":1,"debit":"100.00","credit":"99.99","baseCurrency":"THB"},"context":{}}"#;
-        assert!(created_of(&data(split)).is_err());
-        let stale = r#"{"data":{"id":"journal-1","number":"J-1","status":"draft","version":0,"debit":"100.00","credit":"100.00","baseCurrency":"THB"},"context":{}}"#;
-        assert!(created_of(&data(stale)).is_err());
+        let split = format!(r#"{{"data":{{"id":"journal-{key}","number":"J-{key}","status":"draft","version":1,"debit":"100.00","credit":"99.99","baseCurrency":"THB"}},"context":{{}}}}"#);
+        assert!(created_of(&data(&split), key).is_err());
+        let stale = format!(r#"{{"data":{{"id":"journal-{key}","number":"J-{key}","status":"draft","version":0,"debit":"100.00","credit":"100.00","baseCurrency":"THB"}},"context":{{}}}}"#);
+        assert!(created_of(&data(&stale), key).is_err());
+        let foreign = r#"{"data":{"id":"journal-other","number":"J-other","status":"draft","version":1,"debit":"100.00","credit":"100.00","baseCurrency":"THB"},"context":{}}"#;
+        assert!(created_of(&data(foreign), key).is_err());
     }
 
     #[test]
@@ -19887,18 +21408,17 @@ mod detail_tests {
     #[test]
     fn create_posts_body_and_key() {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let key = create_key("0123456789abcdef0123456789abcdef").expect("key");
         let port = HttpFinancePort::new(
             "http://bank.test",
             "acme",
             Vec::new(),
             Fake {
                 status: 201,
-                body: r#"{"data":{"id":"journal-1","number":"J-1","status":"draft","version":1,"debit":"100.00","credit":"100.00","fxRateMicros":1000000,"baseCurrency":"THB"},"context":{}}"#
-                    .to_owned(),
+                body: format!(r#"{{"data":{{"id":"journal-{key}","number":"J-{key}","status":"draft","version":1,"debit":"100.00","credit":"100.00","fxRateMicros":1000000,"baseCurrency":"THB"}},"context":{{}}}}"#),
                 seen: seen.clone(),
             },
         );
-        let key = create_key("0123456789abcdef0123456789abcdef").expect("key");
         let created = run(port.create_journal(&draft_input(), "THB", &key)).expect("created");
         assert_eq!(created.status, "draft");
         let calls = seen.lock().expect("lock");
@@ -19908,6 +21428,24 @@ mod detail_tests {
         let sent: Value = serde_json::from_str(&calls[0].1).expect("sent json");
         assert_eq!(sent["lines"][0]["debit"], "100.00");
         assert_eq!(sent["lines"][1]["credit"], "100.00");
+    }
+
+    #[test]
+    fn create_rejects_foreign_receipt() {
+        let key = create_key("0123456789abcdef0123456789abcdef").expect("key");
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 201,
+                body: r#"{"data":{"id":"journal-other","number":"J-other","status":"draft","version":1,"debit":"100.00","credit":"100.00","fxRateMicros":1000000,"baseCurrency":"THB"},"context":{}}"#
+                    .to_owned(),
+                seen: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            },
+        );
+        let error = run(port.create_journal(&draft_input(), "THB", &key)).expect_err("foreign");
+        assert!(matches!(error, FinanceError::Unavailable(_)), "{error}");
     }
 
     #[test]
@@ -20085,6 +21623,38 @@ mod detail_tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].code, "1000");
         assert_eq!(list[0].currency, None);
+    }
+
+    #[test]
+    fn account_list_rejects_accounts_for_another_chart() {
+        let other = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            GetFake {
+                status: 200,
+                body: r#"{"data":{"chart":{"id":"c2"},"accounts":[{"id":"a1","code":"1000","name":"Cash","status":"active","currency":null}],"periods":[]},"context":{}}"#
+                    .to_owned(),
+            },
+        );
+        assert!(matches!(
+            run(other.list_accounts("c1")),
+            Err(FinanceError::Unavailable(_))
+        ));
+        let missing = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            GetFake {
+                status: 200,
+                body: r#"{"data":{"accounts":[{"id":"a1","code":"1000","name":"Cash","status":"active","currency":null}],"periods":[]},"context":{}}"#
+                    .to_owned(),
+            },
+        );
+        assert!(matches!(
+            run(missing.list_accounts("c1")),
+            Err(FinanceError::Unavailable(_))
+        ));
     }
 
     fn bank_txn_json() -> Value {
@@ -20997,6 +22567,334 @@ mod detail_tests {
         assert!(detail.access.can_approve());
         assert_eq!(detail.access.role.as_deref(), Some("accountant"));
         assert_eq!(seen.lock().expect("lock").len(), 1);
+    }
+
+    fn supplier_batch_row(id: &str) -> Value {
+        serde_json::json!({
+            "id": id,
+            "company_id": "company-1",
+            "currency": "THB",
+            "bank_account_id": "bank-1",
+            "planned_date": "2026-10-08",
+            "status": "draft",
+            "version": 1,
+            "pending_count": 2,
+            "failed_count": 0,
+            "unknown_count": 1,
+            "created_by": "preparer-1",
+            "approved_by": null,
+            "approval_reason": null,
+            "exported_by": null,
+            "export_command_id": null,
+            "export_hash": null,
+            "created_at": 1700000000,
+            "updated_at": 1700000001
+        })
+    }
+
+    #[test]
+    fn supplier_batch_list_reads_rows_abilities_and_exact_path() {
+        let body = serde_json::json!({
+            "data": [supplier_batch_row("batch-1"), supplier_batch_row("batch-2")],
+            "context": {"userId": "user-1", "canRead": true, "canCreate": true, "canApprove": false, "canPay": true}
+        })
+        .to_string();
+        let (port, seen) = get_port(vec![reply(&body)]);
+        let port = port.with_context(
+            erpx_client::Context::new("company-1", "asg-1", 1, 1, None, None).expect("context"),
+        );
+        let page = run(port.list_supplier_batches()).expect("supplier batch page");
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].company_id, "company-1");
+        assert_eq!(page.items[0].planned_date, "2026-10-08");
+        assert_eq!(page.items[0].pending_count, 2);
+        assert_eq!(page.items[0].unknown_count, 1);
+        assert!(page.access.read && page.access.can_write() && page.access.can_pay());
+        assert!(!page.access.can_approve());
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].ends_with("/finance/supplier-batches"), "{}", calls[0]);
+        assert!(!calls[0].contains('?'));
+    }
+
+    #[test]
+    fn supplier_batch_list_rejects_foreign_duplicate_and_oversized_rows() {
+        let mut foreign = supplier_batch_row("batch-1");
+        foreign["company_id"] = serde_json::json!("company-2");
+        assert!(supplier_batches_of(std::slice::from_ref(&foreign), Some("company-1")).is_err());
+        let duplicates = vec![supplier_batch_row("batch-1"), supplier_batch_row("batch-1")];
+        assert!(supplier_batches_of(&duplicates, Some("company-1")).is_err());
+        let oversized: Vec<Value> = (0..201)
+            .map(|index| supplier_batch_row(&format!("batch-{index}")))
+            .collect();
+        assert!(supplier_batches_of(&oversized, Some("company-1")).is_err());
+        let mut bad_status = supplier_batch_row("batch-1");
+        bad_status["status"] = serde_json::json!("paid");
+        assert!(supplier_batch_of(&bad_status).is_none());
+        let mut bad_date = supplier_batch_row("batch-1");
+        bad_date["planned_date"] = serde_json::json!("08/10/2026");
+        assert!(supplier_batch_of(&bad_date).is_none());
+        let mut bad_count = supplier_batch_row("batch-1");
+        bad_count["failed_count"] = serde_json::json!(-1);
+        assert!(supplier_batch_of(&bad_count).is_none());
+        let mut missing_counts = supplier_batch_row("batch-1");
+        missing_counts
+            .as_object_mut()
+            .expect("object")
+            .remove("pending_count");
+        let parsed = supplier_batch_of(&missing_counts).expect("counts default");
+        assert_eq!(parsed.pending_count, 0);
+    }
+
+    #[test]
+    fn supplier_batch_list_default_is_unavailable_not_fabricated() {
+        assert!(matches!(
+            run(SummaryOnly.list_supplier_batches()).expect_err("default"),
+            FinanceError::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn expense_access_default_is_none_not_granted() {
+        assert_eq!(
+            run(SummaryOnly.expense_access()).expect("default"),
+            Access::none()
+        );
+    }
+
+    #[test]
+    fn expense_access_reads_expense_permissions_from_expenses() {
+        let body = r#"{"data":{"expenses":[],"options":{}},"context":{"companyId":"co-a","role":"accountant","permissions":["expense.read","expense.prepare"]}}"#;
+        let (port, seen) = get_port(vec![reply(body)]);
+        let port = port
+            .with_context(
+                Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None)
+                    .expect("context"),
+            )
+            .with_context_user("u-1");
+        let access = run(port.expense_access()).expect("access");
+        assert!(access.read && access.can_write());
+        assert!(!access.can_approve() && !access.pay);
+        assert_eq!(access.role.as_deref(), Some("accountant"));
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].ends_with("/holdings/acme/expenses"), "{}", calls[0]);
+        assert!(!calls[0].contains("/finance/"), "{}", calls[0]);
+        assert!(!calls[0].contains('?'));
+        drop(calls);
+        let invoice_perms = r#"{"data":{"expenses":[],"options":{}},"context":{"companyId":"co-a","role":"accountant","permissions":["finance.read","finance.write","finance.approve","finance.pay"]}}"#;
+        let (port, _seen) = get_port(vec![reply(invoice_perms)]);
+        let port = port
+            .with_context(
+                Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None)
+                    .expect("context"),
+            )
+            .with_context_user("u-1");
+        assert_eq!(
+            run(port.expense_access()).expect("invoice permissions ignored"),
+            Access {
+                role: Some("accountant".to_owned()),
+                ..Access::none()
+            }
+        );
+        let manager = r#"{"data":{"expenses":[],"options":{}},"context":{"companyId":"co-a","role":"accountant","permissions":["people.manage"]}}"#;
+        let (port, _seen) = get_port(vec![reply(manager)]);
+        let port = port
+            .with_context(
+                Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None)
+                    .expect("context"),
+            )
+            .with_context_user("u-1");
+        let access = run(port.expense_access()).expect("people manager");
+        assert!(access.read && access.can_write());
+    }
+
+    #[test]
+    fn expense_access_ignores_untrusted_grant_fields() {
+        let body = r#"{"data":{"canWrite":true,"access":{"write":true}},"context":{"companyId":"co-a","role":"admin","canCreate":true,"canRead":true,"permissions":["finance.write"]}}"#;
+        let (port, _seen) = get_port(vec![reply(body)]);
+        let port = port
+            .with_context(
+                Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None)
+                    .expect("context"),
+            )
+            .with_context_user("u-1");
+        assert_eq!(
+            run(port.expense_access()).expect("empty permissions"),
+            Access {
+                role: Some("admin".to_owned()),
+                ..Access::none()
+            }
+        );
+        let bare = r#"{"data":[{"id":"chart-1","name":"Main","base_currency":"THB","status":"active"}],"context":{"canCreate":true}}"#;
+        let (port, _seen) = get_port(vec![reply(bare)]);
+        let port = port
+            .with_context(
+                Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None)
+                    .expect("context"),
+            )
+            .with_context_user("u-1");
+        assert!(matches!(
+            run(port.expense_access()).expect_err("no permissions"),
+            FinanceError::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn expense_access_rejects_stale_tenant_reply() {
+        let body = r#"{"data":{"expenses":[],"options":{}},"context":{"companyId":"co-b","permissions":["expense.read","expense.prepare"]}}"#;
+        let (port, _seen) = get_port(vec![reply(body)]);
+        let port = port
+            .with_context(
+                Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None)
+                    .expect("context"),
+            )
+            .with_context_user("u-1");
+        assert_eq!(
+            run(port.expense_access()).expect_err("stale tenant"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+    }
+
+    #[test]
+    fn expense_access_requires_sealed_company_context() {
+        let authorized = |port: HttpFinancePort<QueueFake>| {
+            port.with_context(
+                Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None)
+                    .expect("context"),
+            )
+            .with_context_user("u-1")
+        };
+        let sealed = r#"{"data":{"expenses":[],"options":{}},"context":{"companyId":"co-a","role":"finance_preparer","permissions":["expense.read","expense.prepare","expense.approve","expense.pay"]}}"#;
+        let (port, _seen) = get_port(vec![reply(sealed)]);
+        let access = run(authorized(port).expense_access()).expect("sealed access");
+        assert!(access.read && access.can_write() && access.can_approve() && access.can_pay());
+        assert_eq!(access.role.as_deref(), Some("finance_preparer"));
+        for body in [
+            r#"{"data":{"expenses":[],"options":{}},"context":{"role":"finance_preparer","permissions":["expense.prepare"]}}"#,
+            r#"{"data":{"expenses":[],"options":{}},"context":{"company_id":"co-a","role":"finance_preparer","permissions":["expense.prepare"]}}"#,
+            r#"{"data":{"expenses":[],"options":{}},"context":{"companyId":"co-a","permissions":["expense.prepare"]}}"#,
+            r#"{"data":{"expenses":[],"options":{}},"context":{"companyId":"co-a","role":"","permissions":["expense.prepare"]}}"#,
+        ] {
+            let (port, _seen) = get_port(vec![reply(body)]);
+            assert!(
+                matches!(
+                    run(authorized(port).expense_access()).expect_err("unbound grants"),
+                    FinanceError::Unavailable(_)
+                ),
+                "{body}"
+            );
+        }
+        let (port, seen) = get_port(vec![reply(sealed)]);
+        assert_eq!(
+            run(port.expense_access()).expect_err("no held context"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        assert!(seen.lock().expect("lock").is_empty());
+        let (port, seen) = get_port(vec![reply(sealed)]);
+        let port = port.with_context(
+            Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None).expect("context"),
+        );
+        assert_eq!(
+            run(port.expense_access()).expect_err("no context user"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        assert!(seen.lock().expect("lock").is_empty());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 201,
+                body: r#"{"data":{"id":"expense-1","status":"draft","stage":"draft","version":1},"context":{}}"#
+                    .to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        assert_eq!(
+            run(port.create_expense(&expense_create_input(), "expense-create-0123456789abcdef"))
+                .expect_err("no held context"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        assert!(seen.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn expense_access_denied_and_unauthorized_surface() {
+        let (port, _seen) = get_port(vec![err_reply(403, "FORBIDDEN", "No access.")]);
+        let port = port
+            .with_context(
+                Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None)
+                    .expect("context"),
+            )
+            .with_context_user("u-1");
+        assert_eq!(
+            run(port.expense_access()).expect_err("denied"),
+            FinanceError::Forbidden("No access.".to_owned())
+        );
+        let (port, _seen) = get_port(vec![err_reply(401, "UNAUTHORIZED", "Sign in.")]);
+        let port = port
+            .with_context(
+                Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None)
+                    .expect("context"),
+            )
+            .with_context_user("u-1");
+        assert_eq!(
+            run(port.expense_access()).expect_err("unauthenticated"),
+            FinanceError::Unauthorized
+        );
+    }
+
+    #[test]
+    fn supplier_batch_access_defaults_read_false_without_evidence() {
+        let absent = serde_json::json!({
+            "data": [],
+            "context": {"canCreate": true, "canApprove": false, "canPay": true}
+        })
+        .to_string();
+        let access = supplier_batch_access_of_body(&absent);
+        assert!(!access.read && access.can_write() && access.can_pay());
+        assert!(!access.can_approve());
+        let denied = serde_json::json!({
+            "data": [],
+            "context": {"canRead": false, "canCreate": true, "canPay": true}
+        })
+        .to_string();
+        assert!(!supplier_batch_access_of_body(&denied).read);
+        let malformed_flag = serde_json::json!({
+            "data": [],
+            "context": {"canRead": "yes", "canCreate": true}
+        })
+        .to_string();
+        assert!(!supplier_batch_access_of_body(&malformed_flag).read);
+        let allowed = serde_json::json!({
+            "data": [],
+            "context": {"canRead": true, "canCreate": true, "canPay": true}
+        })
+        .to_string();
+        let access = supplier_batch_access_of_body(&allowed);
+        assert!(access.read && access.can_write() && access.can_pay());
+        let permitted = serde_json::json!({
+            "data": [],
+            "context": {"permissions": ["finance.read", "finance.write", "finance.pay"]}
+        })
+        .to_string();
+        let access = supplier_batch_access_of_body(&permitted);
+        assert!(access.read && access.can_write() && access.can_pay());
+        assert_eq!(supplier_batch_access_of_body("{}"), Access::none());
+        assert_eq!(supplier_batch_access_of_body("not json"), Access::none());
+        let body = serde_json::json!({
+            "data": [supplier_batch_row("batch-1")],
+            "context": {"userId": "user-1", "canCreate": true, "canApprove": false, "canPay": true}
+        })
+        .to_string();
+        let (port, _seen) = get_port(vec![reply(&body)]);
+        let port = port.with_context(
+            erpx_client::Context::new("company-1", "asg-1", 1, 1, None, None).expect("context"),
+        );
+        let page = run(port.list_supplier_batches()).expect("supplier batch page");
+        assert!(!page.access.read && page.access.can_write() && page.access.can_pay());
     }
 
     #[test]
@@ -22254,6 +24152,201 @@ mod detail_tests {
         ))
         .expect_err("default create must fail");
         assert!(matches!(error, FinanceError::Unavailable(_)));
+        let error = run(SummaryOnly.get_accrual_schedule_detail("sched-1"))
+            .expect_err("default schedule detail must fail");
+        assert!(matches!(error, FinanceError::Unavailable(_)));
+        let error = run(SummaryOnly.get_accrual_run_detail("run-1"))
+            .expect_err("default run detail must fail");
+        assert!(matches!(error, FinanceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn accrual_schedule_detail_found_missing_denied_and_duplicate() {
+        let (port, seen) = get_port(vec![reply(&accrual_workspace_body())]);
+        let outcome = run(port.get_accrual_schedule_detail("  sched-1  ")).expect("found");
+        let AccrualScheduleDetailOutcome::Found(detail) = outcome else {
+            panic!("expected found schedule detail");
+        };
+        assert_eq!(detail.schedule.id, "sched-1");
+        assert_eq!(detail.runs.len(), 1);
+        assert_eq!(detail.runs[0].id, "run-1");
+        assert!(detail.access.read && detail.access.write);
+        assert_eq!(detail.current_user_id.as_deref(), Some("user-9"));
+        assert!(
+            seen.lock()
+                .expect("lock")[0]
+                .ends_with("/finance/accrual-schedules")
+        );
+        let (port, _) = get_port(vec![reply(&accrual_workspace_body())]);
+        assert_eq!(
+            run(port.get_accrual_schedule_detail("sched-404")).expect("missing"),
+            AccrualScheduleDetailOutcome::Missing
+        );
+        let (port, _) = get_port(vec![err_reply(
+            403,
+            "FINANCE_PERMISSION_REQUIRED",
+            "Finance read permission is required.",
+        )]);
+        assert_eq!(
+            run(port.get_accrual_schedule_detail("sched-1")).expect("denied"),
+            AccrualScheduleDetailOutcome::Denied
+        );
+        let mut body: Value =
+            serde_json::from_str(&accrual_workspace_body()).expect("workspace json");
+        let duplicate = body["data"]["schedules"][0].clone();
+        body["data"]["schedules"]
+            .as_array_mut()
+            .expect("schedules")
+            .push(duplicate);
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert_eq!(
+            run(port.get_accrual_schedule_detail("sched-1")).expect("duplicate"),
+            AccrualScheduleDetailOutcome::Duplicate
+        );
+    }
+
+    #[test]
+    fn accrual_run_detail_found_missing_denied_and_duplicate() {
+        let (port, _) = get_port(vec![reply(&accrual_workspace_body())]);
+        let outcome = run(port.get_accrual_run_detail("run-1")).expect("found");
+        let AccrualRunDetailOutcome::Found(detail) = outcome else {
+            panic!("expected found run detail");
+        };
+        assert_eq!(detail.run.id, "run-1");
+        assert_eq!(detail.run.schedule_id, "sched-1");
+        assert_eq!(
+            detail.schedule.map(|schedule| schedule.id),
+            Some("sched-1".to_owned())
+        );
+        assert_eq!(detail.current_user_id.as_deref(), Some("user-9"));
+        let (port, _) = get_port(vec![reply(&accrual_workspace_body())]);
+        assert_eq!(
+            run(port.get_accrual_run_detail("run-404")).expect("missing"),
+            AccrualRunDetailOutcome::Missing
+        );
+        let (port, _) = get_port(vec![err_reply(401, "UNAUTHORIZED", "Sign in required.")]);
+        assert_eq!(
+            run(port.get_accrual_run_detail("run-1")).expect("denied"),
+            AccrualRunDetailOutcome::Denied
+        );
+        let mut body: Value =
+            serde_json::from_str(&accrual_workspace_body()).expect("workspace json");
+        let duplicate_run = body["data"]["runs"][0].clone();
+        body["data"]["runs"]
+            .as_array_mut()
+            .expect("runs")
+            .push(duplicate_run);
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert_eq!(
+            run(port.get_accrual_run_detail("run-1")).expect("duplicate run"),
+            AccrualRunDetailOutcome::Duplicate
+        );
+        let mut body: Value =
+            serde_json::from_str(&accrual_workspace_body()).expect("workspace json");
+        let duplicate_schedule = body["data"]["schedules"][0].clone();
+        body["data"]["schedules"]
+            .as_array_mut()
+            .expect("schedules")
+            .push(duplicate_schedule);
+        let (port, _) = get_port(vec![reply(&body.to_string())]);
+        assert_eq!(
+            run(port.get_accrual_run_detail("run-1")).expect("duplicate schedule"),
+            AccrualRunDetailOutcome::Duplicate
+        );
+    }
+
+    #[test]
+    fn accrual_detail_rejects_blank_id_before_transport() {
+        let (port, seen) = get_port(vec![reply(&accrual_workspace_body())]);
+        assert!(matches!(
+            run(port.get_accrual_schedule_detail("  ")),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(port.get_accrual_run_detail("")),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert!(seen.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn accrual_detail_stale_company_switch_is_not_missing_or_denied() {
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(
+            erpx_client::Context::new(
+                "co-a",
+                "asg-a",
+                1,
+                1,
+                Some("bkk".to_owned()),
+                None,
+            )
+            .expect("context a"),
+        )));
+        let next = erpx_client::Context::new(
+            "co-b",
+            "asg-b",
+            1,
+            1,
+            Some("bkk".to_owned()),
+            None,
+        )
+        .expect("context b");
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Switch {
+                slot: slot.clone(),
+                next: Some(next),
+                status: 200,
+                body: accrual_workspace_body(),
+                fail: false,
+            },
+        )
+        .with_shared_context(slot.clone())
+        .with_context_user("u-1");
+        assert_eq!(
+            run(port.get_accrual_schedule_detail("sched-1")).expect_err("stale schedule"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(
+            erpx_client::Context::new(
+                "co-a",
+                "asg-a",
+                1,
+                1,
+                Some("bkk".to_owned()),
+                None,
+            )
+            .expect("context a"),
+        )));
+        let next = erpx_client::Context::new(
+            "co-b",
+            "asg-b",
+            1,
+            1,
+            Some("bkk".to_owned()),
+            None,
+        )
+        .expect("context b");
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Switch {
+                slot: slot.clone(),
+                next: Some(next),
+                status: 200,
+                body: accrual_workspace_body(),
+                fail: false,
+            },
+        )
+        .with_shared_context(slot)
+        .with_context_user("u-1");
+        assert_eq!(
+            run(port.get_accrual_run_detail("run-1")).expect_err("stale run"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
     }
 
     fn dimension_input() -> DimensionCreateInput {
@@ -23075,6 +25168,7 @@ mod detail_tests {
         let workspace = period_close_workspace_of(
             &parsed,
             "period-1",
+            Some("company-1"),
             Access::none(),
             Some("reviewer-1".to_owned()),
         )
@@ -23093,16 +25187,40 @@ mod detail_tests {
         assert_eq!(workspace.vat_ready, Some(true));
         assert!(!workspace.reconciliation_ready);
         assert_eq!(workspace.blockers, 4);
-        assert!(period_close_workspace_of(&parsed, "period-2", Access::none(), None).is_err());
+        assert!(
+            period_close_workspace_of(&parsed, "period-2", Some("company-1"), Access::none(), None)
+                .is_err()
+        );
+        assert!(
+            period_close_workspace_of(&parsed, "period-1", Some("company-2"), Access::none(), None)
+                .is_err()
+        );
+        let mut no_company = parsed.clone();
+        no_company["period"]
+            .as_object_mut()
+            .expect("period object")
+            .remove("company_id");
+        assert!(
+            period_close_workspace_of(&no_company, "period-1", None, Access::none(), None).is_err()
+        );
         let mut split = parsed.clone();
         split["blockers"] = Value::from(3);
-        assert!(period_close_workspace_of(&split, "period-1", Access::none(), None).is_err());
+        assert!(
+            period_close_workspace_of(&split, "period-1", Some("company-1"), Access::none(), None)
+                .is_err()
+        );
         let mut bad_state = parsed.clone();
         bad_state["period"]["state"] = Value::from("archived");
-        assert!(period_close_workspace_of(&bad_state, "period-1", Access::none(), None).is_err());
+        assert!(
+            period_close_workspace_of(&bad_state, "period-1", Some("company-1"), Access::none(), None)
+                .is_err()
+        );
         let mut negative = parsed.clone();
         negative["readiness"]["draftJournals"] = Value::from(-1);
-        assert!(period_close_workspace_of(&negative, "period-1", Access::none(), None).is_err());
+        assert!(
+            period_close_workspace_of(&negative, "period-1", Some("company-1"), Access::none(), None)
+                .is_err()
+        );
     }
 
     #[test]
@@ -23239,6 +25357,68 @@ mod detail_tests {
         let calls = seen.lock().expect("lock");
         assert_eq!(calls.len(), 1);
         assert!(calls[0].ends_with("/finance/periods/period-1/workspace"));
+    }
+
+    #[test]
+    fn period_workspace_rejects_wrong_company_and_stale_switch() {
+        fn held(company: &str, assignment: &str) -> Context {
+            Context::new(company, assignment, 1, 1, Some("bkk".to_owned()), None)
+                .expect("context")
+        }
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let matching = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            PeriodGetFake {
+                status: 200,
+                body: period_workspace_body(),
+                seen: seen.clone(),
+            },
+        )
+        .with_context(held("company-1", "asg-1"));
+        assert_eq!(
+            run(matching.get_period_close_workspace("period-1"))
+                .expect("matching workspace")
+                .period
+                .id,
+            "period-1"
+        );
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let wrong = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            PeriodGetFake {
+                status: 200,
+                body: period_workspace_body(),
+                seen: seen.clone(),
+            },
+        )
+        .with_context(held("company-2", "asg-1"));
+        assert!(matches!(
+            run(wrong.get_period_close_workspace("period-1")).expect_err("wrong company"),
+            FinanceError::Unavailable(_)
+        ));
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(held("company-1", "asg-a"))));
+        let stale = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Switch {
+                slot: slot.clone(),
+                next: Some(held("company-2", "asg-b")),
+                status: 200,
+                body: period_workspace_body(),
+                fail: false,
+            },
+        )
+        .with_shared_context(slot)
+        .with_context_user("u-1");
+        assert_eq!(
+            run(stale.get_period_close_workspace("period-1")).expect_err("stale workspace"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
     }
 
     #[test]

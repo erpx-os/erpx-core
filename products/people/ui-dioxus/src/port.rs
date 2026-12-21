@@ -2,8 +2,8 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
-use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::wire::{error_code, error_message, escape, public_headers, valid_command_key};
+use erpx_client::{Context, ContextIdentity, Transport, TransportResponse};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3307,6 +3307,9 @@ impl std::error::Error for PeopleError {}
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, PeopleError>> + Send + 'a>>;
 
 pub trait PeoplePort: Send + Sync {
+    fn scope_stamp(&self) -> String {
+        String::new()
+    }
     fn list_people<'a>(&'a self) -> Fut<'a, PersonPage>;
     fn get_person<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Person>>;
     fn get_person_profile<'a>(&'a self, _person_id: &'a str) -> Fut<'a, PersonProfile> {
@@ -4666,12 +4669,33 @@ const CTX_HEADERS: [&str; 6] = [
     "x-erpx-workspace-department",
 ];
 
+const STALE_HEADERS: [&str; 6] = [
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
+    "x-erpx-context-role",
+    "x-erpx-context-roles",
+    "x-erpx-requested-company",
+];
+
+fn authority_header(name: &str) -> bool {
+    CTX_HEADERS
+        .iter()
+        .any(|seen| seen.eq_ignore_ascii_case(name))
+        || STALE_HEADERS
+            .iter()
+            .any(|seen| seen.eq_ignore_ascii_case(name))
+        || name.eq_ignore_ascii_case("x-erpx-context-user")
+        || name.eq_ignore_ascii_case("x-erpx-context-record")
+}
+
 pub struct HttpPeoplePort<T: Transport> {
     base: String,
     slug: String,
     headers: Vec<(String, String)>,
     context: Option<Context>,
     context_user: Option<String>,
+    context_user_explicit: bool,
     transport: T,
 }
 
@@ -4688,36 +4712,83 @@ impl<T: Transport> HttpPeoplePort<T> {
             headers,
             context: None,
             context_user: None,
+            context_user_explicit: false,
             transport,
         }
     }
 
     pub fn with_context(mut self, context: Context) -> Self {
         self.context = Some(context);
+        if !self.context_user_explicit && self.context_user.is_none() {
+            let mut stamped = self
+                .headers
+                .iter()
+                .filter(|(name, _)| name.as_str() == "x-erpx-context-user");
+            if let Some((_, user_id)) = stamped.next() {
+                let user_id = user_id.clone();
+                if stamped.next().is_none()
+                    && !user_id.is_empty()
+                    && user_id.len() <= 256
+                    && user_id.chars().all(|ch| (' '..='~').contains(&ch))
+                {
+                    self.context_user = Some(user_id);
+                }
+            }
+        }
         self
     }
 
     pub fn with_context_user(mut self, user_id: impl Into<String>) -> Self {
+        self.context_user_explicit = true;
         let user_id = user_id.into();
         if !user_id.is_empty()
             && user_id.len() <= 256
             && user_id.chars().all(|ch| (' '..='~').contains(&ch))
         {
             self.context_user = Some(user_id);
+        } else {
+            self.context_user = None;
         }
         self
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
+        let base = public_headers(
+            &self.headers,
+            &[
+                "x-erpx-context-module",
+                "x-erpx-context-destination",
+                "x-erpx-context-proof",
+                "x-erpx-context-role",
+                "x-erpx-context-roles",
+            ],
+        );
         let strip_ctx = self.context.is_some();
-        let mut out: Vec<(String, String)> = self
-            .headers
+        let mut kept_ids: Vec<String> = Vec::new();
+        let mut out: Vec<(String, String)> = base
             .iter()
             .filter(|(name, _)| {
-                !strip_ctx
-                    || !CTX_HEADERS
+                if name.eq_ignore_ascii_case("x-erpx-context-record") {
+                    return false;
+                }
+                if strip_ctx
+                    && (CTX_HEADERS
                         .iter()
                         .any(|seen| seen.eq_ignore_ascii_case(name))
+                        || name.eq_ignore_ascii_case("x-erpx-requested-company"))
+                {
+                    return false;
+                }
+                if authority_header(name) {
+                    if kept_ids
+                        .iter()
+                        .any(|kept| kept.eq_ignore_ascii_case(name))
+                    {
+                        return false;
+                    }
+                    kept_ids.push(name.clone());
+                }
+                true
             })
             .cloned()
             .collect();
@@ -4736,8 +4807,8 @@ impl<T: Transport> HttpPeoplePort<T> {
                 out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
             }
         }
+        out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
         if let Some(user_id) = &self.context_user {
-            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
             out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
         }
         if !out
@@ -4760,12 +4831,17 @@ impl<T: Transport> HttpPeoplePort<T> {
 
     fn send_headers_with(&self, extra: &[(String, String)]) -> Vec<(String, String)> {
         let mut out = self.send_headers();
+        let kept: Vec<(String, String)> = extra
+            .iter()
+            .filter(|(name, _)| !authority_header(name))
+            .cloned()
+            .collect();
         out.retain(|(name, _)| {
-            !extra
+            !kept
                 .iter()
                 .any(|(seen, _)| seen.eq_ignore_ascii_case(name))
         });
-        out.extend(extra.iter().cloned());
+        out.extend(kept);
         out
     }
 
@@ -5611,7 +5687,7 @@ fn person_profile_of(data: &Value, person_id: &str, engagement_id: &str) -> Opti
     let mut tabs = Vec::new();
     for row in tab_rows {
         let tab = row.as_str()?;
-        if tab.is_empty() || tab.len() > 40 {
+        if tab.is_empty() || tab.len() > 40 || tabs.iter().any(|seen| seen == tab) {
             return None;
         }
         tabs.push(tab.to_owned());
@@ -5624,15 +5700,10 @@ fn person_profile_of(data: &Value, person_id: &str, engagement_id: &str) -> Opti
         Some(private) if private.is_object() => match private.get("person") {
             None | Some(Value::Null) => None,
             Some(person) if person.is_object() => {
-                if let Some(seen) = person.get("engagement_id").and_then(Value::as_str) {
-                    if seen != engagement_id {
-                        return None;
-                    }
-                }
-                if let Some(seen) = person.get("id").and_then(Value::as_str) {
-                    if seen != person_id {
-                        return None;
-                    }
+                if req_str(person, "id").as_deref() != Some(person_id)
+                    || req_str(person, "engagement_id").as_deref() != Some(engagement_id)
+                {
+                    return None;
                 }
                 profile_fields_of(person)
             }
@@ -8357,7 +8428,7 @@ fn roster_data_of(data: &Value) -> Option<RosterData> {
         None | Some(Value::Null) => None,
         Some(row) => Some(roster_week_of(row)?),
     };
-    Some(RosterData {
+    let data = RosterData {
         as_of: int_of(data, "asOf").filter(|value| *value >= 0)?,
         departments: roster_rows(data, "departments", roster_department_of)?,
         department_id: opt_id_of(data, "departmentId")?,
@@ -8377,7 +8448,126 @@ fn roster_data_of(data: &Value) -> Option<RosterData> {
         can_manage: bool_of(data, "canManage")?,
         can_approve: bool_of(data, "canApprove")?,
         purchase: roster_purchase_of(data)?,
-    })
+    };
+    roster_scope_ok(&data).then_some(data)
+}
+
+fn roster_scope_ok(data: &RosterData) -> bool {
+    if !valid_monday(&data.week_start)
+        || data.self_roster_required != data.self_person_id.is_some()
+    {
+        return false;
+    }
+    if !data.can_manage
+        && (!data.templates.is_empty()
+            || !data.people.is_empty()
+            || !data.coverage_gaps.is_empty())
+    {
+        return false;
+    }
+    if data.requests.iter().any(|request| {
+        let mut seen: Vec<&str> = Vec::new();
+        let actions_ok = request.permitted_actions.iter().all(|action| {
+            if seen.contains(&action.as_str()) {
+                false
+            } else {
+                seen.push(action.as_str());
+                ROSTER_DECISIONS.contains(&action.as_str())
+            }
+        });
+        !actions_ok
+            || (!matches!(
+                request.state.as_str(),
+                "pending_coworker" | "pending_manager"
+            ) && !request.permitted_actions.is_empty())
+    }) {
+        return false;
+    }
+    let Some(department) = data.department_id.as_deref() else {
+        return data.week.is_none()
+            && data.weeks.is_empty()
+            && data.templates.is_empty()
+            && data.shifts.is_empty()
+            && data.assignments.is_empty()
+            && data.requests.is_empty()
+            && data.people.is_empty()
+            && data.history.is_empty()
+            && data.conflicts.is_empty()
+            && data.coverage_gaps.is_empty();
+    };
+    if !data.departments.iter().any(|item| item.id == department) {
+        return false;
+    }
+    if !data
+        .weeks
+        .iter()
+        .all(|week| week.department_id == department && valid_monday(&week.week_start))
+    {
+        return false;
+    }
+    match &data.week {
+        Some(week) => {
+            if week.department_id != department
+                || week.week_start != data.week_start
+                || !data.weeks.iter().any(|item| item.id == week.id)
+            {
+                return false;
+            }
+        }
+        None => {
+            if data
+                .weeks
+                .iter()
+                .any(|week| week.week_start == data.week_start)
+            {
+                return false;
+            }
+        }
+    }
+    if !data
+        .templates
+        .iter()
+        .all(|template| template.department_id == department)
+        || !data
+            .requests
+            .iter()
+            .all(|request| request.department_id == department)
+        || !data
+            .coverage_gaps
+            .iter()
+            .all(|gap| valid_monday(&gap.week_start))
+    {
+        return false;
+    }
+    let mut referenced: Vec<&str> = data
+        .requests
+        .iter()
+        .map(|request| request.target_shift_id.as_str())
+        .collect();
+    for request in &data.requests {
+        if let Some(source_id) = &request.source_assignment_id {
+            if let Some(source) = data
+                .assignments
+                .iter()
+                .find(|assignment| &assignment.id == source_id)
+            {
+                referenced.push(source.shift_id.as_str());
+            }
+        }
+    }
+    data.shifts.iter().all(|shift| {
+        data.weeks.iter().any(|week| week.id == shift.week_id)
+            || referenced.contains(&shift.id.as_str())
+    }) && data
+        .assignments
+        .iter()
+        .all(|assignment| data.shifts.iter().any(|shift| shift.id == assignment.shift_id))
+        && data.conflicts.iter().all(|conflict| {
+            conflict
+                .shift_id
+                .as_deref()
+                .is_some_and(|id| data.shifts.iter().any(|shift| shift.id == id))
+        })
 }
 
 fn roster_opt_id_ok(value: &Option<String>) -> bool {
@@ -10162,7 +10352,7 @@ fn access_role_of(row: &Value) -> Option<AccessRoleRow> {
 }
 
 fn access_metadata_of(data: &Value) -> Option<AccessMetadata> {
-    Some(AccessMetadata {
+    let meta = AccessMetadata {
         tree: benefit_rows(data, "tree", 5000, access_node_of)?,
         root: word_of(data, "root")?,
         full_directory: bool_of(data, "fullDirectory")?,
@@ -10171,7 +10361,19 @@ fn access_metadata_of(data: &Value) -> Option<AccessMetadata> {
         roles: benefit_rows(data, "roles", 500, access_role_of)?,
         scope_kind: req_str(data, "scopeKind")?,
         scope_node_id: opt_id_of(data, "scopeNodeId")?,
-    })
+    };
+    if meta.tree.is_empty() || !meta.tree.iter().any(|node| node.id == meta.root) {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::new();
+    if meta.tree.iter().any(|node| !seen.insert(node.id.as_str())) {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::new();
+    if meta.roles.iter().any(|role| !seen.insert(role.id.as_str())) {
+        return None;
+    }
+    Some(meta)
 }
 
 fn access_entry_of(row: &Value) -> Option<AccessEntry> {
@@ -10181,11 +10383,16 @@ fn access_entry_of(row: &Value) -> Option<AccessEntry> {
     }
     let nodes = match row.get("nodes") {
         None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(values)) => values
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect(),
+        Some(Value::Array(values)) => {
+            let mut out = Vec::with_capacity(values.len());
+            for value in values {
+                let Some(value) = value.as_str().filter(|value| !value.is_empty()) else {
+                    return None;
+                };
+                out.push(value.to_owned());
+            }
+            out
+        }
         Some(_) => return None,
     };
     Some(AccessEntry {
@@ -10211,11 +10418,26 @@ fn access_page_of(data: &Value) -> Option<AccessEntriesPage> {
     if total < 0 {
         return None;
     }
-    Some(AccessEntriesPage {
+    let page = AccessEntriesPage {
         items: benefit_rows(data, "items", 30, access_entry_of)?,
         total,
         next_cursor: opt_text_of(data, "nextCursor")?,
-    })
+    };
+    if total < page.items.len() as i64
+        || page.items.iter().any(|item| item.nodes.is_empty())
+        || page
+            .items
+            .windows(2)
+            .any(|pair| pair[0].id >= pair[1].id)
+    {
+        return None;
+    }
+    if let Some(cursor) = &page.next_cursor
+        && (cursor.is_empty() || page.items.len() != 30 || page.total <= 30)
+    {
+        return None;
+    }
+    Some(page)
 }
 
 fn access_assignment_of(row: &Value) -> Option<AccessAssignmentRow> {
@@ -13295,6 +13517,43 @@ fn time_entry_commanded_of(
 }
 
 impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
+    fn scope_stamp(&self) -> String {
+        let headers = self.send_headers();
+        let base = if self.context.is_none() {
+            let mut stamp = String::new();
+            stamp.push_str(&self.slug.len().to_string());
+            stamp.push(':');
+            stamp.push_str(&self.slug);
+            stamp.push(';');
+            for name in CTX_HEADERS
+                .iter()
+                .chain(std::iter::once(&"x-erpx-context-user"))
+            {
+                match headers
+                    .iter()
+                    .find(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                    .map(|(_, value)| value.as_str())
+                {
+                    Some(value) => {
+                        stamp.push_str(&value.len().to_string());
+                        stamp.push(':');
+                        stamp.push_str(value);
+                        stamp.push(';');
+                    }
+                    None => stamp.push_str("-;"),
+                }
+            }
+            stamp
+        } else {
+            format!(
+                "{}\u{1f}{}",
+                self.slug,
+                ContextIdentity::stamp_with_user(&self.context, self.context_user.as_deref())
+            )
+        };
+        ContextIdentity::stamp_with_selector(&base, &headers)
+    }
+
     fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
         Box::pin(async move {
             let reply = self.get("/people-payroll/people-list")?;
@@ -14721,7 +14980,14 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
             }
             let reply = self.get(&suffix)?;
             let data = data_of(&reply.body)?;
-            roster_data_of(&data).ok_or_else(|| PeopleError::Unavailable("malformed roster".into()))
+            let roster = roster_data_of(&data)
+                .ok_or_else(|| PeopleError::Unavailable("malformed roster".into()))?;
+            if (!department.is_empty() && roster.department_id.as_deref() != Some(department))
+                || (!week.is_empty() && roster.week_start != week)
+            {
+                return Err(PeopleError::Unavailable("roster scope mismatch".into()));
+            }
+            Ok(roster)
         })
     }
 
@@ -15630,24 +15896,40 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
         pay_group_id: Option<&'a str>,
     ) -> Fut<'a, PostingView> {
         Box::pin(async move {
-            let suffix = match pay_group_id {
-                Some(value) if !value.trim().is_empty() => {
-                    if !query_id_ok(value.trim()) {
+            let requested = match pay_group_id {
+                Some(value) if !value.trim().is_empty() => Some(value.trim()),
+                _ => None,
+            };
+            let suffix = match requested {
+                Some(value) => {
+                    if !query_id_ok(value) {
                         return Err(PeopleError::Invalid(
                             "pay group id is invalid".into(),
                         ));
                     }
                     format!(
                         "/people/payroll/posting-prerequisites?payGroupId={}",
-                        escape(value.trim())
+                        escape(value)
                     )
                 }
                 _ => "/people/payroll/posting-prerequisites".to_owned(),
             };
             let reply = self.get(&suffix)?;
             let data = data_of(&reply.body)?;
-            posting_view_of(&data)
-                .ok_or_else(|| PeopleError::Unavailable("malformed posting prerequisites".into()))
+            let view = posting_view_of(&data).ok_or_else(|| {
+                PeopleError::Unavailable("malformed posting prerequisites".into())
+            })?;
+            let mismatch = match (requested, view.selection.as_ref()) {
+                (Some(want), Some(selection)) => selection.id != want,
+                (None, Some(_)) => true,
+                _ => false,
+            };
+            if mismatch {
+                return Err(PeopleError::Unavailable(
+                    "posting prerequisites scope mismatch".into(),
+                ));
+            }
+            Ok(view)
         })
     }
 
@@ -16471,9 +16753,23 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
             }
             let reply = self.get(&suffix)?;
             let data = data_of(&reply.body)?;
-            access_page_of(&data).ok_or_else(|| {
+            let page = access_page_of(&data).ok_or_else(|| {
                 PeopleError::Unavailable("malformed people access entries".into())
-            })
+            })?;
+            if !query.is_empty() {
+                let q = query.to_lowercase();
+                let foreign = page.items.iter().any(|item| {
+                    !format!("{} {}", item.label, item.email.as_deref().unwrap_or_default())
+                        .to_lowercase()
+                        .contains(&q)
+                });
+                if foreign {
+                    return Err(PeopleError::Unavailable(
+                        "malformed people access entries".into(),
+                    ));
+                }
+            }
+            Ok(page)
         })
     }
 
@@ -16503,6 +16799,7 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
                 ));
             }
             let mut seen = std::collections::HashSet::new();
+            let mut want: Vec<&str> = Vec::with_capacity(ids.len());
             let mut parts = String::new();
             for id in ids {
                 let id = id.trim();
@@ -16511,6 +16808,7 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
                         "Choose one assignment for each of up to four people.".into(),
                     ));
                 }
+                want.push(id);
                 parts.push_str(&format!("assignment={}&", escape(id)));
             }
             parts.pop();
@@ -16520,7 +16818,22 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
             let comparison = access_comparison_of(&data).ok_or_else(|| {
                 PeopleError::Unavailable("malformed access comparison".into())
             })?;
-            if comparison.assignments.len() != ids.len() {
+            let foreign_decision = match data.get("decisions") {
+                Some(Value::Array(rows)) => rows.iter().any(|row| {
+                    !row.get("assignmentId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|owner| want.contains(&owner))
+                }),
+                _ => false,
+            };
+            if foreign_decision
+                || comparison.assignments.len() != want.len()
+                || comparison
+                    .assignments
+                    .iter()
+                    .zip(&want)
+                    .any(|(row, asked)| row.id != *asked)
+            {
                 return Err(PeopleError::Unavailable(
                     "access comparison mismatch".into(),
                 ));
@@ -16573,7 +16886,7 @@ mod tests {
         assert!(matches!(err, PeopleError::Unauthorized));
     }
 
-    fn run<T>(future: impl Future<Output = T>) -> T {
+    pub(crate) fn run<T>(future: impl Future<Output = T>) -> T {
         let mut future = Box::pin(future);
         let waker = Waker::noop();
         let mut cx = TaskContext::from_waker(&waker);
@@ -16586,13 +16899,13 @@ mod tests {
     }
 
     #[derive(Clone)]
-    struct Rec {
+    pub(crate) struct Rec {
         log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
         replies: Arc<Mutex<VecDeque<Result<(u16, String), String>>>>,
     }
 
     impl Rec {
-        fn new(status: u16, body: &str) -> Self {
+        pub(crate) fn new(status: u16, body: &str) -> Self {
             Self {
                 log: Arc::new(Mutex::new(Vec::new())),
                 replies: Arc::new(Mutex::new(
@@ -16601,7 +16914,7 @@ mod tests {
             }
         }
 
-        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        pub(crate) fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
             self.log.lock().expect("log lock").clone()
         }
 
@@ -16659,7 +16972,7 @@ mod tests {
         }
     }
 
-    fn http(transport: Rec) -> HttpPeoplePort<Rec> {
+    pub(crate) fn http(transport: Rec) -> HttpPeoplePort<Rec> {
         let context =
             Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context");
         HttpPeoplePort::new(
@@ -16676,6 +16989,488 @@ mod tests {
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn send_headers_drop_stale_authority_and_extra_cannot_override() {
+        fn values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        let stale = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let port = HttpPeoplePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                stale("x-erpx-context-company", "stale-co"),
+                stale("x-erpx-context-company", "stale-co-2"),
+                stale("x-erpx-context-assignment", "stale-asg"),
+                stale("x-erpx-workspace-branch", "stale-branch"),
+                stale("x-erpx-workspace-department", "stale-dept"),
+                stale("X-ERPX-Context-Module", "stale-module"),
+                stale("x-erpx-context-destination", "stale-dest"),
+                stale("x-erpx-context-proof", "stale-proof"),
+                stale("x-erpx-context-role", "stale-role"),
+                stale("x-erpx-context-roles", "stale-roles"),
+                stale("x-erpx-requested-company", "stale-req"),
+                stale("x-erpx-context-user", "stale-user"),
+                stale("x-erpx-context-permissions", "people.read"),
+                stale("authorization", "Bearer kept"),
+                stale("x-custom", "kept"),
+            ],
+            Rec::new(200, "{}"),
+        )
+        .with_context(
+            Context::new(
+                "co1",
+                "asg1",
+                7,
+                3,
+                Some("bkk".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+        )
+        .with_context_user("u-1");
+        let headers = port.send_headers_with(&[
+            stale("x-erpx-context-company", "extra-co"),
+            stale("x-erpx-workspace-branch", "extra-branch"),
+            stale("x-erpx-context-role", "extra-role"),
+            stale("x-erpx-context-user", "extra-user"),
+            stale("x-erpx-requested-company", "extra-req"),
+            stale("x-erpx-benefits-personal", "1"),
+        ]);
+        assert_eq!(values(&headers, "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(values(&headers, "x-erpx-context-assignment"), vec!["asg1"]);
+        assert_eq!(values(&headers, "x-erpx-workspace-branch"), vec!["bkk"]);
+        assert_eq!(
+            values(&headers, "x-erpx-workspace-department"),
+            vec!["ops"]
+        );
+        assert_eq!(values(&headers, "x-erpx-context-user"), vec!["u-1"]);
+        for name in [
+            "x-erpx-context-module",
+            "x-erpx-context-destination",
+            "x-erpx-context-proof",
+            "x-erpx-context-role",
+            "x-erpx-context-roles",
+            "x-erpx-requested-company",
+        ] {
+            assert!(values(&headers, name).is_empty(), "{name}");
+        }
+        assert_eq!(values(&headers, "x-erpx-benefits-personal"), vec!["1"]);
+        assert_eq!(values(&headers, "authorization"), vec!["Bearer kept"]);
+        assert_eq!(values(&headers, "x-custom"), vec!["kept"]);
+        assert_eq!(
+            values(&headers, "x-erpx-context-permissions"),
+            vec!["people.read"]
+        );
+        let bare = HttpPeoplePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                stale("x-erpx-context-company", "stamped-co"),
+                stale("x-erpx-context-company", "stamped-co-2"),
+                stale("x-erpx-requested-company", "selected-co"),
+                stale("x-erpx-context-role", "stale-role"),
+                stale("x-erpx-context-user", "stamped-user"),
+            ],
+            Rec::new(200, "{}"),
+        );
+        let headers = bare.send_headers();
+        assert_eq!(values(&headers, "x-erpx-context-company"), vec!["stamped-co"]);
+        assert_eq!(
+            values(&headers, "x-erpx-requested-company"),
+            vec!["selected-co"]
+        );
+        assert!(values(&headers, "x-erpx-context-user").is_empty());
+        assert!(values(&headers, "x-erpx-context-role").is_empty());
+        let invalid = HttpPeoplePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![stale("X-Erpx-Context-User", "stale-user")],
+            Rec::new(200, "{}"),
+        )
+        .with_context_user("");
+        assert!(values(&invalid.send_headers(), "x-erpx-context-user").is_empty());
+        let valid = HttpPeoplePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![stale("X-Erpx-Context-User", "stale-user")],
+            Rec::new(200, "{}"),
+        )
+        .with_context_user("u-2");
+        assert_eq!(
+            values(&valid.send_headers(), "x-erpx-context-user"),
+            vec!["u-2"]
+        );
+    }
+
+    #[test]
+    fn with_context_user_rejected_replacement_clears_prior_actor() {
+        fn values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        let long = "x".repeat(257);
+        for invalid in ["", "bad\u{1}user", long.as_str()] {
+            let port = HttpPeoplePort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![
+                    ("authorization".to_owned(), "Bearer kept".to_owned()),
+                    ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+                ],
+                Rec::new(200, "{}"),
+            )
+            .with_context(Context::new("co1", "asg1", 7, 3, None, None).expect("context"))
+            .with_context_user("u-current");
+            let before = port.scope_stamp();
+            let port = port.with_context_user(invalid);
+            assert_ne!(before, port.scope_stamp());
+            let headers = port.send_headers();
+            assert!(values(&headers, "x-erpx-context-user").is_empty());
+            assert_eq!(values(&headers, "authorization"), vec!["Bearer kept"]);
+            assert_eq!(values(&headers, "x-erpx-context-company"), vec!["co1"]);
+            let cleared = port.scope_stamp();
+            let port = port.with_context_user(invalid);
+            assert_eq!(cleared, port.scope_stamp());
+            let port = port.with_context_user("u-next");
+            assert_eq!(
+                values(&port.send_headers(), "x-erpx-context-user"),
+                vec!["u-next"]
+            );
+            let port = port.with_context(
+                Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context"),
+            );
+            let headers = port.send_headers();
+            assert_eq!(values(&headers, "x-erpx-context-user"), vec!["u-next"]);
+            assert_eq!(values(&headers, "x-erpx-workspace-branch"), vec!["bkk"]);
+        }
+    }
+
+    #[test]
+    fn stamped_context_user_survives_payroll_company_switch_on_read_and_write() {
+        fn values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        let digest = "a".repeat(64);
+        let detail_body = format!(
+            r#"{{"data":{{"run":{{"id":"run-1","status":"preview","mode":"production","version":2,"input_digest":"{digest}","submitted_by":null,"approved_by":null,"posted_by":null,"adjustment_of_run_id":null}}}}}}"#
+        );
+        let calc_body = r#"{"data":{"id":"run-1","status":"preview","version":3,"totals":{"gross":1000,"deductions":100,"employer":50,"net":900,"headcount":2}}}"#;
+        let rec = Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            replies: Arc::new(Mutex::new(
+                vec![
+                    Ok((200, detail_body.clone())),
+                    Ok((200, detail_body.clone())),
+                    Ok((200, calc_body.to_owned())),
+                    Ok((200, detail_body)),
+                ]
+                .into_iter()
+                .collect(),
+            )),
+        };
+        let port = HttpPeoplePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("x-erpx-context-user".to_owned(), "u-active".to_owned())],
+            rec.clone(),
+        )
+        .with_context(Context::new("co1", "asg1", 7, 3, None, None).expect("context"));
+        run(port.get_run_detail("run-1"))
+            .expect("detail")
+            .expect("present");
+        let port = port
+            .with_context(Context::new("co2", "asg2", 4, 1, None, None).expect("context"));
+        run(port.get_run_detail("run-1"))
+            .expect("detail after switch")
+            .expect("present");
+        run(port.calculate_run(
+            &RunCalculate {
+                id: "run-1".to_owned(),
+            },
+            "people-payroll-calculate:abc123",
+        ))
+        .expect("calculated");
+        let cleared = port
+            .with_context_user("bad\u{1}user")
+            .with_context(Context::new("co3", "asg3", 1, 1, None, None).expect("context"));
+        run(cleared.get_run_detail("run-1"))
+            .expect("detail after clear")
+            .expect("present");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(values(&calls[0].2, "x-erpx-context-user"), vec!["u-active"]);
+        assert_eq!(values(&calls[0].2, "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(values(&calls[1].2, "x-erpx-context-user"), vec!["u-active"]);
+        assert_eq!(values(&calls[1].2, "x-erpx-context-company"), vec!["co2"]);
+        assert_eq!(values(&calls[2].2, "x-erpx-context-user"), vec!["u-active"]);
+        assert_eq!(values(&calls[2].2, "x-erpx-context-company"), vec!["co2"]);
+        assert!(values(&calls[3].2, "x-erpx-context-user").is_empty());
+        assert_eq!(values(&calls[3].2, "x-erpx-context-company"), vec!["co3"]);
+    }
+
+    #[test]
+    fn send_headers_strip_stale_record_from_base_and_extra() {
+        fn values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        let stale = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let port = HttpPeoplePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                stale("X-ERPX-CONTEXT-RECORD", "stale-1"),
+                stale("authorization", "Bearer kept"),
+                stale("x-erpx-context-record", "stale-2"),
+                stale("x-custom", "kept"),
+            ],
+            Rec::new(200, "{}"),
+        )
+        .with_context(
+            Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context"),
+        )
+        .with_context_user("u-1");
+        let headers = port.send_headers_with(&[
+            stale("X-ErPx-CoNtExT-ReCoRd", "extra-1"),
+            stale("x-erpx-context-record", "extra-2"),
+            stale("x-erpx-benefits-personal", "1"),
+        ]);
+        assert_eq!(values(&headers, "x-erpx-context-record"), Vec::<&str>::new());
+        assert_eq!(values(&headers, "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(values(&headers, "x-erpx-context-user"), vec!["u-1"]);
+        assert_eq!(values(&headers, "authorization"), vec!["Bearer kept"]);
+        assert_eq!(values(&headers, "x-erpx-benefits-personal"), vec!["1"]);
+        assert_eq!(values(&headers, "x-custom"), vec!["kept"]);
+        let bare = HttpPeoplePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![stale("x-erpx-context-record", "stale-bare")],
+            Rec::new(200, "{}"),
+        );
+        assert_eq!(
+            values(&bare.send_headers(), "x-erpx-context-record"),
+            Vec::<&str>::new()
+        );
+        let switched = HttpPeoplePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            headers,
+            Rec::new(200, "{}"),
+        )
+        .with_context(Context::new("co2", "asg2", 4, 1, None, None).expect("context"))
+        .with_context_user("u-2");
+        let headers = switched.send_headers();
+        assert_eq!(values(&headers, "x-erpx-context-record"), Vec::<&str>::new());
+        assert_eq!(values(&headers, "x-erpx-context-company"), vec!["co2"]);
+        assert_eq!(values(&headers, "x-erpx-context-user"), vec!["u-2"]);
+    }
+
+    #[test]
+    fn scope_stamp_tracks_slug_company_assignment_branch_and_actor() {
+        fn build(
+            slug: &str,
+            company: &str,
+            assignment: &str,
+            branch: Option<&str>,
+            user: Option<&str>,
+        ) -> HttpPeoplePort<Rec> {
+            let port = HttpPeoplePort::new(
+                "http://127.0.0.1:4100",
+                slug.to_owned(),
+                vec![],
+                Rec::new(200, "{}"),
+            )
+            .with_context(
+                Context::new(
+                    company.to_owned(),
+                    assignment.to_owned(),
+                    7,
+                    3,
+                    branch.map(str::to_owned),
+                    None,
+                )
+                .expect("context"),
+            );
+            match user {
+                Some(user) => port.with_context_user(user),
+                None => port,
+            }
+        }
+        let base = build("acme", "co1", "asg1", Some("bkk"), Some("u-1"));
+        assert_eq!(
+            base.scope_stamp(),
+            build("acme", "co1", "asg1", Some("bkk"), Some("u-1")).scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build("northstar", "co1", "asg1", Some("bkk"), Some("u-1")).scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build("acme", "co2", "asg1", Some("bkk"), Some("u-1")).scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build("acme", "co1", "asg2", Some("bkk"), Some("u-1")).scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build("acme", "co1", "asg1", Some("hkt"), Some("u-1")).scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build("acme", "co1", "asg1", Some("bkk"), Some("u-2")).scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build("acme", "co1", "asg1", Some("bkk"), None).scope_stamp()
+        );
+        let stamped = |company: &str| {
+            HttpPeoplePort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![(
+                    "x-erpx-context-company".to_owned(),
+                    company.to_owned(),
+                )],
+                Rec::new(200, "{}"),
+            )
+        };
+        assert_ne!(stamped("co1").scope_stamp(), stamped("co2").scope_stamp());
+        assert_ne!(stamped("co1").scope_stamp(), base.scope_stamp());
+        let bare = |company: &str, requested: Option<&str>, user: Option<&str>| {
+            let mut headers =
+                vec![("x-erpx-context-company".to_owned(), company.to_owned())];
+            if let Some(requested) = requested {
+                headers.push((
+                    "x-erpx-requested-company".to_owned(),
+                    requested.to_owned(),
+                ));
+            }
+            let port = HttpPeoplePort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                headers,
+                Rec::new(200, "{}"),
+            );
+            match user {
+                Some(user) => port.with_context_user(user),
+                None => port,
+            }
+        };
+        assert_eq!(
+            bare("co1", Some("sel1"), None).scope_stamp(),
+            bare("co1", Some("sel1"), None).scope_stamp()
+        );
+        assert_ne!(
+            bare("co1", Some("sel1"), None).scope_stamp(),
+            bare("co1", Some("sel2"), None).scope_stamp()
+        );
+        assert_ne!(
+            bare("co1", Some("sel1"), None).scope_stamp(),
+            bare("co1", None, None).scope_stamp()
+        );
+        assert_ne!(
+            bare("co1", None, Some("u-1")).scope_stamp(),
+            bare("co2", None, Some("u-1")).scope_stamp()
+        );
+        assert_eq!(
+            bare("co1", None, Some("u-1")).scope_stamp(),
+            bare("co1", None, Some("u-1")).scope_stamp()
+        );
+        assert_ne!(
+            bare("co1", None, Some("u-1")).scope_stamp(),
+            bare("co1", None, Some("u-2")).scope_stamp()
+        );
+        let plain_selected = |selector: Option<&str>| {
+            let mut headers: Vec<(String, String)> = Vec::new();
+            if let Some(selector) = selector {
+                headers.push(("x-erpx-requested-company".to_owned(), selector.to_owned()));
+            }
+            HttpPeoplePort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                headers,
+                Rec::new(200, "{}"),
+            )
+        };
+        assert_eq!(
+            plain_selected(Some("sel-a")).scope_stamp(),
+            plain_selected(Some("sel-a")).scope_stamp()
+        );
+        assert_ne!(
+            plain_selected(Some("sel-a")).scope_stamp(),
+            plain_selected(Some("sel-b")).scope_stamp()
+        );
+        assert_ne!(
+            plain_selected(Some("sel-a")).scope_stamp(),
+            plain_selected(None).scope_stamp()
+        );
+        let ctx = || {
+            Context::new(
+                "co1",
+                "asg1",
+                7,
+                3,
+                Some("bkk".to_owned()),
+                None,
+            )
+            .expect("context")
+        };
+        let with_raw = HttpPeoplePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("x-erpx-requested-company".to_owned(), "sel-a".to_owned())],
+            Rec::new(200, "{}"),
+        )
+        .with_context(ctx())
+        .with_context_user("u-1");
+        let without_raw = HttpPeoplePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            Rec::new(200, "{}"),
+        )
+        .with_context(ctx())
+        .with_context_user("u-1");
+        assert!(with_raw
+            .send_headers()
+            .iter()
+            .all(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-requested-company")));
+        assert_eq!(with_raw.scope_stamp(), without_raw.scope_stamp());
+        let secret = |auth: &str, proof: &str| {
+            HttpPeoplePort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![
+                    ("x-erpx-context-company".to_owned(), "co1".to_owned()),
+                    ("authorization".to_owned(), auth.to_owned()),
+                    ("x-erpx-context-proof".to_owned(), proof.to_owned()),
+                ],
+                Rec::new(200, "{}"),
+            )
+        };
+        assert_eq!(
+            secret("Bearer a", "proof-a").scope_stamp(),
+            secret("Bearer b", "proof-b").scope_stamp()
+        );
     }
 
     fn save() -> PersonSave {
@@ -16806,6 +17601,54 @@ mod tests {
     fn facts_row() -> String {
         r#"{"data":{"person":{"id":"person-1","user_id":"user-1","legal_name":"Ada Lovelace","preferred_name":"Ada","email":"ada@example.test","phone":null,"work_email":"ada.work@example.test","work_phone":null,"country_code":"TH","status":"active","version":3,"engagement_id":"eng-1","engagement_version":2,"branch_id":"branch-1","department_id":"dep-1","job_title":"Engineer","worker_type":"employee","employment_type":"salaried","start_date":"2026-01-15","end_date":null,"currency":"THB","engagement_status":"active","manager_person_id":"person-9","pay_group_id":"pg-1","position_id":null,"level_id":"level-2"}}}"#
             .to_owned()
+    }
+
+    fn profile_data(private_person: Value, tabs: Value) -> Value {
+        serde_json::json!({
+            "selection": {"kind": "person", "id": "eng-1"},
+            "tab": "Profile",
+            "tabs": tabs,
+            "privatePerson": private_person,
+        })
+    }
+
+    #[test]
+    fn person_profile_rejects_stale_identity_and_duplicate_tabs() {
+        let tabs = serde_json::json!(["Profile", "Employment"]);
+        let full = serde_json::json!({"person": {"id": "person-1", "engagement_id": "eng-1", "legal_name": "Ada Lovelace", "preferred_name": "Ada", "email": "ada@example.test", "job_title": "Engineer"}});
+        let done = person_profile_of(&profile_data(full.clone(), tabs.clone()), "person-1", "eng-1")
+            .expect("matching profile");
+        assert_eq!(done.fields.expect("fields").name, "Ada Lovelace");
+        for private_person in [
+            serde_json::json!({"person": {"engagement_id": "eng-1", "legal_name": "Ada Lovelace", "preferred_name": "Ada"}}),
+            serde_json::json!({"person": {"id": "person-1", "legal_name": "Ada Lovelace", "preferred_name": "Ada"}}),
+            serde_json::json!({"person": {"id": "person-1", "engagement_id": "eng-9", "legal_name": "Ada Lovelace", "preferred_name": "Ada"}}),
+            serde_json::json!({"person": {"id": null, "engagement_id": "eng-1", "legal_name": "Ada Lovelace", "preferred_name": "Ada"}}),
+        ] {
+            assert!(
+                person_profile_of(&profile_data(private_person, tabs.clone()), "person-1", "eng-1")
+                    .is_none()
+            );
+        }
+        let duplicate_tabs = profile_data(full.clone(), serde_json::json!(["Profile", "Profile"]));
+        assert!(person_profile_of(&duplicate_tabs, "person-1", "eng-1").is_none());
+        let duplicate_tab = profile_data(full, serde_json::json!(["Profile", "Employment", "Employment"]));
+        assert!(person_profile_of(&duplicate_tab, "person-1", "eng-1").is_none());
+        let restricted = person_profile_of(
+            &profile_data(Value::Null, tabs.clone()),
+            "person-1",
+            "eng-1",
+        )
+        .expect("restricted profile");
+        assert!(restricted.fields.is_none());
+        let trimmed_person = serde_json::json!({"person": {"id": "person-1", "engagement_id": "eng-1", "pay_group_id": "pg-1"}});
+        let trimmed = person_profile_of(
+            &profile_data(trimmed_person, serde_json::json!(["Profile"])),
+            "person-1",
+            "eng-1",
+        )
+        .expect("trimmed profile");
+        assert!(trimmed.fields.is_none());
     }
 
     #[test]
@@ -17064,6 +17907,208 @@ mod tests {
         let port = http(rec);
         let err = run(port.get_hire_workspace("handoff-1")).expect_err("denied must fail");
         assert!(matches!(err, PeopleError::Unauthorized));
+    }
+
+    #[test]
+    fn http_get_roster_scope_mismatch_and_denied() {
+        let body = r#"{"data":{"asOf":1767225600000,"departments":[{"id":"dept-1","name":"Operations","branch_id":"br-1","branch_name":"Bangkok"}],"departmentId":"dept-1","weekStart":"2026-12-21","week":null,"weeks":[],"templates":[],"shifts":[],"assignments":[],"requests":[],"people":[],"history":[],"conflicts":[],"coverageGaps":[],"selfPersonId":null,"selfRosterRequired":false,"canManage":false,"canApprove":false},"context":{}}"#;
+        let rec = Rec::new(200, body);
+        let port = http(rec.clone());
+        let roster = run(port.get_roster("dept-1", "2026-12-21")).expect("roster");
+        assert_eq!(roster.department_id.as_deref(), Some("dept-1"));
+        assert_eq!(roster.week_start, "2026-12-21");
+        assert_eq!(roster.departments.len(), 1);
+        assert_eq!(roster.departments[0].id, "dept-1");
+        assert_eq!(roster.departments[0].name, "Operations");
+        assert_eq!(roster.departments[0].branch_name.as_deref(), Some("Bangkok"));
+        assert_eq!(roster.self_person_id, None);
+        assert!(!roster.self_roster_required);
+        assert!(!roster.can_manage);
+        assert!(!roster.can_approve);
+        assert_eq!(roster.purchase, None);
+        assert!(
+            rec.calls()[0]
+                .1
+                .ends_with("/people/roster?department=dept-1&week=2026-12-21")
+        );
+
+        let mismatched_dept = body
+            .replace("\"departmentId\":\"dept-1\"", "\"departmentId\":\"dept-2\"")
+            .replace(
+                "\"departments\":[{\"id\":\"dept-1\"",
+                "\"departments\":[{\"id\":\"dept-2\",\"name\":\"People\",\"branch_id\":\"br-1\",\"branch_name\":\"Bangkok\"},{\"id\":\"dept-1\"",
+            );
+        let rec = Rec::new(200, &mismatched_dept);
+        let port = http(rec);
+        let err = run(port.get_roster("dept-1", "2026-12-21"))
+            .expect_err("department mismatch must fail closed");
+        assert_eq!(
+            err,
+            PeopleError::Unavailable("roster scope mismatch".into())
+        );
+
+        let mismatched_week =
+            body.replace("\"weekStart\":\"2026-12-21\"", "\"weekStart\":\"2026-12-28\"");
+        let rec = Rec::new(200, &mismatched_week);
+        let port = http(rec);
+        let err = run(port.get_roster("dept-1", "2026-12-21"))
+            .expect_err("week mismatch must fail closed");
+        assert_eq!(
+            err,
+            PeopleError::Unavailable("roster scope mismatch".into())
+        );
+
+        let malformed = body.replace(
+            "\"week\":null",
+            "\"week\":{\"id\":\"wk-1\",\"department_id\":\"dept-1\",\"week_start\":\"2026-12-21\",\"timezone\":\"Asia/Bangkok\",\"state\":\"bogus\",\"version\":1}",
+        );
+        let rec = Rec::new(200, &malformed);
+        let port = http(rec);
+        let err = run(port.get_roster("dept-1", "2026-12-21"))
+            .expect_err("malformed roster must fail");
+        assert_eq!(err, PeopleError::Unavailable("malformed roster".into()));
+
+        let rec = Rec::new(
+            403,
+            r#"{"error":{"code":"ROSTER_SCOPE","message":"This department is outside your roster access."}}"#,
+        );
+        let port = http(rec);
+        let err = run(port.get_roster("dept-1", "2026-12-21")).expect_err("denied must fail");
+        assert_eq!(err, PeopleError::Unauthorized);
+    }
+
+    #[test]
+    fn http_get_roster_unbound_records_fail_closed() {
+        let body = r#"{"data":{"asOf":1767225600000,"departments":[{"id":"dept-1","name":"Operations","branch_id":"br-1","branch_name":"Bangkok"}],"departmentId":"dept-1","weekStart":"2026-12-21","week":null,"weeks":[],"templates":[],"shifts":[],"assignments":[],"requests":[],"people":[],"history":[],"conflicts":[],"coverageGaps":[],"selfPersonId":null,"selfRosterRequired":false,"canManage":false,"canApprove":false},"context":{}}"#;
+        let fails = |payload: &str, department: &str, week: &str| {
+            let port = http(Rec::new(200, payload));
+            let err =
+                run(port.get_roster(department, week)).expect_err("unbound roster must fail");
+            assert_eq!(err, PeopleError::Unavailable("malformed roster".into()));
+        };
+        fails(
+            &body.replace("\"weekStart\":\"2026-12-21\"", "\"weekStart\":\"2026-12-22\""),
+            "",
+            "",
+        );
+        fails(
+            &body.replace(
+                "\"week\":null",
+                "\"week\":{\"id\":\"wk-1\",\"branch_id\":\"br-1\",\"department_id\":\"dept-2\",\"week_start\":\"2026-12-21\",\"timezone\":\"Asia/Bangkok\",\"state\":\"draft\",\"version\":1,\"published_by\":null}",
+            ),
+            "dept-1",
+            "2026-12-21",
+        );
+        fails(
+            &body.replace(
+                "\"weeks\":[]",
+                "\"weeks\":[{\"id\":\"wk-1\",\"branch_id\":\"br-1\",\"department_id\":\"dept-2\",\"week_start\":\"2026-12-28\",\"timezone\":\"Asia/Bangkok\",\"state\":\"draft\",\"version\":1,\"published_by\":null}]",
+            ),
+            "dept-1",
+            "2026-12-21",
+        );
+        fails(
+            &body
+                .replace("\"canManage\":false", "\"canManage\":true")
+                .replace(
+                    "\"templates\":[]",
+                    "\"templates\":[{\"id\":\"tp-1\",\"department_id\":\"dept-2\",\"name\":\"Day\",\"start_time\":\"09:00\",\"end_time\":\"17:00\",\"capacity\":1,\"active\":true,\"version\":1}]",
+                ),
+            "dept-1",
+            "2026-12-21",
+        );
+        fails(
+            &body.replace(
+                "\"people\":[]",
+                "\"people\":[{\"person_id\":\"p-1\",\"legal_name\":\"A\",\"engagement_id\":\"e-1\"}]",
+            ),
+            "dept-1",
+            "2026-12-21",
+        );
+        fails(
+            &body
+                .replace("\"departmentId\":\"dept-1\"", "\"departmentId\":null")
+                .replace(
+                    "\"weeks\":[]",
+                    "\"weeks\":[{\"id\":\"wk-1\",\"branch_id\":\"br-1\",\"department_id\":\"dept-1\",\"week_start\":\"2026-12-28\",\"timezone\":\"Asia/Bangkok\",\"state\":\"draft\",\"version\":1,\"published_by\":null}]",
+                ),
+            "",
+            "",
+        );
+        fails(
+            &body.replace("\"selfRosterRequired\":false", "\"selfRosterRequired\":true"),
+            "dept-1",
+            "2026-12-21",
+        );
+        fails(
+            &body.replace(
+                "\"requests\":[]",
+                "\"requests\":[{\"id\":\"rq-1\",\"department_id\":\"dept-2\",\"kind\":\"extra\",\"requester_person_id\":\"p-1\",\"requester_name\":\"A\",\"coworker_person_id\":null,\"coworker_name\":null,\"source_assignment_id\":null,\"source_version\":null,\"target_shift_id\":\"sh-1\",\"target_assignment_id\":null,\"target_version\":null,\"state\":\"pending_manager\",\"reason\":\"cover\",\"decision_note\":\"\",\"version\":1,\"permittedActions\":[\"withdraw\"]}]",
+            ),
+            "dept-1",
+            "2026-12-21",
+        );
+        fails(
+            &body.replace(
+                "\"requests\":[]",
+                "\"requests\":[{\"id\":\"rq-1\",\"department_id\":\"dept-1\",\"kind\":\"extra\",\"requester_person_id\":\"p-1\",\"requester_name\":\"A\",\"coworker_person_id\":null,\"coworker_name\":null,\"source_assignment_id\":null,\"source_version\":null,\"target_shift_id\":\"sh-1\",\"target_assignment_id\":null,\"target_version\":null,\"state\":\"pending_manager\",\"reason\":\"cover\",\"decision_note\":\"\",\"version\":1,\"permittedActions\":[\"delete\"]}]",
+            ),
+            "dept-1",
+            "2026-12-21",
+        );
+        fails(
+            &body.replace(
+                "\"shifts\":[]",
+                "\"shifts\":[{\"id\":\"sh-1\",\"week_id\":\"wk-9\",\"template_id\":null,\"name\":\"Day\",\"local_date\":\"2026-12-21\",\"start_time\":\"09:00\",\"end_time\":\"17:00\",\"starts_at\":1,\"ends_at\":2,\"capacity\":1,\"state\":\"active\",\"version\":1}]",
+            ),
+            "dept-1",
+            "2026-12-21",
+        );
+    }
+
+    #[test]
+    fn http_get_posting_prerequisites_scope_pinned() {
+        fn view_body(selection: &str) -> String {
+            format!(
+                r#"{{"data":{{"companyId":"co1","available":true,"contextKey":null,"selection":{selection},"groups":[],"canCreateChart":false,"canCreateAccount":false,"canCreatePeriod":false,"canConfirmRate":false,"charts":[],"accounts":[],"periods":[],"rates":[],"unavailableReason":null}}}}"#
+            )
+        }
+        let grp1 = r#"{"id":"grp-1","name":"Monthly THB","currency":"THB","status":"active"}"#;
+        let grp2 = r#"{"id":"grp-2","name":"Weekly THB","currency":"THB","status":"active"}"#;
+        let rec = Rec::new(200, &view_body(grp1));
+        let port = http(rec.clone());
+        let view = run(port.get_posting_prerequisites(Some("grp-1"))).expect("matching view");
+        assert_eq!(view.selection.expect("selection").id, "grp-1");
+        assert!(
+            rec.calls()[0]
+                .1
+                .ends_with("/people/payroll/posting-prerequisites?payGroupId=grp-1")
+        );
+
+        let port = http(Rec::new(200, &view_body(grp2)));
+        let err = run(port.get_posting_prerequisites(Some("grp-1")))
+            .expect_err("selection mismatch must fail closed");
+        assert_eq!(
+            err,
+            PeopleError::Unavailable("posting prerequisites scope mismatch".into())
+        );
+
+        let port = http(Rec::new(200, &view_body(grp1)));
+        let err = run(port.get_posting_prerequisites(None))
+            .expect_err("unrequested selection must fail closed");
+        assert_eq!(
+            err,
+            PeopleError::Unavailable("posting prerequisites scope mismatch".into())
+        );
+
+        let port = http(Rec::new(200, &view_body("null")));
+        let view = run(port.get_posting_prerequisites(None)).expect("unselected view");
+        assert!(view.selection.is_none());
+
+        let port = http(Rec::new(200, &view_body("null")));
+        let view = run(port.get_posting_prerequisites(Some("grp-1")))
+            .expect("unavailable group view");
+        assert!(view.selection.is_none());
     }
 
     #[test]
@@ -19530,6 +20575,69 @@ mod tests {
         assert!(rec.calls().is_empty());
     }
 
+    #[test]
+    fn http_compare_access_pins_ids_scope_and_decisions() {
+        fn row(id: &str, scope_kind: &str, scope_node: &str) -> String {
+            format!(
+                r#"{{"id":"{id}","role":"hr_admin","scope_kind":"{scope_kind}","scope_node_id":{scope_node},"active":true}}"#
+            )
+        }
+        fn body(rows: &str, decisions: &str) -> String {
+            format!(
+                r#"{{"data":{{"assignments":[{rows}],"decisions":[{decisions}],"catalog":null}}}}"#
+            )
+        }
+        fn rejected(rows: &str, decisions: &str, asked: &[String]) {
+            let port = http(Rec::new(200, &body(rows, decisions)));
+            let err = run(port.compare_access(asked)).expect_err("mismatch must fail closed");
+            assert_eq!(
+                err,
+                PeopleError::Unavailable("access comparison mismatch".into())
+            );
+        }
+        let asked = vec![" asg-1 ".to_owned(), "asg-2".to_owned()];
+        let first = row("asg-1", "holding", "\"company-1\"");
+        let second = row("asg-2", "branch", "\"dept-1\"");
+        let foreign = row("asg-9", "holding", "\"company-1\"");
+        let decisions = r#"{"assignmentId":"asg-1"},{"assignmentId":"asg-1"},{"assignmentId":"asg-2"}"#;
+        let rec = Rec::new(200, &body(&format!("{first},{second}"), decisions));
+        let port = http(rec.clone());
+        let comparison = run(port.compare_access(&asked)).expect("pinned comparison");
+        assert_eq!(comparison.assignments.len(), 2);
+        assert_eq!(comparison.assignments[0].id, "asg-1");
+        assert_eq!(comparison.assignments[0].scope_kind, "holding");
+        assert_eq!(
+            comparison.assignments[0].scope_node_id.as_deref(),
+            Some("company-1")
+        );
+        assert_eq!(comparison.assignments[1].id, "asg-2");
+        assert_eq!(comparison.assignments[1].scope_kind, "branch");
+        assert_eq!(
+            comparison.assignments[1].scope_node_id.as_deref(),
+            Some("dept-1")
+        );
+        assert_eq!(comparison.decision_count, 3);
+        assert!(
+            rec.calls()[0]
+                .1
+                .ends_with("/people/access/compare?assignment=asg-1&assignment=asg-2")
+        );
+        rejected(&format!("{second},{first}"), decisions, &asked);
+        rejected(&format!("{first},{first}"), decisions, &asked);
+        rejected(&format!("{first},{foreign}"), decisions, &asked);
+        rejected(&first, decisions, &asked);
+        rejected(
+            &format!("{first},{second}"),
+            r#"{"assignmentId":"asg-9"}"#,
+            &asked,
+        );
+        rejected(
+            &format!("{first},{second}"),
+            r#"{"owner":"dec-1"}"#,
+            &asked,
+        );
+    }
+
     fn lifecycle_req() -> LifecycleInput {
         LifecycleInput {
             id: None,
@@ -20472,6 +21580,7 @@ mod tests {
 
 #[cfg(test)]
 mod exit_tests {
+    use super::tests::{Rec, http, run};
     use super::*;
 
     fn graph_data() -> Value {
@@ -20596,6 +21705,108 @@ mod exit_tests {
             "decisions": [{"assignmentId": "asg-1"}, {"assignmentId": "asg-1"}]
         })).expect("compare");
         assert_eq!(compare.decision_count, 2);
+    }
+
+    #[test]
+    fn access_metadata_rejects_foreign_root_and_duplicate_rows() {
+        fn meta(tree: Value, root: &str, roles: Value) -> Value {
+            serde_json::json!({
+                "tree": tree, "root": root, "fullDirectory": false, "canManage": true,
+                "currentUserId": "user-9", "roles": roles,
+                "scopeKind": "holding", "scopeNodeId": null
+            })
+        }
+        fn node(id: &str) -> Value {
+            serde_json::json!({"id": id, "parentId": null, "kind": "company", "label": "Acme", "source": "ERPX", "status": "active", "childCount": 0})
+        }
+        let role = serde_json::json!({"id": "hr_admin", "name": "HR Admin"});
+        let tree = || serde_json::json!([node("company-1")]);
+        let roles = || serde_json::json!([role.clone()]);
+        assert!(access_metadata_of(&meta(tree(), "company-1", roles())).is_some());
+        assert!(access_metadata_of(&meta(tree(), "company-9", roles())).is_none());
+        assert!(access_metadata_of(&meta(serde_json::json!([]), "company-1", roles())).is_none());
+        assert!(access_metadata_of(&meta(
+            serde_json::json!([node("company-1"), node("company-1")]),
+            "company-1",
+            roles()
+        ))
+        .is_none());
+        assert!(access_metadata_of(&meta(
+            tree(),
+            "company-1",
+            serde_json::json!([role.clone(), role])
+        ))
+        .is_none());
+    }
+
+    #[test]
+    fn http_access_entries_pin_query_and_page_scope() {
+        fn body(items: Value, total: i64, next: Value) -> String {
+            serde_json::json!({"data": {"items": items, "total": total, "nextCursor": next}})
+                .to_string()
+        }
+        fn rejected(items: Value, total: i64, next: Value) {
+            let port = http(Rec::new(200, &body(items, total, next)));
+            let err = run(port.list_access_entries("company-1", "ada", ""))
+                .expect_err("foreign page must fail closed");
+            assert_eq!(
+                err,
+                PeopleError::Unavailable("malformed people access entries".into())
+            );
+        }
+        let mut second = access_entry_json();
+        second["id"] = serde_json::json!("person:person-2");
+        second["label"] = serde_json::json!("Ada Byron");
+        second["email"] = serde_json::json!("byron@example.test");
+        let page_body = body(
+            serde_json::json!([access_entry_json(), second.clone()]),
+            2,
+            serde_json::json!(null),
+        );
+        let rec = Rec::new(200, &page_body);
+        let port = http(rec.clone());
+        let page =
+            run(port.list_access_entries("company-1", "ADA", "")).expect("pinned page");
+        assert_eq!(page.items.len(), 2);
+        assert!(rec.calls()[0]
+            .1
+            .ends_with("/people/access/entries?node=company-1&q=ADA"));
+        rejected(
+            serde_json::json!([second, access_entry_json()]),
+            2,
+            serde_json::json!(null),
+        );
+        rejected(serde_json::json!([access_entry_json()]), 0, serde_json::json!(null));
+        let mut foreign = access_entry_json();
+        foreign["label"] = serde_json::json!("Grace Hopper");
+        foreign["email"] = serde_json::json!("grace@example.test");
+        rejected(serde_json::json!([foreign]), 1, serde_json::json!(null));
+        let mut bare = access_entry_json();
+        bare["nodes"] = serde_json::json!([]);
+        rejected(serde_json::json!([bare]), 1, serde_json::json!(null));
+        rejected(
+            serde_json::json!([access_entry_json()]),
+            31,
+            serde_json::json!(""),
+        );
+        rejected(
+            serde_json::json!([access_entry_json()]),
+            31,
+            serde_json::json!("cursor-1"),
+        );
+        let forbidden = r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#;
+        let port = http(Rec::new(403, forbidden));
+        let err = run(port.list_access_entries("company-1", "", ""))
+            .expect_err("denied entries");
+        assert!(matches!(err, PeopleError::Unauthorized));
+        let port = http(Rec::new(403, forbidden));
+        let err = run(port.get_access_metadata()).expect_err("denied metadata");
+        assert!(matches!(err, PeopleError::Unauthorized));
+        let missing = r#"{"error":{"code":"ACCESS_OBJECT_NOT_FOUND","message":"This object is unavailable in your selected work context."}}"#;
+        let port = http(Rec::new(404, missing));
+        let err = run(port.list_access_entries("company-9", "", ""))
+            .expect_err("missing node");
+        assert!(matches!(err, PeopleError::NotFound));
     }
 
     fn detail_json_wrong() -> Value {

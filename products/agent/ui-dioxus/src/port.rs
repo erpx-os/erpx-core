@@ -2,9 +2,14 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use erpx_client::wire::{command_key, error_code, error_message, escape, valid_command_key};
-use erpx_client::{Transport, TransportResponse};
+use erpx_client::wire::{
+    command_key, error_code, error_message, escape, public_headers, valid_command_key,
+};
+use erpx_client::workspace_submission as ws;
+use erpx_client::{Context, HttpError, Transport, TransportResponse};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -224,6 +229,39 @@ pub struct SubmissionInput {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct WorkspaceSubmissionInput {
+    pub workspace: String,
+    pub form: String,
+    pub expected_menu_version: i64,
+    pub expected_document_version: i64,
+    pub values: Value,
+    pub nonce: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SubmissionGuard {
+    epoch: Arc<AtomicU64>,
+}
+
+impl SubmissionGuard {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn stamp(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
+    pub fn invalidate(&self) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn is_current(&self, stamp: u64) -> bool {
+        self.stamp() == stamp
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct PermissionImpactInput {
     pub definition: Value,
 }
@@ -289,6 +327,13 @@ pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, MenuEditorError>> + 
 fn unavailable(message: &str) -> MenuEditorError {
     MenuEditorError::Unavailable(message.to_owned())
 }
+
+fn stale_submission() -> MenuEditorError {
+    unavailable("stale or malformed submission receipt")
+}
+
+pub const PUBLISHED_WORKSPACE_UNAVAILABLE: &str =
+    "Published supplementary workspace is not available for this workspace.";
 
 pub trait MenuEditorPort: Send + Sync {
     fn generate<'a>(&'a self, _input: &'a GenerateInput) -> Fut<'a, GenerationRecord> {
@@ -359,6 +404,41 @@ pub trait MenuEditorPort: Send + Sync {
         })
     }
 
+    fn submit_workspace_form<'a>(
+        &'a self,
+        _input: &'a WorkspaceSubmissionInput,
+    ) -> Fut<'a, SubmissionReceipt> {
+        Box::pin(async move {
+            Err(unavailable(
+                "Workspace form submissions are not available in this workspace.",
+            ))
+        })
+    }
+
+    fn submit_workspace_form_if_current<'a>(
+        &'a self,
+        input: &'a WorkspaceSubmissionInput,
+        guard: &'a SubmissionGuard,
+        stamp: u64,
+    ) -> Fut<'a, SubmissionReceipt> {
+        Box::pin(async move {
+            if !guard.is_current(stamp) {
+                return Err(stale_submission());
+            }
+            let receipt = self.submit_workspace_form(input).await?;
+            if !guard.is_current(stamp) {
+                return Err(stale_submission());
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn submission_guard(&self) -> SubmissionGuard {
+        SubmissionGuard::new()
+    }
+
+    fn invalidate_submissions(&self) {}
+
     fn list_submissions<'a>(
         &'a self,
         _menu_id: &'a str,
@@ -369,6 +449,10 @@ pub trait MenuEditorPort: Send + Sync {
                 "Menu submissions are not available in this workspace.",
             ))
         })
+    }
+
+    fn published_workspace(&self, _menu_id: &str) -> Result<String, String> {
+        Err(PUBLISHED_WORKSPACE_UNAVAILABLE.to_owned())
     }
 }
 
@@ -401,19 +485,14 @@ fn binding(value: &str) -> bool {
 }
 
 fn core_ref(value: &str) -> bool {
-    value.split(['.', '_', '-']).next() == Some("core")
+    value.split('.').enumerate().any(|(index, segment)| {
+        segment == "core"
+            || (index == 0 && segment.split(['_', '-']).next() == Some("core"))
+    })
 }
 
 pub fn menu_id_ok(value: &str) -> bool {
     bounded(value, MAX_ID_CHARS)
-}
-
-fn slug_ok(value: &str) -> bool {
-    !value.is_empty()
-        && value.chars().count() <= 128
-        && value.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
-        })
 }
 
 fn default_matches(kind: &str, value: &Value) -> bool {
@@ -531,7 +610,7 @@ pub fn validate_definition(definition: &MenuDefinition) -> Result<(), MenuEditor
     Ok(())
 }
 
-fn definition_value(value: &Value) -> Option<MenuDefinition> {
+pub(crate) fn definition_value(value: &Value) -> Option<MenuDefinition> {
     let mut definition: MenuDefinition = serde_json::from_value(value.clone()).ok()?;
     if definition.state.is_empty() {
         definition.state = "draft".to_owned();
@@ -668,6 +747,63 @@ pub fn submission_key(menu_id: &str, body: &str) -> String {
     command_key("agent-menu-submit", &[menu_id, body])
 }
 
+pub fn workspace_submission_key(
+    holding: &str,
+    workspace: &str,
+    form: &str,
+    nonce: &str,
+    body: &str,
+) -> String {
+    ws::key_for(holding, workspace, form, &format!("{nonce}\n{body}"))
+}
+
+fn workspace_error(fail: ws::Fail) -> MenuEditorError {
+    let key = fail.key.clone();
+    match fail.error {
+        HttpError::SessionExpired { .. } => MenuEditorError::Unauthorized,
+        HttpError::Status {
+            status: 403,
+            code,
+            message,
+        } => MenuEditorError::Forbidden(format!("{code}: {message} (idempotency-key {key})")),
+        HttpError::Status {
+            status: 404, ..
+        } => MenuEditorError::NotFound,
+        HttpError::Status {
+            status: 409,
+            code,
+            message,
+        } => MenuEditorError::Conflict(format!("{code}: {message} (idempotency-key {key})")),
+        HttpError::Status {
+            status: 400 | 422,
+            code,
+            message,
+        } => MenuEditorError::Invalid(format!("{code}: {message} (idempotency-key {key})")),
+        HttpError::Status { message, .. } => {
+            MenuEditorError::Unavailable(format!("{message} (idempotency-key {key})"))
+        }
+        HttpError::Transport(message) => {
+            MenuEditorError::Unavailable(format!("{message} (idempotency-key {key})"))
+        }
+        HttpError::Malformed(message) => {
+            MenuEditorError::Unavailable(format!("{message} (idempotency-key {key})"))
+        }
+        HttpError::Invalid(message) => MenuEditorError::Invalid(message),
+        HttpError::Blocked(message) => MenuEditorError::Unavailable(message),
+    }
+}
+
+fn workspace_receipt(receipt: ws::Receipt) -> SubmissionReceipt {
+    SubmissionReceipt {
+        menu_id: receipt.menu_id,
+        company_id: receipt.company_id,
+        version: receipt.version,
+        collection: receipt.collection,
+        values: Value::Object(receipt.values.into_iter().collect()),
+        extension_values: Value::Object(receipt.extension_values.into_iter().collect()),
+    }
+}
+
 pub fn permission_impact_body(input: &PermissionImpactInput) -> Result<Value, MenuEditorError> {
     let definition = parse_definition(&input.definition)?;
     Ok(serde_json::json!({
@@ -750,6 +886,9 @@ pub struct HttpMenuEditorPort<T: Transport> {
     slug: String,
     headers: Vec<(String, String)>,
     transport: T,
+    workspace_context: Option<Context>,
+    workspace_actor: Option<String>,
+    submit_guard: SubmissionGuard,
 }
 
 impl<T: Transport> HttpMenuEditorPort<T> {
@@ -764,11 +903,38 @@ impl<T: Transport> HttpMenuEditorPort<T> {
             slug: holding_slug.into(),
             headers,
             transport,
+            workspace_context: None,
+            workspace_actor: None,
+            submit_guard: SubmissionGuard::new(),
         }
     }
 
+    pub fn with_workspace_actor(
+        mut self,
+        context: Context,
+        actor: impl Into<String>,
+    ) -> Self {
+        self.workspace_context = Some(context);
+        self.workspace_actor = Some(actor.into());
+        self
+    }
+
+    pub fn with_submission_guard(mut self, guard: SubmissionGuard) -> Self {
+        self.submit_guard = guard;
+        self
+    }
+
+    fn company_scope(&self) -> Option<String> {
+        self.headers
+            .iter()
+            .rev()
+            .find(|(name, _)| name.eq_ignore_ascii_case("x-erpx-requested-company"))
+            .map(|(_, value)| value.clone())
+            .filter(|value| !value.trim().is_empty())
+    }
+
     fn check_slug(&self) -> Result<(), MenuEditorError> {
-        if slug_ok(&self.slug) {
+        if erpx_client::slug(&self.slug) {
             Ok(())
         } else {
             Err(MenuEditorError::Invalid("holding slug is required".into()))
@@ -794,25 +960,31 @@ impl<T: Transport> HttpMenuEditorPort<T> {
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
+        let mut out = public_headers(
+            &self.headers,
+            &[
+                "origin",
+                "content-type",
+                "idempotency-key",
+                "x-erpx-workspace-branch",
+                "x-erpx-workspace-department",
+            ],
+        );
+        out.retain(|(name, _)| !name.to_ascii_lowercase().starts_with("x-erpx-context-"));
+        if let Some(last) = out
             .iter()
-            .filter(|(name, _)| {
-                !name.eq_ignore_ascii_case("origin")
-                    && !name.eq_ignore_ascii_case("content-type")
-                    && !name.eq_ignore_ascii_case("idempotency-key")
-                    && !name.to_ascii_lowercase().starts_with("x-erpx-context-")
-            })
-            .cloned()
-            .collect();
+            .rposition(|(name, _)| name.eq_ignore_ascii_case("x-erpx-requested-company"))
+        {
+            let mut index = 0;
+            out.retain(|(name, _)| {
+                let keep = index == last
+                    || !name.eq_ignore_ascii_case("x-erpx-requested-company");
+                index += 1;
+                keep
+            });
+        }
         if let Some(origin) = origin_of_base(&self.base) {
             out.push(("origin".to_owned(), origin));
-        }
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
         }
         out
     }
@@ -876,6 +1048,48 @@ fn data_of(body: &str) -> Result<Value, MenuEditorError> {
     Ok(data.clone())
 }
 
+fn published_workspace_of(data: &Value) -> Option<String> {
+    let object = data.as_object()?;
+    if !object
+        .keys()
+        .all(|key| matches!(key.as_str(), "menuVersion" | "pageId" | "document"))
+    {
+        return None;
+    }
+    if safe_int(data, "menuVersion").is_none_or(|value| value < 1) {
+        return None;
+    }
+    let page_id = text_of(data, "pageId")?;
+    if !bounded(&page_id, MAX_ID_CHARS) {
+        return None;
+    }
+    let document = data.get("document")?;
+    let document_object = document.as_object()?;
+    if !document_object
+        .keys()
+        .all(|key| matches!(key.as_str(), "id" | "title" | "version" | "pages"))
+    {
+        return None;
+    }
+    let document_id = text_of(document, "id")?;
+    let document_title = text_of(document, "title")?;
+    if !bounded(&document_id, MAX_ID_CHARS)
+        || !bounded(&document_title, MAX_TITLE_CHARS)
+        || safe_int(document, "version").is_none_or(|value| value < 1)
+    {
+        return None;
+    }
+    let pages = document_object.get("pages")?.as_array()?;
+    if pages.is_empty()
+        || !pages
+            .iter()
+            .any(|page| text_of(page, "id").as_deref() == Some(page_id.as_str()))
+    {
+        return None;
+    }
+    Some(data.to_string())
+}
+
 fn text_of(row: &Value, key: &str) -> Option<String> {
     row.get(key).and_then(Value::as_str).map(str::to_owned)
 }
@@ -897,13 +1111,17 @@ fn response_definition(row: &Value) -> Result<MenuDefinition, MenuEditorError> {
 fn generation_of(
     data: &Value,
     source: &MenuDefinition,
+    scope: Option<&str>,
 ) -> Result<GenerationRecord, MenuEditorError> {
     let draft_value = data.get("draft").ok_or_else(malformed)?;
     let draft: MenuDraftRecord =
         serde_json::from_value(draft_value.clone()).map_err(|_| malformed())?;
     let definition = draft.definition.clone();
     validate_definition(&definition).map_err(|_| malformed())?;
-    if definition.id != source.id || definition.company_id != source.company_id {
+    if definition.id != source.id
+        || definition.company_id != source.company_id
+        || scope.is_some_and(|held| held != definition.company_id)
+    {
         return Err(malformed());
     }
     let provenance = &draft.provenance;
@@ -934,7 +1152,12 @@ fn generation_of(
     })
 }
 
-fn gate_of(data: &Value) -> Result<PublishGate, MenuEditorError> {
+fn gate_of(
+    data: &Value,
+    menu_id: &str,
+    company: Option<&str>,
+    scope: Option<&str>,
+) -> Result<PublishGate, MenuEditorError> {
     let outcome = text_of(data, "outcome").ok_or_else(malformed)?;
     let reason = text_of(data, "reason").ok_or_else(malformed)?;
     let decision = text_of(data, "decision").ok_or_else(malformed)?;
@@ -955,6 +1178,16 @@ fn gate_of(data: &Value) -> Result<PublishGate, MenuEditorError> {
         Some(_) => return Err(malformed()),
     };
     let assessment = data.get("assessment").ok_or_else(malformed)?;
+    let assessed_company = text_of(assessment, "companyId");
+    if text_of(assessment, "menuId").as_deref() != Some(menu_id)
+        || assessed_company
+            .as_deref()
+            .is_none_or(|value| !bounded(value, MAX_ID_CHARS))
+        || company.is_some_and(|held| Some(held) != assessed_company.as_deref())
+        || scope.is_some_and(|held| Some(held) != assessed_company.as_deref())
+    {
+        return Err(malformed());
+    }
     let published_version = safe_int(assessment, "publishedVersion").ok_or_else(malformed)?;
     let draft_version = safe_int(assessment, "draftVersion").ok_or_else(malformed)?;
     if draft_version < 1 {
@@ -994,14 +1227,20 @@ fn gate_of(data: &Value) -> Result<PublishGate, MenuEditorError> {
     })
 }
 
-fn pending_of(data: &Value, menu_id: &str) -> Result<PendingReview, MenuEditorError> {
+fn pending_of(
+    data: &Value,
+    menu_id: &str,
+    scope: Option<&str>,
+) -> Result<PendingReview, MenuEditorError> {
     let definition_row = data.get("definition").ok_or_else(malformed)?;
     let definition = response_definition(definition_row)?;
-    if definition.id != menu_id {
+    if definition.id != menu_id
+        || scope.is_some_and(|held| held != definition.company_id)
+    {
         return Err(malformed());
     }
     let gate_row = data.get("gate").ok_or_else(malformed)?;
-    let gate = gate_of(gate_row)?;
+    let gate = gate_of(gate_row, menu_id, Some(&definition.company_id), scope)?;
     Ok(PendingReview { definition, gate })
 }
 
@@ -1009,6 +1248,7 @@ fn receipt_of(
     data: &Value,
     menu_id: &str,
     expected_version: i64,
+    scope: Option<&str>,
 ) -> Result<SubmissionReceipt, MenuEditorError> {
     let got_menu = text_of(data, "menuId").ok_or_else(malformed)?;
     let company_id = text_of(data, "companyId").ok_or_else(malformed)?;
@@ -1025,7 +1265,9 @@ fn receipt_of(
     if got_menu != menu_id
         || version != expected_version
         || !bounded(&company_id, MAX_ID_CHARS)
+        || scope.is_some_and(|held| held != company_id)
         || !binding(&collection)
+        || core_ref(&collection)
         || !values_ok
         || !extension_ok
     {
@@ -1045,6 +1287,7 @@ fn submission_rows_of(
     data: &Value,
     menu_id: &str,
     expected_version: i64,
+    scope: Option<&str>,
 ) -> Result<Vec<SubmissionRow>, MenuEditorError> {
     let rows = data
         .get("items")
@@ -1068,6 +1311,7 @@ fn submission_rows_of(
         if got_menu != menu_id
             || version != expected_version
             || !bounded(&company_id, MAX_ID_CHARS)
+            || scope.is_some_and(|held| held != company_id)
             || actor_id.trim().is_empty()
             || !values_ok
             || !seen.insert(id)
@@ -1086,10 +1330,19 @@ fn submission_rows_of(
     Ok(out)
 }
 
-fn impact_of(data: &Value, menu_id: &str) -> Result<PermissionImpact, MenuEditorError> {
+fn impact_of(
+    data: &Value,
+    menu_id: &str,
+    company: &str,
+    scope: Option<&str>,
+) -> Result<PermissionImpact, MenuEditorError> {
     let got_menu = text_of(data, "menuId").ok_or_else(malformed)?;
     let company_id = text_of(data, "companyId").ok_or_else(malformed)?;
-    if got_menu != menu_id || !bounded(&company_id, MAX_ID_CHARS) {
+    if got_menu != menu_id
+        || !bounded(&company_id, MAX_ID_CHARS)
+        || company_id != company
+        || scope.is_some_and(|held| held != company_id)
+    {
         return Err(malformed());
     }
     let assessment = data.get("assessment").ok_or_else(malformed)?;
@@ -1226,43 +1479,49 @@ impl<T: Transport + Send + Sync> MenuEditorPort for HttpMenuEditorPort<T> {
         Box::pin(async move {
             self.check_slug()?;
             let source = parse_definition(&input.source)?;
+            let scope = self.company_scope();
             let body = generate_body(input)?.to_string();
             let key = generate_key(&body);
             let reply = self.fetch("/generate", Some(&key), Some(&body))?;
             let data = data_of(&reply.body)?;
-            generation_of(&data, &source)
+            generation_of(&data, &source, scope.as_deref())
         })
     }
 
     fn publish_initial<'a>(&'a self, input: &'a PublishInput) -> Fut<'a, PublishGate> {
         Box::pin(async move {
             self.check_slug()?;
+            let draft = parse_definition(&input.draft)?;
+            let scope = self.company_scope();
             let body = publish_body(input, true)?.to_string();
             let key = publish_key(true, &body);
             let reply = self.fetch("/publish-initial", Some(&key), Some(&body))?;
             let data = data_of(&reply.body)?;
-            gate_of(&data)
+            gate_of(&data, &draft.id, Some(&draft.company_id), scope.as_deref())
         })
     }
 
     fn publish<'a>(&'a self, input: &'a PublishInput) -> Fut<'a, PublishGate> {
         Box::pin(async move {
             self.check_slug()?;
+            let draft = parse_definition(&input.draft)?;
+            let scope = self.company_scope();
             let body = publish_body(input, false)?.to_string();
             let key = publish_key(false, &body);
             let reply = self.fetch("/publish", Some(&key), Some(&body))?;
             let data = data_of(&reply.body)?;
-            gate_of(&data)
+            gate_of(&data, &draft.id, Some(&draft.company_id), scope.as_deref())
         })
     }
 
     fn pending_review<'a>(&'a self, menu_id: &'a str) -> Fut<'a, PendingReview> {
         Box::pin(async move {
             self.check_menu(menu_id)?;
+            let scope = self.company_scope();
             let suffix = format!("/{}/pending-review", escape(menu_id));
             let reply = self.fetch(&suffix, None, None)?;
             let data = data_of(&reply.body)?;
-            pending_of(&data, menu_id)
+            pending_of(&data, menu_id, scope.as_deref())
         })
     }
 
@@ -1273,12 +1532,13 @@ impl<T: Transport + Send + Sync> MenuEditorPort for HttpMenuEditorPort<T> {
     ) -> Fut<'a, PublishGate> {
         Box::pin(async move {
             self.check_menu(menu_id)?;
+            let scope = self.company_scope();
             let body = review_body(input)?.to_string();
             let key = review_key(menu_id, &body);
             let suffix = format!("/{}/pending-review/decisions", escape(menu_id));
             let reply = self.fetch(&suffix, Some(&key), Some(&body))?;
             let data = data_of(&reply.body)?;
-            gate_of(&data)
+            gate_of(&data, menu_id, None, scope.as_deref())
         })
     }
 
@@ -1289,12 +1549,14 @@ impl<T: Transport + Send + Sync> MenuEditorPort for HttpMenuEditorPort<T> {
     ) -> Fut<'a, PermissionImpact> {
         Box::pin(async move {
             self.check_menu(menu_id)?;
+            let definition = parse_definition(&input.definition)?;
+            let scope = self.company_scope();
             let body = permission_impact_body(input)?.to_string();
             let key = permission_impact_key(menu_id, &body);
             let suffix = format!("/{}/permission-impact", escape(menu_id));
             let reply = self.fetch(&suffix, Some(&key), Some(&body))?;
             let data = data_of(&reply.body)?;
-            impact_of(&data, menu_id)
+            impact_of(&data, menu_id, &definition.company_id, scope.as_deref())
         })
     }
 
@@ -1305,13 +1567,132 @@ impl<T: Transport + Send + Sync> MenuEditorPort for HttpMenuEditorPort<T> {
     ) -> Fut<'a, SubmissionReceipt> {
         Box::pin(async move {
             self.check_menu(menu_id)?;
+            let scope = self.company_scope();
             let body = submission_body(input)?.to_string();
             let key = submission_key(menu_id, &body);
             let suffix = format!("/{}/submissions", escape(menu_id));
             let reply = self.fetch(&suffix, Some(&key), Some(&body))?;
             let data = data_of(&reply.body)?;
-            receipt_of(&data, menu_id, input.expected_version)
+            receipt_of(&data, menu_id, input.expected_version, scope.as_deref())
         })
+    }
+
+    fn submit_workspace_form<'a>(
+        &'a self,
+        input: &'a WorkspaceSubmissionInput,
+    ) -> Fut<'a, SubmissionReceipt> {
+        Box::pin(async move {
+            self.check_slug()?;
+            let Some(context) = self.workspace_context.as_ref() else {
+                return Err(unavailable(
+                    "Workspace form submissions are not configured for this workspace.",
+                ));
+            };
+            let Some(actor) = self.workspace_actor.as_ref() else {
+                return Err(unavailable(
+                    "Workspace form submissions are not configured for this workspace.",
+                ));
+            };
+            if actor.trim().is_empty() || actor.trim() != actor.as_str() || actor.len() > 256 {
+                return Err(MenuEditorError::Invalid(
+                    "Provide the exact current actor.".to_owned(),
+                ));
+            }
+            if let Some(scope) = self.company_scope() {
+                if scope != context.company() {
+                    return Err(MenuEditorError::Invalid(
+                        "Workspace company scope does not match the current context.".to_owned(),
+                    ));
+                }
+            }
+            if !bounded(&input.nonce, MAX_ID_CHARS) {
+                return Err(MenuEditorError::Invalid(
+                    "Provide a valid workspace submission nonce.".to_owned(),
+                ));
+            }
+            let placeholder = ws::key_for(
+                &self.slug,
+                &input.workspace,
+                &input.form,
+                &input.nonce,
+            );
+            let Some(prelim) = ws::Req::new(
+                self.slug.clone(),
+                input.workspace.clone(),
+                input.form.clone(),
+                input.expected_menu_version,
+                input.expected_document_version,
+                input.values.clone(),
+                placeholder,
+            ) else {
+                return Err(MenuEditorError::Invalid(
+                    "Provide a valid workspace form submission.".to_owned(),
+                ));
+            };
+            let Some(body) = ws::body(&prelim) else {
+                return Err(MenuEditorError::Invalid(
+                    "Provide a valid workspace form submission.".to_owned(),
+                ));
+            };
+            let key = workspace_submission_key(
+                &self.slug,
+                &input.workspace,
+                &input.form,
+                &input.nonce,
+                &body,
+            );
+            if !valid_command_key(&key) {
+                return Err(MenuEditorError::Invalid(
+                    "Provide a valid workspace submission nonce.".to_owned(),
+                ));
+            }
+            let Some(req) = ws::Req::new(
+                self.slug.clone(),
+                input.workspace.clone(),
+                input.form.clone(),
+                input.expected_menu_version,
+                input.expected_document_version,
+                input.values.clone(),
+                key,
+            ) else {
+                return Err(MenuEditorError::Invalid(
+                    "Provide a valid workspace form submission.".to_owned(),
+                ));
+            };
+            let headers = self.send_headers();
+            let stamp = self.submit_guard.stamp();
+            let guard = self.submit_guard.clone();
+            let current = move || guard.is_current(stamp);
+            let receipt = ws::submit_if_current(
+                &self.transport,
+                &self.base,
+                &headers,
+                context,
+                actor,
+                &req,
+                &current,
+            )
+            .map_err(workspace_error)?;
+            if receipt.company_id != context.company()
+                || receipt.version != input.expected_menu_version
+                || !binding(&receipt.collection)
+                || core_ref(&receipt.collection)
+            {
+                return Err(MenuEditorError::Unavailable(format!(
+                    "malformed row in menu editor response (idempotency-key {})",
+                    req.key()
+                )));
+            }
+            Ok(workspace_receipt(receipt))
+        })
+    }
+
+    fn submission_guard(&self) -> SubmissionGuard {
+        self.submit_guard.clone()
+    }
+
+    fn invalidate_submissions(&self) {
+        self.submit_guard.invalidate();
     }
 
     fn list_submissions<'a>(
@@ -1326,6 +1707,7 @@ impl<T: Transport + Send + Sync> MenuEditorPort for HttpMenuEditorPort<T> {
                     "Provide the published supplementary menu version.".to_owned(),
                 ));
             }
+            let scope = self.company_scope();
             let suffix = format!(
                 "/{}/submissions?version={}",
                 escape(menu_id),
@@ -1333,8 +1715,31 @@ impl<T: Transport + Send + Sync> MenuEditorPort for HttpMenuEditorPort<T> {
             );
             let reply = self.fetch(&suffix, None, None)?;
             let data = data_of(&reply.body)?;
-            submission_rows_of(&data, menu_id, expected_version)
+            submission_rows_of(&data, menu_id, expected_version, scope.as_deref())
         })
+    }
+
+    fn published_workspace(&self, menu_id: &str) -> Result<String, String> {
+        let unavailable = || PUBLISHED_WORKSPACE_UNAVAILABLE.to_owned();
+        self.check_menu(menu_id).map_err(|_| unavailable())?;
+        let Some(context) = self.workspace_context.as_ref() else {
+            return Err(unavailable());
+        };
+        let Some(actor) = self.workspace_actor.as_ref() else {
+            return Err(unavailable());
+        };
+        if actor.trim().is_empty() || actor.trim() != actor.as_str() || actor.len() > 256 {
+            return Err(unavailable());
+        }
+        if let Some(scope) = self.company_scope() {
+            if scope != context.company() {
+                return Err(unavailable());
+            }
+        }
+        let suffix = format!("/{}/published/workspace", escape(menu_id));
+        let reply = self.fetch(&suffix, None, None).map_err(|_| unavailable())?;
+        let data = data_of(&reply.body).map_err(|_| unavailable())?;
+        published_workspace_of(&data).ok_or_else(unavailable)
     }
 }
 
@@ -1418,6 +1823,45 @@ mod tests {
             body: &str,
         ) -> Result<TransportResponse, String> {
             self.next("PATCH", url, headers, body)
+        }
+    }
+
+    struct Flip {
+        guard: SubmissionGuard,
+        calls: Arc<Mutex<Vec<String>>>,
+        body: String,
+    }
+
+    impl Transport for Flip {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            Err("unused".to_owned())
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.calls.lock().expect("calls lock").push(url.to_owned());
+            self.guard.invalidate();
+            Ok(TransportResponse {
+                status: 200,
+                body: self.body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("unused".to_owned())
         }
     }
 
@@ -1749,7 +2193,7 @@ mod tests {
                 ("X-ERPX-Context-Actor".to_owned(), "forged".to_owned()),
                 (
                     "x-erpx-requested-company".to_owned(),
-                    "co-acme".to_owned(),
+                    "company".to_owned(),
                 ),
                 ("cookie".to_owned(), "session=1".to_owned()),
                 ("origin".to_owned(), "https://evil.example".to_owned()),
@@ -1767,9 +2211,111 @@ mod tests {
         assert!(headers
             .iter()
             .all(|(name, _)| !name.to_ascii_lowercase().starts_with("x-erpx-context-")));
-        assert_eq!(header(headers, "x-erpx-requested-company"), Some("co-acme"));
+        assert_eq!(header(headers, "x-erpx-requested-company"), Some("company"));
         assert_eq!(header(headers, "cookie"), Some("session=1"));
         assert_eq!(header(headers, "origin"), Some("http://127.0.0.1:4100"));
+    }
+
+    #[test]
+    fn send_headers_strip_stale_workspace_scope_and_dedupe_requested_company() {
+        let stub = Stub::new(vec![reply(200, &generation_reply())]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("x-erpx-workspace-branch".to_owned(), "stale-branch".to_owned()),
+                (
+                    "X-ERPX-Workspace-Department".to_owned(),
+                    "stale-department".to_owned(),
+                ),
+                (
+                    "x-erpx-requested-company".to_owned(),
+                    "stale-co".to_owned(),
+                ),
+                ("authorization".to_owned(), "Bearer token".to_owned()),
+                ("cookie".to_owned(), "session=1".to_owned()),
+                (
+                    "x-erpx-requested-company".to_owned(),
+                    "company".to_owned(),
+                ),
+            ],
+            stub,
+        );
+        run(port.generate(&GenerateInput {
+            source: source(),
+            instruction: "Draft".to_owned(),
+            synthetic_row_count: None,
+        }))
+        .expect("generation record");
+        let calls = seen.calls.lock().expect("calls");
+        let headers = &calls[0].2;
+        assert_eq!(header(headers, "x-erpx-workspace-branch"), None);
+        assert_eq!(header(headers, "x-erpx-workspace-department"), None);
+        let requested: Vec<&str> = headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-requested-company"))
+            .map(|(_, value)| value.as_str())
+            .collect();
+        assert_eq!(requested, vec!["company"]);
+        assert_eq!(header(headers, "authorization"), Some("Bearer token"));
+        assert_eq!(header(headers, "cookie"), Some("session=1"));
+    }
+
+    #[test]
+    fn send_headers_strip_stale_context_record_on_get_and_post() {
+        let held = || {
+            vec![
+                ("X-ERPX-CONTEXT-RECORD".to_owned(), "stale-1".to_owned()),
+                ("x-erpx-context-record".to_owned(), "stale-2".to_owned()),
+                ("X-ErPx-CoNtExT-ReCoRd".to_owned(), "stale-3".to_owned()),
+                ("x-erpx-context-company".to_owned(), "forged".to_owned()),
+                ("authorization".to_owned(), "Bearer token".to_owned()),
+                ("cookie".to_owned(), "session=1".to_owned()),
+                ("x-erpx-requested-company".to_owned(), "stale-co".to_owned()),
+                ("x-erpx-requested-company".to_owned(), "company".to_owned()),
+            ]
+        };
+        fn records<'a>(headers: &'a [(String, String)]) -> Vec<&'a str> {
+            headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-record"))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        let assert_clean = |headers: &[(String, String)]| {
+            assert_eq!(records(headers), Vec::<&str>::new());
+            assert!(headers
+                .iter()
+                .all(|(name, _)| !name.to_ascii_lowercase().starts_with("x-erpx-context-")));
+            assert_eq!(header(headers, "authorization"), Some("Bearer token"));
+            assert_eq!(header(headers, "cookie"), Some("session=1"));
+            assert_eq!(header(headers, "x-erpx-requested-company"), Some("company"));
+            assert_eq!(header(headers, "origin"), Some("http://127.0.0.1:4100"));
+        };
+        let stub = Stub::new(vec![reply(200, &generation_reply())]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", held(), stub);
+        run(port.generate(&GenerateInput {
+            source: source(),
+            instruction: "Draft".to_owned(),
+            synthetic_row_count: None,
+        }))
+        .expect("generation record");
+        let calls = seen.calls.lock().expect("calls");
+        assert_eq!(calls[0].0, "POST");
+        assert_clean(&calls[0].2);
+        assert!(header(&calls[0].2, "idempotency-key").is_some());
+        drop(calls);
+        let pending = r#"{"data":{"definition":{"id":"shift-record","companyId":"company","title":"Shift record","version":3,"state":"draft","storage":{"collection":"ext_shift_records"},"fields":[{"name":"note","label":"Note","kind":"text","required":true,"extensionField":"shift.note"}]},"gate":{"assessment":{"menuId":"shift-record","companyId":"company","publishedVersion":2,"draftVersion":3,"impact":{"level":"low","reasons":["title-changed"]},"contentHash":"abc"},"decision":"pending","actorId":null,"hasPublishPermission":true,"versionInUse":2,"outcome":"requires-review","reason":"awaiting-decision"}}}"#;
+        let stub = Stub::new(vec![reply(200, pending)]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", held(), stub);
+        run(port.pending_review("shift-record")).expect("pending review");
+        let calls = seen.calls.lock().expect("calls");
+        assert_eq!(calls[0].0, "GET");
+        assert_clean(&calls[0].2);
+        assert_eq!(header(&calls[0].2, "idempotency-key"), None);
     }
 
     #[test]
@@ -1849,6 +2395,60 @@ mod tests {
     }
 
     #[test]
+    fn reply_from_other_company_never_enters_scope() {
+        let held = || {
+            vec![
+                ("x-erpx-requested-company".to_owned(), "other-company".to_owned()),
+                ("x-erpx-requested-company".to_owned(), "company".to_owned()),
+            ]
+        };
+        let input = || PublishInput {
+            draft: source(),
+            decision: "publish-approved".to_owned(),
+            version_in_use: Some(2),
+        };
+        let stub = Stub::new(vec![reply(200, &gate_reply())]);
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", held(), stub);
+        assert!(run(port.publish(&input())).is_ok());
+        for body in [
+            gate_reply().replace("\"companyId\":\"company\"", "\"companyId\":\"other-company\""),
+            gate_reply().replace("\"menuId\":\"shift-record\"", "\"menuId\":\"other-menu\""),
+        ] {
+            let stub = Stub::new(vec![reply(200, &body)]);
+            let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", held(), stub);
+            let error = run(port.publish(&input())).expect_err("foreign gate rejected");
+            assert!(matches!(error, MenuEditorError::Unavailable(_)), "{error:?}");
+            assert!(!error.to_string().contains("other-company"));
+        }
+        let pending = r#"{"data":{"definition":{"id":"shift-record","companyId":"company","title":"Shift record","version":3,"state":"draft","storage":{"collection":"ext_shift_records"},"fields":[{"name":"note","label":"Note","kind":"text","required":true,"extensionField":"shift.note"}]},"gate":{"assessment":{"menuId":"shift-record","companyId":"company","publishedVersion":2,"draftVersion":3,"impact":{"level":"low","reasons":["title-changed"]},"contentHash":"abc"},"decision":"pending","actorId":null,"hasPublishPermission":true,"versionInUse":2,"outcome":"requires-review","reason":"awaiting-decision"}}}"#;
+        let foreign_pending = pending.replace("\"companyId\":\"company\"", "\"companyId\":\"other-company\"");
+        let stub = Stub::new(vec![reply(200, &foreign_pending)]);
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", held(), stub);
+        let error = run(port.pending_review("shift-record")).expect_err("foreign pending rejected");
+        assert!(matches!(error, MenuEditorError::Unavailable(_)), "{error:?}");
+        assert!(!error.to_string().contains("other-company"));
+        let receipt = r#"{"data":{"menuId":"shift-record","companyId":"company","version":2,"collection":"ext_shift_records","values":{"note":"done"},"extensionValues":{"shift.note":"done"}}}"#;
+        let foreign_receipt = receipt.replace("\"companyId\":\"company\"", "\"companyId\":\"other-company\"");
+        let stub = Stub::new(vec![reply(200, &foreign_receipt)]);
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", held(), stub);
+        let error = run(port.submit(
+            "shift-record",
+            &SubmissionInput {
+                expected_version: 2,
+                values: serde_json::json!({"note": "done"}),
+            },
+        ))
+        .expect_err("foreign receipt rejected");
+        assert!(matches!(error, MenuEditorError::Unavailable(_)), "{error:?}");
+        let rows = r#"{"data":{"items":[{"id":7,"menuId":"shift-record","companyId":"company","version":2,"actorId":"actor-1","values":{"note":"done"}}]}}"#;
+        let foreign_rows = rows.replace("\"companyId\":\"company\"", "\"companyId\":\"other-company\"");
+        let stub = Stub::new(vec![reply(200, &foreign_rows)]);
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", held(), stub);
+        let error = run(port.list_submissions("shift-record", 2)).expect_err("foreign rows rejected");
+        assert!(matches!(error, MenuEditorError::Unavailable(_)), "{error:?}");
+    }
+
+    #[test]
     fn pending_review_parses_definition_and_gate() {
         let body = r#"{"data":{"definition":{"id":"shift-record","companyId":"company","title":"Shift record","version":3,"state":"draft","storage":{"collection":"ext_shift_records"},"fields":[{"name":"note","label":"Note","kind":"text","required":true,"extensionField":"shift.note"}]},"gate":{"assessment":{"menuId":"shift-record","companyId":"company","publishedVersion":2,"draftVersion":3,"impact":{"level":"low","reasons":["title-changed"]},"contentHash":"abc"},"decision":"pending","actorId":null,"hasPublishPermission":true,"versionInUse":2,"outcome":"requires-review","reason":"awaiting-decision"}}}"#;
         let stub = Stub::new(vec![reply(200, body)]);
@@ -1916,6 +2516,500 @@ mod tests {
             matches!(error, MenuEditorError::Unavailable(_)),
             "{error:?}"
         );
+        let core_bound = body.replace(
+            "\"collection\":\"ext_shift_records\"",
+            "\"collection\":\"records.core\"",
+        );
+        let stub = Stub::new(vec![reply(200, &core_bound)]);
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let error = run(port.submit(
+            "shift-record",
+            &SubmissionInput {
+                expected_version: 2,
+                values: serde_json::json!({"note": "done"}),
+            },
+        ))
+        .expect_err("core collection receipt");
+        assert!(
+            matches!(error, MenuEditorError::Unavailable(_)),
+            "{error:?}"
+        );
+    }
+
+    fn workspace_context() -> Context {
+        Context::new("company", "assignment-1", 1, 1, Some("main".to_owned()), None)
+            .expect("workspace context")
+    }
+
+    fn workspace_input() -> WorkspaceSubmissionInput {
+        WorkspaceSubmissionInput {
+            workspace: "hr".to_owned(),
+            form: "leave-form".to_owned(),
+            expected_menu_version: 3,
+            expected_document_version: 7,
+            values: serde_json::json!({"note": "done", "days": 2}),
+            nonce: "nonce-1".to_owned(),
+        }
+    }
+
+    #[test]
+    fn workspace_submission_unconfigured_writes_nothing() {
+        let stub = Stub::new(vec![]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let error = run(port.submit_workspace_form(&workspace_input()))
+            .expect_err("unconfigured workspace submission");
+        assert!(matches!(error, MenuEditorError::Unavailable(_)), "{error:?}");
+        assert!(seen.calls.lock().expect("calls").is_empty());
+    }
+
+    #[test]
+    fn workspace_submission_posts_exact_wire_shape_and_actor() {
+        let body = r#"{"data":{"menuId":"leave-menu","companyId":"company","version":3,"collection":"ext_leave","workspaceId":"hr","formId":"leave-form","actorId":"actor-1"}}"#;
+        let stub = Stub::new(vec![reply(200, body)]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("x-erpx-requested-company".to_owned(), "company".to_owned()),
+                ("x-erpx-context-company".to_owned(), "forged".to_owned()),
+                ("x-erpx-receipt-version".to_owned(), "1".to_owned()),
+                ("cookie".to_owned(), "session=1".to_owned()),
+            ],
+            stub,
+        )
+        .with_workspace_actor(workspace_context(), "actor-1");
+        let receipt = run(port.submit_workspace_form(&workspace_input())).expect("receipt");
+        assert_eq!(receipt.menu_id, "leave-menu");
+        assert_eq!(receipt.company_id, "company");
+        assert_eq!(receipt.version, 3);
+        assert_eq!(receipt.collection, "ext_leave");
+        assert!(receipt
+            .values
+            .as_object()
+            .is_some_and(|values| values.is_empty()));
+        assert!(receipt
+            .extension_values
+            .as_object()
+            .is_some_and(|values| values.is_empty()));
+        let calls = seen.calls.lock().expect("calls");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/workspaces/hr/forms/leave-form/submissions"
+        );
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent body");
+        assert_eq!(
+            keys_of(&sent),
+            BTreeSet::from([
+                "expectedDocumentVersion".to_owned(),
+                "expectedMenuVersion".to_owned(),
+                "values".to_owned(),
+            ])
+        );
+        assert_eq!(sent["expectedMenuVersion"], 3);
+        assert_eq!(sent["expectedDocumentVersion"], 7);
+        assert_eq!(sent["values"]["days"], 2);
+        let headers = &calls[0].2;
+        assert_eq!(
+            header(headers, "idempotency-key"),
+            Some(
+                workspace_submission_key("acme", "hr", "leave-form", "nonce-1", &calls[0].3)
+                    .as_str()
+            )
+        );
+        assert_eq!(
+            headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-receipt-version"))
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>(),
+            vec!["2"]
+        );
+        assert_eq!(header(headers, "x-erpx-context-user"), Some("actor-1"));
+        assert_eq!(header(headers, "x-erpx-context-company"), Some("company"));
+        assert_eq!(header(headers, "x-erpx-context-assignment"), Some("assignment-1"));
+        assert_eq!(header(headers, "x-erpx-workspace-branch"), Some("main"));
+        assert_eq!(header(headers, "cookie"), Some("session=1"));
+    }
+
+    #[test]
+    fn workspace_submission_rejects_scope_version_and_conflict_without_write() {
+        let stub = Stub::new(vec![]);
+        let seen = stub.clone();
+        let scoped = HttpMenuEditorPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("x-erpx-requested-company".to_owned(), "other".to_owned())],
+            stub,
+        )
+        .with_workspace_actor(workspace_context(), "actor-1");
+        let error = run(scoped.submit_workspace_form(&workspace_input()))
+            .expect_err("company scope mismatch");
+        assert!(matches!(error, MenuEditorError::Invalid(_)), "{error:?}");
+        assert!(seen.calls.lock().expect("calls").is_empty());
+        drop(seen);
+
+        let stub = Stub::new(vec![]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        let mut bad = workspace_input();
+        bad.expected_document_version = 0;
+        let error = run(port.submit_workspace_form(&bad)).expect_err("bad document version");
+        assert!(matches!(error, MenuEditorError::Invalid(_)), "{error:?}");
+        assert!(seen.calls.lock().expect("calls").is_empty());
+        drop(seen);
+
+        let stub = Stub::new(vec![reply(
+            409,
+            r#"{"error":{"code":"VERSION_CONFLICT","message":"stale"}}"#,
+        )]);
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        let error = run(port.submit_workspace_form(&workspace_input()))
+            .expect_err("conflicting workspace submission");
+        assert!(matches!(error, MenuEditorError::Conflict(_)), "{error:?}");
+
+        let stale = r#"{"data":{"menuId":"leave-menu","companyId":"company","version":9,"collection":"ext_leave","workspaceId":"hr","formId":"leave-form","actorId":"actor-1"}}"#;
+        let stub = Stub::new(vec![reply(200, stale)]);
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        let error = run(port.submit_workspace_form(&workspace_input()))
+            .expect_err("stale receipt version");
+        assert!(
+            matches!(error, MenuEditorError::Unavailable(_)),
+            "{error:?}"
+        );
+
+        for stale in [
+            r#"{"data":{"menuId":"leave-menu","companyId":"company","version":3,"collection":"ext_leave","workspaceId":"other","formId":"leave-form","actorId":"actor-1"}}"#,
+            r#"{"data":{"menuId":"leave-menu","companyId":"company","version":3,"collection":"ext_leave","workspaceId":"hr","formId":"other-form","actorId":"actor-1"}}"#,
+            r#"{"data":{"menuId":"leave-menu","companyId":"other-company","version":3,"collection":"ext_leave","workspaceId":"hr","formId":"leave-form","actorId":"actor-1"}}"#,
+        ] {
+            let stub = Stub::new(vec![reply(200, stale)]);
+            let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+                .with_workspace_actor(workspace_context(), "actor-1");
+            let error = run(port.submit_workspace_form(&workspace_input()))
+                .expect_err("stale receipt scope");
+            assert!(
+                matches!(error, MenuEditorError::Unavailable(_)),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_submission_key_binds_payload_and_rejects_blank_nonce() {
+        let ok = r#"{"data":{"menuId":"leave-menu","companyId":"company","version":3,"collection":"ext_leave","workspaceId":"hr","formId":"leave-form","actorId":"actor-1"}}"#;
+        let stub = Stub::new(vec![reply(200, ok), reply(200, ok), reply(200, ok)]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        run(port.submit_workspace_form(&workspace_input())).expect("first receipt");
+        run(port.submit_workspace_form(&workspace_input())).expect("retry receipt");
+        let mut edited = workspace_input();
+        edited.values = serde_json::json!({"note": "done", "days": 3});
+        run(port.submit_workspace_form(&edited)).expect("edited receipt");
+        let calls = seen.calls.lock().expect("calls");
+        assert_eq!(calls.len(), 3);
+        let keys: Vec<Option<String>> = calls
+            .iter()
+            .map(|call| header(&call.2, "idempotency-key").map(str::to_owned))
+            .collect();
+        assert_eq!(keys[0], keys[1]);
+        assert_ne!(keys[0], keys[2]);
+        drop(calls);
+        for nonce in ["", "  "] {
+            let mut blank = workspace_input();
+            blank.nonce = nonce.to_owned();
+            let error = run(port.submit_workspace_form(&blank)).expect_err("blank nonce");
+            assert!(matches!(error, MenuEditorError::Invalid(_)), "{error:?}");
+        }
+        assert_eq!(seen.calls.lock().expect("calls").len(), 3);
+        drop(seen);
+
+        let stale = r#"{"data":{"menuId":"leave-menu","companyId":"company","version":9,"collection":"ext_leave","workspaceId":"hr","formId":"leave-form","actorId":"actor-1"}}"#;
+        let stub = Stub::new(vec![reply(200, stale)]);
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        let error = run(port.submit_workspace_form(&workspace_input()))
+            .expect_err("malformed success");
+        let sent = serde_json::json!({
+            "expectedDocumentVersion": 7,
+            "expectedMenuVersion": 3,
+            "values": serde_json::json!({"note": "done", "days": 2}),
+        })
+        .to_string();
+        let key = workspace_submission_key("acme", "hr", "leave-form", "nonce-1", &sent);
+        let needle = format!("idempotency-key {key}");
+        assert!(
+            matches!(&error, MenuEditorError::Unavailable(message) if message.contains(needle.as_str())),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn workspace_submission_rejects_malformed_proof_without_downgrade() {
+        let sent = serde_json::json!({
+            "expectedDocumentVersion": 7,
+            "expectedMenuVersion": 3,
+            "values": serde_json::json!({"note": "done", "days": 2}),
+        })
+        .to_string();
+        let key = workspace_submission_key("acme", "hr", "leave-form", "nonce-1", &sent);
+        let needle = format!("idempotency-key {key}");
+        for malformed in [
+            r#"{"data":{"menuId":"leave-menu","companyId":"company","version":3,"collection":"ext_leave","workspaceId":"hr","formId":"leave-form"}}"#,
+            r#"{"data":{"menuId":"leave-menu","companyId":"company","version":3,"collection":"ext_leave","workspaceId":"hr","formId":"leave-form","actorId":"actor-2"}}"#,
+            r#"{"data":{"menuId":"leave-menu","companyId":"company","version":3,"collection":"ext_leave","workspaceId":"hr","formId":"leave-form","actorId":"actor-1","unexpected":true}}"#,
+            r#"{"data":{"menuId":"leave-menu","companyId":"company","version":3,"collection":"records.core","workspaceId":"hr","formId":"leave-form","actorId":"actor-1"}}"#,
+            r#"{"data":{"menuId":"leave-menu","companyId":"company","version":3,"collection":"_core_records","workspaceId":"hr","formId":"leave-form","actorId":"actor-1"}}"#,
+            r#"{"data":{"menuId":"leave-menu","companyId":"company","version":3,"collection":"Ext_Leave","workspaceId":"hr","formId":"leave-form","actorId":"actor-1"}}"#,
+        ] {
+            let stub = Stub::new(vec![reply(200, malformed)]);
+            let seen = stub.clone();
+            let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+                .with_workspace_actor(workspace_context(), "actor-1");
+            let error = run(port.submit_workspace_form(&workspace_input()))
+                .expect_err("malformed proof rejected");
+            assert!(
+                matches!(&error, MenuEditorError::Unavailable(message) if message.contains(needle.as_str())),
+                "{error:?}"
+            );
+            let calls = seen.calls.lock().expect("calls");
+            assert_eq!(calls.len(), 1);
+            assert_eq!(
+                header(&calls[0].2, "x-erpx-receipt-version"),
+                Some("2")
+            );
+            drop(calls);
+        }
+    }
+
+    #[test]
+    fn workspace_submission_failure_returns_no_receipt() {
+        let sent = serde_json::json!({
+            "expectedDocumentVersion": 7,
+            "expectedMenuVersion": 3,
+            "values": serde_json::json!({"note": "done", "days": 2}),
+        })
+        .to_string();
+        let key = workspace_submission_key("acme", "hr", "leave-form", "nonce-1", &sent);
+        let needle = format!("idempotency-key {key}");
+        let stub = Stub::new(vec![]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        let error = run(port.submit_workspace_form(&workspace_input()))
+            .expect_err("transport failure yields no receipt");
+        assert!(
+            matches!(&error, MenuEditorError::Unavailable(message) if message.contains(needle.as_str())),
+            "{error:?}"
+        );
+        assert_eq!(seen.calls.lock().expect("calls").len(), 1);
+        drop(seen);
+        let stub = Stub::new(vec![reply(
+            422,
+            r#"{"error":{"code":"VALIDATION_FAILED","message":"bad values"}}"#,
+        )]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        let error = run(port.submit_workspace_form(&workspace_input()))
+            .expect_err("invalid submission yields no receipt");
+        assert!(
+            matches!(&error, MenuEditorError::Invalid(message) if message.contains(needle.as_str())),
+            "{error:?}"
+        );
+        assert_eq!(seen.calls.lock().expect("calls").len(), 1);
+    }
+
+    #[test]
+    fn workspace_submission_guard_blocks_stale_and_allows_current() {
+        let ok = r#"{"data":{"menuId":"leave-menu","companyId":"company","version":3,"collection":"ext_leave","workspaceId":"hr","formId":"leave-form","actorId":"actor-1"}}"#;
+        let stub = Stub::new(vec![reply(200, ok)]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        let guard = port.submission_guard();
+        let stamp = guard.stamp();
+        assert!(guard.is_current(stamp));
+        let receipt = run(port.submit_workspace_form_if_current(
+            &workspace_input(),
+            &guard,
+            stamp,
+        ))
+        .expect("current guarded receipt");
+        assert_eq!(receipt.version, 3);
+        assert_eq!(seen.calls.lock().expect("calls").len(), 1);
+        drop(seen);
+        let before = guard.stamp();
+        port.invalidate_submissions();
+        assert_ne!(guard.stamp(), before);
+        assert!(!guard.is_current(before));
+
+        let stub = Stub::new(vec![]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        let guard = port.submission_guard();
+        let stamp = guard.stamp();
+        guard.invalidate();
+        let error = run(port.submit_workspace_form_if_current(
+            &workspace_input(),
+            &guard,
+            stamp,
+        ))
+        .expect_err("stale guarded submission");
+        assert!(
+            matches!(&error, MenuEditorError::Unavailable(message) if message.contains("stale or malformed submission receipt")),
+            "{error:?}"
+        );
+        assert!(seen.calls.lock().expect("calls").is_empty());
+    }
+
+    #[test]
+    fn workspace_submission_guard_rejects_response_after_invalidation_during_post() {
+        let ok = r#"{"data":{"menuId":"leave-menu","companyId":"company","version":3,"collection":"ext_leave","workspaceId":"hr","formId":"leave-form","actorId":"actor-1"}}"#;
+        let guard = SubmissionGuard::new();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let flip = Flip {
+            guard: guard.clone(),
+            calls: calls.clone(),
+            body: ok.to_owned(),
+        };
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], flip)
+            .with_workspace_actor(workspace_context(), "actor-1")
+            .with_submission_guard(guard.clone());
+        let error = run(port.submit_workspace_form(&workspace_input()))
+            .expect_err("response after invalidation rejected");
+        let sent = serde_json::json!({
+            "expectedDocumentVersion": 7,
+            "expectedMenuVersion": 3,
+            "values": serde_json::json!({"note": "done", "days": 2}),
+        })
+        .to_string();
+        let key = workspace_submission_key("acme", "hr", "leave-form", "nonce-1", &sent);
+        let needle = format!("idempotency-key {key}");
+        assert!(
+            matches!(&error, MenuEditorError::Unavailable(message) if message.contains("stale or malformed submission receipt") && message.contains(needle.as_str())),
+            "{error:?}"
+        );
+        assert_eq!(calls.lock().expect("calls").len(), 1);
+    }
+
+    #[test]
+    fn published_workspace_gets_scoped_envelope_url_and_fails_closed() {
+        let envelope = r#"{"menuVersion":3,"pageId":"page-main","document":{"id":"workspace-shift","title":"Shift workspace","version":1,"pages":[{"id":"page-main","title":"Main","route":"ext/shift-record","nodes":[{"kind":"form","id":"node-form","label":"Shift note","fieldIds":["note"]}]}]}}"#;
+        let body = format!("{{\"data\":{envelope}}}");
+        let stub = Stub::new(vec![reply(200, &body)]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("x-erpx-requested-company".to_owned(), "company".to_owned()),
+                ("x-erpx-context-company".to_owned(), "forged".to_owned()),
+                ("cookie".to_owned(), "session=1".to_owned()),
+            ],
+            stub,
+        )
+        .with_workspace_actor(workspace_context(), "actor-1");
+        let wire = port
+            .published_workspace("shift-record")
+            .expect("published workspace");
+        assert_eq!(
+            serde_json::from_str::<Value>(&wire).expect("wire value"),
+            serde_json::from_str::<Value>(envelope).expect("envelope value")
+        );
+        let calls = seen.calls.lock().expect("calls");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/agent/supplementary-menus/shift-record/published/workspace"
+        );
+        assert_eq!(
+            header(&calls[0].2, "x-erpx-requested-company"),
+            Some("company")
+        );
+        assert_eq!(header(&calls[0].2, "cookie"), Some("session=1"));
+        assert_eq!(
+            header(&calls[0].2, "origin"),
+            Some("http://127.0.0.1:4100")
+        );
+        assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+        assert!(calls[0]
+            .2
+            .iter()
+            .all(|(name, _)| !name.to_ascii_lowercase().starts_with("x-erpx-context-")));
+        drop(calls);
+        drop(seen);
+
+        let stub = Stub::new(vec![]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![(
+                "x-erpx-requested-company".to_owned(),
+                "company".to_owned(),
+            )],
+            stub,
+        );
+        assert_eq!(
+            port.published_workspace("shift-record"),
+            Err(PUBLISHED_WORKSPACE_UNAVAILABLE.to_owned())
+        );
+        assert!(seen.calls.lock().expect("calls").is_empty());
+        drop(seen);
+
+        let stub = Stub::new(vec![]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![(
+                "x-erpx-requested-company".to_owned(),
+                "other-company".to_owned(),
+            )],
+            stub,
+        )
+        .with_workspace_actor(workspace_context(), "actor-1");
+        assert_eq!(
+            port.published_workspace("shift-record"),
+            Err(PUBLISHED_WORKSPACE_UNAVAILABLE.to_owned())
+        );
+        assert!(seen.calls.lock().expect("calls").is_empty());
+        drop(seen);
+
+        let stub = Stub::new(vec![reply(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#,
+        )]);
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        assert_eq!(
+            port.published_workspace("shift-record"),
+            Err(PUBLISHED_WORKSPACE_UNAVAILABLE.to_owned())
+        );
+
+        let absent = envelope.replace("\"pageId\":\"page-main\"", "\"pageId\":\"page-absent\"");
+        let stub = Stub::new(vec![reply(200, &format!("{{\"data\":{absent}}}"))]);
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        assert_eq!(
+            port.published_workspace("shift-record"),
+            Err(PUBLISHED_WORKSPACE_UNAVAILABLE.to_owned())
+        );
+
+        assert_eq!(
+            Down.published_workspace("shift-record"),
+            Err(PUBLISHED_WORKSPACE_UNAVAILABLE.to_owned())
+        );
     }
 
     #[test]
@@ -1957,6 +3051,17 @@ mod tests {
         let mut duplicate = source();
         duplicate["fields"][1]["name"] = serde_json::json!("note");
         assert!(parse_definition(&duplicate).is_err());
+        for extension_field in ["shift.core.note", "shift.note.core"] {
+            let mut nested = source();
+            nested["fields"][0]["extensionField"] = serde_json::json!(extension_field);
+            assert!(parse_definition(&nested).is_err(), "{extension_field}");
+        }
+        let mut nested_collection = source();
+        nested_collection["storage"]["collection"] = serde_json::json!("records.core");
+        assert!(parse_definition(&nested_collection).is_err());
+        let mut ext_collection = source();
+        ext_collection["storage"]["collection"] = serde_json::json!("ext_core_records");
+        assert!(parse_definition(&ext_collection).is_ok());
         assert!(parse_definition(&source()).is_ok());
     }
 

@@ -124,13 +124,6 @@ impl<T: Transport> HttpTicketPort<T> {
         self
     }
 
-    fn held_context_user(&self) -> Option<String> {
-        match self.context_user.lock() {
-            Ok(held) => held.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
-    }
-
     fn held_context(&self) -> Option<Context> {
         match self.context.lock() {
             Ok(held) => held.clone(),
@@ -145,12 +138,44 @@ impl<T: Transport> HttpTicketPort<T> {
         }
     }
 
-    fn check_generation(&self, generation: u64) -> Result<(), CustomerError> {
-        if self.generation() == generation {
+    fn check_stamp(
+        &self,
+        stamp: &(u64, Option<Context>, Option<String>),
+    ) -> Result<(), CustomerError> {
+        let generation = match self.generation.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let user = match self.context_user.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let context = match self.context.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if *generation == stamp.0 && *context == stamp.1 && *user == stamp.2 {
             Ok(())
         } else {
             Err(stale_org_error())
         }
+    }
+
+    fn stamp_headers(&self) -> ((u64, Option<Context>, Option<String>), Vec<(String, String)>) {
+        let generation = match self.generation.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let user = match self.context_user.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let context = match self.context.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let headers = scoped_headers(&self.headers, context.as_ref(), user.as_deref());
+        ((*generation, context.clone(), user.clone()), headers)
     }
 
     pub fn scope_stamp(&self) -> String {
@@ -186,12 +211,6 @@ impl<T: Transport> HttpTicketPort<T> {
         .join("\u{1f}")
     }
 
-    fn base_headers(&self) -> Vec<(String, String)> {
-        let context = self.held_context();
-        let user_id = self.held_context_user();
-        scoped_headers(&self.headers, context.as_ref(), user_id.as_deref())
-    }
-
     fn tickets_url(&self) -> String {
         format!(
             "{}/api/customer-portal/{}/tickets",
@@ -216,13 +235,11 @@ impl<T: Transport + Send + Sync> TicketPort for HttpTicketPort<T> {
     fn list_tickets<'a>(&'a self) -> TicketFut<'a, TicketProjection> {
         Box::pin(async move {
             self.check_slug()?;
-            let generation = self.generation();
-            let reply = self
-                .transport
-                .get(&self.tickets_url(), &self.base_headers())
-                .map_err(CustomerError::Unavailable)?;
+            let (stamp, headers) = self.stamp_headers();
+            let reply = self.transport.get(&self.tickets_url(), &headers);
+            self.check_stamp(&stamp)?;
+            let reply = reply.map_err(CustomerError::Unavailable)?;
             if (200..300).contains(&reply.status) {
-                self.check_generation(generation)?;
                 return parse_projection(&reply.body);
             }
             Err(map_status(reply.status, &reply.body))
@@ -238,8 +255,7 @@ impl<T: Transport + Send + Sync> TicketPort for HttpTicketPort<T> {
         Box::pin(async move {
             self.check_slug()?;
             let input = ack_input(ticket, note, key)?;
-            let generation = self.generation();
-            let mut base = self.base_headers();
+            let (stamp, mut base) = self.stamp_headers();
             base.retain(|(name, _)| !name.eq_ignore_ascii_case("idempotency-key"));
             let headers = command_headers(base, key);
             let url = format!(
@@ -247,12 +263,10 @@ impl<T: Transport + Send + Sync> TicketPort for HttpTicketPort<T> {
                 self.tickets_url(),
                 escape(&ticket.id)
             );
-            let reply = self
-                .transport
-                .post(&url, &headers, &input)
-                .map_err(CustomerError::Unavailable)?;
+            let reply = self.transport.post(&url, &headers, &input);
+            self.check_stamp(&stamp)?;
+            let reply = reply.map_err(CustomerError::Unavailable)?;
             if (200..300).contains(&reply.status) {
-                self.check_generation(generation)?;
                 return parse_ack(&reply.body, ticket, key);
             }
             Err(map_status(reply.status, &reply.body))
@@ -981,6 +995,83 @@ mod tests {
         }
     }
 
+    struct ActorSwap {
+        context_user: Arc<Mutex<Option<String>>>,
+        swapped: Option<String>,
+        swap: bool,
+        status: u16,
+        body: String,
+        transport_error: Option<String>,
+    }
+
+    impl ActorSwap {
+        fn reply(&self) -> Result<TransportResponse, String> {
+            if self.swap {
+                *self.context_user.lock().unwrap() = self.swapped.clone();
+            }
+            if let Some(error) = &self.transport_error {
+                return Err(error.clone());
+            }
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+    }
+
+    impl Transport for ActorSwap {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.reply()
+        }
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.reply()
+        }
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.reply()
+        }
+    }
+
+    fn actor_swap_port(
+        swap: bool,
+        status: u16,
+        body: &str,
+        transport_error: Option<&str>,
+    ) -> HttpTicketPort<ActorSwap> {
+        let shared_user = Arc::new(Mutex::new(Some("usr-old-7d2e".to_owned())));
+        HttpTicketPort::new(
+            "https://api.example.test",
+            "acme",
+            stored_headers(),
+            ActorSwap {
+                context_user: shared_user.clone(),
+                swapped: Some("usr-new-51ab".to_owned()),
+                swap,
+                status,
+                body: body.to_owned(),
+                transport_error: transport_error.map(str::to_owned),
+            },
+        )
+        .with_live(
+            Arc::new(Mutex::new(Some(held_context()))),
+            Arc::new(Mutex::new(0u64)),
+            shared_user,
+        )
+    }
+
     fn futures_block<F: std::future::Future>(future: F) -> F::Output {
         use std::task::{Context as TaskContext, Poll};
         let waker = std::task::Waker::noop().clone();
@@ -1605,6 +1696,63 @@ mod tests {
             futures_block(ack_port.acknowledge(&ticket, "Confirmed", KEY)),
             Err(stale_org_error())
         );
+    }
+
+    #[test]
+    fn actor_switch_mid_flight_discards_list_and_ack_success_and_failure() {
+        let ticket = sample_ticket();
+        let unchanged_list =
+            actor_swap_port(false, 200, &projection_body(vec![item_value()]), None);
+        assert!(futures_block(unchanged_list.list_tickets()).is_ok());
+        let unchanged_ack = actor_swap_port(false, 200, &ack_body(KEY), None);
+        assert!(futures_block(unchanged_ack.acknowledge(&ticket, "Confirmed", KEY)).is_ok());
+        let kept = actor_swap_port(false, 200, "{}", Some("dial-reset-9911"));
+        assert_eq!(
+            futures_block(kept.acknowledge(&ticket, "Confirmed", KEY)),
+            Err(CustomerError::Unavailable("dial-reset-9911".to_owned()))
+        );
+        let port = actor_swap_port(true, 200, &projection_body(vec![item_value()]), None);
+        assert_eq!(
+            futures_block(port.list_tickets()),
+            Err(stale_org_error())
+        );
+        let port = actor_swap_port(
+            true,
+            409,
+            "{\"error\":{\"message\":\"co1-secret-9911\"}}",
+            None,
+        );
+        let error = futures_block(port.list_tickets()).expect_err("swapped list failure");
+        assert_eq!(error, stale_org_error());
+        assert!(!error.to_string().contains("co1-secret-9911"));
+        assert!(!error.to_string().contains("usr-old-7d2e"));
+        assert!(!error.to_string().contains("usr-new-51ab"));
+        let port = actor_swap_port(true, 200, "{}", Some("dial-reset-9911"));
+        let error =
+            futures_block(port.list_tickets()).expect_err("swapped list transport failure");
+        assert_eq!(error, stale_org_error());
+        assert!(!error.to_string().contains("dial-reset-9911"));
+        let port = actor_swap_port(true, 200, &ack_body(KEY), None);
+        assert_eq!(
+            futures_block(port.acknowledge(&ticket, "Confirmed", KEY)),
+            Err(stale_org_error())
+        );
+        let port = actor_swap_port(
+            true,
+            409,
+            "{\"error\":{\"message\":\"co1-secret-9911\"}}",
+            None,
+        );
+        let error = futures_block(port.acknowledge(&ticket, "Confirmed", KEY))
+            .expect_err("swapped ack failure");
+        assert_eq!(error, stale_org_error());
+        assert!(!error.to_string().contains("co1-secret-9911"));
+        assert!(!error.to_string().contains("usr-new-51ab"));
+        let port = actor_swap_port(true, 200, "{}", Some("dial-reset-9911"));
+        let error = futures_block(port.acknowledge(&ticket, "Confirmed", KEY))
+            .expect_err("swapped ack transport failure");
+        assert_eq!(error, stale_org_error());
+        assert!(!error.to_string().contains("dial-reset-9911"));
     }
 
     #[test]

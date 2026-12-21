@@ -6,23 +6,23 @@ use dioxus::prelude::dioxus_vdom::Mutation;
 use dioxus::prelude::{Element, VirtualDom};
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_sales_product_ui::port::{
-    Action, Detail, Doc, DocInput, DocLineIn, DocPage, FuAct, FuChange, FuCreate, FuDetail,
+    Action, CuCustomer, CuView, CustomerTimeline, Detail, Doc, DocInput, DocLineIn, DocPage, EcListing, FuAct, FuChange, FuCreate, FuDetail,
     FuEvent, FuItem,
     FuRecipient, FuSource, FuView, Fut, GdConfig, GdDefaultRef, GdIn, GdView, HttpSalesPort,
-    IsAct, IsBranch, IsDecision, IsLot, IsProduct, IsRecord, IsSeedIn, IsSelection,
-    IsTransitionIn, IsView, IsWarehouse,
+    IsAct, IsBranch, IsDecision, IsLot, IsProduct, IsProductIn, IsRecord, IsSeedIn,
+    IsSelection, IsTransitionIn, IsView, IsWarehouse, IsWarehouseIn,
     Line, NotesView, NtAct, NtChange, NtCreate, NtCustomer, NtHistory, NtNote, NtOrder, PriceAct,
     PriceInput, PriceItem, PriceItemIn, PriceList, PriceWorkspace, PsAccount, PsAccountIn,
     PsChart, PsChartIn, PsDecide, PsDecideIn, PsDefault, PsDefaultsIn, PsPeriod, PsPeriodIn,
     PsRate, PsRateIn, PsView, RepAccess, RepBreak, RepDef, RepFilters, RepMetric, RepOption,
     RepOutcome, RepValue, RepView, ReserveAction, SalesError, SalesPort, SvcInput, SvcProduct,
-    SvcView, TdFilters, TdItem, TdView,
+    SvcView, TdFilters, TdItem, TdView, TlCustomer, TlItem,
 };
 use erpx_sales_product_ui::screens::{
-    DocDraftLine, DocEditorForm, DocumentNotes, DraftItem, FollowupList, FollowupRecord,
+    DocDraftLine, DocEditorForm, DocumentNotes, DraftItem, EcommerceListingRecord, FollowupList, FollowupRecord,
     OrderList, OrderRecord, doc_can_edit, doc_create_key, doc_form_input, doc_form_of,
     doc_lines_of, doc_new_form, doc_update_key,
-    PostingSettings, PricingList, PricingRecord, QuoteList, QuoteRecord, SalesHome, SalesReports,
+    PostingSettings, PricingList, PricingRecord, QuoteList, QuoteRecord, SalesCustomerRecord, SalesHome, SalesReports,
     SalesToday, ServiceCatalogue, InitialStockRecord, InitialStockSettings, approve_reason_ok, bps_text,
     doc_rows, draft_items_of, error_line, fu_actions, is_action_key, is_act_text, is_actions,
     is_branch_row, is_can_seed, is_decimal_ok, is_decision_rows, is_form_input, is_lot_rows,
@@ -40,7 +40,7 @@ use erpx_sales_product_ui::screens::{
     ps_chart_row, ps_decide_input, ps_decide_key, ps_default_actions, ps_default_row, ps_defaults_input,
     ps_defaults_key, ps_notice, ps_period_input, ps_period_key, ps_period_row, ps_rate_input,
     ps_rate_key, ps_rate_row, ps_status_text, rep_access_text, rep_break_row, rep_count_text,
-    rep_filters_input, rep_outcome_row, rep_rows, rep_value_text, retryable,
+    rep_filters_input, rep_outcome_row, rep_rows, rep_value_text, retryable, same_selection,
     svc_can_create, svc_form_input, svc_notice, svc_row, svc_rows, svc_status_text,
     cx_can_cancel, cx_key, next_actions, td_can_create, td_filters_input, td_overdue, td_row,
     transition_key,
@@ -197,6 +197,9 @@ struct Mock {
     gd_view: Option<GdView>,
     is_view: Option<IsView>,
     today_view: Option<TdView>,
+    ec_listing: Option<EcListing>,
+    cu_view: Option<CuView>,
+    cu_timeline: Option<CustomerTimeline>,
 }
 
 impl Mock {
@@ -241,6 +244,9 @@ impl Mock {
             gd_view: None,
             is_view: None,
             today_view: None,
+            ec_listing: None,
+            cu_view: None,
+            cu_timeline: None,
         }
     }
 }
@@ -446,12 +452,18 @@ impl SalesPort for Mock {
         })
     }
 
-    fn order_notes<'a>(&'a self, _order_id: &'a str) -> Fut<'a, NotesView> {
-        let held = self.notes_view.clone();
+    fn order_notes<'a>(&'a self, order_id: &'a str) -> Fut<'a, NotesView> {
+        let held = self
+            .notes_view
+            .as_ref()
+            .filter(|view| view.order.id == order_id)
+            .cloned();
+        let foreign = self.notes_view.is_some() && held.is_none();
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {
                 Some(error) => Err(error),
+                None if foreign => Err(SalesError::NotFound),
                 None => match held {
                     Some(view) => Ok(view),
                     None => Err(SalesError::Unavailable(
@@ -547,17 +559,71 @@ impl SalesPort for Mock {
         })
     }
 
-    fn initial_record<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<IsView>> {
+    fn initial_record<'a>(&'a self, id: &'a str) -> Fut<'a, Option<IsView>> {
         let held = self.is_view.clone();
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {
                 Some(error) => Err(error),
                 None => match held {
-                    Some(view) if view.record.is_some() => Ok(Some(view)),
+                    Some(view)
+                        if view
+                            .record
+                            .as_ref()
+                            .is_some_and(|record| record.id == id) =>
+                    {
+                        Ok(Some(view))
+                    }
                     Some(_) => Ok(None),
                     None => Err(SalesError::Unavailable(
                         "initial stock setup is not available from this source".to_owned(),
+                    )),
+                },
+            }
+        })
+    }
+
+    fn ecommerce_listing<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<EcListing>> {
+        let held = self.ec_listing.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(held),
+            }
+        })
+    }
+
+    fn customer_workspace<'a>(&'a self) -> Fut<'a, CuView> {
+        let held = self.cu_view.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => match held {
+                    Some(view) => Ok(view),
+                    None => Err(SalesError::Unavailable(
+                        "sales customers are not available from this source".to_owned(),
+                    )),
+                },
+            }
+        })
+    }
+
+    fn customer_timeline<'a>(
+        &'a self,
+        _id: &'a str,
+        _cursor: Option<&'a str>,
+    ) -> Fut<'a, CustomerTimeline> {
+        let held = self.cu_timeline.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => match held {
+                    Some(page) => Ok(page),
+                    None => Err(SalesError::Unavailable(
+                        "customer timeline is not available from this source".to_owned(),
                     )),
                 },
             }
@@ -707,6 +773,152 @@ fn http_list_quotes_request_shape() {
     );
     assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
     assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+}
+
+#[test]
+fn http_window_switch_isolates_company_and_user() {
+    let rec_a = Rec::new(
+        200,
+        r#"{"data":{"items":[],"nextCursor":null,"hasMore":false},"context":{}}"#,
+    );
+    let port_a = http(rec_a.clone());
+    run(port_a.list_quotes(None)).expect("window a page");
+    let calls_a = rec_a.calls();
+    assert_eq!(calls_a.len(), 1);
+    assert_eq!(header(&calls_a[0].2, "x-erpx-context-company"), Some("co1"));
+    assert!(
+        Context::new("co2", "asg2", 9, 4, Some("Bad Branch".to_owned()), None).is_none()
+    );
+    assert!(Context::new("co2", "asg2", 9, 0, None, None).is_none());
+    let rec_b = Rec::new(
+        200,
+        r#"{"data":{"items":[],"nextCursor":null,"hasMore":false},"context":{}}"#,
+    );
+    let ctx_b = Context::new(
+        "co2",
+        "asg2",
+        9,
+        4,
+        Some("chi".to_owned()),
+        Some("sales".to_owned()),
+    )
+    .expect("window b context");
+    let port_b = HttpSalesPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![
+            ("host".to_owned(), "northstar.jesadakorn.com".to_owned()),
+            ("x-erpx-context-company".to_owned(), "co1".to_owned()),
+            ("x-erpx-context-assignment".to_owned(), "asg1".to_owned()),
+            ("x-erpx-workspace-branch".to_owned(), "bkk".to_owned()),
+            ("x-erpx-context-user".to_owned(), "user-a".to_owned()),
+        ],
+        rec_b.clone(),
+    )
+    .with_context(ctx_b)
+    .with_context_user("user-b");
+    run(port_b.list_orders(None)).expect("window b page");
+    let calls = rec_b.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/sales/documents?kind=sales"
+    );
+    for (name, want) in [
+        ("x-erpx-context-company", "co2"),
+        ("x-erpx-context-assignment", "asg2"),
+        ("x-erpx-context-revision", "9"),
+        ("x-erpx-context-assignment-version", "4"),
+        ("x-erpx-workspace-branch", "chi"),
+        ("x-erpx-workspace-department", "sales"),
+        ("x-erpx-context-user", "user-b"),
+    ] {
+        assert_eq!(header(&calls[0].2, name), Some(want), "{name}");
+        assert_eq!(
+            calls[0]
+                .2
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .count(),
+            1,
+            "{name}"
+        );
+    }
+    for (_, value) in &calls[0].2 {
+        assert!(
+            !["co1", "asg1", "bkk", "user-a"].contains(&value.as_str()),
+            "stale window value {value}"
+        );
+    }
+    let rec_bad = Rec::new(200, "{}");
+    let port_bad = HttpSalesPort::new(
+        "http://127.0.0.1:4100",
+        "../northstar",
+        vec![],
+        rec_bad.clone(),
+    )
+    .with_context(
+        Context::new("co2", "asg2", 9, 4, None, None).expect("window b context"),
+    );
+    assert_eq!(
+        run(port_bad.list_quotes(None)).expect_err("invalid window slug must fail"),
+        SalesError::Invalid("holding slug is invalid".to_owned())
+    );
+    assert!(rec_bad.calls().is_empty());
+}
+
+#[test]
+fn http_mixed_case_stale_context_user_never_sent() {
+    fn user_values(headers: &[(String, String)]) -> Vec<&str> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    fn stale_port(rec: Rec) -> HttpSalesPort<Rec> {
+        HttpSalesPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("X-ErpX-ConText-User".to_owned(), "stale-user".to_owned())],
+            rec,
+        )
+        .with_context(ctx())
+    }
+    for replacement in [
+        None,
+        Some(String::new()),
+        Some("bad\nuser".to_owned()),
+        Some("usér-1".to_owned()),
+        Some("a".repeat(257)),
+    ] {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"items":[],"nextCursor":null,"hasMore":false},"context":{}}"#,
+        );
+        let mut port = stale_port(rec.clone());
+        if let Some(user) = replacement {
+            port = port.with_context_user(user);
+        }
+        run(port.list_quotes(None)).expect("page");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            user_values(&calls[0].2).is_empty(),
+            "stale context user transmitted: {:?}",
+            user_values(&calls[0].2)
+        );
+        assert_eq!(header(&calls[0].2, "x-erpx-context-user"), None);
+    }
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[],"nextCursor":null,"hasMore":false},"context":{}}"#,
+    );
+    let port = stale_port(rec.clone()).with_context_user("user-valid");
+    run(port.list_orders(None)).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(user_values(&calls[0].2), vec!["user-valid"]);
 }
 
 #[test]
@@ -1232,10 +1444,38 @@ fn approve_reason_counts_code_points() {
     assert!(approve_reason_ok(false, ""));
 }
 
+fn without_tests(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut lines = src.lines();
+    while let Some(line) = lines.next() {
+        if line == "#[cfg(test)]" {
+            match lines.next() {
+                Some(next) if next.starts_with("mod ") && next.trim_end().ends_with('{') => {
+                    for inner in lines.by_ref() {
+                        if inner == "}" {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Some(next) => {
+                    out.push_str(next);
+                    out.push('\n');
+                    continue;
+                }
+                None => break,
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
 #[test]
 fn screens_source_has_no_mock_rows() {
-    let src = include_str!("../src/screens.rs");
-    let port = include_str!("../src/port.rs");
+    let src = without_tests(include_str!("../src/screens.rs"));
+    let port = without_tests(include_str!("../src/port.rs"));
     for banned in ["Mock::", "sample()", "QT-1", "SO-1", "Acme"] {
         assert!(!src.contains(banned), "screens.rs contains {banned}");
         assert!(!port.contains(banned), "port.rs contains {banned}");
@@ -5634,6 +5874,7 @@ struct Root {
     port: Arc<dyn SalesPort>,
     slug: String,
     id: String,
+    section: String,
 }
 
 fn home_root(root: Root) -> Element {
@@ -5698,6 +5939,14 @@ fn today_root(root: Root) -> Element {
 
 fn posting_root(root: Root) -> Element {
     PostingSettings(root.port, root.slug)
+}
+
+fn ecommerce_listing_record_root(root: Root) -> Element {
+    EcommerceListingRecord(root.port, root.slug, root.id)
+}
+
+fn customer_record_root(root: Root) -> Element {
+    SalesCustomerRecord(root.port, root.slug, root.id, root.section)
 }
 
 fn rich_mock() -> Mock {
@@ -5873,8 +6122,31 @@ fn dom_for(root_fn: fn(Root) -> Element, mock: Mock, id: &str) -> String {
         port: Arc::new(mock),
         slug: "acme".to_owned(),
         id: id.to_owned(),
+        section: String::new(),
     };
     let mut dom = VirtualDom::new_with_props(root_fn, root);
+    rendered_text(&mut dom)
+}
+
+fn dom_for_port(root_fn: fn(Root) -> Element, port: Arc<dyn SalesPort>, id: &str) -> String {
+    let root = Root {
+        port,
+        slug: "acme".to_owned(),
+        id: id.to_owned(),
+        section: String::new(),
+    };
+    let mut dom = VirtualDom::new_with_props(root_fn, root);
+    rendered_text(&mut dom)
+}
+
+fn dom_for_section(mock: Mock, id: &str, section: &str) -> String {
+    let root = Root {
+        port: Arc::new(mock),
+        slug: "acme".to_owned(),
+        id: id.to_owned(),
+        section: section.to_owned(),
+    };
+    let mut dom = VirtualDom::new_with_props(customer_record_root, root);
     rendered_text(&mut dom)
 }
 
@@ -5991,12 +6263,174 @@ fn rendered_quote_record_not_found() {
     );
 }
 
+fn assert_quote_detail_hidden(text: &str) {
+    for protected in [
+        "QT-1",
+        "Acme",
+        "Widget",
+        "SKU1",
+        "1,864.00 THB",
+        "2026-01-01",
+        "2026-01-15",
+        "Submit for review",
+        "Edit draft quotation",
+        "Cancel quotation",
+    ] {
+        assert!(!text.contains(protected), "quote record text:\n{text}");
+    }
+}
+
+#[test]
+fn rendered_quote_record_id_mismatch_hides_detail() {
+    let body = QUOTE_DETAIL.replace("\"id\":\"q1\"", "\"id\":\"q-other\"");
+    let port = http(Rec::new(200, &body));
+    let text = dom_for_port(quote_record_root, Arc::new(port), "q1");
+    assert!(
+        text.contains("sales document id mismatch"),
+        "quote record text:\n{text}"
+    );
+    assert_quote_detail_hidden(&text);
+}
+
+#[test]
+fn rendered_quote_record_forbidden_hides_detail() {
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let text = dom_for_port(quote_record_root, Arc::new(port), "q1");
+    assert!(
+        text.contains("No permission"),
+        "quote record text:\n{text}"
+    );
+    assert!(text.contains("permission"), "quote record text:\n{text}");
+    assert_quote_detail_hidden(&text);
+}
+
 #[test]
 fn rendered_order_record_not_found() {
     let text = dom_for(order_record_root, rich_mock(), "gone");
     assert!(
         text.contains("Sales order not found"),
         "order missing text:\n{text}"
+    );
+}
+
+fn cu_customer() -> CuCustomer {
+    CuCustomer {
+        id: "party-1".to_owned(),
+        code: "CUS-1".to_owned(),
+        name: "Buyer One".to_owned(),
+        currency: "THB".to_owned(),
+        status: "active".to_owned(),
+        version: 3,
+        payment_terms_days: 45,
+        credit_limit_minor: 250000,
+        notification_email: "buyer@example.test".to_owned(),
+        notification_consent: "granted".to_owned(),
+    }
+}
+
+fn cu_timeline_page(customer_id: &str, title: &str) -> CustomerTimeline {
+    CustomerTimeline {
+        customer: TlCustomer {
+            id: customer_id.to_owned(),
+            name: "Buyer One".to_owned(),
+            code: "CUS-1".to_owned(),
+        },
+        items: vec![TlItem {
+            id: "order:order-1".to_owned(),
+            source_id: "order-1".to_owned(),
+            source_type: "order".to_owned(),
+            title: title.to_owned(),
+            status: "confirmed".to_owned(),
+            version: 2,
+            at: 0,
+            href: "/orders/order-1".to_owned(),
+        }],
+        has_more: false,
+        coverage: vec!["sales".to_owned()],
+        limitations: "bounded".to_owned(),
+        next_cursor: None,
+    }
+}
+
+fn cu_mock() -> Mock {
+    let mut mock = Mock::sample();
+    mock.cu_view = Some(CuView {
+        currency: "THB".to_owned(),
+        customers: vec![cu_customer()],
+    });
+    mock.cu_timeline = Some(cu_timeline_page("party-1", "Order confirmed"));
+    mock
+}
+
+#[test]
+fn rendered_customer_record_overview_selects_scoped_customer() {
+    let text = dom_for_section(cu_mock(), "party-1", "overview");
+    assert!(
+        text.contains("Editing Buyer One (CUS-1)"),
+        "customer overview text:\n{text}"
+    );
+    assert!(text.contains("Revise customer"), "customer overview text:\n{text}");
+    assert!(
+        !text.contains("This record is unavailable in your current work scope."),
+        "customer overview text:\n{text}"
+    );
+}
+
+#[test]
+fn rendered_customer_record_history_selects_timeline() {
+    let text = dom_for_section(cu_mock(), "party-1", "history");
+    assert!(text.contains("Customer history"), "customer history text:\n{text}");
+    assert!(text.contains("Buyer One — CUS-1"), "customer history text:\n{text}");
+    assert!(text.contains("Order confirmed"), "customer history text:\n{text}");
+    assert!(!text.contains("Revise customer"), "customer history text:\n{text}");
+    assert!(!text.contains("Editing Buyer One"), "customer history text:\n{text}");
+}
+
+#[test]
+fn rendered_customer_record_foreign_selection_fails_closed() {
+    for section in ["overview", "history"] {
+        let text = dom_for_section(cu_mock(), "party-foreign", section);
+        assert!(
+            text.contains("Customer unavailable"),
+            "foreign {section} text:\n{text}"
+        );
+        assert!(
+            text.contains("This record is unavailable in your current work scope."),
+            "foreign {section} text:\n{text}"
+        );
+        assert!(!text.contains("Editing Buyer One"), "foreign {section} text:\n{text}");
+        assert!(!text.contains("Customer history"), "foreign {section} text:\n{text}");
+        assert!(!text.contains("Order confirmed"), "foreign {section} text:\n{text}");
+    }
+    let text = dom_for_section(cu_mock(), "party-1", "bogus");
+    assert!(text.contains("Customer unavailable"), "bad section text:\n{text}");
+    assert!(!text.contains("Editing Buyer One"), "bad section text:\n{text}");
+}
+
+#[test]
+fn rendered_customer_record_load_failure_shows_error_without_partial_data() {
+    let mut mock = cu_mock();
+    mock.fail = Some(SalesError::Forbidden);
+    let text = dom_for_section(mock, "party-1", "overview");
+    assert!(text.contains("No permission"), "customer failure text:\n{text}");
+    assert!(!text.contains("Buyer One"), "customer failure text:\n{text}");
+    assert!(!text.contains("CUS-1"), "customer failure text:\n{text}");
+    assert!(!text.contains("Editing Buyer One"), "customer failure text:\n{text}");
+}
+
+#[test]
+fn rendered_customer_history_mismatched_timeline_fails_closed() {
+    let mut mock = cu_mock();
+    mock.cu_timeline = Some(cu_timeline_page("party-foreign", "Foreign timeline marker"));
+    let text = dom_for_section(mock, "party-1", "history");
+    assert!(text.contains("Customer history"), "mismatched timeline text:\n{text}");
+    assert!(text.contains("No history yet"), "mismatched timeline text:\n{text}");
+    assert!(
+        !text.contains("Foreign timeline marker"),
+        "mismatched timeline text:\n{text}"
     );
 }
 
@@ -7728,4 +8162,470 @@ fn rendered_records_hide_confirmed_cancel() {
         .state = "draft".to_owned();
     let text = dom_for(order_record_root, mock, "o1");
     assert!(!text.contains("Cancel confirmed order"), "order text:\n{text}");
+}
+
+#[test]
+fn http_initial_record_rejects_foreign_record() {
+    let rec = Rec::new(200, IS_RECORD_BODY);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.initial_record("cnt-9")).expect_err("foreign record"),
+        SalesError::Unavailable("initial stock record mismatch".to_owned())
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stock-counts/initial-physical/cnt-9"
+    );
+    let port = http(Rec::new(200, &ps_body(IS_READY_BODY)));
+    assert_eq!(
+        run(port.initial_record("cnt-1")).expect_err("recordless view"),
+        SalesError::Unavailable("initial stock record mismatch".to_owned())
+    );
+}
+
+#[test]
+fn http_order_notes_id_validation_stays_local() {
+    let rec = Rec::new(200, NOTES_VIEW);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.order_notes("")).expect_err("empty order id"),
+        SalesError::Invalid("order id is required".to_owned())
+    );
+    for bad in ["a/b", "a b", "..", "a\\b"] {
+        assert_eq!(
+            run(port.order_notes(bad)).expect_err("invalid order id"),
+            SalesError::Invalid("invalid order id".to_owned())
+        );
+    }
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn rendered_document_notes_foreign_order_shows_no_notes() {
+    let text = dom_for(notes_root, rich_mock(), "gone");
+    assert!(
+        text.contains("That record was not found."),
+        "foreign notes text:\n{text}"
+    );
+    assert!(
+        !text.contains("Called Northstar about delivery"),
+        "foreign notes text:\n{text}"
+    );
+    assert!(!text.contains("Save internal note"), "foreign notes text:\n{text}");
+}
+
+#[test]
+fn rendered_initial_record_foreign_id_is_not_found() {
+    let mut mock = Mock::sample();
+    mock.is_view = Some(is_view_record());
+    let text = dom_for(initial_record_root, mock, "cnt-9");
+    assert!(
+        text.contains("It may belong to another workspace"),
+        "foreign record text:\n{text}"
+    );
+    assert!(!text.contains("CNT-1"), "foreign record text:\n{text}");
+    assert!(!text.contains("Submit count"), "foreign record text:\n{text}");
+}
+
+#[test]
+fn same_selection_restores_only_matching_record() {
+    assert!(same_selection("o1", &Some("o1".to_owned())));
+    assert!(!same_selection("o1", &Some("o9".to_owned())));
+    assert!(!same_selection("o1", &None));
+    assert!(!same_selection("", &Some("o1".to_owned())));
+}
+
+fn warehouse_in() -> IsWarehouseIn {
+    IsWarehouseIn {
+        code: "WH1".to_owned(),
+        name: "Main Warehouse".to_owned(),
+        branch_id: "branch-1".to_owned(),
+    }
+}
+
+fn product_in() -> IsProductIn {
+    IsProductIn {
+        sku: "AB-1".to_owned(),
+        name: "Widget".to_owned(),
+        unit: "each".to_owned(),
+        tracking_mode: "lot".to_owned(),
+        price_minor: 1250,
+        tax_bps: 700,
+    }
+}
+
+fn header_count(headers: &[(String, String)], name: &str) -> usize {
+    headers
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+        .count()
+}
+
+#[test]
+fn http_initial_warehouse_create_scoped_post_and_receipt_identity() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"warehouses-sales-initial-warehouse-nonce1","version":1},"context":{}}"#,
+    );
+    let port = HttpSalesPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale-co".to_owned()),
+            ("x-erpx-context-module".to_owned(), "stale-module".to_owned()),
+            ("X-ERPX-CONTEXT-DESTINATION".to_owned(), "stale-dest".to_owned()),
+            ("x-erpx-context-proof".to_owned(), "stale-proof".to_owned()),
+            ("x-erpx-context-role".to_owned(), "stale-role".to_owned()),
+            ("x-erpx-context-roles".to_owned(), "stale-roles".to_owned()),
+            ("x-erpx-context-record".to_owned(), "stale-record".to_owned()),
+            ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ("idempotency-key".to_owned(), "stale-key".to_owned()),
+            ("content-type".to_owned(), "text/plain".to_owned()),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("user-1");
+    let receipt = run(
+        port.create_initial_warehouse(&warehouse_in(), "sales-initial-warehouse-nonce1"),
+    )
+    .expect("create warehouse");
+    assert_eq!(receipt.id, "warehouses-sales-initial-warehouse-nonce1");
+    assert_eq!(receipt.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/warehouses"
+    );
+    for name in [
+        "x-erpx-context-module",
+        "x-erpx-context-destination",
+        "x-erpx-context-proof",
+        "x-erpx-context-role",
+        "x-erpx-context-roles",
+        "x-erpx-context-record",
+    ] {
+        assert_eq!(header_count(&calls[0].2, name), 0, "{name}");
+    }
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-company"), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("user-1"));
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-user"), 1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("sales-initial-warehouse-nonce1")
+    );
+    assert_eq!(header_count(&calls[0].2, "idempotency-key"), 1);
+    assert_eq!(
+        header(&calls[0].2, "content-type"),
+        Some("application/json")
+    );
+    assert_eq!(header_count(&calls[0].2, "content-type"), 1);
+    let body = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(body.contains("\"code\":\"WH1\""), "{body}");
+    assert!(body.contains("\"name\":\"Main Warehouse\""), "{body}");
+    assert!(body.contains("\"branchId\":\"branch-1\""), "{body}");
+    assert!(body.contains("\"status\":\"active\""), "{body}");
+    for body in [
+        r#"{"data":{"id":"warehouses-other","version":1},"context":{}}"#,
+        r##"{"data":{"id":"warehouses-sales-initial-warehouse-nonce1","version":2},"context":{}}"##,
+        r##"{"data":{"id":"warehouses-sales-initial-warehouse-nonce1","version":1,"extra":true},"context":{}}"##,
+    ] {
+        let rec = PostRec::new(200, body);
+        let port = http_post(rec);
+        assert!(matches!(
+            run(port.create_initial_warehouse(
+                &warehouse_in(),
+                "sales-initial-warehouse-nonce1"
+            )),
+            Err(SalesError::Unavailable(_))
+        ));
+    }
+}
+
+#[test]
+fn http_stale_record_never_leaks_but_return_lines_scope_is_fresh() {
+    const LINES: &str = r##"{"data":[{"id":"fline-1","fulfillment_id":"ful-1","order_line_id":"oline-1","quantity_milli":2000,"value_minor":2550,"subtotal_minor":2400,"tax_minor":150,"product_id":"prod-1","item_type":"stock","description":"Widget","sku":"SKU-1","returned_milli":500}]}"##;
+    const PAGE: &str =
+        r#"{"data":{"items":[],"nextCursor":null,"hasMore":false},"context":{}}"#;
+    fn window_a(rec: Rec) -> HttpSalesPort<Rec> {
+        HttpSalesPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                ("authorization".to_owned(), "Bearer token-a".to_owned()),
+                ("x-erpx-context-company".to_owned(), "stale-co".to_owned()),
+                ("x-erpx-context-record".to_owned(), "stale-record".to_owned()),
+                ("X-ERPX-CONTEXT-RECORD".to_owned(), "stale-record-2".to_owned()),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ],
+            rec,
+        )
+        .with_context(ctx())
+        .with_context_user("user-a")
+    }
+    let rec = Rec::new(200, PAGE);
+    let port = window_a(rec.clone());
+    run(port.list_orders(None)).expect("ordinary page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-record"), 0);
+    assert_eq!(header(&calls[0].2, "authorization"), Some("Bearer token-a"));
+    assert_eq!(header_count(&calls[0].2, "authorization"), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-company"), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("user-a"));
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-user"), 1);
+    for (_, value) in &calls[0].2 {
+        assert!(!value.starts_with("stale-"), "stale value {value}");
+    }
+    let rec = Rec::new(200, LINES);
+    let port = window_a(rec.clone());
+    let lines = run(port.return_lines("order-1")).expect("return lines");
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].id, "fline-1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/return-lines"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-record"), Some("order-1"));
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-record"), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-company"), 1);
+    assert_eq!(header(&calls[0].2, "authorization"), Some("Bearer token-a"));
+    assert_eq!(header_count(&calls[0].2, "authorization"), 1);
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("user-a"));
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-user"), 1);
+    for (_, value) in &calls[0].2 {
+        assert!(!value.starts_with("stale-"), "stale value {value}");
+        assert!(
+            !["order-2", "Bearer token-b", "user-b", "co2", "asg2", "chi"]
+                .contains(&value.as_str()),
+            "other window value {value}"
+        );
+    }
+    let rec_b = Rec::new(200, LINES);
+    let port_b = HttpSalesPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![
+            ("host".to_owned(), "northstar.jesadakorn.com".to_owned()),
+            ("authorization".to_owned(), "Bearer token-b".to_owned()),
+            ("x-erpx-context-company".to_owned(), "co1".to_owned()),
+            ("x-erpx-context-record".to_owned(), "stale-record-b".to_owned()),
+            ("x-erpx-context-user".to_owned(), "user-a".to_owned()),
+        ],
+        rec_b.clone(),
+    )
+    .with_context(
+        Context::new(
+            "co2",
+            "asg2",
+            9,
+            4,
+            Some("chi".to_owned()),
+            Some("sales".to_owned()),
+        )
+        .expect("window b context"),
+    )
+    .with_context_user("user-b");
+    let lines = run(port_b.return_lines("order-2")).expect("window b return lines");
+    assert_eq!(lines.len(), 1);
+    let calls = rec_b.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/commerce/return-lines"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-record"), Some("order-2"));
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-record"), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co2"));
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-company"), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-assignment"), Some("asg2"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("chi"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("user-b"));
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-user"), 1);
+    assert_eq!(header(&calls[0].2, "authorization"), Some("Bearer token-b"));
+    assert_eq!(header_count(&calls[0].2, "authorization"), 1);
+    assert_eq!(
+        header(&calls[0].2, "host"),
+        Some("northstar.jesadakorn.com")
+    );
+    for (_, value) in &calls[0].2 {
+        assert!(!value.starts_with("stale-"), "stale value {value}");
+        assert!(
+            !["order-1", "Bearer token-a", "user-a", "co1", "asg1", "bkk"]
+                .contains(&value.as_str()),
+            "other window value {value}"
+        );
+    }
+}
+
+#[test]
+fn http_initial_product_create_scoped_post_and_receipt_identity() {
+    let rec = PostRec::new(
+        200,
+        r#"{"data":{"id":"products-sales-initial-product-nonce1","version":1},"context":{}}"#,
+    );
+    let port = http_post(rec.clone());
+    let receipt = run(
+        port.create_initial_product(&product_in(), "sales-initial-product-nonce1"),
+    )
+    .expect("create product");
+    assert_eq!(receipt.id, "products-sales-initial-product-nonce1");
+    assert_eq!(receipt.version, 1);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/products"
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some("sales-initial-product-nonce1")
+    );
+    assert_eq!(header_count(&calls[0].2, "idempotency-key"), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let body = calls[0].0.strip_prefix("POST ").expect("post body");
+    assert!(body.contains("\"itemType\":\"stock\""), "{body}");
+    assert!(body.contains("\"sku\":\"AB-1\""), "{body}");
+    assert!(body.contains("\"trackingMode\":\"lot\""), "{body}");
+    assert!(body.contains("\"price\":\"12.50\""), "{body}");
+    assert!(body.contains("\"taxBps\":700"), "{body}");
+    assert!(body.contains("\"status\":\"active\""), "{body}");
+    let denied = PostRec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#,
+    );
+    let port = http_post(denied);
+    assert!(matches!(
+        run(port.create_initial_product(&product_in(), "sales-initial-product-nonce1")),
+        Err(SalesError::Forbidden)
+    ));
+}
+
+#[test]
+fn http_initial_master_validation_stays_local() {
+    let rec = PostRec::new(200, "{}");
+    let port = http_post(rec.clone());
+    let mut bad = warehouse_in();
+    bad.code = "W".to_owned();
+    assert!(matches!(
+        run(port.create_initial_warehouse(&bad, "sales-initial-warehouse-nonce1")),
+        Err(SalesError::Invalid(_))
+    ));
+    let mut bad = warehouse_in();
+    bad.branch_id = String::new();
+    assert!(matches!(
+        run(port.create_initial_warehouse(&bad, "sales-initial-warehouse-nonce1")),
+        Err(SalesError::Invalid(_))
+    ));
+    let mut bad = product_in();
+    bad.sku = "A".to_owned();
+    assert!(matches!(
+        run(port.create_initial_product(&bad, "sales-initial-product-nonce1")),
+        Err(SalesError::Invalid(_))
+    ));
+    let mut bad = product_in();
+    bad.unit = String::new();
+    assert!(matches!(
+        run(port.create_initial_product(&bad, "sales-initial-product-nonce1")),
+        Err(SalesError::Invalid(_))
+    ));
+    let mut bad = product_in();
+    bad.tracking_mode = "batch".to_owned();
+    assert!(matches!(
+        run(port.create_initial_product(&bad, "sales-initial-product-nonce1")),
+        Err(SalesError::Invalid(_))
+    ));
+    let mut bad = product_in();
+    bad.price_minor = -1;
+    assert!(matches!(
+        run(port.create_initial_product(&bad, "sales-initial-product-nonce1")),
+        Err(SalesError::Invalid(_))
+    ));
+    let mut bad = product_in();
+    bad.tax_bps = 10001;
+    assert!(matches!(
+        run(port.create_initial_product(&bad, "sales-initial-product-nonce1")),
+        Err(SalesError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(port.create_initial_product(&product_in(), "short")),
+        Err(SalesError::Invalid(_))
+    ));
+    assert!(rec.calls().is_empty());
+}
+
+fn ec_listing() -> EcListing {
+    EcListing {
+        id: "lst-1".to_owned(),
+        company_id: "co1".to_owned(),
+        channel_id: "chan-1".to_owned(),
+        product_id: "prod-1".to_owned(),
+        title: "Tea".to_owned(),
+        currency: "THB".to_owned(),
+        price_minor: 2500,
+        status: "published".to_owned(),
+        product_name: "Green Tea".to_owned(),
+        channel_name: "Web".to_owned(),
+        version: 3,
+    }
+}
+
+#[test]
+fn rendered_ecommerce_listing_shows_scoped_record() {
+    let mut mock = Mock::sample();
+    mock.ec_listing = Some(ec_listing());
+    let text = dom_for(ecommerce_listing_record_root, mock, "lst-1");
+    assert!(text.contains("Tea"), "listing text:\n{text}");
+    assert!(text.contains("published · Web"), "listing text:\n{text}");
+    assert!(text.contains("25.00 THB"), "listing text:\n{text}");
+    assert!(
+        !text.contains("It may belong to another workspace"),
+        "listing text:\n{text}"
+    );
+}
+
+#[test]
+fn rendered_ecommerce_listing_wrong_id_hides_record() {
+    let mut mock = Mock::sample();
+    let mut stale = ec_listing();
+    stale.id = "lst-9".to_owned();
+    stale.title = "Foreign tea".to_owned();
+    stale.price_minor = 9900;
+    mock.ec_listing = Some(stale);
+    let text = dom_for(ecommerce_listing_record_root, mock, "lst-1");
+    assert!(
+        text.contains("It may belong to another workspace"),
+        "wrong-id listing text:\n{text}"
+    );
+    assert!(!text.contains("Foreign tea"), "wrong-id listing text:\n{text}");
+    assert!(!text.contains("99.00 THB"), "wrong-id listing text:\n{text}");
+}
+
+#[test]
+fn rendered_ecommerce_listing_unscoped_hides_record() {
+    let mut mock = Mock::sample();
+    let mut stale = ec_listing();
+    stale.company_id = String::new();
+    stale.title = "Foreign tea".to_owned();
+    stale.price_minor = 9900;
+    mock.ec_listing = Some(stale);
+    let text = dom_for(ecommerce_listing_record_root, mock, "lst-1");
+    assert!(
+        text.contains("It may belong to another workspace"),
+        "unscoped listing text:\n{text}"
+    );
+    assert!(!text.contains("Foreign tea"), "unscoped listing text:\n{text}");
+    assert!(!text.contains("99.00 THB"), "unscoped listing text:\n{text}");
 }

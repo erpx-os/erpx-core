@@ -1,4 +1,8 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{
+    Arc, Mutex, OnceLock, Weak,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use dioxus::prelude::*;
 
@@ -40,6 +44,59 @@ pub fn view<'a, T>(value: Option<&'a Result<T, LearnError>>) -> View<'a, T> {
         Some(Ok(page)) => View::Ready(page),
         Some(Err(error)) => View::Fail(error),
     }
+}
+
+static PORT_SCOPES: OnceLock<Mutex<HashMap<usize, (usize, Weak<dyn LearnPort>)>>> =
+    OnceLock::new();
+static NEXT_PORT_SCOPE: AtomicUsize = AtomicUsize::new(1);
+
+pub fn port_scope(port: &Arc<dyn LearnPort>) -> usize {
+    let key = Arc::as_ptr(port).cast::<()>() as usize;
+    let mut scopes = PORT_SCOPES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    scopes.retain(|_, (_, weak)| weak.upgrade().is_some());
+    if let Some((id, weak)) = scopes.get(&key) {
+        if let Some(live) = weak.upgrade() {
+            if Arc::ptr_eq(&live, port) {
+                return *id;
+            }
+        }
+    }
+    let id = NEXT_PORT_SCOPE.fetch_add(1, Ordering::Relaxed);
+    scopes.insert(key, (id, Arc::downgrade(port)));
+    id
+}
+
+pub fn learn_scope(port: &Arc<dyn LearnPort>, holding_slug: &str, extra: &str) -> String {
+    format!(
+        "{}\u{1f}{}\u{1f}{}",
+        port_scope(port),
+        holding_slug.trim(),
+        extra.trim()
+    )
+}
+
+pub fn scoped_view<'a, T>(
+    value: Option<&'a (String, Result<T, LearnError>)>,
+    scope: &str,
+) -> View<'a, T> {
+    match value {
+        Some((tag, result)) if tag == scope => view(Some(result)),
+        _ => View::Wait,
+    }
+}
+
+pub async fn settle_scope<T, E>(
+    current: impl FnOnce() -> String,
+    fetched: String,
+    out: Result<T, E>,
+) -> (String, Result<T, E>) {
+    if current() != fetched {
+        std::future::pending::<()>().await;
+    }
+    (fetched, out)
 }
 
 pub fn dur_text(minutes: i64) -> String {
@@ -779,6 +836,7 @@ pub fn can_manage_certificate_documents(
     detail.can_manage_documents
         && (1..=9_007_199_254_740_991).contains(&detail.version)
         && purchased(controls, CAP_CERTIFICATES, PurchasePurpose::SettleExisting)
+        && !matches!(&detail.certificate, Some(cert) if !cert.revocation_id.trim().is_empty())
 }
 
 pub fn can_bind_document_set(page: &DocumentPage) -> Option<String> {
@@ -821,7 +879,8 @@ pub fn plan_document_add(
         Some(held)
             if held.target_id == target_id
                 && held.expected_version == expected_version
-                && held.file == *file =>
+                && held.file == *file
+                && !held.key.is_empty() =>
         {
             held.key.clone()
         }
@@ -861,7 +920,8 @@ pub fn plan_document_bind(
         Some(held)
             if held.set_id == set_id
                 && held.target_id == target_id
-                && held.expected_version == expected_version =>
+                && held.expected_version == expected_version
+                && !held.key.is_empty() =>
         {
             held.key.clone()
         }
@@ -873,6 +933,37 @@ pub fn plan_document_bind(
         expected_version,
         key,
     })
+}
+
+pub fn doc_add_resumable(
+    held: &Option<DocumentAddDraft>,
+    target_id: &str,
+    expected_version: i64,
+    error: Option<&LearnError>,
+) -> bool {
+    replay_held(held, error)
+        && held.as_ref().is_some_and(|draft| {
+            draft.target_id == target_id.trim()
+                && draft.expected_version == expected_version
+                && !draft.key.is_empty()
+                && upload_file_ok(&draft.file)
+        })
+}
+
+pub fn doc_bind_resumable(
+    held: &Option<DocumentBindDraft>,
+    set_id: &str,
+    target_id: &str,
+    expected_version: i64,
+    error: Option<&LearnError>,
+) -> bool {
+    replay_held(held, error)
+        && held.as_ref().is_some_and(|draft| {
+            draft.set_id == set_id.trim()
+                && draft.target_id == target_id.trim()
+                && draft.expected_version == expected_version
+                && !draft.key.is_empty()
+        })
 }
 
 pub fn course_doc_target(
@@ -1316,9 +1407,9 @@ pub fn plan_metric_purchased(
 }
 
 fn purchases_state(
-    got: Option<&Result<Option<PurchaseControls>, LearnError>>,
+    got: View<Option<PurchaseControls>>,
 ) -> (Option<PurchaseControls>, bool) {
-    match view(got) {
+    match got {
         View::Ready(Some(controls)) => (Some(controls.clone()), true),
         View::Ready(None) => (None, true),
         _ => (Some(PurchaseControls::new()), false),
@@ -1443,6 +1534,14 @@ pub fn next_evidence_cursor(
 ) -> Option<EvidenceCursor> {
     rows.last()
         .and_then(|row| evidence_cursor_for(kind, row))
+}
+
+pub fn evidence_page_rows(rows: &[EvidenceRow]) -> Vec<EvidenceRow> {
+    rows.iter().take(EVIDENCE_LIMIT as usize).cloned().collect()
+}
+
+pub fn evidence_has_more(rows: &[EvidenceRow]) -> bool {
+    rows.len() > EVIDENCE_LIMIT as usize
 }
 
 pub fn evidence_line(row: &EvidenceRow) -> String {
@@ -2342,6 +2441,48 @@ fn dash(value: &str) -> String {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AssignmentRead {
+    Detail(AssignmentDetail),
+    Summary(Assignment),
+}
+
+async fn read_assignment(
+    port: &dyn LearnPort,
+    id: &str,
+) -> Result<Option<AssignmentRead>, LearnError> {
+    match port.get_assignment_detail(id).await {
+        Ok(detail) => Ok(detail.map(AssignmentRead::Detail)),
+        Err(error @ LearnError::Unavailable(_)) => {
+            match port.get_assignment(id).await {
+                Ok(Some(item)) if item.id == id => Ok(Some(AssignmentRead::Summary(item))),
+                _ => Err(error),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn assignment_summary(item: &Assignment) -> Element {
+    let score = match item.score_bps {
+        Some(_) => score_text(item.score_bps),
+        None => "—".to_owned(),
+    };
+    let state = state_label(&item.state);
+    rsx! {
+        div {
+            dl { class: "lrn-fields",
+                div { class: "lrn-field", dt { "Course" } dd { "{item.course_title}" } }
+                div { class: "lrn-field", dt { "Learner" } dd { "{item.learner_name}" } }
+                div { class: "lrn-field", dt { "Due date" } dd { "{dash(&item.due_date)}" } }
+                div { class: "lrn-field", dt { "State" } dd { "{state}" } }
+                div { class: "lrn-field", dt { "Score" } dd { "{score}" } }
+            }
+            p { class: "lrn-muted", "Summary only — full enrollment details are unavailable in this workspace." }
+        }
+    }
+}
+
 fn progress_bar(progress: &Progress) -> Element {
     let pct = progress.pct;
     let text = progress_text(progress);
@@ -2492,6 +2633,7 @@ fn enrollment_actions(
         valid_from,
         expires_on,
     ) && actions.contains(&pick);
+    let score_bad = pick == AssignmentAction::Complete && score_bps_of(score).is_none();
     rsx! {
         div { class: "lrn-actions-block",
             h3 { class: "lrn-h3", "Record progress" }
@@ -2545,7 +2687,12 @@ fn enrollment_actions(
                                     placeholder: "90.5",
                                     value: "{score}",
                                     disabled: saving || locked,
+                                    aria_invalid: if score_bad { "true" } else { "false" },
+                                    aria_describedby: if score_bad { "lrn-score-error" } else { "" },
                                     oninput: move |event| h.score.call(event.value()),
+                                }
+                                if score_bad {
+                                    p { id: "lrn-score-error", class: "lrn-error", role: "alert", "Enter a score from 0 to 100 with up to two decimals." }
                                 }
                             }
                             div { class: "lrn-filter",
@@ -3574,12 +3721,6 @@ fn documents_block(
                                     onclick: move |_| manage.handlers.retry.call(()),
                                     "Retry submitted document action"
                                 }
-                                button {
-                                    class: "lrn-btn lrn-btn-ghost",
-                                    disabled: manage.busy,
-                                    onclick: move |_| manage.handlers.dismiss.call(()),
-                                    "Dismiss"
-                                }
                             }
                         }
                         if manage.saved && !manage.held {
@@ -3650,93 +3791,137 @@ fn not_found(title: &str) -> Element {
 
 
 #[allow(non_snake_case)]
+pub fn LearnIndex(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
+    CourseList(port, holding_slug)
+}
+
+#[allow(non_snake_case)]
 pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| learn_scope(&port, &holding_slug, ""));
+    let scope_now = learn_scope(&port, &holding_slug, "");
     let first = port.clone();
     let courses = use_resource(move || {
         let p = first.clone();
-        async move { p.list_courses().await }
+        async move {
+            let fetched = scope_sig.read().clone();
+            let out = { p.list_courses().await };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
+        }
     });
     let mut mine = use_signal(|| false);
     let second = port.clone();
     let assignments = use_resource(move || {
         let p = second.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let flag = mine.read().clone();
             p.list_assignments_personal(flag).await
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let mut metric_from = use_signal(String::new);
     let mut metric_to = use_signal(String::new);
-    let completions_plan = use_signal(|| None::<ExecutiveMetricQuery>);
-    let overdue_plan = use_signal(|| None::<ExecutiveMetricQuery>);
-    let metric_hint = use_signal(|| None::<String>);
+    let mut completions_plan = use_signal(|| None::<ExecutiveMetricQuery>);
+    let mut overdue_plan = use_signal(|| None::<ExecutiveMetricQuery>);
+    let mut metric_hint = use_signal(|| None::<String>);
     let mut completions_breakdown = use_signal(|| MetricBreakdown::Month);
     let mut overdue_breakdown = use_signal(|| MetricBreakdown::Default);
     let third = port.clone();
     let completions_read = use_resource(move || {
         let p = third.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = completions_plan.read().clone();
             match current {
                 Some(want) => p.get_executive_metric(&want).await.map(Some),
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let fourth = port.clone();
     let overdue_read = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = overdue_plan.read().clone();
             match current {
                 Some(want) => p.get_executive_metric(&want).await.map(Some),
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let fifth = port.clone();
     let purchases = use_resource(move || {
         let p = fifth.clone();
-        async move { p.get_purchase_controls().await }
+        async move {
+            let fetched = scope_sig.read().clone();
+            let out = { p.get_purchase_controls().await };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
+        }
     });
     let mut evidence_kind = use_signal(|| ExecutiveMetricKind::Completions);
     let mut evidence_text = use_signal(String::new);
     let mut evidence_id = use_signal(String::new);
-    let evidence_search_plan = use_signal(|| None::<EvidenceSearchQuery>);
-    let evidence_detail_plan = use_signal(|| None::<EvidenceQuery>);
-    let evidence_hint = use_signal(|| None::<String>);
+    let mut evidence_search_plan = use_signal(|| None::<EvidenceSearchQuery>);
+    let mut evidence_detail_plan = use_signal(|| None::<EvidenceQuery>);
+    let mut evidence_hint = use_signal(|| None::<String>);
     let sixth = port.clone();
     let evidence_search_read = use_resource(move || {
         let p = sixth.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = evidence_search_plan.read().clone();
             match current {
                 Some(want) => p.search_evidence(&want).await.map(Some),
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let seventh = port.clone();
     let evidence_detail_read = use_resource(move || {
         let p = seventh.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = evidence_detail_plan.read().clone();
             match current {
                 Some(want) => p.get_evidence(&want).await.map(Some),
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now.clone());
+        completions_plan.set(None);
+        overdue_plan.set(None);
+        metric_hint.set(None);
+        evidence_search_plan.set(None);
+        evidence_detail_plan.set(None);
+        evidence_hint.set(None);
+    }
     let got_courses = courses.read();
-    let (course_value, course_caption) = tile(view((*got_courses).as_ref()), |page: &CoursePage| {
+    let (course_value, course_caption) = tile(scoped_view((*got_courses).as_ref(), &scope_now), |page: &CoursePage| {
         page.items.len()
     });
     let got_assignments = assignments.read();
     let (assign_value, assign_caption) =
-        tile(view((*got_assignments).as_ref()), |page: &AssignmentPage| {
+        tile(scoped_view((*got_assignments).as_ref(), &scope_now), |page: &AssignmentPage| {
             page.items.len()
         });
-    let (progress, progress_error) = match view((*got_assignments).as_ref()) {
+    let (progress, progress_error) = match scoped_view((*got_assignments).as_ref(), &scope_now) {
         View::Ready(page) => (Some(progress_of(&page.items)), None),
         View::Fail(error) => (None, Some(error.clone())),
         View::Wait => (None, None),
@@ -3752,7 +3937,7 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         Some(value) => (value.finished.to_string(), progress_text(value)),
         None => ("!".to_owned(), assign_caption.clone()),
     };
-    let upcoming = match view((*got_assignments).as_ref()) {
+    let upcoming = match scoped_view((*got_assignments).as_ref(), &scope_now) {
         View::Ready(page) => next_up(&page.items),
         _ => Vec::new(),
     };
@@ -3796,7 +3981,7 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         let mut r = courses;
         r.restart();
     });
-    let course_error = match view((*got_courses).as_ref()) {
+    let course_error = match scoped_view((*got_courses).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
@@ -3804,28 +3989,28 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     let metric_to_now = metric_to.read().clone();
     let metric_hint_now = metric_hint.read().clone();
     let got_completions = completions_read.read();
-    let completions_page = match view((*got_completions).as_ref()) {
+    let completions_page = match scoped_view((*got_completions).as_ref(), &scope_now) {
         View::Ready(Some(page)) => Some(page.clone()),
         _ => None,
     };
-    let completions_error = match view((*got_completions).as_ref()) {
+    let completions_error = match scoped_view((*got_completions).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
     let completions_loading =
-        completions_plan.read().is_some() && (*got_completions).is_none();
+        completions_plan.read().is_some() && completions_read.pending();
     let got_overdue = overdue_read.read();
-    let overdue_page = match view((*got_overdue).as_ref()) {
+    let overdue_page = match scoped_view((*got_overdue).as_ref(), &scope_now) {
         View::Ready(Some(page)) => Some(page.clone()),
         _ => None,
     };
-    let overdue_error = match view((*got_overdue).as_ref()) {
+    let overdue_error = match scoped_view((*got_overdue).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let overdue_loading = overdue_plan.read().is_some() && (*got_overdue).is_none();
+    let overdue_loading = overdue_plan.read().is_some() && overdue_read.pending();
     let got_purchases = purchases.read();
-    let (shown_purchases, purchases_ready) = purchases_state((*got_purchases).as_ref());
+    let (shown_purchases, purchases_ready) = purchases_state(scoped_view((*got_purchases).as_ref(), &scope_now));
     let completions_allowed =
         metric_allowed(ExecutiveMetricKind::Completions, shown_purchases.as_ref());
     let overdue_allowed =
@@ -3922,17 +4107,17 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         .as_ref()
         .is_some_and(|plan| plan.kind == evidence_kind_now);
     let evidence_rows_now: Vec<EvidenceRow> = if evidence_search_matches_kind {
-        match view((*got_evidence_search).as_ref()) {
-            View::Ready(Some(rows)) => rows.clone(),
+        match scoped_view((*got_evidence_search).as_ref(), &scope_now) {
+            View::Ready(Some(rows)) => evidence_page_rows(rows),
             _ => Vec::new(),
         }
     } else {
         Vec::new()
     };
     let evidence_search_loaded = evidence_search_matches_kind
-        && matches!(view((*got_evidence_search).as_ref()), View::Ready(Some(_)));
+        && matches!(scoped_view((*got_evidence_search).as_ref(), &scope_now), View::Ready(Some(_)));
     let evidence_search_error = if evidence_search_matches_kind {
-        match view((*got_evidence_search).as_ref()) {
+        match scoped_view((*got_evidence_search).as_ref(), &scope_now) {
             View::Fail(error) => Some(error.clone()),
             _ => None,
         }
@@ -3940,8 +4125,13 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         None
     };
     let evidence_search_loading =
-        evidence_search_plan.read().is_some() && (*got_evidence_search).is_none();
-    let evidence_next_cursor = if evidence_rows_now.len() as i64 == EVIDENCE_LIMIT {
+        evidence_search_plan.read().is_some() && evidence_search_read.pending();
+    let evidence_has_more_now = evidence_search_matches_kind
+        && match scoped_view((*got_evidence_search).as_ref(), &scope_now) {
+            View::Ready(Some(rows)) => evidence_has_more(rows),
+            _ => false,
+        };
+    let evidence_next_cursor = if evidence_has_more_now {
         next_evidence_cursor(evidence_kind_now, &evidence_rows_now)
     } else {
         None
@@ -3952,7 +4142,7 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         .as_ref()
         .is_some_and(|plan| plan.kind == evidence_kind_now);
     let evidence_detail_row: Option<EvidenceRow> = if evidence_detail_matches_kind {
-        match view((*got_evidence_detail).as_ref()) {
+        match scoped_view((*got_evidence_detail).as_ref(), &scope_now) {
             View::Ready(Some(Some(row))) => Some(row.clone()),
             _ => None,
         }
@@ -3960,9 +4150,9 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         None
     };
     let evidence_detail_missing = evidence_detail_matches_kind
-        && matches!(view((*got_evidence_detail).as_ref()), View::Ready(Some(None)));
+        && matches!(scoped_view((*got_evidence_detail).as_ref(), &scope_now), View::Ready(Some(None)));
     let evidence_detail_error = if evidence_detail_matches_kind {
-        match view((*got_evidence_detail).as_ref()) {
+        match scoped_view((*got_evidence_detail).as_ref(), &scope_now) {
             View::Fail(error) => Some(error.clone()),
             _ => None,
         }
@@ -3970,7 +4160,7 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         None
     };
     let evidence_detail_loading =
-        evidence_detail_plan.read().is_some() && (*got_evidence_detail).is_none();
+        evidence_detail_plan.read().is_some() && evidence_detail_read.pending();
     let load_evidence = {
         let kind_for_load = evidence_kind_now;
         let text_for_load = evidence_text_now.clone();
@@ -4390,10 +4580,16 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| learn_scope(&port, &holding_slug, ""));
+    let scope_now = learn_scope(&port, &holding_slug, "");
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
-        async move { p.list_courses().await }
+        async move {
+            let fetched = scope_sig.read().clone();
+            let out = { p.list_courses().await };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let mut search = use_signal(String::new);
@@ -4414,54 +4610,80 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     let record = use_resource(move || {
         let p = second.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let want = picked.read().clone();
             match want {
                 Some(id) => p.get_course(&id).await,
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let third = port.clone();
     let enroll = use_resource(move || {
         let p = third.clone();
-        async move { p.list_assignments().await }
+        async move {
+            let fetched = scope_sig.read().clone();
+            let out = { p.list_assignments().await };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
+        }
     });
     let fourth = port.clone();
     let access = use_resource(move || {
         let p = fourth.clone();
-        async move { p.get_workspace_access().await }
+        async move {
+            let fetched = scope_sig.read().clone();
+            let out = { p.get_workspace_access().await };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
+        }
     });
     let eighth = port.clone();
     let purchases = use_resource(move || {
         let p = eighth.clone();
-        async move { p.get_purchase_controls().await }
+        async move {
+            let fetched = scope_sig.read().clone();
+            let out = { p.get_purchase_controls().await };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
+        }
     });
     let fifth = port.clone();
     let enroll_write = use_resource(move || {
         let p = fifth.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = enroll_draft.read().clone();
             match current {
                 Some(want) => p.create_assignment(&want.request, &want.key).await.map(Some),
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let sixth = port.clone();
     let create_write = use_resource(move || {
         let p = sixth.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = create_draft.read().clone();
             match current {
                 Some(want) => p.create_course(&want.request, &want.key).await.map(Some),
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let seventh = port.clone();
     let review_write = use_resource(move || {
         let p = seventh.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = review_draft.read().clone();
             match current {
                 Some(want) => {
@@ -4471,10 +4693,19 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                 }
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now.clone());
+        picked.set(None);
+        enroll_draft.set(None);
+        create_draft.set(None);
+        review_draft.set(None);
+    }
     let got = list.read();
-    let (items, list_error) = match view((*got).as_ref()) {
+    let (items, list_error) = match scoped_view((*got).as_ref(), &scope_now) {
         View::Ready(page) => (page.items.clone(), None),
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
@@ -4488,7 +4719,7 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     let want = picked.read().clone();
     let got_record = record.read();
     let got_enroll = enroll.read();
-    let (enroll_items, enroll_error) = match view((*got_enroll).as_ref()) {
+    let (enroll_items, enroll_error) = match scoped_view((*got_enroll).as_ref(), &scope_now) {
         View::Ready(page) => (page.items.clone(), None),
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
@@ -4507,26 +4738,26 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         r.restart();
     });
     let got_access = access.read();
-    let shown_access = match view((*got_access).as_ref()) {
+    let shown_access = match scoped_view((*got_access).as_ref(), &scope_now) {
         View::Ready(value) => Some(value.clone()),
         _ => None,
     };
     let got_purchases = purchases.read();
-    let (shown_purchases, _) = purchases_state((*got_purchases).as_ref());
-    let shown_course = match view((*got_record).as_ref()) {
+    let (shown_purchases, _) = purchases_state(scoped_view((*got_purchases).as_ref(), &scope_now));
+    let shown_course = match scoped_view((*got_record).as_ref(), &scope_now) {
         View::Ready(Some(course)) => Some(course.clone()),
         _ => None,
     };
     let got_enroll_write = enroll_write.read();
-    let saved_assignment = match view((*got_enroll_write).as_ref()) {
+    let saved_assignment = match scoped_view((*got_enroll_write).as_ref(), &scope_now) {
         View::Ready(Some(item)) => Some(item.clone()),
         _ => None,
     };
-    let enroll_fail = match view((*got_enroll_write).as_ref()) {
+    let enroll_fail = match scoped_view((*got_enroll_write).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let enroll_saving = enroll_draft.read().is_some() && (*got_enroll_write).is_none();
+    let enroll_saving = enroll_draft.read().is_some() && enroll_write.pending();
     let learner_now = enroll_learner.read().clone();
     let due_now = enroll_due.read().clone();
     let enroll_reason_now = enroll_reason.read().clone();
@@ -4608,15 +4839,15 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         },
     };
     let got_review_write = review_write.read();
-    let saved_review = match view((*got_review_write).as_ref()) {
+    let saved_review = match scoped_view((*got_review_write).as_ref(), &scope_now) {
         View::Ready(Some(item)) => Some(item.clone()),
         _ => None,
     };
-    let review_fail = match view((*got_review_write).as_ref()) {
+    let review_fail = match scoped_view((*got_review_write).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let review_saving = review_draft.read().is_some() && (*got_review_write).is_none();
+    let review_saving = review_draft.read().is_some() && review_write.pending();
     let review_reason_now = review_reason.read().clone();
     let review_actions_now = match (&shown_course, &shown_access) {
         (Some(course), Some(value)) => {
@@ -4700,15 +4931,15 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         },
     };
     let got_create_write = create_write.read();
-    let saved_course = match view((*got_create_write).as_ref()) {
+    let saved_course = match scoped_view((*got_create_write).as_ref(), &scope_now) {
         View::Ready(Some(item)) => Some(item.clone()),
         _ => None,
     };
-    let create_fail = match view((*got_create_write).as_ref()) {
+    let create_fail = match scoped_view((*got_create_write).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let create_saving = create_draft.read().is_some() && (*got_create_write).is_none();
+    let create_saving = create_draft.read().is_some() && create_write.pending();
     let create_title_now = create_title.read().clone();
     let create_description_now = create_description.read().clone();
     let create_provider_now = create_provider.read().clone();
@@ -4853,7 +5084,7 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             if let Some(id) = &want {
                 section { class: "lrn-card", aria_label: "Course record",
                     h2 { class: "lrn-h2", "Course {id}" }
-                    match view((*got_record).as_ref()) {
+                    match scoped_view((*got_record).as_ref(), &scope_now) {
                         View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(course)) => rsx! {
@@ -4880,17 +5111,36 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) -> Element {
+    course_record_inner(port, holding_slug, id, false)
+}
+
+fn course_record_inner(
+    port: Arc<dyn LearnPort>,
+    holding_slug: String,
+    id: String,
+    supplement: bool,
+) -> Element {
+    let mut scope_sig = use_signal(|| learn_scope(&port, &holding_slug, &id));
+    let mut want_sig = use_signal(|| id.clone());
+    let scope_now = learn_scope(&port, &holding_slug, &id);
     let first = port.clone();
-    let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
-        let want = want.clone();
-        async move { p.get_course(&want).await }
+        async move {
+            let fetched = scope_sig.read().clone();
+            let want = want_sig.read().clone();
+            let out = { p.get_course(&want).await };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
+        }
     });
     let second = port.clone();
     let enroll = use_resource(move || {
         let p = second.clone();
-        async move { p.list_assignments().await }
+        async move {
+            let fetched = scope_sig.read().clone();
+            let out = { p.list_assignments().await };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
+        }
     });
     let mut enroll_learner = use_signal(String::new);
     let mut enroll_due = use_signal(String::new);
@@ -4904,28 +5154,42 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
     let third = port.clone();
     let access = use_resource(move || {
         let p = third.clone();
-        async move { p.get_workspace_access().await }
+        async move {
+            let fetched = scope_sig.read().clone();
+            let out = { p.get_workspace_access().await };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
+        }
     });
     let seventh = port.clone();
     let purchases = use_resource(move || {
         let p = seventh.clone();
-        async move { p.get_purchase_controls().await }
+        async move {
+            let fetched = scope_sig.read().clone();
+            let out = { p.get_purchase_controls().await };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
+        }
     });
     let fourth = port.clone();
     let enroll_write = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = enroll_draft.read().clone();
             match current {
                 Some(want) => p.create_assignment(&want.request, &want.key).await.map(Some),
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let fifth = port.clone();
     let review_write = use_resource(move || {
         let p = fifth.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = review_draft.read().clone();
             match current {
                 Some(want) => {
@@ -4935,6 +5199,8 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
                 }
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let mut doc_target = use_signal(|| None::<(String, i64)>);
@@ -4942,12 +5208,16 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
     let docs = use_resource(move || {
         let p = sixth.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             match doc_target.read().clone() {
                 Some((doc_id, doc_version)) => {
                     p.list_course_documents(&doc_id, doc_version).await.map(Some)
                 }
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let mut doc_picked = use_signal(|| None::<dioxus::html::FileData>);
@@ -4956,11 +5226,17 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
     let eighth = port.clone();
     let doc_available = use_resource(move || {
         let p = eighth.clone();
-        async move { p.document_upload_available().await }
+        async move {
+            let fetched = scope_sig.read().clone();
+            let out = { p.document_upload_available().await };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
+        }
     });
     let doc_pick_read = use_resource(move || {
         let picked = doc_picked;
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             match picked.read().clone() {
                 Some(data) => {
                     let name = data.name();
@@ -4985,12 +5261,16 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
                 }
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let ninth = port.clone();
     let doc_write = use_resource(move || {
         let p = ninth.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = doc_add_draft.read().clone();
             match current {
                 Some(want) => {
@@ -5005,12 +5285,16 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
                 }
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let tenth = port.clone();
     let doc_bind_write = use_resource(move || {
         let p = tenth.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = doc_bind_draft.read().clone();
             match current {
                 Some(want) => {
@@ -5025,28 +5309,49 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
                 }
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now.clone());
+        enroll_draft.set(None);
+        enroll_learner.set(String::new());
+        enroll_due.set(String::new());
+        enroll_reason.set(String::new());
+        review_draft.set(None);
+        review_reason.set(String::new());
+        review_pick.set(CourseAction::Publish);
+        doc_target.set(None);
+        doc_picked.set(None);
+        doc_add_draft.set(None);
+        doc_bind_draft.set(None);
+        course_baseline.set(None);
+    }
+    if *want_sig.peek() != id {
+        want_sig.set(id.clone());
+    }
     use_effect(move || {
+        let effect_scope = scope_sig.read().clone();
         let got_purchases = purchases.read();
-        let (controls, ready) = purchases_state((*got_purchases).as_ref());
+        let (controls, ready) = purchases_state(scoped_view((*got_purchases).as_ref(), &effect_scope));
         let got_record = record.read();
-        let shown = match view((*got_record).as_ref()) {
+        let shown = match scoped_view((*got_record).as_ref(), &effect_scope) {
             View::Ready(Some(course)) => Some(course.clone()),
             _ => None,
         };
         let got_docs = docs.read();
-        let read_page = match view((*got_docs).as_ref()) {
+        let read_page = match scoped_view((*got_docs).as_ref(), &effect_scope) {
             View::Ready(Some(page)) => Some(page.clone()),
             _ => None,
         };
         let got_write = doc_write.read();
-        let write_page = match view((*got_write).as_ref()) {
+        let write_page = match scoped_view((*got_write).as_ref(), &effect_scope) {
             View::Ready(Some(page)) => Some(page.clone()),
             _ => None,
         };
         let got_bind = doc_bind_write.read();
-        let bind_page = match view((*got_bind).as_ref()) {
+        let bind_page = match scoped_view((*got_bind).as_ref(), &effect_scope) {
             View::Ready(Some(page)) => Some(page.clone()),
             _ => None,
         };
@@ -5067,7 +5372,7 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
     });
     let got = record.read();
     let got_enroll = enroll.read();
-    let (enroll_items, enroll_error) = match view((*got_enroll).as_ref()) {
+    let (enroll_items, enroll_error) = match scoped_view((*got_enroll).as_ref(), &scope_now) {
         View::Ready(page) => (page.items.clone(), None),
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
@@ -5082,22 +5387,22 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
         r.restart();
     });
     let got_access = access.read();
-    let shown_access = match view((*got_access).as_ref()) {
+    let shown_access = match scoped_view((*got_access).as_ref(), &scope_now) {
         View::Ready(value) => Some(value.clone()),
         _ => None,
     };
     let got_purchases = purchases.read();
-    let (shown_purchases, purchases_ready) = purchases_state((*got_purchases).as_ref());
-    let shown_course = match view((*got).as_ref()) {
+    let (shown_purchases, purchases_ready) = purchases_state(scoped_view((*got_purchases).as_ref(), &scope_now));
+    let shown_course = match scoped_view((*got).as_ref(), &scope_now) {
         View::Ready(Some(course)) => Some(course.clone()),
         _ => None,
     };
     let got_docs = docs.read();
-    let docs_page = match view((*got_docs).as_ref()) {
+    let docs_page = match scoped_view((*got_docs).as_ref(), &scope_now) {
         View::Ready(Some(page)) => Some(page.clone()),
         _ => None,
     };
-    let docs_error = match view((*got_docs).as_ref()) {
+    let docs_error = match scoped_view((*got_docs).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
@@ -5113,15 +5418,15 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
         d.restart();
     });
     let got_enroll_write = enroll_write.read();
-    let saved_assignment = match view((*got_enroll_write).as_ref()) {
+    let saved_assignment = match scoped_view((*got_enroll_write).as_ref(), &scope_now) {
         View::Ready(Some(item)) => Some(item.clone()),
         _ => None,
     };
-    let enroll_fail = match view((*got_enroll_write).as_ref()) {
+    let enroll_fail = match scoped_view((*got_enroll_write).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let enroll_saving = enroll_draft.read().is_some() && (*got_enroll_write).is_none();
+    let enroll_saving = enroll_draft.read().is_some() && enroll_write.pending();
     let learner_now = enroll_learner.read().clone();
     let due_now = enroll_due.read().clone();
     let enroll_reason_now = enroll_reason.read().clone();
@@ -5203,15 +5508,15 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
         },
     };
     let got_review_write = review_write.read();
-    let saved_review = match view((*got_review_write).as_ref()) {
+    let saved_review = match scoped_view((*got_review_write).as_ref(), &scope_now) {
         View::Ready(Some(item)) => Some(item.clone()),
         _ => None,
     };
-    let review_fail = match view((*got_review_write).as_ref()) {
+    let review_fail = match scoped_view((*got_review_write).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let review_saving = review_draft.read().is_some() && (*got_review_write).is_none();
+    let review_saving = review_draft.read().is_some() && review_write.pending();
     let review_reason_now = review_reason.read().clone();
     let review_actions_now = match (&shown_course, &shown_access) {
         (Some(course), Some(value)) => {
@@ -5295,30 +5600,30 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
         },
     };
     let got_doc_available = doc_available.read();
-    let doc_upload_ok = matches!(view((*got_doc_available).as_ref()), View::Ready(true));
+    let doc_upload_ok = matches!(scoped_view((*got_doc_available).as_ref(), &scope_now), View::Ready(true));
     let doc_ready_file = match &*doc_pick_read.read() {
-        Some(Ok(Some(file))) => Some(file.clone()),
+        Some((tag, Ok(Some(file)))) if *tag == scope_now => Some(file.clone()),
         _ => None,
     };
     let doc_pick_error = match &*doc_pick_read.read() {
-        Some(Err(message)) => Some(message.clone()),
+        Some((tag, Err(message))) if *tag == scope_now => Some(message.clone()),
         _ => None,
     };
     let got_doc_write = doc_write.read();
-    let doc_saved = match view((*got_doc_write).as_ref()) {
+    let doc_saved = match scoped_view((*got_doc_write).as_ref(), &scope_now) {
         View::Ready(Some(page)) => Some(page.clone()),
         _ => None,
     };
-    let doc_fail = match view((*got_doc_write).as_ref()) {
+    let doc_fail = match scoped_view((*got_doc_write).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
     let got_doc_bind = doc_bind_write.read();
-    let doc_bind_saved = match view((*got_doc_bind).as_ref()) {
+    let doc_bind_saved = match scoped_view((*got_doc_bind).as_ref(), &scope_now) {
         View::Ready(Some(page)) => Some(page.clone()),
         _ => None,
     };
-    let doc_bind_fail = match view((*got_doc_bind).as_ref()) {
+    let doc_bind_fail = match scoped_view((*got_doc_bind).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
@@ -5329,10 +5634,31 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
     let doc_version = shown_course
         .as_ref()
         .map(|course| doc_target_version(doc_effective_page.as_ref(), course.version));
-    let doc_held = replay_held(&doc_add_draft.read().clone(), doc_fail.as_ref())
-        || replay_held(&doc_bind_draft.read().clone(), doc_bind_fail.as_ref());
-    let doc_busy = (doc_add_draft.read().is_some() && (*got_doc_write).is_none())
-        || (doc_bind_draft.read().is_some() && (*got_doc_bind).is_none());
+    let doc_add_held = shown_course.as_ref().is_some_and(|course| {
+        doc_add_resumable(
+            &doc_add_draft.read().clone(),
+            &course.id,
+            doc_version.unwrap_or(course.version),
+            doc_fail.as_ref(),
+        )
+    });
+    let doc_bind_held = shown_course.as_ref().is_some_and(|course| {
+        doc_effective_page
+            .as_ref()
+            .and_then(can_bind_document_set)
+            .is_some_and(|set_id| {
+                doc_bind_resumable(
+                    &doc_bind_draft.read().clone(),
+                    &set_id,
+                    &course.id,
+                    doc_version.unwrap_or(course.version),
+                    doc_bind_fail.as_ref(),
+                )
+            })
+    });
+    let doc_held = doc_add_held || doc_bind_held;
+    let doc_busy = (doc_add_draft.read().is_some() && doc_write.pending())
+        || (doc_bind_draft.read().is_some() && doc_bind_write.pending());
     let course_draft_now = LearnCourseDraft {
         enroll_learner: learner_now.clone(),
         enroll_due: due_now.clone(),
@@ -5394,7 +5720,12 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
                 {
                     return;
                 }
-                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                if doc_add_resumable(
+                    &draft_for_submit.read().clone(),
+                    &course.id,
+                    version_for_submit.unwrap_or(course.version),
+                    error_for_submit.as_ref(),
+                ) {
                     let mut r = write_for_submit;
                     r.restart();
                     return;
@@ -5425,7 +5756,7 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
             let error_for_bind = doc_bind_fail.clone();
             let write_for_bind = doc_bind_write;
             let mut draft_for_bind = doc_bind_draft;
-            Callback::new(move |_: String| {
+            Callback::new(move |set_id: String| {
                 let Some(course) = course_for_bind.clone() else {
                     return;
                 };
@@ -5438,7 +5769,13 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
                 {
                     return;
                 }
-                if replay_held(&draft_for_bind.read().clone(), error_for_bind.as_ref()) {
+                if doc_bind_resumable(
+                    &draft_for_bind.read().clone(),
+                    &set_id,
+                    &course.id,
+                    version_for_bind.unwrap_or(course.version),
+                    error_for_bind.as_ref(),
+                ) {
                     let mut r = write_for_bind;
                     r.restart();
                     return;
@@ -5463,17 +5800,17 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
             let write_for_retry = doc_write;
             let bind_for_retry = doc_bind_write;
             let docs_for_retry = docs;
-            let add_error = doc_fail.clone();
-            let bind_error = doc_bind_fail.clone();
+            let add_held = doc_add_held && doc_manageable;
+            let bind_held = doc_bind_held && doc_manageable;
             let mut add_for_retry = doc_add_draft;
             let mut bind_draft_for_retry = doc_bind_draft;
             Callback::new(move |_: ()| {
-                if replay_held(&bind_draft_for_retry.read().clone(), bind_error.as_ref()) {
+                if bind_held {
                     let mut r = bind_for_retry;
                     r.restart();
                     return;
                 }
-                if replay_held(&add_for_retry.read().clone(), add_error.as_ref()) {
+                if add_held {
                     let mut r = write_for_retry;
                     r.restart();
                     return;
@@ -5524,14 +5861,16 @@ pub fn CourseRecord(port: Arc<dyn LearnPort>, holding_slug: String, id: String) 
             style { "{CSS}" }
             {head("Course", &holding_slug)}
             section { class: "lrn-card", aria_label: "Course record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), &scope_now) {
                     View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(course)) => rsx! {
                             {course_detail(course)}
                             {documents_block("Course material", doc_effective_page.as_ref(), docs_waiting && doc_effective_page.is_none(), docs_blocked, docs_error.as_ref(), retry_docs, doc_manage, &port)}
                             {course_review_block(course, shown_access.as_ref(), shown_purchases.as_ref(), review_pick_now, &review_reason_now, review_saving, replay_held(&review_draft.read().clone(), review_fail.as_ref()), saved_review.as_ref(), review_fail.as_ref(), review_handlers)}
-                            {enroll_block(course, shown_access.as_ref(), shown_purchases.as_ref(), &learner_now, &due_now, &enroll_reason_now, enroll_saving, replay_held(&enroll_draft.read().clone(), enroll_fail.as_ref()), saved_assignment.as_ref(), enroll_fail.as_ref(), enroll_handlers)}
+                            if !supplement {
+                                {enroll_block(course, shown_access.as_ref(), shown_purchases.as_ref(), &learner_now, &due_now, &enroll_reason_now, enroll_saving, replay_held(&enroll_draft.read().clone(), enroll_fail.as_ref()), saved_assignment.as_ref(), enroll_fail.as_ref(), enroll_handlers)}
+                            }
                         },
                     View::Ready(None) => not_found("Course not found"),
                 }
@@ -5584,7 +5923,7 @@ pub fn CourseRecordPane(
     holding_slug: String,
     id: String,
 ) -> Element {
-    CourseRecord(port, holding_slug, id)
+    course_record_inner(port, holding_slug, id, true)
 }
 
 #[allow(non_snake_case)]
@@ -5611,10 +5950,16 @@ pub fn CourseRecordPaneSection(
 
 #[allow(non_snake_case)]
 pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| learn_scope(&port, &holding_slug, ""));
+    let scope_now = learn_scope(&port, &holding_slug, "");
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
-        async move { p.list_assignments().await }
+        async move {
+            let fetched = scope_sig.read().clone();
+            let out = { p.list_assignments().await };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let mut filter = use_signal(|| None::<String>);
@@ -5643,6 +5988,8 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
     let write = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = draft.read().clone();
             match current {
                 Some(want) => p
@@ -5651,12 +5998,16 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                     .map(Some),
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let fifth = port.clone();
     let revoke_write = use_resource(move || {
         let p = fifth.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = revoke_draft.read().clone();
             match current {
                 Some(want) => p
@@ -5670,69 +6021,108 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                     .map(Some),
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let want = picked.read().clone();
             match want {
                 Some(id) => p.get_assignment_detail(&id).await,
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let sixth = port.clone();
     let eligibility_read = use_resource(move || {
         let p = sixth.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = eligibility_draft.read().clone();
             match current {
                 Some(want) => p.get_eligibility_facts(&want).await,
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let seventh = port.clone();
     let benefit_write = use_resource(move || {
         let p = seventh.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = benefit_draft.read().clone();
             match current {
                 Some(want) => p.consume_benefit(&want.request, &want.key).await.map(Some),
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let eighth = port.clone();
     let purchases = use_resource(move || {
         let p = eighth.clone();
-        async move { p.get_purchase_controls().await }
+        async move {
+            let fetched = scope_sig.read().clone();
+            let out = { p.get_purchase_controls().await };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
+        }
     });
     let ninth = port.clone();
     let course_options = use_resource(move || {
         let p = ninth.clone();
-        async move { p.list_courses().await }
+        async move {
+            let fetched = scope_sig.read().clone();
+            let out = { p.list_courses().await };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
+        }
     });
     let tenth = port.clone();
     let access = use_resource(move || {
         let p = tenth.clone();
-        async move { p.get_workspace_access().await }
+        async move {
+            let fetched = scope_sig.read().clone();
+            let out = { p.get_workspace_access().await };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
+        }
     });
     let eleventh = port.clone();
     let assign_write = use_resource(move || {
         let p = eleventh.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = assign_draft.read().clone();
             match current {
                 Some(want) => p.create_assignment(&want.request, &want.key).await.map(Some),
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now.clone());
+        picked.set(None);
+        draft.set(None);
+        revoke_draft.set(None);
+        eligibility_draft.set(None);
+        benefit_draft.set(None);
+        assign_draft.set(None);
+    }
     let got = list.read();
-    let (items, list_error) = match view((*got).as_ref()) {
+    let (items, list_error) = match scoped_view((*got).as_ref(), &scope_now) {
         View::Ready(page) => (page.items.clone(), None),
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
@@ -5751,32 +6141,32 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
     let want = picked.read().clone();
     let got_record = record.read();
     let got_write = write.read();
-    let saved_detail = match view((*got_write).as_ref()) {
+    let saved_detail = match scoped_view((*got_write).as_ref(), &scope_now) {
         View::Ready(Some(detail)) => Some(detail.clone()),
         _ => None,
     };
-    let write_error = match view((*got_write).as_ref()) {
+    let write_error = match scoped_view((*got_write).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let saving = draft.read().is_some() && (*got_write).is_none();
+    let saving = draft.read().is_some() && write.pending();
     let got_revoke = revoke_write.read();
-    let revoke_saved = match view((*got_revoke).as_ref()) {
+    let revoke_saved = match scoped_view((*got_revoke).as_ref(), &scope_now) {
         View::Ready(Some(detail)) => Some(detail.clone()),
         _ => None,
     };
-    let revoke_error = match view((*got_revoke).as_ref()) {
+    let revoke_error = match scoped_view((*got_revoke).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let revoke_saving = revoke_draft.read().is_some() && (*got_revoke).is_none();
+    let revoke_saving = revoke_draft.read().is_some() && revoke_write.pending();
     let revoke_reason_now = revoke_reason.read().clone();
-    let shown_detail = match view((*got_record).as_ref()) {
+    let shown_detail = match scoped_view((*got_record).as_ref(), &scope_now) {
         View::Ready(Some(detail)) => Some(detail.clone()),
         _ => None,
     };
     let got_purchases = purchases.read();
-    let (shown_purchases, _) = purchases_state((*got_purchases).as_ref());
+    let (shown_purchases, _) = purchases_state(scoped_view((*got_purchases).as_ref(), &scope_now));
     let act_now = match &shown_detail {
         Some(detail) => effective_pick_purchased(detail, shown_purchases.as_ref(), action_pick.read().clone()),
         None => action_pick.read().clone(),
@@ -5958,27 +6348,27 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         },
     };
     let got_eligibility = eligibility_read.read();
-    let shown_facts = match view((*got_eligibility).as_ref()) {
+    let shown_facts = match scoped_view((*got_eligibility).as_ref(), &scope_now) {
         View::Ready(Some(facts)) => Some(facts.clone()),
         _ => None,
     };
-    let facts_missing = matches!(view((*got_eligibility).as_ref()), View::Ready(None))
+    let facts_missing = matches!(scoped_view((*got_eligibility).as_ref(), &scope_now), View::Ready(None))
         && eligibility_draft.read().is_some();
-    let check_error = match view((*got_eligibility).as_ref()) {
+    let check_error = match scoped_view((*got_eligibility).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let checking = eligibility_draft.read().is_some() && (*got_eligibility).is_none();
+    let checking = eligibility_draft.read().is_some() && eligibility_read.pending();
     let got_benefit = benefit_write.read();
-    let saved_receipt = match view((*got_benefit).as_ref()) {
+    let saved_receipt = match scoped_view((*got_benefit).as_ref(), &scope_now) {
         View::Ready(Some(receipt)) => Some(receipt.clone()),
         _ => None,
     };
-    let benefit_error = match view((*got_benefit).as_ref()) {
+    let benefit_error = match scoped_view((*got_benefit).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let consuming = benefit_draft.read().is_some() && (*got_benefit).is_none();
+    let consuming = benefit_draft.read().is_some() && benefit_write.pending();
     let benefit_date_now = benefit_date.read().clone();
     let benefit_election_now = benefit_election.read().clone();
     let benefit_handlers = BenefitHandlers {
@@ -6076,30 +6466,30 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         },
     };
     let got_assign_courses = course_options.read();
-    let (shown_courses, courses_error) = match view((*got_assign_courses).as_ref()) {
+    let (shown_courses, courses_error) = match scoped_view((*got_assign_courses).as_ref(), &scope_now) {
         View::Ready(page) => (page.items.clone(), None),
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
     };
     let got_access = access.read();
-    let shown_access = match view((*got_access).as_ref()) {
+    let shown_access = match scoped_view((*got_access).as_ref(), &scope_now) {
         View::Ready(value) => Some(value.clone()),
         _ => None,
     };
-    let access_error = match view((*got_access).as_ref()) {
+    let access_error = match scoped_view((*got_access).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
     let got_assign_write = assign_write.read();
-    let saved_assign = match view((*got_assign_write).as_ref()) {
+    let saved_assign = match scoped_view((*got_assign_write).as_ref(), &scope_now) {
         View::Ready(Some(item)) => Some(item.clone()),
         _ => None,
     };
-    let assign_fail = match view((*got_assign_write).as_ref()) {
+    let assign_fail = match scoped_view((*got_assign_write).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let assign_saving = assign_draft.read().is_some() && (*got_assign_write).is_none();
+    let assign_saving = assign_draft.read().is_some() && assign_write.pending();
     let assign_pick_now = assign_pick.read().clone();
     let assign_course_now = assign_course_of(&shown_courses, &assign_pick_now);
     let assign_learner_now = assign_learner.read().clone();
@@ -6308,7 +6698,7 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
             if let Some(id) = &want {
                 section { class: "lrn-card", aria_label: "Assignment record",
                     h2 { class: "lrn-h2", "Assignment {id}" }
-                    match view((*got_record).as_ref()) {
+                    match scoped_view((*got_record).as_ref(), &scope_now) {
                         View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, shown_purchases.as_ref(), &revoke_reason_now, revoke_saving, replay_held(&revoke_draft.read().clone(), revoke_error.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, shown_purchases.as_ref(), &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, replay_held(&benefit_draft.read().clone(), benefit_error.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
@@ -6326,12 +6716,18 @@ pub fn AssignmentRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
+    let mut scope_sig = use_signal(|| learn_scope(&port, &holding_slug, &id));
+    let mut want_sig = use_signal(|| id.clone());
+    let scope_now = learn_scope(&port, &holding_slug, &id);
     let first = port.clone();
-    let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
-        let want = want.clone();
-        async move { p.get_assignment_detail(&want).await }
+        async move {
+            let fetched = scope_sig.read().clone();
+            let want = want_sig.read().clone();
+            let out = { read_assignment(p.as_ref(), &want).await };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
+        }
     });
     let mut action_pick = use_signal(|| AssignmentAction::Start);
     let mut attendance = use_signal(|| "attended".to_owned());
@@ -6354,6 +6750,8 @@ pub fn AssignmentRecord(
     let write = use_resource(move || {
         let p = second.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = draft.read().clone();
             match current {
                 Some(want) => p
@@ -6362,12 +6760,16 @@ pub fn AssignmentRecord(
                     .map(Some),
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let third = port.clone();
     let revoke_write = use_resource(move || {
         let p = third.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = revoke_draft.read().clone();
             match current {
                 Some(want) => p
@@ -6381,40 +6783,56 @@ pub fn AssignmentRecord(
                     .map(Some),
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let fourth = port.clone();
     let eligibility_read = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = eligibility_draft.read().clone();
             match current {
                 Some(want) => p.get_eligibility_facts(&want).await,
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let fifth = port.clone();
     let benefit_write = use_resource(move || {
         let p = fifth.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = benefit_draft.read().clone();
             match current {
                 Some(want) => p.consume_benefit(&want.request, &want.key).await.map(Some),
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let seventh = port.clone();
     let purchases = use_resource(move || {
         let p = seventh.clone();
-        async move { p.get_purchase_controls().await }
+        async move {
+            let fetched = scope_sig.read().clone();
+            let out = { p.get_purchase_controls().await };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
+        }
     });
     let mut doc_target = use_signal(|| None::<(String, i64)>);
     let sixth = port.clone();
     let docs = use_resource(move || {
         let p = sixth.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             match doc_target.read().clone() {
                 Some((doc_id, doc_version)) => {
                     p.list_certificate_documents(&doc_id, doc_version)
@@ -6423,6 +6841,8 @@ pub fn AssignmentRecord(
                 }
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let mut doc_picked = use_signal(|| None::<dioxus::html::FileData>);
@@ -6431,11 +6851,17 @@ pub fn AssignmentRecord(
     let doc_port_a = port.clone();
     let doc_available = use_resource(move || {
         let p = doc_port_a.clone();
-        async move { p.document_upload_available().await }
+        async move {
+            let fetched = scope_sig.read().clone();
+            let out = { p.document_upload_available().await };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
+        }
     });
     let doc_pick_read = use_resource(move || {
         let picked = doc_picked;
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             match picked.read().clone() {
                 Some(data) => {
                     let name = data.name();
@@ -6460,12 +6886,16 @@ pub fn AssignmentRecord(
                 }
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let doc_port_b = port.clone();
     let doc_write = use_resource(move || {
         let p = doc_port_b.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = doc_add_draft.read().clone();
             match current {
                 Some(want) => {
@@ -6480,12 +6910,16 @@ pub fn AssignmentRecord(
                 }
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let doc_port_c = port.clone();
     let doc_bind_write = use_resource(move || {
         let p = doc_port_c.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = doc_bind_draft.read().clone();
             match current {
                 Some(want) => {
@@ -6500,28 +6934,31 @@ pub fn AssignmentRecord(
                 }
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     use_effect(move || {
+        let effect_scope = scope_sig.read().clone();
         let got_purchases = purchases.read();
-        let (controls, ready) = purchases_state((*got_purchases).as_ref());
+        let (controls, ready) = purchases_state(scoped_view((*got_purchases).as_ref(), &effect_scope));
         let got_record = record.read();
-        let shown = match view((*got_record).as_ref()) {
-            View::Ready(Some(detail)) => Some(detail.clone()),
+        let shown = match scoped_view((*got_record).as_ref(), &effect_scope) {
+            View::Ready(Some(AssignmentRead::Detail(detail))) => Some(detail.clone()),
             _ => None,
         };
         let got_docs = docs.read();
-        let read_page = match view((*got_docs).as_ref()) {
+        let read_page = match scoped_view((*got_docs).as_ref(), &effect_scope) {
             View::Ready(Some(page)) => Some(page.clone()),
             _ => None,
         };
         let got_write = doc_write.read();
-        let write_page = match view((*got_write).as_ref()) {
+        let write_page = match scoped_view((*got_write).as_ref(), &effect_scope) {
             View::Ready(Some(page)) => Some(page.clone()),
             _ => None,
         };
         let got_bind = doc_bind_write.read();
-        let bind_page = match view((*got_bind).as_ref()) {
+        let bind_page = match scoped_view((*got_bind).as_ref(), &effect_scope) {
             View::Ready(Some(page)) => Some(page.clone()),
             _ => None,
         };
@@ -6545,15 +6982,22 @@ pub fn AssignmentRecord(
     let course_read = use_resource(move || {
         let p = course_port.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             match course_want.read().clone() {
                 Some(course_id) => p.get_course(&course_id).await,
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     use_effect(move || {
+        let effect_scope = scope_sig.read().clone();
         let want = match &*record.read() {
-            Some(Ok(Some(detail))) => Some(detail.assignment.course_id.clone()),
+            Some((tag, Ok(Some(AssignmentRead::Detail(detail))))) if *tag == effect_scope => {
+                Some(detail.assignment.course_id.clone())
+            }
             _ => None,
         };
         if course_want.read().clone() != want {
@@ -6565,19 +7009,27 @@ pub fn AssignmentRecord(
     let cdoc_access_port = port.clone();
     let cdoc_access = use_resource(move || {
         let p = cdoc_access_port.clone();
-        async move { p.get_workspace_access().await }
+        async move {
+            let fetched = scope_sig.read().clone();
+            let out = { p.get_workspace_access().await };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
+        }
     });
     let mut cdoc_target = use_signal(|| None::<(String, i64)>);
     let cdoc_port_a = port.clone();
     let cdocs = use_resource(move || {
         let p = cdoc_port_a.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             match cdoc_target.read().clone() {
                 Some((doc_id, doc_version)) => {
                     p.list_course_documents(&doc_id, doc_version).await.map(Some)
                 }
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let mut cdoc_picked = use_signal(|| None::<dioxus::html::FileData>);
@@ -6586,6 +7038,8 @@ pub fn AssignmentRecord(
     let cdoc_pick_read = use_resource(move || {
         let picked = cdoc_picked;
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             match picked.read().clone() {
                 Some(data) => {
                     let name = data.name();
@@ -6610,12 +7064,16 @@ pub fn AssignmentRecord(
                 }
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let cdoc_port_b = port.clone();
     let cdoc_write = use_resource(move || {
         let p = cdoc_port_b.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = cdoc_add_draft.read().clone();
             match current {
                 Some(want) => {
@@ -6630,12 +7088,16 @@ pub fn AssignmentRecord(
                 }
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let cdoc_port_c = port.clone();
     let cdoc_bind_write = use_resource(move || {
         let p = cdoc_port_c.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = cdoc_bind_draft.read().clone();
             match current {
                 Some(want) => {
@@ -6650,28 +7112,31 @@ pub fn AssignmentRecord(
                 }
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     use_effect(move || {
+        let effect_scope = scope_sig.read().clone();
         let got_purchases = purchases.read();
-        let (controls, ready) = purchases_state((*got_purchases).as_ref());
+        let (controls, ready) = purchases_state(scoped_view((*got_purchases).as_ref(), &effect_scope));
         let got_course = course_read.read();
-        let shown = match view((*got_course).as_ref()) {
+        let shown = match scoped_view((*got_course).as_ref(), &effect_scope) {
             View::Ready(Some(course)) => Some(course.clone()),
             _ => None,
         };
         let got_docs = cdocs.read();
-        let read_page = match view((*got_docs).as_ref()) {
+        let read_page = match scoped_view((*got_docs).as_ref(), &effect_scope) {
             View::Ready(Some(page)) => Some(page.clone()),
             _ => None,
         };
         let got_write = cdoc_write.read();
-        let write_page = match view((*got_write).as_ref()) {
+        let write_page = match scoped_view((*got_write).as_ref(), &effect_scope) {
             View::Ready(Some(page)) => Some(page.clone()),
             _ => None,
         };
         let got_bind = cdoc_bind_write.read();
-        let bind_page = match view((*got_bind).as_ref()) {
+        let bind_page = match scoped_view((*got_bind).as_ref(), &effect_scope) {
             View::Ready(Some(page)) => Some(page.clone()),
             _ => None,
         };
@@ -6690,34 +7155,54 @@ pub fn AssignmentRecord(
             d.restart();
         }
     });
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now.clone());
+        draft.set(None);
+        revoke_draft.set(None);
+        eligibility_draft.set(None);
+        benefit_draft.set(None);
+        doc_target.set(None);
+        doc_picked.set(None);
+        doc_add_draft.set(None);
+        doc_bind_draft.set(None);
+        course_want.set(None);
+        cdoc_target.set(None);
+        cdoc_picked.set(None);
+        cdoc_add_draft.set(None);
+        cdoc_bind_draft.set(None);
+        assignment_baseline.set(None);
+    }
+    if *want_sig.peek() != id {
+        want_sig.set(id.clone());
+    }
     let got = record.read();
     let got_write = write.read();
-    let saved_detail = match view((*got_write).as_ref()) {
+    let saved_detail = match scoped_view((*got_write).as_ref(), &scope_now) {
         View::Ready(Some(detail)) => Some(detail.clone()),
         _ => None,
     };
-    let write_error = match view((*got_write).as_ref()) {
+    let write_error = match scoped_view((*got_write).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let saving = draft.read().is_some() && (*got_write).is_none();
+    let saving = draft.read().is_some() && write.pending();
     let got_revoke = revoke_write.read();
-    let revoke_saved = match view((*got_revoke).as_ref()) {
+    let revoke_saved = match scoped_view((*got_revoke).as_ref(), &scope_now) {
         View::Ready(Some(detail)) => Some(detail.clone()),
         _ => None,
     };
-    let revoke_error = match view((*got_revoke).as_ref()) {
+    let revoke_error = match scoped_view((*got_revoke).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let revoke_saving = revoke_draft.read().is_some() && (*got_revoke).is_none();
+    let revoke_saving = revoke_draft.read().is_some() && revoke_write.pending();
     let revoke_reason_now = revoke_reason.read().clone();
-    let shown_detail = match view((*got).as_ref()) {
-        View::Ready(Some(detail)) => Some(detail.clone()),
+    let shown_detail = match scoped_view((*got).as_ref(), &scope_now) {
+        View::Ready(Some(AssignmentRead::Detail(detail))) => Some(detail.clone()),
         _ => None,
     };
     let got_purchases = purchases.read();
-    let (shown_purchases, purchases_ready) = purchases_state((*got_purchases).as_ref());
+    let (shown_purchases, purchases_ready) = purchases_state(scoped_view((*got_purchases).as_ref(), &scope_now));
     let act_now = match &shown_detail {
         Some(detail) => effective_pick_purchased(detail, shown_purchases.as_ref(), action_pick.read().clone()),
         None => action_pick.read().clone(),
@@ -6858,6 +7343,8 @@ pub fn AssignmentRecord(
         benefit_election.set(String::new());
         benefit_date.set(String::new());
         eligibility_draft.set(None);
+        doc_add_draft.set(None);
+        doc_bind_draft.set(None);
         let mut bw = benefit_write;
         bw.restart();
         let mut er = eligibility_read;
@@ -6866,6 +7353,10 @@ pub fn AssignmentRecord(
         w.restart();
         let mut rw = revoke_write;
         rw.restart();
+        let mut dw = doc_write;
+        dw.restart();
+        let mut db = doc_bind_write;
+        db.restart();
     });
     let revoke_handlers = RevokeHandlers {
         reason: Callback::new(move |value: String| revoke_reason.set(value)),
@@ -6917,27 +7408,27 @@ pub fn AssignmentRecord(
         },
     };
     let got_eligibility = eligibility_read.read();
-    let shown_facts = match view((*got_eligibility).as_ref()) {
+    let shown_facts = match scoped_view((*got_eligibility).as_ref(), &scope_now) {
         View::Ready(Some(facts)) => Some(facts.clone()),
         _ => None,
     };
-    let facts_missing = matches!(view((*got_eligibility).as_ref()), View::Ready(None))
+    let facts_missing = matches!(scoped_view((*got_eligibility).as_ref(), &scope_now), View::Ready(None))
         && eligibility_draft.read().is_some();
-    let check_error = match view((*got_eligibility).as_ref()) {
+    let check_error = match scoped_view((*got_eligibility).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let checking = eligibility_draft.read().is_some() && (*got_eligibility).is_none();
+    let checking = eligibility_draft.read().is_some() && eligibility_read.pending();
     let got_benefit = benefit_write.read();
-    let saved_receipt = match view((*got_benefit).as_ref()) {
+    let saved_receipt = match scoped_view((*got_benefit).as_ref(), &scope_now) {
         View::Ready(Some(receipt)) => Some(receipt.clone()),
         _ => None,
     };
-    let benefit_error = match view((*got_benefit).as_ref()) {
+    let benefit_error = match scoped_view((*got_benefit).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let consuming = benefit_draft.read().is_some() && (*got_benefit).is_none();
+    let consuming = benefit_draft.read().is_some() && benefit_write.pending();
     let benefit_date_now = benefit_date.read().clone();
     let benefit_election_now = benefit_election.read().clone();
     let benefit_handlers = BenefitHandlers {
@@ -7033,11 +7524,11 @@ pub fn AssignmentRecord(
         },
     };
     let got_docs = docs.read();
-    let docs_page = match view((*got_docs).as_ref()) {
+    let docs_page = match scoped_view((*got_docs).as_ref(), &scope_now) {
         View::Ready(Some(page)) => Some(page.clone()),
         _ => None,
     };
-    let docs_error = match view((*got_docs).as_ref()) {
+    let docs_error = match scoped_view((*got_docs).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
@@ -7056,30 +7547,30 @@ pub fn AssignmentRecord(
         d.restart();
     });
     let got_doc_available = doc_available.read();
-    let doc_upload_ok = matches!(view((*got_doc_available).as_ref()), View::Ready(true));
+    let doc_upload_ok = matches!(scoped_view((*got_doc_available).as_ref(), &scope_now), View::Ready(true));
     let doc_ready_file = match &*doc_pick_read.read() {
-        Some(Ok(Some(file))) => Some(file.clone()),
+        Some((tag, Ok(Some(file)))) if *tag == scope_now => Some(file.clone()),
         _ => None,
     };
     let doc_pick_error = match &*doc_pick_read.read() {
-        Some(Err(message)) => Some(message.clone()),
+        Some((tag, Err(message))) if *tag == scope_now => Some(message.clone()),
         _ => None,
     };
     let got_doc_write = doc_write.read();
-    let doc_saved = match view((*got_doc_write).as_ref()) {
+    let doc_saved = match scoped_view((*got_doc_write).as_ref(), &scope_now) {
         View::Ready(Some(page)) => Some(page.clone()),
         _ => None,
     };
-    let doc_fail = match view((*got_doc_write).as_ref()) {
+    let doc_fail = match scoped_view((*got_doc_write).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
     let got_doc_bind = doc_bind_write.read();
-    let doc_bind_saved = match view((*got_doc_bind).as_ref()) {
+    let doc_bind_saved = match scoped_view((*got_doc_bind).as_ref(), &scope_now) {
         View::Ready(Some(page)) => Some(page.clone()),
         _ => None,
     };
-    let doc_bind_fail = match view((*got_doc_bind).as_ref()) {
+    let doc_bind_fail = match scoped_view((*got_doc_bind).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
@@ -7090,11 +7581,35 @@ pub fn AssignmentRecord(
     let doc_version = shown_detail
         .as_ref()
         .map(|detail| doc_target_version(doc_effective_page.as_ref(), detail.version));
-    let doc_held = replay_held(&doc_add_draft.read().clone(), doc_fail.as_ref())
-        || replay_held(&doc_bind_draft.read().clone(), doc_bind_fail.as_ref());
-    let doc_busy = (doc_add_draft.read().is_some() && (*got_doc_write).is_none())
-        || (doc_bind_draft.read().is_some() && (*got_doc_bind).is_none());
+    let doc_add_held = revoke_saved.is_none()
+        && shown_detail.as_ref().is_some_and(|detail| {
+            doc_add_resumable(
+                &doc_add_draft.read().clone(),
+                &detail.assignment.id,
+                doc_version.unwrap_or(detail.version),
+                doc_fail.as_ref(),
+            )
+        });
+    let doc_bind_held = revoke_saved.is_none()
+        && shown_detail.as_ref().is_some_and(|detail| {
+            doc_effective_page
+                .as_ref()
+                .and_then(can_bind_document_set)
+                .is_some_and(|set_id| {
+                    doc_bind_resumable(
+                        &doc_bind_draft.read().clone(),
+                        &set_id,
+                        &detail.assignment.id,
+                        doc_version.unwrap_or(detail.version),
+                        doc_bind_fail.as_ref(),
+                    )
+                })
+        });
+    let doc_held = doc_add_held || doc_bind_held;
+    let doc_busy = (doc_add_draft.read().is_some() && doc_write.pending())
+        || (doc_bind_draft.read().is_some() && doc_bind_write.pending());
     let doc_manageable = purchases_ready
+        && revoke_saved.is_none()
         && shown_detail.as_ref().is_some_and(|detail| {
             can_manage_certificate_documents(detail, shown_purchases.as_ref())
         });
@@ -7110,7 +7625,7 @@ pub fn AssignmentRecord(
         submit: {
             let detail_for_submit = shown_detail.clone();
             let purchases_for_submit = shown_purchases.clone();
-            let ready_for_submit = purchases_ready;
+            let ready_for_submit = purchases_ready && revoke_saved.is_none();
             let version_for_submit = doc_version;
             let file_for_submit = doc_ready_file.clone();
             let error_for_submit = doc_fail.clone();
@@ -7128,7 +7643,12 @@ pub fn AssignmentRecord(
                 {
                     return;
                 }
-                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                if doc_add_resumable(
+                    &draft_for_submit.read().clone(),
+                    &detail.assignment.id,
+                    version_for_submit.unwrap_or(detail.version),
+                    error_for_submit.as_ref(),
+                ) {
                     let mut r = write_for_submit;
                     r.restart();
                     return;
@@ -7153,12 +7673,12 @@ pub fn AssignmentRecord(
             let detail_for_bind = shown_detail.clone();
             let version_for_bind = doc_version;
             let purchases_for_bind = shown_purchases.clone();
-            let ready_for_bind = purchases_ready;
+            let ready_for_bind = purchases_ready && revoke_saved.is_none();
             let page_for_bind = doc_effective_page.clone();
             let error_for_bind = doc_bind_fail.clone();
             let write_for_bind = doc_bind_write;
             let mut draft_for_bind = doc_bind_draft;
-            Callback::new(move |_: String| {
+            Callback::new(move |set_id: String| {
                 let Some(detail) = detail_for_bind.clone() else {
                     return;
                 };
@@ -7167,7 +7687,13 @@ pub fn AssignmentRecord(
                 {
                     return;
                 }
-                if replay_held(&draft_for_bind.read().clone(), error_for_bind.as_ref()) {
+                if doc_bind_resumable(
+                    &draft_for_bind.read().clone(),
+                    &set_id,
+                    &detail.assignment.id,
+                    version_for_bind.unwrap_or(detail.version),
+                    error_for_bind.as_ref(),
+                ) {
                     let mut r = write_for_bind;
                     r.restart();
                     return;
@@ -7192,17 +7718,17 @@ pub fn AssignmentRecord(
             let write_for_retry = doc_write;
             let bind_for_retry = doc_bind_write;
             let docs_for_retry = docs;
-            let add_error = doc_fail.clone();
-            let bind_error = doc_bind_fail.clone();
+            let add_held = doc_add_held && doc_manageable;
+            let bind_held = doc_bind_held && doc_manageable;
             let mut add_for_retry = doc_add_draft;
             let mut bind_draft_for_retry = doc_bind_draft;
             Callback::new(move |_: ()| {
-                if replay_held(&bind_draft_for_retry.read().clone(), bind_error.as_ref()) {
+                if bind_held {
                     let mut r = bind_for_retry;
                     r.restart();
                     return;
                 }
-                if replay_held(&add_for_retry.read().clone(), add_error.as_ref()) {
+                if add_held {
                     let mut r = write_for_retry;
                     r.restart();
                     return;
@@ -7249,21 +7775,21 @@ pub fn AssignmentRecord(
         None
     };
     let got_course = course_read.read();
-    let shown_course = match view((*got_course).as_ref()) {
+    let shown_course = match scoped_view((*got_course).as_ref(), &scope_now) {
         View::Ready(Some(course)) => Some(course.clone()),
         _ => None,
     };
     let got_cdoc_access = cdoc_access.read();
-    let shown_cdoc_access = match view((*got_cdoc_access).as_ref()) {
+    let shown_cdoc_access = match scoped_view((*got_cdoc_access).as_ref(), &scope_now) {
         View::Ready(access) => Some(access.clone()),
         _ => None,
     };
     let got_cdocs = cdocs.read();
-    let cdocs_page = match view((*got_cdocs).as_ref()) {
+    let cdocs_page = match scoped_view((*got_cdocs).as_ref(), &scope_now) {
         View::Ready(Some(page)) => Some(page.clone()),
         _ => None,
     };
-    let cdocs_error = match view((*got_cdocs).as_ref()) {
+    let cdocs_error = match scoped_view((*got_cdocs).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
@@ -7282,28 +7808,28 @@ pub fn AssignmentRecord(
         d.restart();
     });
     let cdoc_ready_file = match &*cdoc_pick_read.read() {
-        Some(Ok(Some(file))) => Some(file.clone()),
+        Some((tag, Ok(Some(file)))) if *tag == scope_now => Some(file.clone()),
         _ => None,
     };
     let cdoc_pick_error = match &*cdoc_pick_read.read() {
-        Some(Err(message)) => Some(message.clone()),
+        Some((tag, Err(message))) if *tag == scope_now => Some(message.clone()),
         _ => None,
     };
     let got_cdoc_write = cdoc_write.read();
-    let cdoc_saved = match view((*got_cdoc_write).as_ref()) {
+    let cdoc_saved = match scoped_view((*got_cdoc_write).as_ref(), &scope_now) {
         View::Ready(Some(page)) => Some(page.clone()),
         _ => None,
     };
-    let cdoc_fail = match view((*got_cdoc_write).as_ref()) {
+    let cdoc_fail = match scoped_view((*got_cdoc_write).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
     let got_cdoc_bind = cdoc_bind_write.read();
-    let cdoc_bind_saved = match view((*got_cdoc_bind).as_ref()) {
+    let cdoc_bind_saved = match scoped_view((*got_cdoc_bind).as_ref(), &scope_now) {
         View::Ready(Some(page)) => Some(page.clone()),
         _ => None,
     };
-    let cdoc_bind_fail = match view((*got_cdoc_bind).as_ref()) {
+    let cdoc_bind_fail = match scoped_view((*got_cdoc_bind).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
@@ -7314,10 +7840,31 @@ pub fn AssignmentRecord(
     let cdoc_version = shown_course
         .as_ref()
         .map(|course| doc_target_version(cdoc_effective_page.as_ref(), course.version));
-    let cdoc_held = replay_held(&cdoc_add_draft.read().clone(), cdoc_fail.as_ref())
-        || replay_held(&cdoc_bind_draft.read().clone(), cdoc_bind_fail.as_ref());
-    let cdoc_busy = (cdoc_add_draft.read().is_some() && (*got_cdoc_write).is_none())
-        || (cdoc_bind_draft.read().is_some() && (*got_cdoc_bind).is_none());
+    let cdoc_add_held = shown_course.as_ref().is_some_and(|course| {
+        doc_add_resumable(
+            &cdoc_add_draft.read().clone(),
+            &course.id,
+            cdoc_version.unwrap_or(course.version),
+            cdoc_fail.as_ref(),
+        )
+    });
+    let cdoc_bind_held = shown_course.as_ref().is_some_and(|course| {
+        cdoc_effective_page
+            .as_ref()
+            .and_then(can_bind_document_set)
+            .is_some_and(|set_id| {
+                doc_bind_resumable(
+                    &cdoc_bind_draft.read().clone(),
+                    &set_id,
+                    &course.id,
+                    cdoc_version.unwrap_or(course.version),
+                    cdoc_bind_fail.as_ref(),
+                )
+            })
+    });
+    let cdoc_held = cdoc_add_held || cdoc_bind_held;
+    let cdoc_busy = (cdoc_add_draft.read().is_some() && cdoc_write.pending())
+        || (cdoc_bind_draft.read().is_some() && cdoc_bind_write.pending());
     let assignment_draft_now = LearnAssignmentDraft {
         action: action_pick.read().clone(),
         attendance: attendance_now.clone(),
@@ -7395,7 +7942,12 @@ pub fn AssignmentRecord(
                 {
                     return;
                 }
-                if replay_held(&draft_for_submit.read().clone(), error_for_submit.as_ref()) {
+                if doc_add_resumable(
+                    &draft_for_submit.read().clone(),
+                    &course.id,
+                    version_for_submit.unwrap_or(course.version),
+                    error_for_submit.as_ref(),
+                ) {
                     let mut r = write_for_submit;
                     r.restart();
                     return;
@@ -7426,7 +7978,7 @@ pub fn AssignmentRecord(
             let error_for_bind = cdoc_bind_fail.clone();
             let write_for_bind = cdoc_bind_write;
             let mut draft_for_bind = cdoc_bind_draft;
-            Callback::new(move |_: String| {
+            Callback::new(move |set_id: String| {
                 let Some(course) = course_for_bind.clone() else {
                     return;
                 };
@@ -7439,7 +7991,13 @@ pub fn AssignmentRecord(
                 {
                     return;
                 }
-                if replay_held(&draft_for_bind.read().clone(), error_for_bind.as_ref()) {
+                if doc_bind_resumable(
+                    &draft_for_bind.read().clone(),
+                    &set_id,
+                    &course.id,
+                    version_for_bind.unwrap_or(course.version),
+                    error_for_bind.as_ref(),
+                ) {
                     let mut r = write_for_bind;
                     r.restart();
                     return;
@@ -7464,17 +8022,17 @@ pub fn AssignmentRecord(
             let write_for_retry = cdoc_write;
             let bind_for_retry = cdoc_bind_write;
             let docs_for_retry = cdocs;
-            let add_error = cdoc_fail.clone();
-            let bind_error = cdoc_bind_fail.clone();
+            let add_held = cdoc_add_held && cdoc_manageable;
+            let bind_held = cdoc_bind_held && cdoc_manageable;
             let mut add_for_retry = cdoc_add_draft;
             let mut bind_draft_for_retry = cdoc_bind_draft;
             Callback::new(move |_: ()| {
-                if replay_held(&bind_draft_for_retry.read().clone(), bind_error.as_ref()) {
+                if bind_held {
                     let mut r = bind_for_retry;
                     r.restart();
                     return;
                 }
-                if replay_held(&add_for_retry.read().clone(), add_error.as_ref()) {
+                if add_held {
                     let mut r = write_for_retry;
                     r.restart();
                     return;
@@ -7525,10 +8083,11 @@ pub fn AssignmentRecord(
             style { "{CSS}" }
             {head("Assignment", &holding_slug)}
             section { class: "lrn-card", aria_label: "Assignment record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), &scope_now) {
                     View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {documents_block("Course material", cdoc_effective_page.as_ref(), cdocs_waiting && cdoc_effective_page.is_none(), cdocs_blocked, cdocs_error.as_ref(), retry_cdocs, cdoc_manage, &port)} {documents_block("Completion certificate", doc_effective_page.as_ref(), docs_waiting && doc_effective_page.is_none(), docs_blocked, docs_error.as_ref(), retry_docs, doc_manage, &port)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, shown_purchases.as_ref(), &revoke_reason_now, revoke_saving, replay_held(&revoke_draft.read().clone(), revoke_error.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, shown_purchases.as_ref(), &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, replay_held(&benefit_draft.read().clone(), benefit_error.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
+                    View::Ready(Some(AssignmentRead::Detail(detail))) => rsx! { {enrollment_detail(detail)} {documents_block("Course material", cdoc_effective_page.as_ref(), cdocs_waiting && cdoc_effective_page.is_none(), cdocs_blocked, cdocs_error.as_ref(), retry_cdocs, cdoc_manage, &port)} {documents_block("Completion certificate", doc_effective_page.as_ref(), docs_waiting && doc_effective_page.is_none(), docs_blocked, docs_error.as_ref(), retry_docs, doc_manage, &port)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, shown_purchases.as_ref(), &revoke_reason_now, revoke_saving, replay_held(&revoke_draft.read().clone(), revoke_error.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, shown_purchases.as_ref(), &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, replay_held(&benefit_draft.read().clone(), benefit_error.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
+                    View::Ready(Some(AssignmentRead::Summary(item))) => rsx! { {assignment_summary(item)} },
                     View::Ready(None) => not_found("Assignment not found"),
                 }
             }
@@ -7591,10 +8150,16 @@ pub fn AssignmentRecordPaneSection(
 
 #[allow(non_snake_case)]
 pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| learn_scope(&port, &holding_slug, ""));
+    let scope_now = learn_scope(&port, &holding_slug, "");
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
-        async move { p.list_assignments_personal(true).await }
+        async move {
+            let fetched = scope_sig.read().clone();
+            let out = { p.list_assignments_personal(true).await };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let mut filter = use_signal(|| None::<String>);
@@ -7612,17 +8177,23 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     let record = use_resource(move || {
         let p = second.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let want = picked.read().clone();
             match want {
                 Some(id) => p.get_assignment_detail(&id).await,
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let third = port.clone();
     let write = use_resource(move || {
         let p = third.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = draft.read().clone();
             match current {
                 Some(want) => p
@@ -7631,15 +8202,26 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                     .map(Some),
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let fourth = port.clone();
     let purchases = use_resource(move || {
         let p = fourth.clone();
-        async move { p.get_purchase_controls().await }
+        async move {
+            let fetched = scope_sig.read().clone();
+            let out = { p.get_purchase_controls().await };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
+        }
     });
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now.clone());
+        picked.set(None);
+        draft.set(None);
+    }
     let got = list.read();
-    let (items, list_error) = match view((*got).as_ref()) {
+    let (items, list_error) = match scoped_view((*got).as_ref(), &scope_now) {
         View::Ready(page) => (page.items.clone(), None),
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
@@ -7658,21 +8240,21 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     let want = picked.read().clone();
     let got_record = record.read();
     let got_write = write.read();
-    let saved_detail = match view((*got_write).as_ref()) {
+    let saved_detail = match scoped_view((*got_write).as_ref(), &scope_now) {
         View::Ready(Some(detail)) => Some(detail.clone()),
         _ => None,
     };
-    let write_error = match view((*got_write).as_ref()) {
+    let write_error = match scoped_view((*got_write).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let saving = draft.read().is_some() && (*got_write).is_none();
-    let shown_detail = match view((*got_record).as_ref()) {
+    let saving = draft.read().is_some() && write.pending();
+    let shown_detail = match scoped_view((*got_record).as_ref(), &scope_now) {
         View::Ready(Some(detail)) => Some(detail.clone()),
         _ => None,
     };
     let got_purchases = purchases.read();
-    let (shown_purchases, _) = purchases_state((*got_purchases).as_ref());
+    let (shown_purchases, _) = purchases_state(scoped_view((*got_purchases).as_ref(), &scope_now));
     let act_now = match &shown_detail {
         Some(detail) => effective_pick_purchased(detail, shown_purchases.as_ref(), action_pick.read().clone()),
         None => action_pick.read().clone(),
@@ -7866,7 +8448,7 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             if let Some(id) = &want {
                 section { class: "lrn-card", aria_label: "Enrollment record",
                     h2 { class: "lrn-h2", "Enrollment {id}" }
-                    match view((*got_record).as_ref()) {
+                    match scoped_view((*got_record).as_ref(), &scope_now) {
                         View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, replay_held(&draft.read().clone(), write_error.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} },
@@ -8432,17 +9014,25 @@ pub fn LearnerSettings(
     holding_slug: String,
     person_id: Option<String>,
 ) -> Element {
+    let mut scope_sig =
+        use_signal(|| learn_scope(&port, &holding_slug, person_id.as_deref().unwrap_or_default()));
+    let scope_now = learn_scope(&port, &holding_slug, person_id.as_deref().unwrap_or_default());
     let initial_person = person_id.clone();
+    let seed_person = initial_person.clone();
     let mut selection = use_signal(move || WorkerSelection {
         account_id: None,
-        person_id: initial_person.clone(),
+        person_id: seed_person.clone(),
     });
     let first = port.clone();
     let view_read = use_resource(move || {
         let p = first.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = selection.read().clone();
             p.get_worker_startup(&current).await
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let mut account_query = use_signal(String::new);
@@ -8451,11 +9041,15 @@ pub fn LearnerSettings(
     let accounts_read = use_resource(move || {
         let p = second.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = account_plan.read().clone();
             match current {
                 Some(query) => p.list_worker_accounts(&query).await.map(Some),
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let mut people_query = use_signal(String::new);
@@ -8464,11 +9058,15 @@ pub fn LearnerSettings(
     let people_read = use_resource(move || {
         let p = third.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = people_plan.read().clone();
             match current {
                 Some(query) => p.list_worker_people(&query).await.map(Some),
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let mut account_pick = use_signal(String::new);
@@ -8487,17 +9085,23 @@ pub fn LearnerSettings(
     let prepare_write = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = prepare_draft.read().clone();
             match current {
                 Some(want) => p.prepare_worker(&want.request, &want.key).await.map(Some),
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let fifth = port.clone();
     let preview_read = use_resource(move || {
         let p = fifth.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = preview_plan.read().clone();
             match current {
                 Some((person, _, request)) => {
@@ -8505,12 +9109,16 @@ pub fn LearnerSettings(
                 }
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let sixth = port.clone();
     let submit_write = use_resource(move || {
         let p = sixth.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = submit_draft.read().clone();
             match current {
                 Some(want) => {
@@ -8525,12 +9133,16 @@ pub fn LearnerSettings(
                 }
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
     let seventh = port.clone();
     let cancel_write = use_resource(move || {
         let p = seventh.clone();
         async move {
+            let fetched = scope_sig.read().clone();
+            let out = {
             let current = cancel_draft.read().clone();
             match current {
                 Some(want) => {
@@ -8545,24 +9157,44 @@ pub fn LearnerSettings(
                 }
                 None => Ok(None),
             }
+        };
+            settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await
         }
     });
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now.clone());
+        selection.set(WorkerSelection {
+            account_id: None,
+            person_id: initial_person.clone(),
+        });
+        account_plan.set(None);
+        people_plan.set(None);
+        account_pick.set(String::new());
+        person_pick.set(String::new());
+        mode.set(None);
+        seed_view.set(None);
+        prepare_draft.set(None);
+        submit_draft.set(None);
+        cancel_draft.set(None);
+        preview_plan.set(None);
+    }
     let got_view = view_read.read();
-    let resource_view = match view((*got_view).as_ref()) {
+    let resource_view = match scoped_view((*got_view).as_ref(), &scope_now) {
         View::Ready(value) => Some(value.clone()),
         _ => None,
     };
-    let view_error = match view((*got_view).as_ref()) {
+    let view_error = match scoped_view((*got_view).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
     let waiting = (*got_view).is_none();
-    let outcome_view = |read: Option<&Result<Option<WorkerOutcome>, LearnError>>| {
-        match view(read) {
-            View::Ready(Some(outcome)) => Some(outcome.view.clone()),
-            _ => None,
-        }
-    };
+    let outcome_view =
+        |read: Option<&(String, Result<Option<WorkerOutcome>, LearnError>)>| {
+            match scoped_view(read, &scope_now) {
+                View::Ready(Some(outcome)) => Some(outcome.view.clone()),
+                _ => None,
+            }
+        };
     let got_prepare = prepare_write.read();
     let got_submit = submit_write.read();
     let got_cancel = cancel_write.read();
@@ -8570,53 +9202,53 @@ pub fn LearnerSettings(
         .or_else(|| outcome_view((*got_submit).as_ref()))
         .or_else(|| outcome_view((*got_prepare).as_ref()))
         .or(resource_view.clone());
-    let prepare_saved = match view((*got_prepare).as_ref()) {
+    let prepare_saved = match scoped_view((*got_prepare).as_ref(), &scope_now) {
         View::Ready(Some(outcome)) => Some(outcome.clone()),
         _ => None,
     };
-    let submit_saved = match view((*got_submit).as_ref()) {
+    let submit_saved = match scoped_view((*got_submit).as_ref(), &scope_now) {
         View::Ready(Some(outcome)) => Some(outcome.clone()),
         _ => None,
     };
-    let cancel_saved = match view((*got_cancel).as_ref()) {
+    let cancel_saved = match scoped_view((*got_cancel).as_ref(), &scope_now) {
         View::Ready(Some(outcome)) => Some(outcome.clone()),
         _ => None,
     };
-    let prepare_error = match view((*got_prepare).as_ref()) {
+    let prepare_error = match scoped_view((*got_prepare).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let submit_error = match view((*got_submit).as_ref()) {
+    let submit_error = match scoped_view((*got_submit).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let cancel_error = match view((*got_cancel).as_ref()) {
+    let cancel_error = match scoped_view((*got_cancel).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let prepare_saving = prepare_draft.read().is_some() && (*got_prepare).is_none();
-    let submit_saving = submit_draft.read().is_some() && (*got_submit).is_none();
-    let cancel_saving = cancel_draft.read().is_some() && (*got_cancel).is_none();
+    let prepare_saving = prepare_draft.read().is_some() && prepare_write.pending();
+    let submit_saving = submit_draft.read().is_some() && submit_write.pending();
+    let cancel_saving = cancel_draft.read().is_some() && cancel_write.pending();
     let got_accounts = accounts_read.read();
-    let accounts_page = match view((*got_accounts).as_ref()) {
+    let accounts_page = match scoped_view((*got_accounts).as_ref(), &scope_now) {
         View::Ready(Some(page)) => Some(page.clone()),
         _ => None,
     };
-    let accounts_error = match view((*got_accounts).as_ref()) {
+    let accounts_error = match scoped_view((*got_accounts).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let accounts_loading = account_plan.read().is_some() && (*got_accounts).is_none();
+    let accounts_loading = account_plan.read().is_some() && accounts_read.pending();
     let got_people = people_read.read();
-    let people_page = match view((*got_people).as_ref()) {
+    let people_page = match scoped_view((*got_people).as_ref(), &scope_now) {
         View::Ready(Some(page)) => Some(page.clone()),
         _ => None,
     };
-    let people_error = match view((*got_people).as_ref()) {
+    let people_error = match scoped_view((*got_people).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let people_loading = people_plan.read().is_some() && (*got_people).is_none();
+    let people_loading = people_plan.read().is_some() && people_read.pending();
     let shown_accounts: Vec<WorkerAccount> = match (&shown_view, &accounts_page) {
         (Some(value), Some(page)) if same_company(value, &page.company_id) => {
             page.accounts.clone()
@@ -8639,15 +9271,15 @@ pub fn LearnerSettings(
     let current_mode = mode.read().clone();
     let form_now = form.read().clone();
     let got_preview = preview_read.read();
-    let preview_value = match view((*got_preview).as_ref()) {
+    let preview_value = match scoped_view((*got_preview).as_ref(), &scope_now) {
         View::Ready(Some(value)) => Some(value.clone()),
         _ => None,
     };
-    let preview_error = match view((*got_preview).as_ref()) {
+    let preview_error = match scoped_view((*got_preview).as_ref(), &scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let preview_loading = preview_plan.read().is_some() && (*got_preview).is_none();
+    let preview_loading = preview_plan.read().is_some() && preview_read.pending();
     let preview_plan_now = preview_plan.read().clone();
     let shown_preview = match (&seed_now, &preview_plan_now, &preview_value) {
         (Some(seed), Some((_, source, request)), Some(preview)) => {
@@ -9146,6 +9778,193 @@ pub fn LearnerRecordPaneSection(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleOption {
+    pub assignment_id: String,
+    pub assignment_version: i64,
+    pub label: String,
+    pub purchase_purpose: String,
+    pub source_record: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleChoices {
+    pub company_name: String,
+    pub revision: i64,
+    pub selected_id: Option<String>,
+    pub target: Option<String>,
+    pub options: Vec<WorkRoleOption>,
+}
+
+pub enum WorkRoleView<'a> {
+    Denied,
+    Wait,
+    SignIn,
+    Empty,
+    Fail(&'a LearnError),
+    Redirect(String),
+    Ready(&'a WorkRoleChoices),
+}
+
+pub fn work_role_access_label(purpose: &str, source_record: bool, th: bool) -> Option<&'static str> {
+    if source_record {
+        return Some(if th {
+            "เฉพาะงานที่ได้รับสิทธิ์"
+        } else {
+            "Authorized work"
+        });
+    }
+    match purpose {
+        "new-work" => None,
+        "history" => Some(if th {
+            "ประวัติเท่านั้น"
+        } else {
+            "History only"
+        }),
+        _ => Some(if th {
+            "งานเดิมและประวัติ"
+        } else {
+            "Existing work and history"
+        }),
+    }
+}
+
+pub fn work_role_launch_path(company_id: &str, target: &str) -> String {
+    format!(
+        "/launch?companyId={}&next={}",
+        erpx_client::wire::escape(company_id),
+        erpx_client::wire::escape(target)
+    )
+}
+
+pub fn work_role_launch_action(holding_routing: bool, audience: &str) -> String {
+    if holding_routing && !audience.trim().is_empty() {
+        format!("/launch?app={}", erpx_client::wire::escape(audience.trim()))
+    } else {
+        "/launch".to_owned()
+    }
+}
+
+pub fn work_role_view<'a>(
+    valid_input: bool,
+    notice_access_changed: bool,
+    company_id: &str,
+    target: &str,
+    result: Option<&'a Result<WorkRoleChoices, LearnError>>,
+) -> WorkRoleView<'a> {
+    if !valid_input {
+        return WorkRoleView::Denied;
+    }
+    match result {
+        None => WorkRoleView::Wait,
+        Some(Err(LearnError::Unauthorized)) => WorkRoleView::SignIn,
+        Some(Err(LearnError::NotFound | LearnError::PackageRequired)) => WorkRoleView::Empty,
+        Some(Err(error)) => WorkRoleView::Fail(error),
+        Some(Ok(choices)) => {
+            let live = choices
+                .target
+                .as_deref()
+                .is_some_and(|value| !value.is_empty());
+            if live && !notice_access_changed {
+                WorkRoleView::Redirect(work_role_launch_path(company_id, target))
+            } else {
+                WorkRoleView::Ready(choices)
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+#[allow(clippy::too_many_arguments)]
+pub fn ChooseWorkRole(
+    valid_input: bool,
+    notice_access_changed: bool,
+    holding_routing: bool,
+    audience: String,
+    company_id: String,
+    target: String,
+    product_label: String,
+    th: bool,
+    choices: Option<Result<WorkRoleChoices, LearnError>>,
+) -> Element {
+    let view = work_role_view(
+        valid_input,
+        notice_access_changed,
+        &company_id,
+        &target,
+        choices.as_ref(),
+    );
+    let heading = if th {
+        "เลือกบทบาททำงาน"
+    } else {
+        "Choose a work role"
+    };
+    let instruction = if th {
+        "เลือกบทบาทที่จะใช้ในพื้นที่ทำงานนี้"
+    } else {
+        "Choose the role to use in this workspace."
+    };
+    let changed_text = if th {
+        "สิทธิ์หรือบทบาทเปลี่ยนไป โปรดตรวจรายการล่าสุดและเลือกอีกครั้ง"
+    } else {
+        "Your access or selected role changed. Review the current choices and choose again."
+    };
+    let none_text = if th {
+        "ไม่มีบทบาทและแพ็กเกจที่พร้อมใช้สำหรับหน้านี้ โปรดกลับไปเลือกพื้นที่ทำงาน"
+    } else {
+        "No current role and package can open this page. Return to Apps to choose a workspace."
+    };
+    let submit_text = if th { "ใช้บทบาทนี้" } else { "Use this role" };
+    let launch_action = work_role_launch_action(holding_routing, &audience);
+    let (state_text, redirect_now, choices_now) = match view {
+        WorkRoleView::Denied => (Some(error_line(&LearnError::NotFound)), None, None),
+        WorkRoleView::Wait => (Some("Loading…".to_owned()), None, None),
+        WorkRoleView::SignIn => (Some(SIGN_IN_TEXT.to_owned()), None, None),
+        WorkRoleView::Empty => (Some(none_text.to_owned()), None, None),
+        WorkRoleView::Fail(error) => (Some(error_line(error)), None, None),
+        WorkRoleView::Redirect(path) => (None, Some(path), None),
+        WorkRoleView::Ready(choices) => (None, None, Some(choices.clone())),
+    };
+    rsx! {
+        div { class: "lrn-root",
+            style { "{CSS}" }
+            {head(heading, &audience)}
+            if let Some(text) = &state_text {
+                p { class: "lrn-muted", role: "alert", "{text}" }
+            }
+            if let Some(choices_now) = &choices_now {
+                p { class: "lrn-muted", "{choices_now.company_name} · {product_label}" }
+                p { class: "lrn-muted", "{instruction}" }
+                if notice_access_changed {
+                    p { class: "lrn-notice-title", role: "alert", "{changed_text}" }
+                }
+                for option in &choices_now.options {
+                    form {
+                        key: "{option.assignment_id}",
+                        method: "post",
+                        action: "{launch_action}",
+                        strong { "{option.label}" }
+                        if let Some(detail) = work_role_access_label(&option.purchase_purpose, option.source_record, th) {
+                            span { class: "lrn-muted", " {detail}" }
+                        }
+                        input { type: "hidden", name: "companyId", value: "{company_id}" }
+                        input { type: "hidden", name: "next", value: "{target}" }
+                        input { type: "hidden", name: "assignmentId", value: "{option.assignment_id}" }
+                        input { type: "hidden", name: "assignmentVersion", value: "{option.assignment_version}" }
+                        input { type: "hidden", name: "revision", value: "{choices_now.revision}" }
+                        div {
+                            button { class: "lrn-btn", type: "submit", "{submit_text}" }
+                        }
+                    }
+                }
+            }
+            if let Some(path) = &redirect_now {
+                a { class: "lrn-btn", href: "{path}", "Continue" }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9251,6 +10070,98 @@ mod tests {
         let mut unreadable = shown.clone();
         unreadable.can_read_documents = false;
         assert_eq!(course_doc_target(Some(&unreadable), None, true), None);
+    }
+
+    #[test]
+    fn scoped_view_hides_result_from_previous_scope() {
+        let stale = ("scope-7".to_owned(), Ok(Some(course("published"))));
+        assert!(matches!(scoped_view(Some(&stale), "scope-9"), View::Wait));
+        let fresh = ("scope-9".to_owned(), Ok(Some(course("published"))));
+        assert!(
+            matches!(scoped_view(Some(&fresh), "scope-9"), View::Ready(Some(found)) if found.id == "c1")
+        );
+        let failed = ("scope-9".to_owned(), Err(LearnError::NotFound));
+        assert!(matches!(
+            scoped_view::<Option<Course>>(Some(&failed), "scope-9"),
+            View::Fail(LearnError::NotFound)
+        ));
+        let stale_fail = ("scope-7".to_owned(), Err(LearnError::NotFound));
+        assert!(matches!(
+            scoped_view::<Option<Course>>(Some(&stale_fail), "scope-9"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view::<Option<Course>>(None, "scope-9"),
+            View::Wait
+        ));
+    }
+
+    #[test]
+    fn settle_scope_rejects_completion_from_previous_scope() {
+        use std::future::Future;
+        use std::task::{Context as TaskContext, Poll, Waker};
+        fn poll_once<F: Future>(future: F) -> Poll<F::Output> {
+            let mut future = Box::pin(future);
+            let waker = Waker::noop();
+            let mut cx = TaskContext::from_waker(&waker);
+            future.as_mut().poll(&mut cx)
+        }
+        let fresh = settle_scope(
+            || "scope-9".to_owned(),
+            "scope-9".to_owned(),
+            Ok::<Option<Course>, LearnError>(Some(course("published"))),
+        );
+        assert!(
+            matches!(poll_once(fresh), Poll::Ready((tag, Ok(Some(found)))) if tag == "scope-9" && found.id == "c1")
+        );
+        let stale_data = settle_scope(
+            || "scope-9".to_owned(),
+            "scope-7".to_owned(),
+            Ok::<Option<Course>, LearnError>(Some(course("published"))),
+        );
+        assert!(poll_once(stale_data).is_pending());
+        let stale_error = settle_scope(
+            || "scope-9".to_owned(),
+            "scope-7".to_owned(),
+            Err::<Option<Course>, LearnError>(LearnError::NotFound),
+        );
+        assert!(poll_once(stale_error).is_pending());
+        let fresh_error = settle_scope(
+            || "scope-9".to_owned(),
+            "scope-9".to_owned(),
+            Err::<Option<Course>, LearnError>(LearnError::NotFound),
+        );
+        assert!(matches!(
+            poll_once(fresh_error),
+            Poll::Ready((_, Err(LearnError::NotFound)))
+        ));
+    }
+
+    #[test]
+    fn port_scope_retains_binding_against_address_reuse() {
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let first: Arc<dyn LearnPort> = Arc::new(CountPort(Arc::clone(&count)));
+        let alias = Arc::clone(&first);
+        let stale = port_scope(&first);
+        assert_eq!(stale, port_scope(&alias));
+        drop(first);
+        drop(alias);
+        let second: Arc<dyn LearnPort> = Arc::new(CountPort(count));
+        let fresh = port_scope(&second);
+        assert_eq!(fresh, port_scope(&second));
+        assert_ne!(stale, fresh);
+        assert_eq!(
+            learn_scope(&second, "acme", "c1"),
+            learn_scope(&second, "acme", "c1")
+        );
+        assert_ne!(
+            learn_scope(&second, "acme", "c1"),
+            learn_scope(&second, "acme", "c2")
+        );
+        assert_ne!(
+            learn_scope(&second, "acme", ""),
+            learn_scope(&second, "northstar", "")
+        );
     }
 
     fn access() -> WorkspaceAccess {
@@ -9742,18 +10653,21 @@ mod tests {
     fn purchases_state_fails_closed_until_ready() {
         let waiting: Option<Result<Option<PurchaseControls>, LearnError>> = None;
         assert_eq!(
-            purchases_state(waiting.as_ref()),
+            purchases_state(view(waiting.as_ref())),
             (Some(PurchaseControls::new()), false)
         );
         let failed = Some(Err(LearnError::Unauthorized));
         assert_eq!(
-            purchases_state(failed.as_ref()),
+            purchases_state(view(failed.as_ref())),
             (Some(PurchaseControls::new()), false)
         );
         let absent = Some(Ok(None));
-        assert_eq!(purchases_state(absent.as_ref()), (None, true));
+        assert_eq!(purchases_state(view(absent.as_ref())), (None, true));
         let ready = Some(Ok(Some(granted())));
-        assert_eq!(purchases_state(ready.as_ref()), (Some(granted()), true));
+        assert_eq!(
+            purchases_state(view(ready.as_ref())),
+            (Some(granted()), true)
+        );
     }
 
     #[test]
@@ -10096,6 +11010,30 @@ mod tests {
     }
 
     #[test]
+    fn evidence_probe_row_is_not_shown_and_next_cursor_uses_page_end() {
+        let rows: Vec<EvidenceRow> = (0..=EVIDENCE_LIMIT)
+            .map(|index| {
+                let mut row = overdue_row();
+                row.id = format!("a{index}");
+                row
+            })
+            .collect();
+        assert!(evidence_has_more(&rows));
+        let page = evidence_page_rows(&rows);
+        assert_eq!(page.len(), EVIDENCE_LIMIT as usize);
+        assert_eq!(page.last().expect("page end").id, "a24");
+        let cursor = next_evidence_cursor(ExecutiveMetricKind::OverdueRequired, &page)
+            .expect("page-end cursor");
+        assert_eq!(cursor.id, "a24");
+        assert_eq!(cursor.due_date.as_deref(), Some("2026-11-25"));
+        let exact = &rows[..EVIDENCE_LIMIT as usize];
+        assert!(!evidence_has_more(exact));
+        assert_eq!(evidence_page_rows(exact), exact);
+        assert_eq!(evidence_page_rows(&rows[..2]), rows[..2]);
+        assert!(!evidence_has_more(&rows[..2]));
+    }
+
+    #[test]
     fn evidence_lines_render_real_row_fields() {
         assert_eq!(
             evidence_lines(&[overdue_row()]),
@@ -10238,6 +11176,31 @@ mod tests {
             &own_done,
             Some(&no_settle)
         ));
+        let mut revoked_done = detail("completed", "", false, true);
+        revoked_done.certificate = Some(Certificate {
+            id: "cert1".to_owned(),
+            completion_kind: "completion".to_owned(),
+            eligibility_code: "ELIG-1".to_owned(),
+            valid_from: "2026-01-10".to_owned(),
+            expires_on: "2027-01-10".to_owned(),
+            evidence_ref: "evidence-1".to_owned(),
+            source_assignment_version: 2,
+            revocation_id: "rev-1".to_owned(),
+        });
+        assert!(!can_manage_certificate_documents(
+            &revoked_done,
+            Some(&granted())
+        ));
+        let mut active_done = revoked_done.clone();
+        active_done
+            .certificate
+            .as_mut()
+            .expect("active certificate")
+            .revocation_id = String::new();
+        assert!(can_manage_certificate_documents(
+            &active_done,
+            Some(&granted())
+        ));
     }
 
     #[test]
@@ -10311,6 +11274,62 @@ mod tests {
         assert!(plan_document_bind(&None, &ready, "c1", 0).is_none());
         let waiting = document_page("draft", "quarantined", "draft");
         assert!(plan_document_bind(&None, &waiting, "c1", 2).is_none());
+    }
+
+    #[test]
+    fn doc_resume_requires_current_target_version_key_and_retryable_error() {
+        let file = document_file();
+        let planned =
+            plan_document_add(&None, "a1", 2, &file).expect("valid document add");
+        let down = LearnError::Unavailable("down".to_owned());
+        assert!(doc_add_resumable(&Some(planned.clone()), "a1", 2, Some(&down)));
+        assert!(!doc_add_resumable(&Some(planned.clone()), "a2", 2, Some(&down)));
+        assert!(!doc_add_resumable(&Some(planned.clone()), "a1", 3, Some(&down)));
+        assert!(!doc_add_resumable(&Some(planned.clone()), "a1", 2, None));
+        assert!(!doc_add_resumable(
+            &Some(planned.clone()),
+            "a1",
+            2,
+            Some(&LearnError::Conflict("stale".to_owned()))
+        ));
+        assert!(!doc_add_resumable(&None, "a1", 2, Some(&down)));
+        let mut no_key = planned.clone();
+        no_key.key = String::new();
+        assert!(!doc_add_resumable(&Some(no_key.clone()), "a1", 2, Some(&down)));
+        let replanned = plan_document_add(&Some(no_key), "a1", 2, &file)
+            .expect("empty held key is not reused");
+        assert!(!replanned.key.is_empty());
+        assert_ne!(replanned.key, planned.key);
+        let ready = document_page("draft", "available", "draft");
+        let bind = plan_document_bind(&None, &ready, "a1", 2).expect("valid bind");
+        assert!(doc_bind_resumable(
+            &Some(bind.clone()),
+            "set-1",
+            "a1",
+            2,
+            Some(&down)
+        ));
+        assert!(!doc_bind_resumable(
+            &Some(bind.clone()),
+            "set-2",
+            "a1",
+            2,
+            Some(&down)
+        ));
+        assert!(!doc_bind_resumable(
+            &Some(bind.clone()),
+            "set-1",
+            "a2",
+            2,
+            Some(&down)
+        ));
+        assert!(!doc_bind_resumable(
+            &Some(bind),
+            "set-1",
+            "a1",
+            3,
+            Some(&down)
+        ));
     }
 
     #[test]
@@ -10477,6 +11496,89 @@ mod tests {
         LearnerRecordPaneSection(props.port.0, props.holding_slug, props.id, props.section)
     }
 
+    fn learn_index_root(props: SectionProps) -> Element {
+        LearnIndex(props.port.0, props.holding_slug)
+    }
+
+    struct IndexDenyPort;
+
+    impl LearnPort for IndexDenyPort {
+        fn list_courses<'a>(&'a self) -> crate::port::Fut<'a, CoursePage> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn get_course<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Course>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move {
+                Ok(AssignmentPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn get_assignment<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Assignment>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    struct DenyCoursePort;
+
+    impl LearnPort for DenyCoursePort {
+        fn list_courses<'a>(&'a self) -> crate::port::Fut<'a, CoursePage> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn get_course<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Course>> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move {
+                Ok(AssignmentPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn get_assignment<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Assignment>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    struct DenyAssignmentPort;
+
+    impl LearnPort for DenyAssignmentPort {
+        fn list_courses<'a>(&'a self) -> crate::port::Fut<'a, CoursePage> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn get_course<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Course>> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move {
+                Ok(AssignmentPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn get_assignment<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Assignment>> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+
+        fn get_assignment_detail<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> crate::port::Fut<'a, Option<AssignmentDetail>> {
+            Box::pin(async move { Err(LearnError::Unauthorized) })
+        }
+    }
+
     fn render_texts<P: Clone + PartialEq + 'static>(
         root: fn(P) -> Element,
         props: P,
@@ -10635,11 +11737,66 @@ mod tests {
     }
 
     #[test]
+    fn course_record_section_explicit_overview_delegates_to_record() {
+        let (port, count) = count_port();
+        let texts = render_texts(
+            course_section_root,
+            section_props(port, Some("overview".to_owned())),
+        );
+        assert!(texts.iter().any(|text| text.contains("Safety basics")));
+        assert!(calls(&count) > 0);
+    }
+
+    #[test]
+    fn course_record_section_denied_shows_sign_in_without_course_leak() {
+        let props = SectionProps {
+            port: Wrap(Arc::new(DenyCoursePort)),
+            holding_slug: "acme".to_owned(),
+            id: "c1".to_owned(),
+            section: None,
+        };
+        let texts = render_texts(course_section_root, props);
+        assert!(texts.iter().any(|text| text.contains("Sign-in required")));
+        assert!(texts
+            .iter()
+            .any(|text| text.contains("session has expired")));
+        assert!(!texts.iter().any(|text| text.contains("Safety basics")));
+        assert!(!texts.iter().any(|text| text.contains("Enroll a learner")));
+    }
+
+    #[test]
     fn assignment_record_section_overview_delegates_to_record() {
         let (port, count) = count_port();
         let texts = render_texts(assignment_section_root, section_props(port, None));
         assert!(texts.iter().any(|text| text.contains("Safety basics")));
         assert!(calls(&count) > 0);
+    }
+
+    #[test]
+    fn assignment_record_section_explicit_overview_delegates_to_record() {
+        let (port, count) = count_port();
+        let texts = render_texts(
+            assignment_section_root,
+            section_props(port, Some("overview".to_owned())),
+        );
+        assert!(texts.iter().any(|text| text.contains("Safety basics")));
+        assert!(calls(&count) > 0);
+    }
+
+    #[test]
+    fn assignment_record_section_denied_shows_sign_in_without_assignment_leak() {
+        let props = SectionProps {
+            port: Wrap(Arc::new(DenyAssignmentPort)),
+            holding_slug: "acme".to_owned(),
+            id: "a1".to_owned(),
+            section: Some("overview".to_owned()),
+        };
+        let texts = render_texts(assignment_section_root, props);
+        assert!(texts.iter().any(|text| text.contains("Sign-in required")));
+        assert!(texts
+            .iter()
+            .any(|text| text.contains("session has expired")));
+        assert!(!texts.iter().any(|text| text.contains("Safety basics")));
     }
 
     #[test]
@@ -10678,6 +11835,24 @@ mod tests {
         let (port, count) = count_port();
         let texts = render_texts(course_pane_root, section_props(port, None));
         assert!(texts.iter().any(|text| text.contains("Safety basics")));
+        assert!(calls(&count) > 0);
+    }
+
+    #[test]
+    fn course_record_pane_supplement_suppresses_enroll_form() {
+        let (port, count) = count_port();
+        let texts = render_texts(course_pane_root, section_props(port, None));
+        assert!(texts.iter().any(|text| text.contains("Safety basics")));
+        assert!(!texts.iter().any(|text| text.contains("Enroll a learner")));
+        assert!(calls(&count) > 0);
+    }
+
+    #[test]
+    fn course_record_standalone_retains_scoped_enroll_form() {
+        let (port, count) = count_port();
+        let texts = render_texts(course_section_root, section_props(port, None));
+        assert!(texts.iter().any(|text| text.contains("Safety basics")));
+        assert!(texts.iter().any(|text| text.contains("Enroll a learner")));
         assert!(calls(&count) > 0);
     }
 
@@ -10824,6 +11999,56 @@ mod tests {
         }
     }
 
+    struct SummaryFake;
+
+    impl LearnPort for SummaryFake {
+        fn list_courses<'a>(&'a self) -> crate::port::Fut<'a, CoursePage> {
+            Box::pin(async move { Ok(CoursePage { items: Vec::new() }) })
+        }
+
+        fn get_course<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Course>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move {
+                Ok(AssignmentPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn get_assignment<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> crate::port::Fut<'a, Option<Assignment>> {
+            let item = detail("assigned", "", true, false).assignment;
+            let found = (id == item.id).then_some(item);
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn get_assignment_detail<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> crate::port::Fut<'a, Option<AssignmentDetail>> {
+            Box::pin(async move {
+                Err(LearnError::Unavailable(
+                    "Assignment detail is not available in this workspace.".to_owned(),
+                ))
+            })
+        }
+
+        fn get_workspace_access<'a>(&'a self) -> crate::port::Fut<'a, WorkspaceAccess> {
+            Box::pin(async move { Ok(access()) })
+        }
+
+        fn get_purchase_controls<'a>(
+            &'a self,
+        ) -> crate::port::Fut<'a, Option<PurchaseControls>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
     fn assignment_record_root(props: SectionProps) -> Element {
         AssignmentRecord(props.port.0, props.holding_slug, props.id)
     }
@@ -10905,6 +12130,22 @@ mod tests {
         assert!(has_text(&texts, "Safety basics"), "{texts:?}");
         assert!(!has_text(&texts, "Course material"), "{texts:?}");
         assert!(!has_text(&texts, "workbook.pdf"), "{texts:?}");
+    }
+
+    #[test]
+    fn assignment_record_falls_back_to_assignment_summary_without_detail() {
+        let texts = render_texts(
+            assignment_record_root,
+            SectionProps {
+                port: Wrap(Arc::new(SummaryFake)),
+                holding_slug: "acme".to_owned(),
+                id: "a1".to_owned(),
+                section: None,
+            },
+        );
+        assert!(has_text(&texts, "Safety basics"), "{texts:?}");
+        assert!(has_text(&texts, "Summary only"), "{texts:?}");
+        assert!(!has_text(&texts, "Progress history"), "{texts:?}");
     }
 
     #[test]
@@ -11005,6 +12246,317 @@ mod tests {
         assert_eq!(*versions.lock().expect("versions lock"), vec![2, 7]);
     }
 
+    struct CourseCountFake {
+        course: Course,
+        gets: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl LearnPort for CourseCountFake {
+        fn list_courses<'a>(&'a self) -> crate::port::Fut<'a, CoursePage> {
+            let course = self.course.clone();
+            Box::pin(async move {
+                Ok(CoursePage {
+                    items: vec![course],
+                })
+            })
+        }
+
+        fn get_course<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Course>> {
+            self.gets
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let course = self.course.clone();
+            Box::pin(async move { Ok(Some(course)) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move {
+                Ok(AssignmentPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn get_assignment<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Assignment>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    #[derive(Clone)]
+    struct CourseSwitchProps {
+        first: Wrap,
+        second: Wrap,
+        gate: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl PartialEq for CourseSwitchProps {
+        fn eq(&self, other: &Self) -> bool {
+            self.first == other.first
+                && self.second == other.second
+                && Arc::ptr_eq(&self.gate, &other.gate)
+        }
+    }
+
+    fn course_switch_root(props: CourseSwitchProps) -> Element {
+        if props.gate.load(std::sync::atomic::Ordering::Relaxed) {
+            CourseRecord(props.second.0, "other".to_owned(), "c1".to_owned())
+        } else {
+            CourseRecord(props.first.0, "acme".to_owned(), "c1".to_owned())
+        }
+    }
+
+    #[test]
+    fn course_record_deep_link_selects_requested_course_once_per_company() {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+        fn settle(dom: &mut VirtualDom, out: &mut Vec<String>) {
+            for _ in 0..48 {
+                dom.process_events();
+                collect(out, &dom.render_immediate_to_vec());
+            }
+        }
+        let gets_first = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let gets_second = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut second_course = course("published");
+        second_course.title = "Privacy".to_owned();
+        let gate = Arc::new(AtomicBool::new(false));
+        let mut dom = VirtualDom::new_with_props(
+            course_switch_root,
+            CourseSwitchProps {
+                first: Wrap(Arc::new(CourseCountFake {
+                    course: course("published"),
+                    gets: gets_first.clone(),
+                })),
+                second: Wrap(Arc::new(CourseCountFake {
+                    course: second_course,
+                    gets: gets_second.clone(),
+                })),
+                gate: gate.clone(),
+            },
+        );
+        let mut texts = Vec::new();
+        collect(&mut texts, &dom.rebuild_to_vec());
+        settle(&mut dom, &mut texts);
+        assert!(has_text(&texts, "Safety basics"), "{texts:?}");
+        assert_eq!(gets_first.load(Ordering::SeqCst), 1);
+        assert_eq!(gets_second.load(Ordering::SeqCst), 0);
+        gate.store(true, Ordering::Relaxed);
+        dom.mark_all_dirty();
+        let mut switched = Vec::new();
+        settle(&mut dom, &mut switched);
+        assert!(has_text(&switched, "Privacy"), "{switched:?}");
+        assert!(!has_text(&switched, "Safety basics"), "{switched:?}");
+        assert_eq!(gets_second.load(Ordering::SeqCst), 1);
+        assert_eq!(gets_first.load(Ordering::SeqCst), 1);
+    }
+
+    struct IdFake {
+        course_gets: Arc<std::sync::Mutex<Vec<String>>>,
+        assignment_gets: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl LearnPort for IdFake {
+        fn list_courses<'a>(&'a self) -> crate::port::Fut<'a, CoursePage> {
+            Box::pin(async move {
+                Ok(CoursePage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn get_course<'a>(&'a self, id: &'a str) -> crate::port::Fut<'a, Option<Course>> {
+            self.course_gets
+                .lock()
+                .expect("course gets lock")
+                .push(id.to_owned());
+            let mut found = course("published");
+            found.id = id.to_owned();
+            found.title = format!("Course {id}");
+            Box::pin(async move { Ok(Some(found)) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> crate::port::Fut<'a, AssignmentPage> {
+            Box::pin(async move {
+                Ok(AssignmentPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn get_assignment<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Assignment>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_assignment_detail<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> crate::port::Fut<'a, Option<AssignmentDetail>> {
+            self.assignment_gets
+                .lock()
+                .expect("assignment gets lock")
+                .push(id.to_owned());
+            let mut found = detail("assigned", "", true, false);
+            found.assignment.id = id.to_owned();
+            found.assignment.course_title = format!("Course {id}");
+            Box::pin(async move { Ok(Some(found)) })
+        }
+    }
+
+    #[derive(Clone)]
+    struct IdSwitchProps {
+        port: Wrap,
+        gate: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl PartialEq for IdSwitchProps {
+        fn eq(&self, other: &Self) -> bool {
+            self.port == other.port && Arc::ptr_eq(&self.gate, &other.gate)
+        }
+    }
+
+    fn course_id_switch_root(props: IdSwitchProps) -> Element {
+        if props.gate.load(std::sync::atomic::Ordering::Relaxed) {
+            CourseRecord(props.port.0, "acme".to_owned(), "c2".to_owned())
+        } else {
+            CourseRecord(props.port.0, "acme".to_owned(), "c1".to_owned())
+        }
+    }
+
+    fn assignment_id_switch_root(props: IdSwitchProps) -> Element {
+        if props.gate.load(std::sync::atomic::Ordering::Relaxed) {
+            AssignmentRecord(props.port.0, "acme".to_owned(), "a2".to_owned())
+        } else {
+            AssignmentRecord(props.port.0, "acme".to_owned(), "a1".to_owned())
+        }
+    }
+
+    #[test]
+    fn course_record_id_switch_refetches_new_course() {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+        fn settle(dom: &mut VirtualDom, out: &mut Vec<String>) {
+            for _ in 0..48 {
+                dom.process_events();
+                collect(out, &dom.render_immediate_to_vec());
+            }
+        }
+        let course_gets = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let gate = Arc::new(AtomicBool::new(false));
+        let mut dom = VirtualDom::new_with_props(
+            course_id_switch_root,
+            IdSwitchProps {
+                port: Wrap(Arc::new(IdFake {
+                    course_gets: course_gets.clone(),
+                    assignment_gets: Arc::new(std::sync::Mutex::new(Vec::new())),
+                })),
+                gate: gate.clone(),
+            },
+        );
+        let mut texts = Vec::new();
+        collect(&mut texts, &dom.rebuild_to_vec());
+        settle(&mut dom, &mut texts);
+        assert!(has_text(&texts, "Course c1"), "{texts:?}");
+        assert_eq!(
+            *course_gets.lock().expect("course gets lock"),
+            vec!["c1".to_owned()]
+        );
+        gate.store(true, Ordering::Relaxed);
+        dom.mark_all_dirty();
+        let mut switched = Vec::new();
+        settle(&mut dom, &mut switched);
+        assert!(has_text(&switched, "Course c2"), "{switched:?}");
+        assert!(!has_text(&switched, "Course c1"), "{switched:?}");
+        let gets = course_gets.lock().expect("course gets lock");
+        assert!(
+            gets.len() >= 2 && gets[0] == "c1" && gets[1..].iter().all(|get| get == "c2"),
+            "{gets:?}"
+        );
+    }
+
+    #[test]
+    fn assignment_record_id_switch_refetches_new_assignment() {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+        fn settle(dom: &mut VirtualDom, out: &mut Vec<String>) {
+            for _ in 0..48 {
+                dom.process_events();
+                collect(out, &dom.render_immediate_to_vec());
+            }
+        }
+        let assignment_gets = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let gate = Arc::new(AtomicBool::new(false));
+        let mut dom = VirtualDom::new_with_props(
+            assignment_id_switch_root,
+            IdSwitchProps {
+                port: Wrap(Arc::new(IdFake {
+                    course_gets: Arc::new(std::sync::Mutex::new(Vec::new())),
+                    assignment_gets: assignment_gets.clone(),
+                })),
+                gate: gate.clone(),
+            },
+        );
+        let mut texts = Vec::new();
+        collect(&mut texts, &dom.rebuild_to_vec());
+        settle(&mut dom, &mut texts);
+        assert!(has_text(&texts, "Course a1"), "{texts:?}");
+        assert_eq!(
+            *assignment_gets.lock().expect("assignment gets lock"),
+            vec!["a1".to_owned()]
+        );
+        gate.store(true, Ordering::Relaxed);
+        dom.mark_all_dirty();
+        let mut switched = Vec::new();
+        settle(&mut dom, &mut switched);
+        assert!(has_text(&switched, "Course a2"), "{switched:?}");
+        assert!(!has_text(&switched, "Course a1"), "{switched:?}");
+        let gets = assignment_gets.lock().expect("assignment gets lock");
+        assert!(
+            gets.len() >= 2 && gets[0] == "a1" && gets[1..].iter().all(|get| get == "a2"),
+            "{gets:?}"
+        );
+    }
+
     #[test]
     fn certificate_doc_target_at_follows_returned_version() {
         let shown = detail("completed", "", true, false);
@@ -11059,6 +12611,228 @@ mod tests {
         assert_eq!(
             *versions.lock().expect("cert versions lock"),
             vec![2, 9]
+        );
+    }
+
+    fn held_docs_root(props: SectionProps) -> Element {
+        let port = props.port.0.clone();
+        documents_block(
+            "Course material",
+            None,
+            false,
+            false,
+            None,
+            Callback::new(|_: ()| {}),
+            Some(DocumentManageView {
+                input_id: "lrn-held-doc-file".to_owned(),
+                available: true,
+                file_name: Some("workbook.pdf · 2048 bytes".to_owned()),
+                pick_error: None,
+                busy: false,
+                held: true,
+                saved: false,
+                bindable_set: None,
+                error: None,
+                handlers: DocumentManageHandlers {
+                    pick: Callback::new(|_| {}),
+                    submit: Callback::new(|_: ()| {}),
+                    bind: Callback::new(|_| {}),
+                    retry: Callback::new(|_: ()| {}),
+                    dismiss: Callback::new(|_: ()| {}),
+                },
+            }),
+            &port,
+        )
+    }
+
+    #[test]
+    fn learn_index_opens_courses_landing() {
+        let (port, _) = count_port();
+        let texts = render_texts(learn_index_root, section_props(port, None));
+        assert!(has_text(&texts, "Courses"), "{texts:?}");
+        assert!(has_text(&texts, "Safety basics"), "{texts:?}");
+        assert!(!has_text(&texts, "Learn home"), "{texts:?}");
+    }
+
+    #[test]
+    fn learn_index_unauthorized_shows_sign_in_denial() {
+        let props = SectionProps {
+            port: Wrap(Arc::new(IndexDenyPort)),
+            holding_slug: "acme".to_owned(),
+            id: "c1".to_owned(),
+            section: None,
+        };
+        let texts = render_texts(learn_index_root, props);
+        assert!(has_text(&texts, "Sign-in required"), "{texts:?}");
+        assert!(!has_text(&texts, "Safety basics"), "{texts:?}");
+    }
+
+    #[test]
+    fn held_document_action_offers_retry_without_dismiss() {
+        let (port, _) = count_port();
+        let texts = render_texts(held_docs_root, section_props(port, None));
+        assert!(
+            has_text(&texts, "Retry submitted document action"),
+            "{texts:?}"
+        );
+        assert!(!texts.iter().any(|text| text == "Dismiss"), "{texts:?}");
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct RoleProps {
+        valid_input: bool,
+        notice_access_changed: bool,
+        holding_routing: bool,
+        audience: String,
+        company_id: String,
+        target: String,
+        product_label: String,
+        th: bool,
+        choices: Option<Result<WorkRoleChoices, LearnError>>,
+    }
+
+    fn role_root(props: RoleProps) -> Element {
+        ChooseWorkRole(
+            props.valid_input,
+            props.notice_access_changed,
+            props.holding_routing,
+            props.audience,
+            props.company_id,
+            props.target,
+            props.product_label,
+            props.th,
+            props.choices,
+        )
+    }
+
+    fn role_choices(target: Option<String>) -> WorkRoleChoices {
+        WorkRoleChoices {
+            company_name: "Acme Co".to_owned(),
+            revision: 7,
+            selected_id: None,
+            target,
+            options: vec![WorkRoleOption {
+                assignment_id: "asg-1".to_owned(),
+                assignment_version: 3,
+                label: "Holding owner".to_owned(),
+                purchase_purpose: "history".to_owned(),
+                source_record: false,
+            }],
+        }
+    }
+
+    fn role_props(choices: Option<Result<WorkRoleChoices, LearnError>>) -> RoleProps {
+        RoleProps {
+            valid_input: true,
+            notice_access_changed: false,
+            holding_routing: true,
+            audience: "learn".to_owned(),
+            company_id: "co1".to_owned(),
+            target: "/holdings/acme/learn".to_owned(),
+            product_label: "Learn".to_owned(),
+            th: false,
+            choices,
+        }
+    }
+
+    #[test]
+    fn choose_work_role_ready_lists_versioned_choice() {
+        let texts = render_texts(
+            role_root,
+            role_props(Some(Ok(role_choices(None)))),
+        );
+        assert!(has_text(&texts, "Choose a work role"), "{texts:?}");
+        assert!(has_text(&texts, "Acme Co"), "{texts:?}");
+        assert!(has_text(&texts, "Holding owner"), "{texts:?}");
+        assert!(has_text(&texts, "History only"), "{texts:?}");
+        assert!(has_text(&texts, "Use this role"), "{texts:?}");
+        assert!(has_text(&texts, "/launch?app=learn"), "{texts:?}");
+        assert!(has_text(&texts, "asg-1"), "{texts:?}");
+        assert!(has_text(&texts, "companyId"), "{texts:?}");
+        assert!(has_text(&texts, "co1"), "{texts:?}");
+    }
+
+    #[test]
+    fn choose_work_role_unauthorized_grants_no_surface() {
+        let texts = render_texts(
+            role_root,
+            role_props(Some(Err(LearnError::Unauthorized))),
+        );
+        assert!(has_text(&texts, "Sign-in required"), "{texts:?}");
+        assert!(!has_text(&texts, "Holding owner"), "{texts:?}");
+        assert!(!has_text(&texts, "Use this role"), "{texts:?}");
+    }
+
+    #[test]
+    fn choose_work_role_lookup_failure_grants_no_surface() {
+        for error in [LearnError::NotFound, LearnError::PackageRequired] {
+            let texts = render_texts(role_root, role_props(Some(Err(error))));
+            assert!(
+                has_text(&texts, "No current role and package can open this page"),
+                "{texts:?}"
+            );
+            assert!(!has_text(&texts, "Use this role"), "{texts:?}");
+        }
+        let texts = render_texts(
+            role_root,
+            role_props(Some(Err(LearnError::Unavailable(
+                "lookup down".to_owned(),
+            )))),
+        );
+        assert!(has_text(&texts, "lookup down"), "{texts:?}");
+        assert!(!has_text(&texts, "Use this role"), "{texts:?}");
+    }
+
+    #[test]
+    fn choose_work_role_denies_invalid_input() {
+        let mut props = role_props(Some(Ok(role_choices(None))));
+        props.valid_input = false;
+        let texts = render_texts(role_root, props);
+        assert!(has_text(&texts, "That record was not found."), "{texts:?}");
+        assert!(!has_text(&texts, "Holding owner"), "{texts:?}");
+    }
+
+    #[test]
+    fn choose_work_role_live_target_redirects_unless_access_changed() {
+        let texts = render_texts(
+            role_root,
+            role_props(Some(Ok(role_choices(Some(
+                "/holdings/acme/learn".to_owned(),
+            ))))),
+        );
+        assert!(has_text(&texts, "companyId=co1"), "{texts:?}");
+        assert!(!has_text(&texts, "Use this role"), "{texts:?}");
+        let mut props = role_props(Some(Ok(role_choices(Some(
+            "/holdings/acme/learn".to_owned(),
+        )))));
+        props.notice_access_changed = true;
+        let texts = render_texts(role_root, props);
+        assert!(
+            has_text(&texts, "Your access or selected role changed"),
+            "{texts:?}"
+        );
+        assert!(has_text(&texts, "Use this role"), "{texts:?}");
+    }
+
+    #[test]
+    fn work_role_access_label_follows_purpose() {
+        assert_eq!(work_role_access_label("new-work", false, false), None);
+        assert_eq!(
+            work_role_access_label("history", false, false),
+            Some("History only")
+        );
+        assert_eq!(
+            work_role_access_label("settle-existing", false, false),
+            Some("Existing work and history")
+        );
+        assert_eq!(
+            work_role_access_label("new-work", true, false),
+            Some("Authorized work")
+        );
+        assert_eq!(work_role_launch_action(false, "learn"), "/launch");
+        assert_eq!(
+            work_role_launch_action(true, "learn"),
+            "/launch?app=learn"
         );
     }
 }

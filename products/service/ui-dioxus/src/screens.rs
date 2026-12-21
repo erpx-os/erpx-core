@@ -15,6 +15,7 @@ use crate::port::{
     InitialCountFlow, InitialCountRecord, InitialCountReceipt, InitialCountWorkspace, IssueAllocation,
     Job,
     JobDetail, JobPage, OpenContext, OrderCreateReceipt, OrderCreateSource, PartsAccount,
+    PartsChart,
     PartsMapping, PartsPrerequisites, PartsReceipt, PartsSetup, Person, PrereqAccountReceipt,
     PrereqChartReceipt, PrereqPeriod, PrereqPeriodReceipt, PrereqRate, PrereqRateReceipt,
     Relation, RequestReceipt, Reservation, SalesIdentity, ServiceError, ServicePort,
@@ -49,6 +50,21 @@ pub fn view<'a, T>(value: Option<&'a Result<T, ServiceError>>) -> View<'a, T> {
     }
 }
 
+pub fn selection_current<T: PartialEq>(started: &T, now: &T) -> bool {
+    started == now
+}
+
+pub fn fresh_or_none<T>(
+    current: bool,
+    result: Result<Option<T>, ServiceError>,
+) -> Result<Option<T>, ServiceError> {
+    if current {
+        result
+    } else {
+        Ok(None)
+    }
+}
+
 pub fn error_line(error: &ServiceError) -> String {
     match error {
         ServiceError::Unauthorized => SIGN_IN_TEXT.to_owned(),
@@ -65,6 +81,14 @@ pub fn retryable(error: &ServiceError) -> bool {
         error,
         ServiceError::Unauthorized | ServiceError::Unavailable(_)
     )
+}
+
+pub fn job_reload(error: &ServiceError) -> bool {
+    matches!(error, ServiceError::Forbidden | ServiceError::Conflict(..))
+}
+
+pub fn agreement_workspace_stale(error: &ServiceError) -> bool {
+    matches!(error, ServiceError::Unavailable(message) if message == "malformed agreement workspace")
 }
 
 pub fn stamp(at: &Option<i64>) -> String {
@@ -206,6 +230,15 @@ pub fn draft_ok(action: DispatchAction, technician: &str, at_text: &str, reason:
     }
 }
 
+pub fn dispatch_at_invalid(at_text: &str) -> bool {
+    !at_text.trim().is_empty() && epoch_at(at_text).is_none()
+}
+
+pub fn dispatch_reason_invalid(reason: &str) -> bool {
+    let reason_len = reason.trim().chars().count();
+    !reason.trim().is_empty() && !(3..=3000).contains(&reason_len)
+}
+
 pub fn visit_replay_held(
     held: Option<&VisitDraft>,
     job_id: &str,
@@ -255,6 +288,42 @@ pub fn complete_replay_held(
     error: Option<&ServiceError>,
 ) -> bool {
     held.is_some_and(|draft| draft.id == job_id) && error.is_some_and(retryable)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompleteSubmit {
+    Replay,
+    Pending,
+    Fresh,
+}
+
+pub fn complete_submit_of(
+    held: Option<&CompleteDraft>,
+    job_id: &str,
+    error: Option<&ServiceError>,
+    in_flight: bool,
+) -> CompleteSubmit {
+    if complete_replay_held(held, job_id, error) {
+        return CompleteSubmit::Replay;
+    }
+    if held.is_some_and(|draft| draft.id == job_id) && in_flight {
+        return CompleteSubmit::Pending;
+    }
+    CompleteSubmit::Fresh
+}
+
+pub fn completion_draft_survives_reload(error: &ServiceError) -> bool {
+    job_reload(error) || retryable(error)
+}
+
+pub fn work_order_draft_survives_reload(
+    error: Option<&ServiceError>,
+    draft_id: Option<&str>,
+    record_id: &str,
+) -> bool {
+    draft_id.is_some_and(|draft_id| draft_id == record_id)
+        && !record_id.is_empty()
+        && error.is_some_and(|error| job_reload(error) || retryable(error))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -598,6 +667,14 @@ pub struct AgreementReviewDraft {
     pub key: String,
 }
 
+pub fn agreement_review_replay_held(
+    held: Option<&AgreementReviewDraft>,
+    agreement_id: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.id == agreement_id) && error.is_some_and(retryable)
+}
+
 pub fn agreement_minor_of(text: &str) -> Option<i64> {
     crate::port::credit_minor_of(text).filter(|value| *value >= 0)
 }
@@ -773,6 +850,19 @@ pub struct ExistingDraft {
     pub key: String,
 }
 
+pub fn parts_replay_held(
+    held: Option<&PartsWant>,
+    context_key: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    let held_key = match held {
+        Some(PartsWant::Configure(draft)) => Some(draft.context_key.as_str()),
+        Some(PartsWant::Confirm(draft)) => Some(draft.context_key.as_str()),
+        None => None,
+    };
+    held_key.is_some_and(|held| held == context_key) && error.is_some_and(retryable)
+}
+
 pub fn account_choices(
     setup: &PartsSetup,
     chart_id: &str,
@@ -878,6 +968,19 @@ pub fn parts_unavailable_text(reason: Option<&str>) -> &'static str {
     }
 }
 
+pub fn prereq_unavailable_text(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("authority-required") => {
+            "Finance references require current Company Finance authority; rate confirmation uses its original approver. Stock roles continue without reading Finance references."
+        }
+        _ => parts_unavailable_text(reason),
+    }
+}
+
+pub fn parts_existing_pending(setup: &PartsSetup) -> bool {
+    setup.configured == Some(true) && !setup.source_ready
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrereqChartDraft {
     pub context_key: String,
@@ -956,6 +1059,21 @@ pub fn prereq_rate_open(prereqs: &PartsPrerequisites) -> bool {
             .is_some_and(|value| !value.is_empty())
 }
 
+pub fn settings_read_only(
+    prereqs: &PartsPrerequisites,
+    setup: &PartsSetup,
+    workspace: &InitialCountWorkspace,
+) -> bool {
+    !prereq_chart_open(prereqs)
+        && !prereq_account_open(prereqs)
+        && !prereq_period_open(prereqs)
+        && !prereq_rate_open(prereqs)
+        && !parts_configure_open(setup)
+        && !parts_confirm_open(setup)
+        && !stock_warehouse_open(workspace)
+        && !stock_product_open(workspace)
+}
+
 fn prereq_currency_ok(value: &str) -> bool {
     let upper = value.to_uppercase();
     upper.len() == 3 && upper.bytes().all(|byte| byte.is_ascii_uppercase())
@@ -991,6 +1109,10 @@ pub fn prereq_account_ok(
         && (currency.trim().is_empty()
             || (currency.encode_utf16().count() == 3 && prereq_currency_ok(currency)))
         && matches!(control_kind, "none" | "receivable" | "payable" | "bank")
+}
+
+pub fn prereq_account_is_control(control_kind: &str) -> bool {
+    control_kind.trim() != "none"
 }
 
 pub fn prereq_period_ok(name: &str, start_date: &str, end_date: &str) -> bool {
@@ -1145,6 +1267,24 @@ pub struct InitialAssignDraft {
     pub key: String,
 }
 
+pub fn initial_decision_replay_held(
+    held: Option<&InitialDecisionDraft>,
+    record_id: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.id == record_id) && error.is_some_and(retryable)
+}
+
+pub fn initial_assign_replay_held(
+    held: Option<&InitialAssignDraft>,
+    record_id: &str,
+    step_key: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.id == record_id && draft.step_key == step_key)
+        && error.is_some_and(retryable)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StockWarehouseDraft {
     pub code: String,
@@ -1204,6 +1344,21 @@ pub fn initial_unavailable_text(reason: Option<&str>) -> &'static str {
             "The reviewed warehouse, stock item and date are no longer available. Review the current sources again."
         }
         _ => "Use a current Stock assignment for the actual Company and branch scope.",
+    }
+}
+
+pub fn initial_notice_text(workspace: &InitialCountWorkspace) -> Option<&'static str> {
+    match workspace.unavailable_reason.as_deref() {
+        Some(
+            reason
+            @ ("prior-stock-history"
+                | "schema-required"
+                | "selection-required"
+                | "selection-unavailable"
+                | "variance-account-required"
+                | "period-required"),
+        ) => Some(initial_unavailable_text(Some(reason))),
+        _ => None,
     }
 }
 
@@ -1493,6 +1648,12 @@ pub fn stock_warehouse_open(workspace: &InitialCountWorkspace) -> bool {
 
 pub fn stock_product_open(workspace: &InitialCountWorkspace) -> bool {
     workspace.available && workspace.can_create_product
+}
+
+pub fn stock_branch_preparation_needed(workspace: &InitialCountWorkspace) -> bool {
+    workspace.available
+        && workspace.can_create_warehouse
+        && workspace.branches.is_empty()
 }
 
 pub fn stock_warehouse_draft_ok(
@@ -2053,6 +2214,14 @@ pub struct ExceptionDraft {
     pub key: String,
 }
 
+pub fn exception_replay_held(
+    held: Option<&ExceptionDraft>,
+    exception_id: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.id == exception_id) && error.is_some_and(retryable)
+}
+
 pub fn exception_actions(status: &str, can_review: bool) -> Vec<ExceptionAction> {
     exception_actions_for(status, can_review, None, None, None)
 }
@@ -2274,6 +2443,16 @@ pub fn card_row(card: &Card) -> Row {
     }
 }
 
+pub fn card_source_href(card: &Card) -> Option<&str> {
+    let href = card.source_href.trim();
+    let rest = href.strip_prefix("/field-service/")?;
+    if rest.is_empty() || rest.contains('/') || rest.contains('\\') {
+        None
+    } else {
+        Some(href)
+    }
+}
+
 pub fn card_actions(card: &Card, can_write: bool, can_review: bool) -> Vec<CardAct> {
     if !can_write || card.status != "open" {
         return Vec::new();
@@ -2316,6 +2495,14 @@ pub struct InboxDraft {
     pub id: String,
     pub act: InboxAct,
     pub key: String,
+}
+
+pub fn inbox_replay_held(
+    held: Option<&InboxDraft>,
+    item_id: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.id == item_id) && error.is_some_and(retryable)
 }
 
 pub fn inbox_receipt_matches(draft: &InboxDraft, receipt: &InboxReceipt) -> bool {
@@ -2407,6 +2594,14 @@ pub struct UnlinkDraft {
     pub key: String,
 }
 
+pub fn unlink_replay_held(
+    held: Option<&UnlinkDraft>,
+    relation_id: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.id == relation_id) && error.is_some_and(retryable)
+}
+
 pub fn unlink_draft_ok(reason: &str) -> bool {
     (3..=3000).contains(&reason.trim().chars().count())
 }
@@ -2445,6 +2640,14 @@ pub struct CardDraft {
     pub evidence: Option<String>,
     pub reason: String,
     pub key: String,
+}
+
+pub fn card_replay_held(
+    held: Option<&CardDraft>,
+    card_id: &str,
+    error: Option<&ServiceError>,
+) -> bool {
+    held.is_some_and(|draft| draft.id == card_id) && error.is_some_and(retryable)
 }
 
 pub fn card_draft_ok(
@@ -2886,6 +3089,8 @@ fn dispatch_view(
 ) -> Element {
     let actions = actions_for(job);
     let ready_ok = draft_ok(action, tech, at, reason);
+    let at_invalid = dispatch_at_invalid(at);
+    let reason_invalid = dispatch_reason_invalid(reason);
     let tech_label = if job.technician.is_empty() {
         "—"
     } else {
@@ -2950,6 +3155,8 @@ fn dispatch_view(
                                             class: "svc-input",
                                             value: "{tech}",
                                             disabled: saving || locked,
+                                            aria_required: "true",
+                                            aria_describedby: "svc-technician-hint",
                                             onchange: move |event| h.tech.call(event.value()),
                                             option { value: "", "Choose technician" }
                                             if !job.technician.is_empty() && !roster.people.iter().any(|p| p.id == job.technician) {
@@ -2959,6 +3166,7 @@ fn dispatch_view(
                                                 option { key: "{person.id}", value: "{person.id}", "{person.name}" }
                                             }
                                         }
+                                        p { class: "svc-muted", id: "svc-technician-hint", "Choose a technician for this visit." }
                                     }
                                     div { class: "svc-filter",
                                         label { class: "svc-label", r#for: "svc-at", "Scheduled at (UTC)" }
@@ -2968,7 +3176,15 @@ fn dispatch_view(
                                             r#type: "datetime-local",
                                             value: "{at}",
                                             disabled: saving || locked,
+                                            aria_required: "true",
+                                            aria_invalid: if at_invalid { "true" } else { "false" },
+                                            aria_describedby: if at_invalid { "svc-at-error" } else { "svc-at-hint" },
                                             oninput: move |event| h.at.call(event.value()),
+                                        }
+                                        if at_invalid {
+                                            p { class: "svc-error", id: "svc-at-error", "Enter a valid scheduled date and time in UTC." }
+                                        } else {
+                                            p { class: "svc-muted", id: "svc-at-hint", "Enter the scheduled date and time in UTC." }
                                         }
                                     }
                                     if roster.people.is_empty() && job.technician.is_empty() {
@@ -2989,7 +3205,15 @@ fn dispatch_view(
                                         placeholder: "Why is this change being made?",
                                         value: "{reason}",
                                         disabled: saving || locked,
+                                        aria_required: "true",
+                                        aria_invalid: if reason_invalid { "true" } else { "false" },
+                                        aria_describedby: if reason_invalid { "svc-reason-error" } else { "svc-reason-hint" },
                                         oninput: move |event| h.reason.call(event.value()),
+                                    }
+                                    if reason_invalid {
+                                        p { class: "svc-error", id: "svc-reason-error", "Use 3 to 3000 characters for the reason." }
+                                    } else {
+                                        p { class: "svc-muted", id: "svc-reason-hint", "Why is this change being made? Use 3 to 3000 characters." }
                                     }
                                 }
                             }
@@ -3009,7 +3233,7 @@ fn dispatch_view(
                 }
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(..)) {
+                if job_reload(error) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
@@ -3148,7 +3372,7 @@ fn completion_view(
                             div { class: "svc-actions",
                                 button {
                                     class: "svc-btn",
-                                    disabled: saving || locked || !ready_ok,
+                                    disabled: saving || (!locked && !ready_ok),
                                     onclick: move |_| h.submit.call(()),
                                     if saving { "Saving…" } else if locked { "Try again" } else { "Complete visit" }
                                 }
@@ -3161,7 +3385,7 @@ fn completion_view(
                 }
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(..)) {
+                if job_reload(error) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
@@ -3270,7 +3494,7 @@ fn resume_view(
                 }
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(..)) {
+                if job_reload(error) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
@@ -3375,7 +3599,7 @@ fn visit_exception_view(
                 }
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(..)) {
+                if job_reload(error) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
@@ -3480,7 +3704,7 @@ fn billing_release_view(
                 }
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(..)) {
+                if job_reload(error) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
@@ -3585,7 +3809,7 @@ fn cancel_view(
                 }
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(..)) {
+                if job_reload(error) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
@@ -3750,7 +3974,7 @@ fn reserve_view(
                 }
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(..)) {
+                if job_reload(error) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
@@ -3815,7 +4039,7 @@ pub fn IssuePanel(
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let saving = draft.read().is_some() && (*got).is_none();
+    let saving = draft.read().is_some() && *issue.state().read() == UseResourceState::Pending;
     let held = draft.read().clone();
     let locked = issue_replay_held(held.as_ref(), &job.id, error.as_ref());
     let picked = choices
@@ -3847,6 +4071,9 @@ pub fn IssuePanel(
     let error_for_submit = error.clone();
     let submit = Callback::new(move |_: ()| {
         let held_now = draft.read().clone();
+        if held_now.is_some() && issue.pending() {
+            return;
+        }
         if !issue_open(&job_for_submit, can_use_parts)
             || issue_replay_held(held_now.as_ref(), &job_for_submit.id, error_for_submit.as_ref())
         {
@@ -4063,7 +4290,7 @@ pub fn IssuePanel(
                 }
             }
             if let Some(error) = error.as_ref() {
-                if matches!(error, ServiceError::Conflict(..)) {
+                if job_reload(error) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh_all.call(()), "Refresh job" }
@@ -4119,8 +4346,13 @@ pub fn VisitFilesPanel(
         let p = files_port.clone();
         let want = files_job.clone();
         async move {
-            let current = purpose.read();
-            p.list_visit_files(&want, *current, job_version).await
+            loop {
+                let started = *purpose.read();
+                let result = p.list_visit_files(&want, started, job_version).await;
+                if selection_current(&started, &*purpose.read()) {
+                    return result;
+                }
+            }
         }
     });
     let avail_port = port.clone();
@@ -4321,15 +4553,21 @@ pub fn VisitFilesPanel(
         withdraw_link_now.as_deref().unwrap_or(""),
         withdraw_error.as_ref(),
     );
-    let saving_add = add_draft.read().is_some() && (*got_add).is_none();
-    let saving_bind = bind_draft.read().is_some() && (*got_bind).is_none();
-    let saving_withdraw = withdraw_draft.read().is_some() && (*got_withdraw).is_none();
+    let saving_add =
+        add_draft.read().is_some() && *add_write.state().read() == UseResourceState::Pending;
+    let saving_bind =
+        bind_draft.read().is_some() && *bind_write.state().read() == UseResourceState::Pending;
+    let saving_withdraw = withdraw_draft.read().is_some()
+        && *withdraw_write.state().read() == UseResourceState::Pending;
     let key_error_now = key_error.read().clone();
     let job_for_actions = job_id.clone();
     let submit_add = {
         let job_for_submit = job_for_actions.clone();
         let ready_for_submit = ready_file.clone();
         Callback::new(move |_: ()| {
+            if add_draft.read().is_some() && add_write.pending() {
+                return;
+            }
             if !editable || locked_add || upload_available != Some(true) {
                 return;
             }
@@ -4362,6 +4600,9 @@ pub fn VisitFilesPanel(
         let set_for_submit = current_set.clone();
         let job_for_bind = job_for_actions.clone();
         Callback::new(move |_: ()| {
+            if bind_draft.read().is_some() && bind_write.pending() {
+                return;
+            }
             if !editable || locked_bind || !bindable_now {
                 return;
             }
@@ -4387,6 +4628,9 @@ pub fn VisitFilesPanel(
     let submit_withdraw = {
         let set_for_submit = current_set.clone();
         Callback::new(move |link_id: String| {
+            if withdraw_draft.read().is_some() && withdraw_write.pending() {
+                return;
+            }
             if !editable || locked_withdraw {
                 return;
             }
@@ -4627,7 +4871,14 @@ pub fn VisitFilesPanel(
                         }
                     }
                 } else if let Some(error) = &add_error {
-                    {fail_block(error, retry_add)}
+                    if job_reload(error) {
+                        div { class: "svc-load-error",
+                            p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh_job.call(()), "Refresh job" }
+                        }
+                    } else {
+                        {fail_block(error, retry_add)}
+                    }
                 }
                 if locked_bind {
                     div { class: "svc-notice", role: "alert",
@@ -4638,7 +4889,14 @@ pub fn VisitFilesPanel(
                         }
                     }
                 } else if let Some(error) = &bind_error {
-                    {fail_block(error, retry_bind)}
+                    if job_reload(error) {
+                        div { class: "svc-load-error",
+                            p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh_job.call(()), "Refresh job" }
+                        }
+                    } else {
+                        {fail_block(error, retry_bind)}
+                    }
                 }
                 if locked_withdraw {
                     div { class: "svc-notice", role: "alert",
@@ -4649,7 +4907,14 @@ pub fn VisitFilesPanel(
                         }
                     }
                 } else if let Some(error) = &withdraw_error {
-                    {fail_block(error, retry_withdraw)}
+                    if job_reload(error) {
+                        div { class: "svc-load-error",
+                            p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh_job.call(()), "Refresh job" }
+                        }
+                    } else {
+                        {fail_block(error, retry_withdraw)}
+                    }
                 }
                 if !editable {
                     p { class: "svc-muted", "You do not have access to change visit files in this workspace. You can still view the job." }
@@ -4858,7 +5123,7 @@ fn open_view(
                 }
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(..)) {
+                if job_reload(error) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
@@ -4967,6 +5232,7 @@ fn exception_action_view(
     reason: &str,
     action: ExceptionAction,
     saving: bool,
+    locked: bool,
     saved: Option<&Exception>,
     error: Option<&ServiceError>,
     key_error: Option<&str>,
@@ -5035,7 +5301,7 @@ fn exception_action_view(
                             key: "{act.wire()}",
                             class: if act == action { "svc-chip svc-chip-on" } else { "svc-chip" },
                             aria_pressed: if act == action { "true" } else { "false" },
-                            disabled: saving,
+                            disabled: saving || locked,
                             onclick: move |_| h.pick.call(act),
                             "{act.label()}"
                         }
@@ -5049,7 +5315,7 @@ fn exception_action_view(
                                 id: "svc-exc-owner",
                                 class: "svc-input",
                                 value: "{owner}",
-                                disabled: saving,
+                                disabled: saving || locked,
                                 onchange: move |event| h.owner.call(event.value()),
                                 option { value: "", "Choose person" }
                                 if owner_missing {
@@ -5081,7 +5347,7 @@ fn exception_action_view(
                                 r#type: "text",
                                 placeholder: "How was this resolved?",
                                 value: "{resolution}",
-                                disabled: saving,
+                                disabled: saving || locked,
                                 oninput: move |event| h.resolution.call(event.value()),
                             }
                         }
@@ -5095,7 +5361,7 @@ fn exception_action_view(
                                 id: "svc-exc-priority",
                                 class: "svc-input",
                                 value: "{priority}",
-                                disabled: saving,
+                                disabled: saving || locked,
                                 onchange: move |event| h.priority.call(event.value()),
                                 for (value, label) in [("normal", "Normal"), ("high", "High"), ("critical", "Critical")] {
                                     option { key: "{value}", value: "{value}", "{label}" }
@@ -5113,7 +5379,7 @@ fn exception_action_view(
                             r#type: "text",
                             placeholder: "Why is this change being made?",
                             value: "{reason}",
-                            disabled: saving,
+                            disabled: saving || locked,
                             oninput: move |event| h.reason.call(event.value()),
                         }
                     }
@@ -5121,9 +5387,9 @@ fn exception_action_view(
                 div { class: "svc-actions",
                     button {
                         class: "svc-btn",
-                        disabled: saving || !ready_ok,
+                        disabled: saving || (!locked && !ready_ok),
                         onclick: move |_| h.submit.call(()),
-                        if saving { "Saving…" } else { "{action.label()}" }
+                        if saving { "Saving…" } else if locked { "Try again" } else { "{action.label()}" }
                     }
                     if saving {
                         span { class: "svc-muted", role: "status", "Saving…" }
@@ -5131,7 +5397,7 @@ fn exception_action_view(
                 }
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(..)) {
+                if job_reload(error) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh exception" }
@@ -5161,7 +5427,16 @@ fn card_detail(card: &Card) -> Element {
     rsx! {
         dl { class: "svc-fields",
             div { class: "svc-field", dt { "Title" } dd { "{card.title}" } }
-            div { class: "svc-field", dt { "Source" } dd { "{card.source_title} · {card.source_id}" } }
+            div { class: "svc-field", dt { "Source" }
+                dd {
+                    if let Some(href) = card_source_href(card) {
+                        a { href: "{href}", "{card.source_title}" }
+                        " · {card.source_id}"
+                    } else {
+                        "{card.source_title} · {card.source_id}"
+                    }
+                }
+            }
             div { class: "svc-field", dt { "Status" } dd { "{card.status}" } }
             div { class: "svc-field", dt { "Owner" } dd { "{card_owner_label(card)}" } }
             div { class: "svc-field", dt { "Due" } dd { "{stamp(&Some(card.due_at))}" } }
@@ -5220,7 +5495,7 @@ fn collab_saved(receipt: &CollabReceipt, refresh: Callback<()>, dismiss: Callbac
 fn collab_error(error: Option<&ServiceError>, retry: Callback<()>, refresh: Callback<()>) -> Element {
     match error {
         None => rsx! {},
-        Some(error) if matches!(error, ServiceError::Conflict(..)) => rsx! {
+        Some(error) if job_reload(error) => rsx! {
             div { class: "svc-load-error",
                 p { class: "svc-error", role: "alert", "{error_line(error)}" }
                 button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh.call(()), "Refresh list" }
@@ -5388,6 +5663,7 @@ fn unlink_view(
     can_write: bool,
     reason: &str,
     saving: bool,
+    locked: bool,
     saved: Option<&CollabReceipt>,
     error: Option<&ServiceError>,
     key_error: Option<&str>,
@@ -5417,7 +5693,7 @@ fn unlink_view(
                             r#type: "text",
                             placeholder: "Why is this link being removed?",
                             value: "{reason}",
-                            disabled: saving,
+                            disabled: saving || locked,
                             oninput: move |event| h.reason.call(event.value()),
                         }
                     }
@@ -5425,9 +5701,9 @@ fn unlink_view(
                 div { class: "svc-actions",
                     button {
                         class: "svc-btn",
-                        disabled: saving || !ready_ok,
+                        disabled: saving || (!locked && !ready_ok),
                         onclick: move |_| h.submit.call(()),
-                        if saving { "Saving…" } else { "Remove link" }
+                        if saving { "Saving…" } else if locked { "Try again" } else { "Remove link" }
                     }
                     if saving {
                         span { class: "svc-muted", role: "status", "Saving…" }
@@ -5588,6 +5864,7 @@ fn card_action_view(
     evidence: &str,
     reason: &str,
     saving: bool,
+    locked: bool,
     saved: Option<&CollabReceipt>,
     error: Option<&ServiceError>,
     key_error: Option<&str>,
@@ -5617,7 +5894,7 @@ fn card_action_view(
                             key: "{act.wire()}",
                             class: if act == action { "svc-chip svc-chip-on" } else { "svc-chip" },
                             aria_pressed: if act == action { "true" } else { "false" },
-                            disabled: saving,
+                            disabled: saving || locked,
                             onclick: move |_| h.pick.call(act),
                             "{act.label()}"
                         }
@@ -5631,7 +5908,7 @@ fn card_action_view(
                                 id: "svc-act-owner",
                                 class: "svc-input",
                                 value: "{owner}",
-                                disabled: saving,
+                                disabled: saving || locked,
                                 onchange: move |event| h.owner.call(event.value()),
                                 option { value: "", "Choose owner" }
                                 for person in people.iter().cloned() {
@@ -5646,7 +5923,7 @@ fn card_action_view(
                                 class: "svc-input",
                                 r#type: "datetime-local",
                                 value: "{due}",
-                                disabled: saving,
+                                disabled: saving || locked,
                                 oninput: move |event| h.due.call(event.value()),
                             }
                         }
@@ -5662,7 +5939,7 @@ fn card_action_view(
                                 r#type: "text",
                                 placeholder: "What evidence shows this is done?",
                                 value: "{evidence}",
-                                disabled: saving,
+                                disabled: saving || locked,
                                 oninput: move |event| h.evidence.call(event.value()),
                             }
                         }
@@ -5677,7 +5954,7 @@ fn card_action_view(
                             r#type: "text",
                             placeholder: "Why is this change being made?",
                             value: "{reason}",
-                            disabled: saving,
+                            disabled: saving || locked,
                             oninput: move |event| h.reason.call(event.value()),
                         }
                     }
@@ -5685,9 +5962,9 @@ fn card_action_view(
                 div { class: "svc-actions",
                     button {
                         class: "svc-btn",
-                        disabled: saving || !ready_ok,
+                        disabled: saving || (!locked && !ready_ok),
                         onclick: move |_| h.submit.call(()),
-                        if saving { "Saving…" } else { "{action.label()} card" }
+                        if saving { "Saving…" } else if locked { "Try again" } else { "{action.label()} card" }
                     }
                     if saving {
                         span { class: "svc-muted", role: "status", "Saving…" }
@@ -5699,7 +5976,33 @@ fn card_action_view(
     }
 }
 
+#[derive(Clone)]
+struct SvcPort(Arc<dyn ServicePort>);
+
+impl PartialEq for SvcPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+pub fn scope_key(holding_slug: &str, port: &Arc<dyn ServicePort>) -> String {
+    let ptr = Arc::as_ptr(port) as *const () as usize;
+    format!("{holding_slug}\u{1f}{ptr:x}")
+}
+
 pub fn ServiceHome(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}home", scope_key(&holding_slug, &port));
+    rsx! {
+        ServiceHomeBodyView { key: "{scope}", port: SvcPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn ServiceHomeBodyView(port: SvcPort, holding_slug: String) -> Element {
+    service_home_body(port.0, holding_slug)
+}
+
+fn service_home_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let jobs = use_resource(move || {
         let p = first.clone();
@@ -5770,6 +6073,18 @@ fn not_found(title: &str) -> Element {
 
 #[allow(non_snake_case)]
 pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}jobs", scope_key(&holding_slug, &port));
+    rsx! {
+        JobListBodyView { key: "{scope}", port: SvcPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn JobListBodyView(port: SvcPort, holding_slug: String) -> Element {
+    job_list_body(port.0, holding_slug)
+}
+
+fn job_list_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -5781,10 +6096,11 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         let p = second.clone();
         async move {
             let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_job_detail(&id).await,
+            let result = match want.as_deref() {
+                Some(id) => p.get_job_detail(id).await,
                 None => Ok(None),
-            }
+            };
+            fresh_or_none(selection_current(&want, &*picked.read()), result)
         }
     });
     let third = port.clone();
@@ -6057,14 +6373,19 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         .or_else(|| saved_complete.clone())
         .or_else(|| saved_job.clone())
         .or_else(|| detail_job.clone());
-    let saving = draft.read().is_some() && (*got_visit).is_none();
-    let saving_complete = complete_draft.read().is_some() && (*got_complete).is_none();
-    let saving_resume = resume_draft.read().is_some() && (*got_resume).is_none();
-    let saving_visit_exception =
-        visit_exception_draft.read().is_some() && (*got_visit_exception).is_none();
-    let saving_billing = billing_draft.read().is_some() && (*got_billing).is_none();
-    let saving_cancel = cancel_draft.read().is_some() && (*got_cancel).is_none();
-    let saving_reserve = reserve_draft.read().is_some() && (*got_reserve).is_none();
+    let saving = draft.read().is_some() && *visit.state().read() == UseResourceState::Pending;
+    let saving_complete =
+        complete_draft.read().is_some() && *complete.state().read() == UseResourceState::Pending;
+    let saving_resume =
+        resume_draft.read().is_some() && *resume.state().read() == UseResourceState::Pending;
+    let saving_visit_exception = visit_exception_draft.read().is_some()
+        && *visit_exception.state().read() == UseResourceState::Pending;
+    let saving_billing =
+        billing_draft.read().is_some() && *billing.state().read() == UseResourceState::Pending;
+    let saving_cancel =
+        cancel_draft.read().is_some() && *cancel.state().read() == UseResourceState::Pending;
+    let saving_reserve =
+        reserve_draft.read().is_some() && *reserve.state().read() == UseResourceState::Pending;
     let show_completion =
         shown_job.as_ref().is_some_and(completion_open) || saved_complete.is_some();
     let show_resume = shown_job.as_ref().is_some_and(resume_open) || saved_resume.is_some();
@@ -6214,39 +6535,99 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         let mut r = visit;
         r.restart();
     });
+    let keep_visit_on_refresh = {
+        let held = draft.read().clone();
+        work_order_draft_survives_reload(
+            visit_error.as_ref(),
+            held.as_ref().map(|held| held.id.as_str()),
+            want.as_deref().unwrap_or_default(),
+        )
+    };
+    let keep_resume_on_refresh = {
+        let held = resume_draft.read().clone();
+        work_order_draft_survives_reload(
+            resume_error.as_ref(),
+            held.as_ref().map(|held| held.id.as_str()),
+            want.as_deref().unwrap_or_default(),
+        )
+    };
+    let keep_visit_exception_on_refresh = {
+        let held = visit_exception_draft.read().clone();
+        work_order_draft_survives_reload(
+            visit_exception_error.as_ref(),
+            held.as_ref().map(|held| held.id.as_str()),
+            want.as_deref().unwrap_or_default(),
+        )
+    };
+    let keep_billing_on_refresh = {
+        let held = billing_draft.read().clone();
+        work_order_draft_survives_reload(
+            billing_error.as_ref(),
+            held.as_ref().map(|held| held.id.as_str()),
+            want.as_deref().unwrap_or_default(),
+        )
+    };
+    let keep_cancel_on_refresh = {
+        let held = cancel_draft.read().clone();
+        work_order_draft_survives_reload(
+            cancel_error.as_ref(),
+            held.as_ref().map(|held| held.id.as_str()),
+            want.as_deref().unwrap_or_default(),
+        )
+    };
+    let keep_reserve_on_refresh = {
+        let held = reserve_draft.read().clone();
+        work_order_draft_survives_reload(
+            reserve_error.as_ref(),
+            held.as_ref().map(|held| held.id.as_str()),
+            want.as_deref().unwrap_or_default(),
+        )
+    };
     let refresh = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
         let mut l = list;
         l.restart();
-        draft.set(None);
+        if !keep_visit_on_refresh {
+            draft.set(None);
+            tech.set(String::new());
+            at_text.set(String::new());
+            reason.set(String::new());
+        }
         visit_key_error.set(None);
-        tech.set(String::new());
-        at_text.set(String::new());
-        reason.set(String::new());
         labor_text.set(String::new());
         evidence_text.set(String::new());
         confirmation_text.set(String::new());
         complete_reason.set(String::new());
         complete_draft.set(None);
         complete_key_error.set(None);
-        resume_reason.set(String::new());
-        resume_draft.set(None);
+        if !keep_resume_on_refresh {
+            resume_reason.set(String::new());
+            resume_draft.set(None);
+        }
         resume_key_error.set(None);
-        visit_exception_reason.set(String::new());
-        visit_exception_draft.set(None);
+        if !keep_visit_exception_on_refresh {
+            visit_exception_reason.set(String::new());
+            visit_exception_draft.set(None);
+        }
         visit_exception_key_error.set(None);
-        billing_reason.set(String::new());
-        billing_draft.set(None);
+        if !keep_billing_on_refresh {
+            billing_reason.set(String::new());
+            billing_draft.set(None);
+        }
         billing_key_error.set(None);
-        cancel_reason.set(String::new());
-        cancel_draft.set(None);
+        if !keep_cancel_on_refresh {
+            cancel_reason.set(String::new());
+            cancel_draft.set(None);
+        }
         cancel_key_error.set(None);
-        spare_pick.set(String::new());
-        quantity_text.set(String::new());
-        expires_text.set(String::new());
-        reserve_reason.set(String::new());
-        reserve_draft.set(None);
+        if !keep_reserve_on_refresh {
+            spare_pick.set(String::new());
+            quantity_text.set(String::new());
+            expires_text.set(String::new());
+            reserve_reason.set(String::new());
+            reserve_draft.set(None);
+        }
         reserve_key_error.set(None);
     });
     let handlers = DispatchHandlers {
@@ -6259,6 +6640,7 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
             let tech_for_submit = tech_now.clone();
             let at_for_submit = at_now.clone();
             let replay_for_submit = visit_replay_held_now;
+            let visit_for_submit = visit;
             let roster_can_write = match view((*got_roster).as_ref()) {
                 View::Ready(roster) => roster.can_write,
                 _ => false,
@@ -6267,6 +6649,9 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
+                if draft.read().is_some() && visit_for_submit.pending() {
+                    return;
+                }
                 if !roster_can_write
                     || !job.can_work
                     || !actions_for(&job).contains(&action_now)
@@ -6327,12 +6712,38 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                 View::Ready(roster) => roster.can_write,
                 _ => false,
             };
-            let replay_for_submit = complete_replay_held_now;
+            let complete_for_submit = complete;
             Callback::new(move |_: ()| {
+                let held_now = complete_draft.read().clone();
+                let resource_now = (*complete_for_submit.read()).clone();
+                let error_now = match &resource_now {
+                    Some(Err(error)) => Some(error.clone()),
+                    _ => None,
+                };
+                let job_id_now = job_for_submit
+                    .as_ref()
+                    .map(|job| job.id.clone())
+                    .or_else(|| held_now.as_ref().map(|draft| draft.id.clone()))
+                    .unwrap_or_default();
+                match complete_submit_of(
+                    held_now.as_ref(),
+                    &job_id_now,
+                    error_now.as_ref(),
+                    complete_for_submit.pending(),
+                ) {
+                    CompleteSubmit::Replay => {
+                        complete_key_error.set(None);
+                        let mut r = complete_for_submit;
+                        r.restart();
+                        return;
+                    }
+                    CompleteSubmit::Pending => return,
+                    CompleteSubmit::Fresh => {}
+                }
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
-                if !roster_can_write || !job.can_work || !completion_open(&job) || replay_for_submit {
+                if !roster_can_write || !job.can_work || !completion_open(&job) {
                     return;
                 }
                 let labor = labor_text.read().clone();
@@ -6384,10 +6795,14 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                 _ => false,
             };
             let replay_for_submit = resume_replay_held_now;
+            let resume_for_submit = resume;
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
+                if resume_draft.read().is_some() && resume_for_submit.pending() {
+                    return;
+                }
                 if !roster_can_write || !job.can_work || !resume_open(&job) || replay_for_submit {
                     return;
                 }
@@ -6431,10 +6846,14 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                 _ => false,
             };
             let replay_for_submit = visit_exception_replay_held_now;
+            let visit_exception_for_submit = visit_exception;
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
+                if visit_exception_draft.read().is_some() && visit_exception_for_submit.pending() {
+                    return;
+                }
                 if !roster_can_write || !job.can_work || !visit_exception_open(&job) || replay_for_submit {
                     return;
                 }
@@ -6478,10 +6897,14 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                 _ => false,
             };
             let replay_for_submit = billing_release_replay_held_now;
+            let billing_for_submit = billing;
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
+                if billing_draft.read().is_some() && billing_for_submit.pending() {
+                    return;
+                }
                 if !roster_can_write || !billing_release_open(&job) || !job.can_release_billing || replay_for_submit {
                     return;
                 }
@@ -6521,10 +6944,14 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         submit: {
             let job_for_submit = shown_job.clone();
             let replay_for_submit = cancel_replay_held_now;
+            let cancel_for_submit = cancel;
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
+                if cancel_draft.read().is_some() && cancel_for_submit.pending() {
+                    return;
+                }
                 if !cancel_open(&job) || !job.can_work || replay_for_submit {
                     return;
                 }
@@ -6573,10 +7000,14 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                 _ => false,
             };
             let replay_for_submit = reserve_replay_held_now;
+            let reserve_for_submit = reserve;
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
+                if reserve_draft.read().is_some() && reserve_for_submit.pending() {
+                    return;
+                }
                 if !roster_can_write || !reserve_open(&job, can_use_parts_now) || replay_for_submit {
                     return;
                 }
@@ -6720,6 +7151,9 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                                 billing_reason.set(String::new());
                                 billing_draft.set(None);
                                 billing_key_error.set(None);
+                                cancel_reason.set(String::new());
+                                cancel_draft.set(None);
+                                cancel_key_error.set(None);
                                 spare_pick.set(String::new());
                                 quantity_text.set(String::new());
                                 expires_text.set(String::new());
@@ -6793,8 +7227,53 @@ pub fn JobList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     }
 }
 
+pub fn job_record_section_supported(section: &str) -> bool {
+    section == "overview"
+}
+
+pub fn job_record_section_or_default(section: Option<&str>) -> Option<&'static str> {
+    match section {
+        None => Some("overview"),
+        Some(value) if job_record_section_supported(value) => Some("overview"),
+        Some(_) => None,
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn JobRecordSection(
+    port: Arc<dyn ServicePort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if !job_record_section_supported(&section) {
+        return rsx! {
+            div { class: "svc-root",
+                style { "{CSS}" }
+                {head("Job", &holding_slug)}
+                section { class: "svc-card", aria_label: "Job record",
+                    {not_found("Job not found")}
+                }
+            }
+        };
+    }
+    JobRecord(port, holding_slug, id)
+}
+
 #[allow(non_snake_case)]
 pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -> Element {
+    let scope = format!("{}\u{1f}job\u{1f}{id}", scope_key(&holding_slug, &port));
+    rsx! {
+        JobRecordBodyView { key: "{scope}", port: SvcPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn JobRecordBodyView(port: SvcPort, holding_slug: String, id: String) -> Element {
+    job_record_body(port.0, holding_slug, id)
+}
+
+fn job_record_body(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -7069,13 +7548,17 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
         .or_else(|| saved_complete.clone())
         .or_else(|| saved_job.clone())
         .or_else(|| detail_job.clone());
-    let saving = draft.read().is_some() && (*got_visit).is_none();
-    let saving_complete = complete_draft.read().is_some() && (*got_complete).is_none();
-    let saving_resume = resume_draft.read().is_some() && (*got_resume).is_none();
-    let saving_visit_exception =
-        visit_exception_draft.read().is_some() && (*got_visit_exception).is_none();
-    let saving_billing = billing_draft.read().is_some() && (*got_billing).is_none();
-    let saving_cancel = cancel_draft.read().is_some() && (*got_cancel).is_none();
+    let saving = draft.read().is_some() && *visit.state().read() == UseResourceState::Pending;
+    let saving_complete =
+        complete_draft.read().is_some() && *complete.state().read() == UseResourceState::Pending;
+    let saving_resume =
+        resume_draft.read().is_some() && *resume.state().read() == UseResourceState::Pending;
+    let saving_visit_exception = visit_exception_draft.read().is_some()
+        && *visit_exception.state().read() == UseResourceState::Pending;
+    let saving_billing =
+        billing_draft.read().is_some() && *billing.state().read() == UseResourceState::Pending;
+    let saving_cancel =
+        cancel_draft.read().is_some() && *cancel.state().read() == UseResourceState::Pending;
     let got_reserve = reserve.read();
     let saved_reserve = match view((*got_reserve).as_ref()) {
         View::Ready(Some(reservation)) => Some(reservation.clone()),
@@ -7101,7 +7584,8 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
             View::Fail(error) => (false, Some(error.clone()), false),
             View::Ready(roster) => (false, None, roster.can_write),
         };
-    let saving_reserve = reserve_draft.read().is_some() && (*got_reserve).is_none();
+    let saving_reserve =
+        reserve_draft.read().is_some() && *reserve.state().read() == UseResourceState::Pending;
     let got_open_ctx = open_ctx.read();
     let got_opened = opened.read();
     let open_error = match view((*got_opened).as_ref()) {
@@ -7121,7 +7605,8 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
         }
         _ => None,
     };
-    let saving_open = open_draft.read().is_some() && (*got_opened).is_none();
+    let saving_open =
+        open_draft.read().is_some() && *opened.state().read() == UseResourceState::Pending;
     let open_context_now = match view((*got_open_ctx).as_ref()) {
         View::Ready(ctx) => Some(ctx.clone()),
         _ => None,
@@ -7276,44 +7761,119 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
         let mut r = visit;
         r.restart();
     });
+    let keep_completion_on_refresh = complete_error
+        .as_ref()
+        .is_some_and(completion_draft_survives_reload);
+    let keep_visit_on_refresh = {
+        let held = draft.read().clone();
+        work_order_draft_survives_reload(
+            visit_error.as_ref(),
+            held.as_ref().map(|held| held.id.as_str()),
+            &id,
+        )
+    };
+    let keep_resume_on_refresh = {
+        let held = resume_draft.read().clone();
+        work_order_draft_survives_reload(
+            resume_error.as_ref(),
+            held.as_ref().map(|held| held.id.as_str()),
+            &id,
+        )
+    };
+    let keep_visit_exception_on_refresh = {
+        let held = visit_exception_draft.read().clone();
+        work_order_draft_survives_reload(
+            visit_exception_error.as_ref(),
+            held.as_ref().map(|held| held.id.as_str()),
+            &id,
+        )
+    };
+    let keep_open_on_refresh = {
+        let held = open_draft.read().clone();
+        work_order_draft_survives_reload(
+            open_error.as_ref(),
+            held.as_ref().map(|held| held.job_id.as_str()),
+            &id,
+        )
+    };
+    let keep_billing_on_refresh = {
+        let held = billing_draft.read().clone();
+        work_order_draft_survives_reload(
+            billing_error.as_ref(),
+            held.as_ref().map(|held| held.id.as_str()),
+            &id,
+        )
+    };
+    let keep_cancel_on_refresh = {
+        let held = cancel_draft.read().clone();
+        work_order_draft_survives_reload(
+            cancel_error.as_ref(),
+            held.as_ref().map(|held| held.id.as_str()),
+            &id,
+        )
+    };
+    let keep_reserve_on_refresh = {
+        let held = reserve_draft.read().clone();
+        work_order_draft_survives_reload(
+            reserve_error.as_ref(),
+            held.as_ref().map(|held| held.id.as_str()),
+            &id,
+        )
+    };
     let refresh = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
-        draft.set(None);
+        if !keep_visit_on_refresh {
+            draft.set(None);
+            tech.set(String::new());
+            at_text.set(String::new());
+            reason.set(String::new());
+        }
         visit_key_error.set(None);
-        tech.set(String::new());
-        at_text.set(String::new());
-        reason.set(String::new());
-        labor_text.set(String::new());
-        evidence_text.set(String::new());
-        confirmation_text.set(String::new());
-        complete_reason.set(String::new());
-        complete_draft.set(None);
+        if !keep_completion_on_refresh {
+            labor_text.set(String::new());
+            evidence_text.set(String::new());
+            confirmation_text.set(String::new());
+            complete_reason.set(String::new());
+            complete_draft.set(None);
+        }
         complete_key_error.set(None);
-        resume_reason.set(String::new());
-        resume_draft.set(None);
+        if !keep_resume_on_refresh {
+            resume_reason.set(String::new());
+            resume_draft.set(None);
+        }
         resume_key_error.set(None);
-        visit_exception_reason.set(String::new());
-        visit_exception_draft.set(None);
+        if !keep_visit_exception_on_refresh {
+            visit_exception_reason.set(String::new());
+            visit_exception_draft.set(None);
+        }
         visit_exception_key_error.set(None);
-        open_policy_pick.set(String::new());
-        open_owner_pick.set(String::new());
-        open_priority_pick.set("normal".to_owned());
-        open_title.set(String::new());
-        open_issue.set(String::new());
-        open_draft.set(None);
+        if !keep_open_on_refresh {
+            open_policy_pick.set(String::new());
+            open_owner_pick.set(String::new());
+            open_priority_pick.set("normal".to_owned());
+            open_title.set(String::new());
+            open_issue.set(String::new());
+            open_draft.set(None);
+        }
         open_key_error.set(None);
-        billing_reason.set(String::new());
-        billing_draft.set(None);
+        if !keep_billing_on_refresh {
+            billing_reason.set(String::new());
+            billing_draft.set(None);
+        }
         billing_key_error.set(None);
-        cancel_reason.set(String::new());
-        cancel_draft.set(None);
+        if !keep_cancel_on_refresh {
+            cancel_reason.set(String::new());
+            cancel_draft.set(None);
+        }
         cancel_key_error.set(None);
-        spare_pick.set(String::new());
-        quantity_text.set(String::new());
-        expires_text.set(String::new());
-        reserve_reason.set(String::new());
-        reserve_draft.set(None);
+        if !keep_reserve_on_refresh {
+            spare_pick.set(String::new());
+            quantity_text.set(String::new());
+            expires_text.set(String::new());
+            reserve_reason.set(String::new());
+            reserve_draft.set(None);
+        }
         reserve_key_error.set(None);
         let mut oc = open_ctx;
         oc.restart();
@@ -7328,6 +7888,7 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
             let tech_for_submit = tech_now.clone();
             let at_for_submit = at_now.clone();
             let replay_for_submit = visit_replay_held_now;
+            let visit_for_submit = visit;
             let roster_can_write = match view((*got_roster).as_ref()) {
                 View::Ready(roster) => roster.can_write,
                 _ => false,
@@ -7336,6 +7897,9 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
+                if draft.read().is_some() && visit_for_submit.pending() {
+                    return;
+                }
                 if !roster_can_write
                     || !job.can_work
                     || !actions_for(&job).contains(&action_now)
@@ -7396,12 +7960,38 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                 View::Ready(roster) => roster.can_write,
                 _ => false,
             };
-            let replay_for_submit = complete_replay_held_now;
+            let complete_for_submit = complete;
             Callback::new(move |_: ()| {
+                let held_now = complete_draft.read().clone();
+                let resource_now = (*complete_for_submit.read()).clone();
+                let error_now = match &resource_now {
+                    Some(Err(error)) => Some(error.clone()),
+                    _ => None,
+                };
+                let job_id_now = job_for_submit
+                    .as_ref()
+                    .map(|job| job.id.clone())
+                    .or_else(|| held_now.as_ref().map(|draft| draft.id.clone()))
+                    .unwrap_or_default();
+                match complete_submit_of(
+                    held_now.as_ref(),
+                    &job_id_now,
+                    error_now.as_ref(),
+                    complete_for_submit.pending(),
+                ) {
+                    CompleteSubmit::Replay => {
+                        complete_key_error.set(None);
+                        let mut r = complete_for_submit;
+                        r.restart();
+                        return;
+                    }
+                    CompleteSubmit::Pending => return,
+                    CompleteSubmit::Fresh => {}
+                }
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
-                if !roster_can_write || !job.can_work || !completion_open(&job) || replay_for_submit {
+                if !roster_can_write || !job.can_work || !completion_open(&job) {
                     return;
                 }
                 let labor = labor_text.read().clone();
@@ -7453,10 +8043,14 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                 _ => false,
             };
             let replay_for_submit = resume_replay_held_now;
+            let resume_for_submit = resume;
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
+                if resume_draft.read().is_some() && resume_for_submit.pending() {
+                    return;
+                }
                 if !roster_can_write || !job.can_work || !resume_open(&job) || replay_for_submit {
                     return;
                 }
@@ -7500,10 +8094,14 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                 _ => false,
             };
             let replay_for_submit = visit_exception_replay_held_now;
+            let visit_exception_for_submit = visit_exception;
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
+                if visit_exception_draft.read().is_some() && visit_exception_for_submit.pending() {
+                    return;
+                }
                 if !roster_can_write || !job.can_work || !visit_exception_open(&job) || replay_for_submit {
                     return;
                 }
@@ -7547,10 +8145,14 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                 _ => false,
             };
             let replay_for_submit = billing_release_replay_held_now;
+            let billing_for_submit = billing;
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
+                if billing_draft.read().is_some() && billing_for_submit.pending() {
+                    return;
+                }
                 if !roster_can_write || !billing_release_open(&job) || !job.can_release_billing || replay_for_submit {
                     return;
                 }
@@ -7590,10 +8192,14 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
         submit: {
             let job_for_submit = shown_job.clone();
             let replay_for_submit = cancel_replay_held_now;
+            let cancel_for_submit = cancel;
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
+                if cancel_draft.read().is_some() && cancel_for_submit.pending() {
+                    return;
+                }
                 if !cancel_open(&job) || !job.can_work || replay_for_submit {
                     return;
                 }
@@ -7642,10 +8248,14 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
                 _ => false,
             };
             let replay_for_submit = reserve_replay_held_now;
+            let reserve_for_submit = reserve;
             Callback::new(move |_: ()| {
                 let Some(job) = job_for_submit.clone() else {
                     return;
                 };
+                if reserve_draft.read().is_some() && reserve_for_submit.pending() {
+                    return;
+                }
                 if !roster_can_write || !reserve_open(&job, can_use_parts_now) || replay_for_submit {
                     return;
                 }
@@ -7715,6 +8325,9 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
             let replay_for_submit = open_replay_held_now;
             let opened_for_submit = opened;
             Callback::new(move |_: ()| {
+                if open_draft.read().is_some() && opened_for_submit.pending() {
+                    return;
+                }
                 if replay_for_submit {
                     open_key_error.set(None);
                     let mut r = opened_for_submit;
@@ -7829,6 +8442,18 @@ pub fn JobRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -
 
 #[allow(non_snake_case)]
 pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}exceptions", scope_key(&holding_slug, &port));
+    rsx! {
+        ExceptionListBodyView { key: "{scope}", port: SvcPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn ExceptionListBodyView(port: SvcPort, holding_slug: String) -> Element {
+    exception_list_body(port.0, holding_slug)
+}
+
+fn exception_list_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -7840,10 +8465,11 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
         let p = second.clone();
         async move {
             let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_exception_detail(&id).await,
+            let result = match want.as_deref() {
+                Some(id) => p.get_exception_detail(id).await,
                 None => Ok(None),
-            }
+            };
+            fresh_or_none(selection_current(&want, &*picked.read()), result)
         }
     });
     let third = port.clone();
@@ -7917,7 +8543,7 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
         _ => None,
     };
     let shown_exc = saved_exc.clone().or_else(|| detail_exc.clone());
-    let saving = draft.read().is_some() && (*got_act).is_none();
+    let saving = draft.read().is_some() && *excact.state().read() == UseResourceState::Pending;
     let owner_now = owner_pick.read().clone();
     let priority_now = {
         let held = priority_pick.read().clone();
@@ -8001,7 +8627,25 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
                 View::Ready(Some(detail)) => detail.can_write,
                 _ => false,
             };
+            let replay_for_submit = {
+                let held = draft.read().clone();
+                let shown_id = exc_for_submit
+                    .as_ref()
+                    .map(|exc| exc.id.clone())
+                    .unwrap_or_default();
+                exception_replay_held(held.as_ref(), &shown_id, action_error.as_ref())
+            };
+            let saved_for_submit = excact;
             Callback::new(move |_: ()| {
+                if replay_for_submit {
+                    exc_key_error.set(None);
+                    let mut r = saved_for_submit;
+                    r.restart();
+                    return;
+                }
+                if draft.read().is_some() && saved_for_submit.pending() {
+                    return;
+                }
                 let Some(exc) = exc_for_submit.clone() else {
                     return;
                 };
@@ -8067,6 +8711,14 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
             exc_key_error.set(None);
         }),
     };
+    let exc_locked_now = {
+        let held = draft.read().clone();
+        let shown_id = shown_exc
+            .as_ref()
+            .map(|exc| exc.id.clone())
+            .unwrap_or_default();
+        exception_replay_held(held.as_ref(), &shown_id, action_error.as_ref())
+    };
     rsx! {
         div { class: "svc-root",
             style { "{CSS}" }
@@ -8119,7 +8771,7 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
                             div {
                                 {exception_detail(detail)}
                                 if let Some(shown) = &shown_exc {
-                                    {exception_action_view(shown, detail.can_write, detail.can_review, detail.actor_id.as_deref(), detail.owner_id.as_deref(), view((*got_roster).as_ref()), &owner_now, &resolution.read().clone(), &priority_now, &reason.read().clone(), action_now, saving, saved_exc.as_ref(), action_error.as_ref(), exc_key_error_now.as_deref(), handlers)}
+                                    {exception_action_view(shown, detail.can_write, detail.can_review, detail.actor_id.as_deref(), detail.owner_id.as_deref(), view((*got_roster).as_ref()), &owner_now, &resolution.read().clone(), &priority_now, &reason.read().clone(), action_now, saving, exc_locked_now, saved_exc.as_ref(), action_error.as_ref(), exc_key_error_now.as_deref(), handlers)}
                                 }
                             }
                         },
@@ -8133,6 +8785,18 @@ pub fn ExceptionList(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
 
 #[allow(non_snake_case)]
 pub fn ExceptionRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -> Element {
+    let scope = format!("{}\u{1f}exception\u{1f}{id}", scope_key(&holding_slug, &port));
+    rsx! {
+        ExceptionRecordBodyView { key: "{scope}", port: SvcPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn ExceptionRecordBodyView(port: SvcPort, holding_slug: String, id: String) -> Element {
+    exception_record_body(port.0, holding_slug, id)
+}
+
+fn exception_record_body(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -8203,7 +8867,7 @@ pub fn ExceptionRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: Str
         _ => None,
     };
     let shown_exc = saved_exc.clone().or_else(|| detail_exc.clone());
-    let saving = draft.read().is_some() && (*got_act).is_none();
+    let saving = draft.read().is_some() && *excact.state().read() == UseResourceState::Pending;
     let owner_now = owner_pick.read().clone();
     let priority_now = {
         let held = priority_pick.read().clone();
@@ -8281,7 +8945,25 @@ pub fn ExceptionRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: Str
                 View::Ready(Some(detail)) => detail.can_write,
                 _ => false,
             };
+            let replay_for_submit = {
+                let held = draft.read().clone();
+                let shown_id = exc_for_submit
+                    .as_ref()
+                    .map(|exc| exc.id.clone())
+                    .unwrap_or_default();
+                exception_replay_held(held.as_ref(), &shown_id, action_error.as_ref())
+            };
+            let saved_for_submit = excact;
             Callback::new(move |_: ()| {
+                if replay_for_submit {
+                    exc_key_error.set(None);
+                    let mut r = saved_for_submit;
+                    r.restart();
+                    return;
+                }
+                if draft.read().is_some() && saved_for_submit.pending() {
+                    return;
+                }
                 let Some(exc) = exc_for_submit.clone() else {
                     return;
                 };
@@ -8347,6 +9029,14 @@ pub fn ExceptionRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: Str
             exc_key_error.set(None);
         }),
     };
+    let exc_locked_now = {
+        let held = draft.read().clone();
+        let shown_id = shown_exc
+            .as_ref()
+            .map(|exc| exc.id.clone())
+            .unwrap_or_default();
+        exception_replay_held(held.as_ref(), &shown_id, action_error.as_ref())
+    };
     rsx! {
         div { class: "svc-root",
             style { "{CSS}" }
@@ -8359,7 +9049,7 @@ pub fn ExceptionRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: Str
                         div {
                             {exception_detail(detail)}
                             if let Some(shown) = &shown_exc {
-                                {exception_action_view(shown, detail.can_write, detail.can_review, detail.actor_id.as_deref(), detail.owner_id.as_deref(), view((*got_roster).as_ref()), &owner_now, &resolution.read().clone(), &priority_now, &reason.read().clone(), action_now, saving, saved_exc.as_ref(), action_error.as_ref(), exc_key_error_now.as_deref(), handlers)}
+                                {exception_action_view(shown, detail.can_write, detail.can_review, detail.actor_id.as_deref(), detail.owner_id.as_deref(), view((*got_roster).as_ref()), &owner_now, &resolution.read().clone(), &priority_now, &reason.read().clone(), action_now, saving, exc_locked_now, saved_exc.as_ref(), action_error.as_ref(), exc_key_error_now.as_deref(), handlers)}
                             }
                         }
                     },
@@ -8372,6 +9062,18 @@ pub fn ExceptionRecord(port: Arc<dyn ServicePort>, holding_slug: String, id: Str
 
 #[allow(non_snake_case)]
 pub fn SupportRecord(port: Arc<dyn ServicePort>, holding_slug: String, ticket_id: String) -> Element {
+    let scope = format!("{}\u{1f}support\u{1f}{ticket_id}", scope_key(&holding_slug, &port));
+    rsx! {
+        SupportRecordBodyView { key: "{scope}", port: SvcPort(port), holding_slug: holding_slug, ticket_id: ticket_id }
+    }
+}
+
+#[component]
+fn SupportRecordBodyView(port: SvcPort, holding_slug: String, ticket_id: String) -> Element {
+    support_record_body(port.0, holding_slug, ticket_id)
+}
+
+fn support_record_body(port: Arc<dyn ServicePort>, holding_slug: String, ticket_id: String) -> Element {
     let first = port.clone();
     let want = ticket_id.clone();
     let record = use_resource(move || {
@@ -8581,7 +9283,7 @@ fn customer_preparation_view(
                 }
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(..)) {
+                if job_reload(error) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh customers" }
@@ -8596,6 +9298,18 @@ fn customer_preparation_view(
 
 #[allow(non_snake_case)]
 pub fn CustomerPreparationScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}customer", scope_key(&holding_slug, &port));
+    rsx! {
+        CustomerPreparationBodyView { key: "{scope}", port: SvcPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn CustomerPreparationBodyView(port: SvcPort, holding_slug: String) -> Element {
+    customer_preparation_body(port.0, holding_slug)
+}
+
+fn customer_preparation_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let prep = use_resource(move || {
         let p = first.clone();
@@ -8701,6 +9415,9 @@ pub fn CustomerPreparationScreen(port: Arc<dyn ServicePort>, holding_slug: Strin
             let replay_for_submit = customer_replay_held_now;
             let created_for_submit = created;
             Callback::new(move |_: ()| {
+                if customer_draft.read().is_some() && created_for_submit.pending() {
+                    return;
+                }
                 if replay_for_submit {
                     customer_key_error.set(None);
                     let mut r = created_for_submit;
@@ -8761,11 +9478,12 @@ pub fn CustomerPreparationScreen(port: Arc<dyn ServicePort>, holding_slug: Strin
         }),
     };
     let got_created = created.read();
+    let created_pending = *created.state().read() == UseResourceState::Pending;
     let (saving, saved, create_error) = match (*got_created).as_ref() {
         Some(Ok(Some(done))) => (false, Some(done.clone()), None),
-        Some(Ok(None)) => (customer_draft.read().is_some(), None, None),
+        Some(Ok(None)) => (customer_draft.read().is_some() && created_pending, None, None),
         Some(Err(error)) => (false, None, Some(error.clone())),
-        None => (customer_draft.read().is_some(), None, None),
+        None => (customer_draft.read().is_some() && created_pending, None, None),
     };
     let _ = holding_slug;
     rsx! {
@@ -8960,7 +9678,7 @@ fn request_view(
                 },
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(..)) {
+                if job_reload(error) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh agreements" }
@@ -8975,6 +9693,18 @@ fn request_view(
 
 #[allow(non_snake_case)]
 pub fn RequestScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}request", scope_key(&holding_slug, &port));
+    rsx! {
+        RequestBodyView { key: "{scope}", port: SvcPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn RequestBodyView(port: SvcPort, holding_slug: String) -> Element {
+    request_body(port.0, holding_slug)
+}
+
+fn request_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let workspace = use_resource(move || {
         let p = first.clone();
@@ -9018,6 +9748,7 @@ pub fn RequestScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
     });
     let got_workspace = workspace.read();
     let workspace_view = view((*got_workspace).as_ref());
+    let workspace_stale = matches!(&workspace_view, View::Fail(error) if agreement_workspace_stale(error));
     let got_roster = roster.read();
     let roster_view = view((*got_roster).as_ref());
     let agreement_now = {
@@ -9063,7 +9794,7 @@ pub fn RequestScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
             _ => None,
         };
         let held = request_draft.read().clone();
-        request_replay_held(held.as_ref(), &agreement_now, error.as_ref())
+        request_replay_held(held.as_ref(), &agreement_now, error.as_ref()) && !workspace_stale
     };
     let refresh = Callback::new(move |_: ()| {
         let mut w = workspace;
@@ -9093,6 +9824,9 @@ pub fn RequestScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
             let replay_for_submit = request_replay_held_now;
             let created_for_submit = created;
             Callback::new(move |_: ()| {
+                if request_draft.read().is_some() && created_for_submit.pending() {
+                    return;
+                }
                 if replay_for_submit {
                     request_key_error.set(None);
                     let mut r = created_for_submit;
@@ -9152,10 +9886,23 @@ pub fn RequestScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
             let mut r = created;
             r.restart();
         }),
-        retry_workspace: Callback::new(move |_: ()| {
-            let mut w = workspace;
-            w.restart();
-        }),
+        retry_workspace: {
+            let stale = workspace_stale;
+            Callback::new(move |_: ()| {
+                if stale {
+                    request_draft.set(None);
+                    request_key_error.set(None);
+                    agreement_pick.set(String::new());
+                    technician_pick.set(String::new());
+                    title_text.set(String::new());
+                    issue_text.set(String::new());
+                    site_text.set(String::new());
+                    scheduled_text.set(String::new());
+                }
+                let mut w = workspace;
+                w.restart();
+            })
+        },
         retry_roster: Callback::new(move |_: ()| {
             let mut r = roster;
             r.restart();
@@ -9166,12 +9913,15 @@ pub fn RequestScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
         }),
     };
     let got_created = created.read();
+    let created_pending = *created.state().read() == UseResourceState::Pending;
     let (saving, saved, create_error) = match (*got_created).as_ref() {
         Some(Ok(Some(done))) => (false, Some(done.clone()), None),
-        Some(Ok(None)) => (request_draft.read().is_some(), None, None),
+        Some(Ok(None)) => (request_draft.read().is_some() && created_pending, None, None),
         Some(Err(error)) => (false, None, Some(error.clone())),
-        None => (request_draft.read().is_some(), None, None),
+        None => (request_draft.read().is_some() && created_pending, None, None),
     };
+    let saved = if workspace_stale { None } else { saved };
+    let create_error = if workspace_stale { None } else { create_error };
     let _ = holding_slug;
     rsx! {
         {request_view(
@@ -9417,7 +10167,7 @@ fn order_view(
                 },
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(..)) {
+                if job_reload(error) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh support cases" }
@@ -9432,6 +10182,18 @@ fn order_view(
 
 #[allow(non_snake_case)]
 pub fn OrderCreateScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}order", scope_key(&holding_slug, &port));
+    rsx! {
+        OrderCreateBodyView { key: "{scope}", port: SvcPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn OrderCreateBodyView(port: SvcPort, holding_slug: String) -> Element {
+    order_create_body(port.0, holding_slug)
+}
+
+fn order_create_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let source = use_resource(move || {
         let p = first.clone();
@@ -9602,6 +10364,9 @@ pub fn OrderCreateScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> El
             let replay_for_submit = order_replay_held_now;
             let created_for_submit = created;
             Callback::new(move |_: ()| {
+                if order_draft.read().is_some() && created_for_submit.pending() {
+                    return;
+                }
                 if replay_for_submit {
                     order_key_error.set(None);
                     let mut r = created_for_submit;
@@ -9688,11 +10453,12 @@ pub fn OrderCreateScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> El
         }),
     };
     let got_created = created.read();
+    let created_pending = *created.state().read() == UseResourceState::Pending;
     let (saving, saved, create_error) = match (*got_created).as_ref() {
         Some(Ok(Some(done))) => (false, Some(done.clone()), None),
-        Some(Ok(None)) => (order_draft.read().is_some(), None, None),
+        Some(Ok(None)) => (order_draft.read().is_some() && created_pending, None, None),
         Some(Err(error)) => (false, None, Some(error.clone())),
-        None => (order_draft.read().is_some(), None, None),
+        None => (order_draft.read().is_some() && created_pending, None, None),
     };
     let _ = holding_slug;
     rsx! {
@@ -9760,6 +10526,7 @@ fn agreement_view(
     create_error: Option<&ServiceError>,
     create_key_error: Option<&str>,
     saving_review: bool,
+    review_locked: bool,
     saved_review: Option<&AgreementReceipt>,
     review_error: Option<&ServiceError>,
     review_key_error: Option<&str>,
@@ -9970,7 +10737,7 @@ fn agreement_view(
                                 id: "svc-agreement-review-pick",
                                 class: "svc-input",
                                 value: "{review_id}",
-                                disabled: saving_review,
+                                disabled: saving_review || review_locked,
                                 onchange: move |event| h.review_id.call(event.value()),
                                 for row in actionable.clone() {
                                     option { key: "{row.id}", value: "{row.id}", "{row.title} · {row.status}" }
@@ -9983,7 +10750,7 @@ fn agreement_view(
                                 id: "svc-agreement-review-action",
                                 class: "svc-input",
                                 value: "{review_action}",
-                                disabled: saving_review,
+                                disabled: saving_review || review_locked,
                                 onchange: move |event| h.review_action.call(event.value()),
                                 for action in selected_actions.clone() {
                                     option { key: "{action.wire()}", value: "{action.wire()}", "{action.label()}" }
@@ -9998,7 +10765,7 @@ fn agreement_view(
                                 r#type: "text",
                                 placeholder: "Review reason",
                                 value: "{review_reason}",
-                                disabled: saving_review,
+                                disabled: saving_review || review_locked,
                                 oninput: move |event| h.review_reason.call(event.value()),
                             }
                         }
@@ -10009,9 +10776,9 @@ fn agreement_view(
                     div { class: "svc-actions",
                         button {
                             class: "svc-btn",
-                            disabled: saving_review || !can_submit,
+                            disabled: saving_review || (!review_locked && !can_submit),
                             onclick: move |_| h.submit_review.call(()),
-                            if saving_review { "Saving…" } else { "Record decision" }
+                            if saving_review { "Saving…" } else if review_locked { "Try again" } else { "Record decision" }
                         }
                         if saving_review {
                             span { class: "svc-muted", role: "status", "Saving…" }
@@ -10068,7 +10835,7 @@ fn agreement_view(
                 },
             }
             if let Some(error) = create_error {
-                if matches!(error, ServiceError::Conflict(..)) {
+                if job_reload(error) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh agreements" }
@@ -10078,7 +10845,7 @@ fn agreement_view(
                 }
             }
             if let Some(error) = review_error {
-                if matches!(error, ServiceError::Conflict(..)) {
+                if job_reload(error) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh agreements" }
@@ -10093,6 +10860,18 @@ fn agreement_view(
 
 #[allow(non_snake_case)]
 pub fn AgreementScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}agreement", scope_key(&holding_slug, &port));
+    rsx! {
+        AgreementBodyView { key: "{scope}", port: SvcPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn AgreementBodyView(port: SvcPort, holding_slug: String) -> Element {
+    agreement_body(port.0, holding_slug)
+}
+
+fn agreement_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let workspace = use_resource(move || {
         let p = first.clone();
@@ -10160,6 +10939,7 @@ pub fn AgreementScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Elem
     });
     let got_workspace = workspace.read();
     let workspace_view = view((*got_workspace).as_ref());
+    let workspace_stale = matches!(&workspace_view, View::Fail(error) if agreement_workspace_stale(error));
     let ready_workspace = match &workspace_view {
         View::Ready(current) => Some((*current).clone()),
         _ => None,
@@ -10262,12 +11042,42 @@ pub fn AgreementScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Elem
             _ => None,
         };
         let held = create_draft.read().clone();
-        agreement_replay_held(held.as_ref(), &customer_now, error.as_ref())
+        agreement_replay_held(held.as_ref(), &customer_now, error.as_ref()) && !workspace_stale
     };
-    let retry_workspace = Callback::new(move |_: ()| {
-        let mut r = workspace;
-        r.restart();
-    });
+    let agreement_review_locked_now = {
+        let got = reviewed.read();
+        let error = match view((*got).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        };
+        let held = review_draft.read().clone();
+        let review_id = review_now
+            .as_ref()
+            .map(|row| row.id.clone())
+            .unwrap_or_default();
+        agreement_review_replay_held(held.as_ref(), &review_id, error.as_ref())
+            && !workspace_stale
+    };
+    let retry_workspace = {
+        let stale = workspace_stale;
+        Callback::new(move |_: ()| {
+            if stale {
+                create_draft.set(None);
+                create_key_error.set(None);
+                review_draft.set(None);
+                review_key_error.set(None);
+                review_reason_text.set(String::new());
+                branch_pick.set(String::new());
+                department_pick.set(String::new());
+                customer_pick.set(String::new());
+                asset_pick.set(String::new());
+                review_id_pick.set(String::new());
+                review_action_pick.set(String::new());
+            }
+            let mut r = workspace;
+            r.restart();
+        })
+    };
     let retry_created = Callback::new(move |_: ()| {
         let mut r = created;
         r.restart();
@@ -10314,6 +11124,9 @@ pub fn AgreementScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Elem
             let replay_for_submit = agreement_replay_held_now;
             let created_for_submit = created;
             Callback::new(move |_: ()| {
+                if create_draft.read().is_some() && created_for_submit.pending() {
+                    return;
+                }
                 if replay_for_submit {
                     create_key_error.set(None);
                     let mut r = created_for_submit;
@@ -10380,7 +11193,18 @@ pub fn AgreementScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Elem
         submit_review: {
             let current_review = review_now.clone();
             let action_now = review_action_now.clone();
+            let replay_for_submit = agreement_review_locked_now;
+            let saved_for_submit = reviewed;
             Callback::new(move |_: ()| {
+                if replay_for_submit {
+                    review_key_error.set(None);
+                    let mut r = saved_for_submit;
+                    r.restart();
+                    return;
+                }
+                if review_draft.read().is_some() && saved_for_submit.pending() {
+                    return;
+                }
                 let Some(row) = current_review.clone() else {
                     return;
                 };
@@ -10425,19 +11249,25 @@ pub fn AgreementScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Elem
         }),
     };
     let got_created = created.read();
+    let created_pending = *created.state().read() == UseResourceState::Pending;
     let (saving_create, saved_create, create_error) = match (*got_created).as_ref() {
         Some(Ok(Some(done))) => (false, Some(done.clone()), None),
-        Some(Ok(None)) => (create_draft.read().is_some(), None, None),
+        Some(Ok(None)) => (create_draft.read().is_some() && created_pending, None, None),
         Some(Err(error)) => (false, None, Some(error.clone())),
-        None => (create_draft.read().is_some(), None, None),
+        None => (create_draft.read().is_some() && created_pending, None, None),
     };
     let got_reviewed = reviewed.read();
+    let reviewed_pending = *reviewed.state().read() == UseResourceState::Pending;
     let (saving_review, saved_review, review_error) = match (*got_reviewed).as_ref() {
         Some(Ok(Some(done))) => (false, Some(done.clone()), None),
-        Some(Ok(None)) => (review_draft.read().is_some(), None, None),
+        Some(Ok(None)) => (review_draft.read().is_some() && reviewed_pending, None, None),
         Some(Err(error)) => (false, None, Some(error.clone())),
-        None => (review_draft.read().is_some(), None, None),
+        None => (review_draft.read().is_some() && reviewed_pending, None, None),
     };
+    let saved_create = if workspace_stale { None } else { saved_create };
+    let create_error = if workspace_stale { None } else { create_error };
+    let saved_review = if workspace_stale { None } else { saved_review };
+    let review_error = if workspace_stale { None } else { review_error };
     let _ = holding_slug;
     rsx! {
         {agreement_view(
@@ -10460,6 +11290,7 @@ pub fn AgreementScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Elem
             create_error.as_ref(),
             create_key_error.read().as_deref(),
             saving_review,
+            agreement_review_locked_now,
             saved_review.as_ref(),
             review_error.as_ref(),
             review_key_error.read().as_deref(),
@@ -10491,6 +11322,7 @@ fn parts_setup_view(
     reason: &str,
     existing_reason: &str,
     saving: bool,
+    locked: bool,
     saved: Option<&PartsReceipt>,
     error: Option<&ServiceError>,
     key_error: Option<&str>,
@@ -10596,7 +11428,7 @@ fn parts_setup_view(
                                         id: "svc-parts-chart",
                                         class: "svc-input",
                                         value: "{chart}",
-                                        disabled: saving,
+                                        disabled: saving || locked,
                                         onchange: move |event| h.chart.call(event.value()),
                                         option { value: "", "Choose an actual chart" }
                                         for row in setup.charts.clone() {
@@ -10613,7 +11445,7 @@ fn parts_setup_view(
                                         maxlength: "3",
                                         placeholder: "THB",
                                         value: "{currency}",
-                                        disabled: saving,
+                                        disabled: saving || locked,
                                         oninput: move |event| h.currency.call(event.value()),
                                     }
                                 }
@@ -10624,7 +11456,7 @@ fn parts_setup_view(
                                             id: "svc-parts-account-{index}",
                                             class: "svc-input",
                                             value: "{accounts.get(index).cloned().unwrap_or_default()}",
-                                            disabled: saving,
+                                            disabled: saving || locked,
                                             onchange: move |event| h.account.call((index, event.value())),
                                             option { value: "", "Choose an actual account" }
                                             for account in choices {
@@ -10641,7 +11473,7 @@ fn parts_setup_view(
                                         r#type: "text",
                                         placeholder: "Reviewed reason",
                                         value: "{reason}",
-                                        disabled: saving,
+                                        disabled: saving || locked,
                                         oninput: move |event| h.reason.call(event.value()),
                                     }
                                 }
@@ -10649,9 +11481,9 @@ fn parts_setup_view(
                             div { class: "svc-actions",
                                 button {
                                     class: "svc-btn",
-                                    disabled: saving || !parts_draft_ok(setup, chart, currency, accounts, reason),
+                                    disabled: saving || (!locked && !parts_draft_ok(setup, chart, currency, accounts, reason)),
                                     onclick: move |_| h.submit.call(()),
-                                    if saving { "Saving…" } else { "Save parts mapping" }
+                                    if saving { "Saving…" } else if locked { "Try again" } else { "Save parts mapping" }
                                 }
                                 if saving {
                                     span { class: "svc-muted", role: "status", "Saving…" }
@@ -10670,7 +11502,7 @@ fn parts_setup_view(
                                         r#type: "text",
                                         placeholder: "Reviewed reason",
                                         value: "{existing_reason}",
-                                        disabled: saving,
+                                        disabled: saving || locked,
                                         oninput: move |event| h.existing_reason.call(event.value()),
                                     }
                                 }
@@ -10678,9 +11510,9 @@ fn parts_setup_view(
                             div { class: "svc-actions",
                                 button {
                                     class: "svc-btn",
-                                    disabled: saving || !existing_draft_ok(existing_reason),
+                                    disabled: saving || (!locked && !existing_draft_ok(existing_reason)),
                                     onclick: move |_| h.submit_existing.call(()),
-                                    if saving { "Saving…" } else { "Confirm existing mapping" }
+                                    if saving { "Saving…" } else if locked { "Try again" } else { "Confirm existing mapping" }
                                 }
                                 if saving {
                                     span { class: "svc-muted", role: "status", "Saving…" }
@@ -10688,7 +11520,19 @@ fn parts_setup_view(
                             }
                         }
                     } else if setup.configuration.is_some() {
-                        rsx! { p { class: "svc-muted", "This mapping is read-only. Refresh to reload parts setup." } }
+                        rsx! {
+                            if let Some(unavailable) = setup.unavailable_reason.as_deref() {
+                                div { class: "svc-notice",
+                                    p { class: "svc-muted", "{parts_unavailable_text(Some(unavailable))}" }
+                                }
+                            }
+                            if parts_existing_pending(setup) {
+                                div { class: "svc-notice",
+                                    p { class: "svc-muted", "An existing mapping is present. Review and explicitly confirm it for Service parts; no replacement mapping is created." }
+                                }
+                            }
+                            p { class: "svc-muted", "This mapping is read-only. Refresh to reload parts setup." }
+                        }
                     } else {
                         rsx! {
                             div { class: "svc-notice",
@@ -10700,7 +11544,7 @@ fn parts_setup_view(
                 }
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(..)) {
+                if job_reload(error) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh parts setup" }
@@ -10721,6 +11565,18 @@ enum PartsWant {
 
 #[allow(non_snake_case)]
 pub fn PartsSetupScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}parts-setup", scope_key(&holding_slug, &port));
+    rsx! {
+        PartsSetupBodyView { key: "{scope}", port: SvcPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn PartsSetupBodyView(port: SvcPort, holding_slug: String) -> Element {
+    parts_setup_body(port.0, holding_slug)
+}
+
+fn parts_setup_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let setup = use_resource(move || {
         let p = first.clone();
@@ -10772,6 +11628,19 @@ pub fn PartsSetupScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Ele
     let ready_confirm = match &setup_view {
         View::Ready(current) if parts_confirm_open(current) => Some((*current).clone()),
         _ => None,
+    };
+    let parts_locked_now = {
+        let got = saved.read();
+        let error = match view((*got).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        };
+        let held = parts_draft.read().clone();
+        let context_key = match &setup_view {
+            View::Ready(current) => current.context_key.clone().unwrap_or_default(),
+            _ => String::new(),
+        };
+        parts_replay_held(held.as_ref(), &context_key, error.as_ref())
     };
     let chart_now = {
         let held = chart_pick.read().clone();
@@ -10826,7 +11695,18 @@ pub fn PartsSetupScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Ele
         submit: {
             let current_setup = ready_configure.clone();
             let chart_now = chart_now.clone();
+            let replay_for_submit = parts_locked_now;
+            let saved_for_submit = saved;
             Callback::new(move |_: ()| {
+                if replay_for_submit {
+                    parts_key_error.set(None);
+                    let mut r = saved_for_submit;
+                    r.restart();
+                    return;
+                }
+                if parts_draft.read().is_some() && saved_for_submit.pending() {
+                    return;
+                }
                 let Some(current) = current_setup.clone() else {
                     return;
                 };
@@ -10874,7 +11754,18 @@ pub fn PartsSetupScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Ele
         },
         submit_existing: {
             let current_setup = ready_confirm.clone();
+            let replay_for_submit = parts_locked_now;
+            let saved_for_submit = saved;
             Callback::new(move |_: ()| {
+                if replay_for_submit {
+                    parts_key_error.set(None);
+                    let mut r = saved_for_submit;
+                    r.restart();
+                    return;
+                }
+                if parts_draft.read().is_some() && saved_for_submit.pending() {
+                    return;
+                }
                 let Some(current) = current_setup.clone() else {
                     return;
                 };
@@ -10925,6 +11816,7 @@ pub fn PartsSetupScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Ele
             &reason_text.read().clone(),
             &existing_reason_text.read().clone(),
             saving,
+            parts_locked_now,
             done.as_ref(),
             save_error.as_ref(),
             parts_key_error.read().as_deref(),
@@ -10944,7 +11836,6 @@ pub struct PrereqHandlers {
     pub acct_category: Callback<String>,
     pub acct_parent: Callback<String>,
     pub acct_currency: Callback<String>,
-    pub acct_control_flag: Callback<bool>,
     pub acct_control_kind: Callback<String>,
     pub submit_account: Callback<()>,
     pub period_name: Callback<String>,
@@ -10973,7 +11864,6 @@ struct PrereqForm {
     acct_category: String,
     acct_parent: String,
     acct_currency: String,
-    acct_control_flag: bool,
     acct_control_kind: String,
     period_name: String,
     period_start: String,
@@ -10990,6 +11880,32 @@ enum PrereqWant {
     Account(PrereqAccountDraft),
     Period(PrereqPeriodDraft),
     Rate(PrereqRateDraft),
+}
+
+pub fn prereq_replay_locks(
+    want: Option<&PrereqWant>,
+    context_key: &str,
+    error: Option<&ServiceError>,
+    charts: &[PartsChart],
+) -> [bool; 4] {
+    let mut locks = [false; 4];
+    match want {
+        Some(PrereqWant::Chart(draft)) => {
+            locks[0] = prereq_chart_replay_held(Some(draft), context_key, error);
+        }
+        Some(PrereqWant::Account(draft)) => {
+            locks[1] = prereq_account_replay_held(Some(draft), context_key, error)
+                && charts.iter().any(|chart| chart.id == draft.chart_id);
+        }
+        Some(PrereqWant::Period(draft)) => {
+            locks[2] = prereq_period_replay_held(Some(draft), context_key, error);
+        }
+        Some(PrereqWant::Rate(draft)) => {
+            locks[3] = prereq_rate_replay_held(Some(draft), context_key, error);
+        }
+        None => {}
+    }
+    locks
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11060,6 +11976,7 @@ fn prereq_view(
     setup_view: View<PartsPrerequisites>,
     form: &PrereqForm,
     saving: bool,
+    locked: [bool; 4],
     saved: Option<&PrereqSaved>,
     error: Option<&ServiceError>,
     key_error: Option<&str>,
@@ -11092,7 +12009,7 @@ fn prereq_view(
                         if !prereqs.available {
                             div { class: "svc-notice",
                                 p { class: "svc-notice-title", "View only" }
-                                p { class: "svc-muted", "{parts_unavailable_text(prereqs.unavailable_reason.as_deref())}" }
+                                p { class: "svc-muted", "{prereq_unavailable_text(prereqs.unavailable_reason.as_deref())}" }
                             }
                         } else if saved.is_some() {
                             p { class: "svc-muted", "This prerequisite has been saved. Refresh to reload prerequisites." }
@@ -11107,7 +12024,7 @@ fn prereq_view(
                                             r#type: "text",
                                             placeholder: "Main Chart",
                                             value: "{form.chart_name}",
-                                            disabled: saving,
+                                            disabled: saving || locked[0],
                                             oninput: move |event| h.chart_name.call(event.value()),
                                         }
                                     }
@@ -11120,7 +12037,7 @@ fn prereq_view(
                                             maxlength: "3",
                                             placeholder: "THB",
                                             value: "{form.chart_currency}",
-                                            disabled: saving,
+                                            disabled: saving || locked[0],
                                             oninput: move |event| h.chart_currency.call(event.value()),
                                         }
                                     }
@@ -11132,7 +12049,7 @@ fn prereq_view(
                                             r#type: "text",
                                             placeholder: "IFRS",
                                             value: "{form.chart_basis}",
-                                            disabled: saving,
+                                            disabled: saving || locked[0],
                                             oninput: move |event| h.chart_basis.call(event.value()),
                                         }
                                     }
@@ -11140,9 +12057,9 @@ fn prereq_view(
                                 div { class: "svc-actions",
                                     button {
                                         class: "svc-btn",
-                                        disabled: saving || !prereq_chart_ok(&form.chart_name, &form.chart_currency, &form.chart_basis),
+                                        disabled: saving || (!locked[0] && !prereq_chart_ok(&form.chart_name, &form.chart_currency, &form.chart_basis)),
                                         onclick: move |_| h.submit_chart.call(()),
-                                        if saving { "Saving…" } else { "Create chart" }
+                                        if saving { "Saving…" } else if locked[0] { "Try again" } else { "Create chart" }
                                     }
                                 }
                             }
@@ -11154,7 +12071,7 @@ fn prereq_view(
                                             id: "svc-prereq-account-chart",
                                             class: "svc-input",
                                             value: "{form.acct_chart}",
-                                            disabled: saving,
+                                            disabled: saving || locked[1],
                                             onchange: move |event| h.acct_chart.call(event.value()),
                                             option { value: "", "Choose a chart" }
                                             for chart in prereqs.charts.clone() {
@@ -11170,7 +12087,7 @@ fn prereq_view(
                                             r#type: "text",
                                             placeholder: "1100",
                                             value: "{form.acct_code}",
-                                            disabled: saving,
+                                            disabled: saving || locked[1],
                                             oninput: move |event| h.acct_code.call(event.value()),
                                         }
                                     }
@@ -11182,7 +12099,7 @@ fn prereq_view(
                                             r#type: "text",
                                             placeholder: "Receivables",
                                             value: "{form.acct_name}",
-                                            disabled: saving,
+                                            disabled: saving || locked[1],
                                             oninput: move |event| h.acct_name.call(event.value()),
                                         }
                                     }
@@ -11192,8 +12109,9 @@ fn prereq_view(
                                             id: "svc-prereq-account-category",
                                             class: "svc-input",
                                             value: "{form.acct_category}",
-                                            disabled: saving,
+                                            disabled: saving || locked[1],
                                             onchange: move |event| h.acct_category.call(event.value()),
+                                            option { value: "", "Choose a category" }
                                             for category in ["asset", "liability", "equity", "revenue", "expense", "other_income", "other_expense"] {
                                                 option { key: "{category}", value: "{category}", "{category}" }
                                             }
@@ -11206,7 +12124,7 @@ fn prereq_view(
                                             class: "svc-input",
                                             r#type: "text",
                                             value: "{form.acct_parent}",
-                                            disabled: saving,
+                                            disabled: saving || locked[1],
                                             oninput: move |event| h.acct_parent.call(event.value()),
                                         }
                                     }
@@ -11219,7 +12137,7 @@ fn prereq_view(
                                             maxlength: "3",
                                             placeholder: "Chart currency",
                                             value: "{form.acct_currency}",
-                                            disabled: saving,
+                                            disabled: saving || locked[1],
                                             oninput: move |event| h.acct_currency.call(event.value()),
                                         }
                                     }
@@ -11229,31 +12147,21 @@ fn prereq_view(
                                             id: "svc-prereq-account-kind",
                                             class: "svc-input",
                                             value: "{form.acct_control_kind}",
-                                            disabled: saving,
+                                            disabled: saving || locked[1],
                                             onchange: move |event| h.acct_control_kind.call(event.value()),
+                                            option { value: "", "Choose a control role" }
                                             for kind in ["none", "receivable", "payable", "bank"] {
                                                 option { key: "{kind}", value: "{kind}", "{kind}" }
                                             }
-                                        }
-                                    }
-                                    div { class: "svc-filter",
-                                        label { class: "svc-label", r#for: "svc-prereq-account-control", "Control account" }
-                                        input {
-                                            id: "svc-prereq-account-control",
-                                            class: "svc-input",
-                                            r#type: "checkbox",
-                                            checked: form.acct_control_flag,
-                                            disabled: saving,
-                                            onchange: move |event| h.acct_control_flag.call(event.checked()),
                                         }
                                     }
                                 }
                                 div { class: "svc-actions",
                                     button {
                                         class: "svc-btn",
-                                        disabled: saving || !prereq_account_ok(prereqs, &form.acct_chart, &form.acct_code, &form.acct_name, &form.acct_category, &form.acct_parent, &form.acct_currency, &form.acct_control_kind),
+                                        disabled: saving || (!locked[1] && !prereq_account_ok(prereqs, &form.acct_chart, &form.acct_code, &form.acct_name, &form.acct_category, &form.acct_parent, &form.acct_currency, &form.acct_control_kind)),
                                         onclick: move |_| h.submit_account.call(()),
-                                        if saving { "Saving…" } else { "Create account" }
+                                        if saving { "Saving…" } else if locked[1] { "Try again" } else { "Create account" }
                                     }
                                 }
                             }
@@ -11267,7 +12175,7 @@ fn prereq_view(
                                             r#type: "text",
                                             placeholder: "2026-01",
                                             value: "{form.period_name}",
-                                            disabled: saving,
+                                            disabled: saving || locked[2],
                                             oninput: move |event| h.period_name.call(event.value()),
                                         }
                                     }
@@ -11280,7 +12188,7 @@ fn prereq_view(
                                             maxlength: "10",
                                             placeholder: "2026-01-01",
                                             value: "{form.period_start}",
-                                            disabled: saving,
+                                            disabled: saving || locked[2],
                                             oninput: move |event| h.period_start.call(event.value()),
                                         }
                                     }
@@ -11293,7 +12201,7 @@ fn prereq_view(
                                             maxlength: "10",
                                             placeholder: "2026-01-31",
                                             value: "{form.period_end}",
-                                            disabled: saving,
+                                            disabled: saving || locked[2],
                                             oninput: move |event| h.period_end.call(event.value()),
                                         }
                                     }
@@ -11301,9 +12209,9 @@ fn prereq_view(
                                 div { class: "svc-actions",
                                     button {
                                         class: "svc-btn",
-                                        disabled: saving || !prereq_period_ok(&form.period_name, &form.period_start, &form.period_end),
+                                        disabled: saving || (!locked[2] && !prereq_period_ok(&form.period_name, &form.period_start, &form.period_end)),
                                         onclick: move |_| h.submit_period.call(()),
-                                        if saving { "Saving…" } else { "Create period" }
+                                        if saving { "Saving…" } else if locked[2] { "Try again" } else { "Create period" }
                                     }
                                 }
                             }
@@ -11318,7 +12226,7 @@ fn prereq_view(
                                             maxlength: "3",
                                             placeholder: "THB",
                                             value: "{form.rate_currency}",
-                                            disabled: saving,
+                                            disabled: saving || locked[3],
                                             oninput: move |event| h.rate_currency.call(event.value()),
                                         }
                                     }
@@ -11331,7 +12239,7 @@ fn prereq_view(
                                             maxlength: "10",
                                             placeholder: "2026-01-01",
                                             value: "{form.rate_date}",
-                                            disabled: saving,
+                                            disabled: saving || locked[3],
                                             oninput: move |event| h.rate_date.call(event.value()),
                                         }
                                     }
@@ -11343,7 +12251,7 @@ fn prereq_view(
                                             r#type: "text",
                                             placeholder: "35.5",
                                             value: "{form.rate_value}",
-                                            disabled: saving,
+                                            disabled: saving || locked[3],
                                             oninput: move |event| h.rate_value.call(event.value()),
                                         }
                                     }
@@ -11354,7 +12262,7 @@ fn prereq_view(
                                             class: "svc-input",
                                             r#type: "text",
                                             value: "{form.rate_note}",
-                                            disabled: saving,
+                                            disabled: saving || locked[3],
                                             oninput: move |event| h.rate_note.call(event.value()),
                                         }
                                     }
@@ -11362,9 +12270,9 @@ fn prereq_view(
                                 div { class: "svc-actions",
                                     button {
                                         class: "svc-btn",
-                                        disabled: saving || !prereq_rate_ok(&form.rate_currency, &form.rate_date, &form.rate_value, &form.rate_note),
+                                        disabled: saving || (!locked[3] && !prereq_rate_ok(&form.rate_currency, &form.rate_date, &form.rate_value, &form.rate_note)),
                                         onclick: move |_| h.submit_rate.call(()),
-                                        if saving { "Saving…" } else { "Confirm rate" }
+                                        if saving { "Saving…" } else if locked[3] { "Try again" } else { "Confirm rate" }
                                     }
                                 }
                             }
@@ -11375,7 +12283,7 @@ fn prereq_view(
                             {
                                 div { class: "svc-notice",
                                     p { class: "svc-notice-title", "View only" }
-                                    p { class: "svc-muted", "{parts_unavailable_text(prereqs.unavailable_reason.as_deref())}" }
+                                    p { class: "svc-muted", "{prereq_unavailable_text(prereqs.unavailable_reason.as_deref())}" }
                                 }
                             }
                         }
@@ -11383,7 +12291,7 @@ fn prereq_view(
                 }
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(..)) {
+                if job_reload(error) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh prerequisites" }
@@ -11398,6 +12306,18 @@ fn prereq_view(
 
 #[allow(non_snake_case)]
 pub fn PartsPrerequisitesScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}parts-prereqs", scope_key(&holding_slug, &port));
+    rsx! {
+        PartsPrerequisitesBodyView { key: "{scope}", port: SvcPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn PartsPrerequisitesBodyView(port: SvcPort, holding_slug: String) -> Element {
+    parts_prerequisites_body(port.0, holding_slug)
+}
+
+fn parts_prerequisites_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let prereqs = use_resource(move || {
         let p = first.clone();
@@ -11409,11 +12329,10 @@ pub fn PartsPrerequisitesScreen(port: Arc<dyn ServicePort>, holding_slug: String
     let mut acct_chart_pick = use_signal(String::new);
     let mut acct_code = use_signal(String::new);
     let mut acct_name = use_signal(String::new);
-    let mut acct_category = use_signal(|| "asset".to_owned());
+    let mut acct_category = use_signal(String::new);
     let mut acct_parent = use_signal(String::new);
     let mut acct_currency = use_signal(String::new);
-    let mut acct_control_flag = use_signal(|| false);
-    let mut acct_control_kind = use_signal(|| "none".to_owned());
+    let mut acct_control_kind = use_signal(String::new);
     let mut period_name = use_signal(String::new);
     let mut period_start = use_signal(String::new);
     let mut period_end = use_signal(String::new);
@@ -11496,6 +12415,23 @@ pub fn PartsPrerequisitesScreen(port: Arc<dyn ServicePort>, holding_slug: String
             _ => held,
         }
     };
+    let prereq_locks = {
+        let got = saved.read();
+        let error = match view((*got).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        };
+        let held = want_draft.read().clone();
+        let context_key = ready
+            .as_ref()
+            .and_then(|row| row.context_key.clone())
+            .unwrap_or_default();
+        let charts = ready
+            .as_ref()
+            .map(|row| row.charts.clone())
+            .unwrap_or_default();
+        prereq_replay_locks(held.as_ref(), &context_key, error.as_ref(), &charts)
+    };
     let retry_setup = Callback::new(move |_: ()| {
         let mut r = prereqs;
         r.restart();
@@ -11515,11 +12451,10 @@ pub fn PartsPrerequisitesScreen(port: Arc<dyn ServicePort>, holding_slug: String
         acct_chart_pick.set(String::new());
         acct_code.set(String::new());
         acct_name.set(String::new());
-        acct_category.set("asset".to_owned());
+        acct_category.set(String::new());
         acct_parent.set(String::new());
         acct_currency.set(String::new());
-        acct_control_flag.set(false);
-        acct_control_kind.set("none".to_owned());
+        acct_control_kind.set(String::new());
         period_name.set(String::new());
         period_start.set(String::new());
         period_end.set(String::new());
@@ -11541,7 +12476,15 @@ pub fn PartsPrerequisitesScreen(port: Arc<dyn ServicePort>, holding_slug: String
         chart_basis: Callback::new(move |value: String| chart_basis.set(value)),
         submit_chart: {
             let current = ready.clone();
+            let replay_for_submit = prereq_locks[0];
+            let saved_for_submit = saved;
             Callback::new(move |_: ()| {
+                if replay_for_submit {
+                    key_error.set(None);
+                    let mut r = saved_for_submit;
+                    r.restart();
+                    return;
+                }
                 let Some(current) = current.clone().filter(|row| prereq_chart_open(row)) else {
                     return;
                 };
@@ -11580,12 +12523,19 @@ pub fn PartsPrerequisitesScreen(port: Arc<dyn ServicePort>, holding_slug: String
         acct_currency: Callback::new(move |value: String| {
             acct_currency.set(value.to_uppercase())
         }),
-        acct_control_flag: Callback::new(move |value: bool| acct_control_flag.set(value)),
         acct_control_kind: Callback::new(move |value: String| acct_control_kind.set(value)),
         submit_account: {
             let current = ready.clone();
             let chart_now = acct_chart_now.clone();
+            let replay_for_submit = prereq_locks[1];
+            let saved_for_submit = saved;
             Callback::new(move |_: ()| {
+                if replay_for_submit {
+                    key_error.set(None);
+                    let mut r = saved_for_submit;
+                    r.restart();
+                    return;
+                }
                 let Some(current) = current.clone().filter(|row| prereq_account_open(row)) else {
                     return;
                 };
@@ -11624,7 +12574,7 @@ pub fn PartsPrerequisitesScreen(port: Arc<dyn ServicePort>, holding_slug: String
                     } else {
                         Some(currency.trim().to_uppercase())
                     },
-                    is_control: *acct_control_flag.read(),
+                    is_control: prereq_account_is_control(&kind),
                     control_kind: kind,
                     key,
                 })));
@@ -11635,7 +12585,15 @@ pub fn PartsPrerequisitesScreen(port: Arc<dyn ServicePort>, holding_slug: String
         period_end: Callback::new(move |value: String| period_end.set(value)),
         submit_period: {
             let current = ready.clone();
+            let replay_for_submit = prereq_locks[2];
+            let saved_for_submit = saved;
             Callback::new(move |_: ()| {
+                if replay_for_submit {
+                    key_error.set(None);
+                    let mut r = saved_for_submit;
+                    r.restart();
+                    return;
+                }
                 let Some(current) = current.clone().filter(|row| prereq_period_open(row)) else {
                     return;
                 };
@@ -11670,7 +12628,15 @@ pub fn PartsPrerequisitesScreen(port: Arc<dyn ServicePort>, holding_slug: String
         rate_note: Callback::new(move |value: String| rate_note.set(value)),
         submit_rate: {
             let current = ready.clone();
+            let replay_for_submit = prereq_locks[3];
+            let saved_for_submit = saved;
             Callback::new(move |_: ()| {
+                if replay_for_submit {
+                    key_error.set(None);
+                    let mut r = saved_for_submit;
+                    r.restart();
+                    return;
+                }
                 let Some(current) = current.clone().filter(|row| prereq_rate_open(row)) else {
                     return;
                 };
@@ -11729,7 +12695,6 @@ pub fn PartsPrerequisitesScreen(port: Arc<dyn ServicePort>, holding_slug: String
         acct_category: acct_category.read().clone(),
         acct_parent: acct_parent.read().clone(),
         acct_currency: acct_currency.read().clone(),
-        acct_control_flag: *acct_control_flag.read(),
         acct_control_kind: acct_control_kind.read().clone(),
         period_name: period_name.read().clone(),
         period_start: period_start.read().clone(),
@@ -11744,11 +12709,33 @@ pub fn PartsPrerequisitesScreen(port: Arc<dyn ServicePort>, holding_slug: String
             setup_view,
             &form,
             saving,
+            prereq_locks,
             done.as_ref(),
             save_error.as_ref(),
             key_error.read().as_deref(),
             handlers,
         )}
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ServiceSettingsScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}service-settings", scope_key(&holding_slug, &port));
+    rsx! {
+        ServiceSettingsBodyView { key: "{scope}", port: SvcPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn ServiceSettingsBodyView(port: SvcPort, holding_slug: String) -> Element {
+    rsx! {
+        section { class: "svc-card", aria_label: "Service settings",
+            h2 { class: "svc-h2", "Service settings" }
+            p { class: "svc-muted", "Prepare the Service parts prerequisites, review or save the accounts mapping, then create the actual warehouse and stock item here. Each step keeps its own Company Finance and Stock permissions and drafts; steps without permission stay read-only." }
+            PartsPrerequisitesBodyView { port: SvcPort(port.0.clone()), holding_slug: holding_slug.clone() }
+            PartsSetupBodyView { port: SvcPort(port.0.clone()), holding_slug: holding_slug.clone() }
+            InitialCountBodyView { port: SvcPort(port.0.clone()), holding_slug: holding_slug }
+        }
     }
 }
 
@@ -11784,6 +12771,202 @@ pub struct InitialCountHandlers {
     pub stock_submit_product: Callback<()>,
     pub stock_retry: Callback<()>,
     pub stock_dismiss: Callback<()>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stock_master_view(
+    workspace: &InitialCountWorkspace,
+    master_fields: &StockMasterFields,
+    master_saving: bool,
+    warehouse_locked: bool,
+    product_locked: bool,
+    master_saved: Option<&StockMasterReceipt>,
+    master_error: Option<&ServiceError>,
+    master_key_error: Option<&str>,
+    stock_branch: Callback<String>,
+    stock_warehouse_code: Callback<String>,
+    stock_warehouse_name: Callback<String>,
+    stock_submit_warehouse: Callback<()>,
+    stock_sku: Callback<String>,
+    stock_name: Callback<String>,
+    stock_unit: Callback<String>,
+    stock_tracking: Callback<String>,
+    stock_price: Callback<String>,
+    stock_tax: Callback<String>,
+    stock_submit_product: Callback<()>,
+    stock_retry: Callback<()>,
+    stock_dismiss: Callback<()>,
+    refresh: Callback<()>,
+) -> Element {
+    rsx! {
+        div { class: "svc-notice",
+            p { class: "svc-notice-title", "Warehouse or stock item missing?" }
+            p { class: "svc-muted", "Create the actual warehouse or stock item with your current Stock assignment. After saving, refresh the count and choose it above." }
+            if stock_branch_preparation_needed(workspace) {
+                p { class: "svc-muted", "Prepare an actual Branch with original organization authority before creating a warehouse." }
+            }
+            if let Some(done) = master_saved {
+                p { class: "svc-muted", role: "status", "Saved {done.id} · version {done.version}" }
+            }
+            if let Some(key_error) = master_key_error {
+                p { class: "svc-error", role: "alert", "{key_error}" }
+            }
+            if stock_warehouse_open(workspace) {
+                div { class: "svc-form",
+                    div { class: "svc-filter",
+                        label { class: "svc-label", r#for: "svc-stock-branch", "Warehouse branch" }
+                        select {
+                            id: "svc-stock-branch",
+                            class: "svc-input",
+                            value: "{master_fields.branch_id}",
+                            disabled: master_saving || warehouse_locked,
+                            onchange: move |event| stock_branch.call(event.value()),
+                            option { value: "", "Choose branch" }
+                            for row in workspace.branches.clone() {
+                                option { key: "{row.id}", value: "{row.id}", "{row.name}" }
+                            }
+                        }
+                    }
+                    div { class: "svc-filter",
+                        label { class: "svc-label", r#for: "svc-stock-wh-code", "Warehouse code" }
+                        input {
+                            id: "svc-stock-wh-code",
+                            class: "svc-input",
+                            r#type: "text",
+                            placeholder: "Warehouse code",
+                            value: "{master_fields.warehouse_code}",
+                            disabled: master_saving || warehouse_locked,
+                            oninput: move |event| stock_warehouse_code.call(event.value()),
+                        }
+                    }
+                    div { class: "svc-filter",
+                        label { class: "svc-label", r#for: "svc-stock-wh-name", "Warehouse name" }
+                        input {
+                            id: "svc-stock-wh-name",
+                            class: "svc-input",
+                            r#type: "text",
+                            placeholder: "Warehouse name",
+                            value: "{master_fields.warehouse_name}",
+                            disabled: master_saving || warehouse_locked,
+                            oninput: move |event| stock_warehouse_name.call(event.value()),
+                        }
+                    }
+                }
+                div { class: "svc-actions",
+                    button {
+                        class: "svc-btn",
+                        disabled: master_saving || (!warehouse_locked && !stock_warehouse_draft_ok(workspace, &master_fields.branch_id, &master_fields.warehouse_code, &master_fields.warehouse_name)),
+                        onclick: move |_| stock_submit_warehouse.call(()),
+                        if master_saving { "Saving…" } else if warehouse_locked { "Try again" } else { "Create warehouse" }
+                    }
+                }
+            }
+            if stock_product_open(workspace) {
+                div { class: "svc-form",
+                    div { class: "svc-filter",
+                        label { class: "svc-label", r#for: "svc-stock-sku", "Stock item code" }
+                        input {
+                            id: "svc-stock-sku",
+                            class: "svc-input",
+                            r#type: "text",
+                            placeholder: "Stock item code",
+                            value: "{master_fields.sku}",
+                            disabled: master_saving || product_locked,
+                            oninput: move |event| stock_sku.call(event.value()),
+                        }
+                    }
+                    div { class: "svc-filter",
+                        label { class: "svc-label", r#for: "svc-stock-name", "Stock item name" }
+                        input {
+                            id: "svc-stock-name",
+                            class: "svc-input",
+                            r#type: "text",
+                            placeholder: "Stock item name",
+                            value: "{master_fields.name}",
+                            disabled: master_saving || product_locked,
+                            oninput: move |event| stock_name.call(event.value()),
+                        }
+                    }
+                    div { class: "svc-filter",
+                        label { class: "svc-label", r#for: "svc-stock-unit", "Unit" }
+                        input {
+                            id: "svc-stock-unit",
+                            class: "svc-input",
+                            r#type: "text",
+                            placeholder: "each",
+                            value: "{master_fields.unit}",
+                            disabled: master_saving || product_locked,
+                            oninput: move |event| stock_unit.call(event.value()),
+                        }
+                    }
+                    div { class: "svc-filter",
+                        label { class: "svc-label", r#for: "svc-stock-tracking", "Tracking" }
+                        select {
+                            id: "svc-stock-tracking",
+                            class: "svc-input",
+                            value: "{master_fields.tracking_mode}",
+                            disabled: master_saving || product_locked,
+                            onchange: move |event| stock_tracking.call(event.value()),
+                            option { value: "", "Choose actual tracking" }
+                            option { value: "none", "No tracking" }
+                            option { value: "lot", "Lot tracked" }
+                            option { value: "serial", "Serial tracked" }
+                        }
+                    }
+                    div { class: "svc-filter",
+                        label { class: "svc-label", r#for: "svc-stock-price", "Price" }
+                        input {
+                            id: "svc-stock-price",
+                            class: "svc-input",
+                            r#type: "text",
+                            inputmode: "decimal",
+                            placeholder: "0.00",
+                            value: "{master_fields.price}",
+                            disabled: master_saving || product_locked,
+                            oninput: move |event| stock_price.call(event.value()),
+                        }
+                    }
+                    div { class: "svc-filter",
+                        label { class: "svc-label", r#for: "svc-stock-tax", "Tax (basis points)" }
+                        input {
+                            id: "svc-stock-tax",
+                            class: "svc-input",
+                            r#type: "text",
+                            inputmode: "numeric",
+                            placeholder: "0",
+                            value: "{master_fields.tax_bps}",
+                            disabled: master_saving || product_locked,
+                            oninput: move |event| stock_tax.call(event.value()),
+                        }
+                    }
+                }
+                div { class: "svc-actions",
+                    button {
+                        class: "svc-btn",
+                        disabled: master_saving || (!product_locked && !stock_product_draft_ok(&master_fields.sku, &master_fields.name, &master_fields.unit, &master_fields.tracking_mode, &master_fields.price, &master_fields.tax_bps)),
+                        onclick: move |_| stock_submit_product.call(()),
+                        if master_saving { "Saving…" } else if product_locked { "Try again" } else { "Create stock item" }
+                    }
+                }
+            }
+            if master_saved.is_some() {
+                div { class: "svc-actions",
+                    button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh.call(()), "Refresh initial count" }
+                    button { class: "svc-btn svc-btn-ghost", onclick: move |_| stock_dismiss.call(()), "Dismiss" }
+                }
+            }
+            if let Some(error) = master_error {
+                if job_reload(error) {
+                    div { class: "svc-load-error",
+                        p { class: "svc-error", role: "alert", "{error_line(error)}" }
+                        button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh.call(()), "Refresh initial count" }
+                    }
+                } else {
+                    {fail_block(error, stock_retry)}
+                }
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -11851,6 +13034,40 @@ fn initial_count_view(
                                 p { class: "svc-notice-title", "{record.number} · {record.status}" }
                                 p { class: "svc-muted", "{record.warehouse_name} · {record.sku} · {record.product_name}" }
                                 p { class: "svc-muted", "{record.counted_quantity} {record.unit} · {record.count_date} · {record.reason}" }
+                            }
+                            if let Some(notice) = initial_notice_text(workspace) {
+                                div { class: "svc-notice",
+                                    p { class: "svc-muted", "{notice}" }
+                                }
+                            }
+                            if stock_warehouse_open(workspace)
+                                || stock_product_open(workspace)
+                                || stock_branch_preparation_needed(workspace)
+                            {
+                                {stock_master_view(
+                                    workspace,
+                                    master_fields,
+                                    master_saving,
+                                    warehouse_locked,
+                                    product_locked,
+                                    master_saved,
+                                    master_error,
+                                    master_key_error,
+                                    h.stock_branch,
+                                    h.stock_warehouse_code,
+                                    h.stock_warehouse_name,
+                                    h.stock_submit_warehouse,
+                                    h.stock_sku,
+                                    h.stock_name,
+                                    h.stock_unit,
+                                    h.stock_tracking,
+                                    h.stock_price,
+                                    h.stock_tax,
+                                    h.stock_submit_product,
+                                    h.stock_retry,
+                                    h.stock_dismiss,
+                                    h.refresh,
+                                )}
                             }
                         }
                     } else {
@@ -11942,176 +13159,38 @@ fn initial_count_view(
                                 }
                             }
                             p { class: "svc-muted", "Service parts posting: {posting_text} · Variance account 5400: {variance_text} · Open period: {period_text}" }
-                            if stock_warehouse_open(workspace) || stock_product_open(workspace) {
-                                div { class: "svc-notice",
-                                    p { class: "svc-notice-title", "Warehouse or stock item missing?" }
-                                    p { class: "svc-muted", "Create the actual warehouse or stock item with your current Stock assignment. After saving, refresh the count and choose it above." }
-                                    if let Some(done) = master_saved {
-                                        p { class: "svc-muted", role: "status", "Saved {done.id} · version {done.version}" }
-                                    }
-                                    if let Some(key_error) = master_key_error {
-                                        p { class: "svc-error", role: "alert", "{key_error}" }
-                                    }
-                                    if stock_warehouse_open(workspace) {
-                                        div { class: "svc-form",
-                                            div { class: "svc-filter",
-                                                label { class: "svc-label", r#for: "svc-stock-branch", "Warehouse branch" }
-                                                select {
-                                                    id: "svc-stock-branch",
-                                                    class: "svc-input",
-                                                    value: "{master_fields.branch_id}",
-                                                    disabled: master_saving || warehouse_locked,
-                                                    onchange: move |event| h.stock_branch.call(event.value()),
-                                                    option { value: "", "Choose branch" }
-                                                    for row in workspace.branches.clone() {
-                                                        option { key: "{row.id}", value: "{row.id}", "{row.name}" }
-                                                    }
-                                                }
-                                            }
-                                            div { class: "svc-filter",
-                                                label { class: "svc-label", r#for: "svc-stock-wh-code", "Warehouse code" }
-                                                input {
-                                                    id: "svc-stock-wh-code",
-                                                    class: "svc-input",
-                                                    r#type: "text",
-                                                    placeholder: "Warehouse code",
-                                                    value: "{master_fields.warehouse_code}",
-                                                    disabled: master_saving || warehouse_locked,
-                                                    oninput: move |event| h.stock_warehouse_code.call(event.value()),
-                                                }
-                                            }
-                                            div { class: "svc-filter",
-                                                label { class: "svc-label", r#for: "svc-stock-wh-name", "Warehouse name" }
-                                                input {
-                                                    id: "svc-stock-wh-name",
-                                                    class: "svc-input",
-                                                    r#type: "text",
-                                                    placeholder: "Warehouse name",
-                                                    value: "{master_fields.warehouse_name}",
-                                                    disabled: master_saving || warehouse_locked,
-                                                    oninput: move |event| h.stock_warehouse_name.call(event.value()),
-                                                }
-                                            }
-                                        }
-                                        div { class: "svc-actions",
-                                            button {
-                                                class: "svc-btn",
-                                                disabled: master_saving || (!warehouse_locked && !stock_warehouse_draft_ok(workspace, &master_fields.branch_id, &master_fields.warehouse_code, &master_fields.warehouse_name)),
-                                                onclick: move |_| h.stock_submit_warehouse.call(()),
-                                                if master_saving { "Saving…" } else if warehouse_locked { "Try again" } else { "Create warehouse" }
-                                            }
-                                        }
-                                    }
-                                    if stock_product_open(workspace) {
-                                        div { class: "svc-form",
-                                            div { class: "svc-filter",
-                                                label { class: "svc-label", r#for: "svc-stock-sku", "Stock item code" }
-                                                input {
-                                                    id: "svc-stock-sku",
-                                                    class: "svc-input",
-                                                    r#type: "text",
-                                                    placeholder: "Stock item code",
-                                                    value: "{master_fields.sku}",
-                                                    disabled: master_saving || product_locked,
-                                                    oninput: move |event| h.stock_sku.call(event.value()),
-                                                }
-                                            }
-                                            div { class: "svc-filter",
-                                                label { class: "svc-label", r#for: "svc-stock-name", "Stock item name" }
-                                                input {
-                                                    id: "svc-stock-name",
-                                                    class: "svc-input",
-                                                    r#type: "text",
-                                                    placeholder: "Stock item name",
-                                                    value: "{master_fields.name}",
-                                                    disabled: master_saving || product_locked,
-                                                    oninput: move |event| h.stock_name.call(event.value()),
-                                                }
-                                            }
-                                            div { class: "svc-filter",
-                                                label { class: "svc-label", r#for: "svc-stock-unit", "Unit" }
-                                                input {
-                                                    id: "svc-stock-unit",
-                                                    class: "svc-input",
-                                                    r#type: "text",
-                                                    placeholder: "each",
-                                                    value: "{master_fields.unit}",
-                                                    disabled: master_saving || product_locked,
-                                                    oninput: move |event| h.stock_unit.call(event.value()),
-                                                }
-                                            }
-                                            div { class: "svc-filter",
-                                                label { class: "svc-label", r#for: "svc-stock-tracking", "Tracking" }
-                                                select {
-                                                    id: "svc-stock-tracking",
-                                                    class: "svc-input",
-                                                    value: "{master_fields.tracking_mode}",
-                                                    disabled: master_saving || product_locked,
-                                                    onchange: move |event| h.stock_tracking.call(event.value()),
-                                                    option { value: "none", "No tracking" }
-                                                    option { value: "lot", "Lot tracked" }
-                                                    option { value: "serial", "Serial tracked" }
-                                                }
-                                            }
-                                            div { class: "svc-filter",
-                                                label { class: "svc-label", r#for: "svc-stock-price", "Price" }
-                                                input {
-                                                    id: "svc-stock-price",
-                                                    class: "svc-input",
-                                                    r#type: "text",
-                                                    inputmode: "decimal",
-                                                    placeholder: "0.00",
-                                                    value: "{master_fields.price}",
-                                                    disabled: master_saving || product_locked,
-                                                    oninput: move |event| h.stock_price.call(event.value()),
-                                                }
-                                            }
-                                            div { class: "svc-filter",
-                                                label { class: "svc-label", r#for: "svc-stock-tax", "Tax (basis points)" }
-                                                input {
-                                                    id: "svc-stock-tax",
-                                                    class: "svc-input",
-                                                    r#type: "text",
-                                                    inputmode: "numeric",
-                                                    placeholder: "0",
-                                                    value: "{master_fields.tax_bps}",
-                                                    disabled: master_saving || product_locked,
-                                                    oninput: move |event| h.stock_tax.call(event.value()),
-                                                }
-                                            }
-                                        }
-                                        div { class: "svc-actions",
-                                            button {
-                                                class: "svc-btn",
-                                                disabled: master_saving || (!product_locked && !stock_product_draft_ok(&master_fields.sku, &master_fields.name, &master_fields.unit, &master_fields.tracking_mode, &master_fields.price, &master_fields.tax_bps)),
-                                                onclick: move |_| h.stock_submit_product.call(()),
-                                                if master_saving { "Saving…" } else if product_locked { "Try again" } else { "Create stock item" }
-                                            }
-                                        }
-                                    }
-                                    if master_saved.is_some() {
-                                        div { class: "svc-actions",
-                                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh initial count" }
-                                            button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.stock_dismiss.call(()), "Dismiss" }
-                                        }
-                                    }
-                                    if let Some(error) = master_error {
-                                        if matches!(error, ServiceError::Conflict(..)) {
-                                            div { class: "svc-load-error",
-                                                p { class: "svc-error", role: "alert", "{error_line(error)}" }
-                                                button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh initial count" }
-                                            }
-                                        } else {
-                                            {fail_block(error, h.stock_retry)}
-                                        }
-                                    }
-                                }
+                            if stock_warehouse_open(workspace)
+                                || stock_product_open(workspace)
+                                || stock_branch_preparation_needed(workspace)
+                            {
+                                {stock_master_view(
+                                    workspace,
+                                    master_fields,
+                                    master_saving,
+                                    warehouse_locked,
+                                    product_locked,
+                                    master_saved,
+                                    master_error,
+                                    master_key_error,
+                                    h.stock_branch,
+                                    h.stock_warehouse_code,
+                                    h.stock_warehouse_name,
+                                    h.stock_submit_warehouse,
+                                    h.stock_sku,
+                                    h.stock_name,
+                                    h.stock_unit,
+                                    h.stock_tracking,
+                                    h.stock_price,
+                                    h.stock_tax,
+                                    h.stock_submit_product,
+                                    h.stock_retry,
+                                    h.stock_dismiss,
+                                    h.refresh,
+                                )}
                             }
-                            if let Some(unavailable) = workspace.unavailable_reason.as_deref() {
-                                if matches!(unavailable, "prior-stock-history" | "schema-required" | "selection-required" | "selection-unavailable" | "variance-account-required" | "period-required") {
-                                    div { class: "svc-notice",
-                                        p { class: "svc-muted", "{initial_unavailable_text(Some(unavailable))}" }
-                                    }
+                            if let Some(notice) = initial_notice_text(workspace) {
+                                div { class: "svc-notice",
+                                    p { class: "svc-muted", "{notice}" }
                                 }
                             }
                             if saved.is_some() {
@@ -12250,7 +13329,7 @@ fn initial_count_view(
                 }
             }
             if let Some(error) = error {
-                if matches!(error, ServiceError::Conflict(..)) {
+                if job_reload(error) {
                     div { class: "svc-load-error",
                         p { class: "svc-error", role: "alert", "{error_line(error)}" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh initial count" }
@@ -12265,18 +13344,35 @@ fn initial_count_view(
 
 #[allow(non_snake_case)]
 pub fn InitialCountScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}initial-count", scope_key(&holding_slug, &port));
+    rsx! {
+        InitialCountBodyView { key: "{scope}", port: SvcPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn InitialCountBodyView(port: SvcPort, holding_slug: String) -> Element {
+    initial_count_body(port.0, holding_slug)
+}
+
+fn initial_count_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let mut review = use_signal(|| None::<(String, String, String)>);
     let first = port.clone();
     let workspace = use_resource(move || {
         let p = first.clone();
         async move {
-            let picked = review.read().clone();
-            match picked {
-                Some((warehouse, product, date)) => {
-                    p.get_initial_count(Some(&warehouse), Some(&product), Some(&date))
-                        .await
+            loop {
+                let picked = review.read().clone();
+                let result = match picked.as_ref() {
+                    Some((warehouse, product, date)) => {
+                        p.get_initial_count(Some(warehouse), Some(product), Some(date))
+                            .await
+                    }
+                    None => p.get_initial_count(None, None, None).await,
+                };
+                if selection_current(&picked, &*review.read()) {
+                    return result;
                 }
-                None => p.get_initial_count(None, None, None).await,
             }
         }
     });
@@ -12300,7 +13396,7 @@ pub fn InitialCountScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> E
     let mut stock_sku_text = use_signal(String::new);
     let mut stock_name_text = use_signal(String::new);
     let mut stock_unit_text = use_signal(String::new);
-    let mut stock_tracking_text = use_signal(|| "none".to_owned());
+    let mut stock_tracking_text = use_signal(String::new);
     let mut stock_price_text = use_signal(String::new);
     let mut stock_tax_text = use_signal(String::new);
     let mut stock_warehouse_want = use_signal(|| None::<StockWarehouseDraft>);
@@ -12511,7 +13607,7 @@ pub fn InitialCountScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> E
         stock_sku_text.set(String::new());
         stock_name_text.set(String::new());
         stock_unit_text.set(String::new());
-        stock_tracking_text.set("none".to_owned());
+        stock_tracking_text.set(String::new());
         stock_price_text.set(String::new());
         stock_tax_text.set(String::new());
         stock_warehouse_want.set(None);
@@ -12556,6 +13652,9 @@ pub fn InitialCountScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> E
             let replay_for_submit = initial_replay_held_now;
             let created_for_submit = created;
             Callback::new(move |_: ()| {
+                if prepare_draft.read().is_some() && created_for_submit.pending() {
+                    return;
+                }
                 if replay_for_submit {
                     prepare_key_error.set(None);
                     let mut r = created_for_submit;
@@ -12659,6 +13758,9 @@ pub fn InitialCountScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> E
             let replay_for_submit = stock_warehouse_replay_held_now;
             let created_for_submit = warehouse_created;
             Callback::new(move |_: ()| {
+                if stock_warehouse_want.read().is_some() && created_for_submit.pending() {
+                    return;
+                }
                 if replay_for_submit {
                     stock_key_error.set(None);
                     let mut r = created_for_submit;
@@ -12699,6 +13801,9 @@ pub fn InitialCountScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> E
             let replay_for_submit = stock_product_replay_held_now;
             let created_for_submit = product_created;
             Callback::new(move |_: ()| {
+                if stock_product_want.read().is_some() && created_for_submit.pending() {
+                    return;
+                }
                 if replay_for_submit {
                     stock_key_error.set(None);
                     let mut r = created_for_submit;
@@ -12755,25 +13860,32 @@ pub fn InitialCountScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> E
         }),
     };
     let got_created = created.read();
+    let created_pending = *created.state().read() == UseResourceState::Pending;
     let (saving, saved, create_error) = match (*got_created).as_ref() {
         Some(Ok(Some(done))) => (false, Some(done.clone()), None),
-        Some(Ok(None)) => (prepare_draft.read().is_some(), None, None),
+        Some(Ok(None)) => (prepare_draft.read().is_some() && created_pending, None, None),
         Some(Err(error)) => (false, None, Some(error.clone())),
-        None => (prepare_draft.read().is_some(), None, None),
+        None => (prepare_draft.read().is_some() && created_pending, None, None),
     };
     let got_warehouse = warehouse_created.read();
+    let warehouse_pending = *warehouse_created.state().read() == UseResourceState::Pending;
     let (warehouse_saving, warehouse_saved, warehouse_error) = match (*got_warehouse).as_ref() {
         Some(Ok(Some(done))) => (false, Some(done.clone()), None),
-        Some(Ok(None)) => (stock_warehouse_want.read().is_some(), None, None),
+        Some(Ok(None)) => (
+            stock_warehouse_want.read().is_some() && warehouse_pending,
+            None,
+            None,
+        ),
         Some(Err(error)) => (false, None, Some(error.clone())),
-        None => (stock_warehouse_want.read().is_some(), None, None),
+        None => (stock_warehouse_want.read().is_some() && warehouse_pending, None, None),
     };
     let got_product = product_created.read();
+    let product_pending = *product_created.state().read() == UseResourceState::Pending;
     let (product_saving, product_saved, product_error) = match (*got_product).as_ref() {
         Some(Ok(Some(done))) => (false, Some(done.clone()), None),
-        Some(Ok(None)) => (stock_product_want.read().is_some(), None, None),
+        Some(Ok(None)) => (stock_product_want.read().is_some() && product_pending, None, None),
         Some(Err(error)) => (false, None, Some(error.clone())),
-        None => (stock_product_want.read().is_some(), None, None),
+        None => (stock_product_want.read().is_some() && product_pending, None, None),
     };
     let master_saving = warehouse_saving || product_saving;
     let master_saved = warehouse_saved.or(product_saved);
@@ -12867,6 +13979,18 @@ pub fn InitialCountRecordScreen(
     holding_slug: String,
     id: String,
 ) -> Element {
+    let scope = format!("{}\u{1f}initial-count-record\u{1f}{id}", scope_key(&holding_slug, &port));
+    rsx! {
+        InitialCountRecordBodyView { key: "{scope}", port: SvcPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn InitialCountRecordBodyView(port: SvcPort, holding_slug: String, id: String) -> Element {
+    initial_count_record_body(port.0, holding_slug, id)
+}
+
+fn initial_count_record_body(port: Arc<dyn ServicePort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record_ws = use_resource(move || {
@@ -13097,10 +14221,39 @@ pub fn InitialCountRecordScreen(
         update_manufactured.set(String::new());
         update_expiry.set(String::new());
     });
+    let decision_locked_now = {
+        let got = acted.read();
+        let error = match view((*got).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        };
+        let held = decision_draft.read().clone();
+        initial_decision_replay_held(held.as_ref(), &id, error.as_ref())
+    };
+    let assign_locked_now = {
+        let got = assigned.read();
+        let error = match view((*got).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        };
+        let held = assign_draft.read().clone();
+        initial_assign_replay_held(held.as_ref(), &id, &step_now, error.as_ref())
+    };
     let submit_decision = {
         let current_record = ready_record.clone();
         let action_now = action_now;
+        let replay_for_submit = decision_locked_now;
+        let saved_for_submit = acted;
         Callback::new(move |_: ()| {
+            if replay_for_submit {
+                decision_key_error.set(None);
+                let mut r = saved_for_submit;
+                r.restart();
+                return;
+            }
+            if decision_draft.read().is_some() && saved_for_submit.pending() {
+                return;
+            }
             let Some(record) = current_record.clone() else {
                 return;
             };
@@ -13135,7 +14288,18 @@ pub fn InitialCountRecordScreen(
         let current_record = ready_record.clone();
         let step_now = step_now.clone();
         let user_now = user_now.clone();
+        let replay_for_submit = assign_locked_now;
+        let saved_for_submit = assigned;
         Callback::new(move |_: ()| {
+            if replay_for_submit {
+                assign_key_error.set(None);
+                let mut r = saved_for_submit;
+                r.restart();
+                return;
+            }
+            if assign_draft.read().is_some() && saved_for_submit.pending() {
+                return;
+            }
             let (Some(current_flow), Some(record)) = (current_flow.clone(), current_record.clone())
             else {
                 return;
@@ -13548,7 +14712,7 @@ pub fn InitialCountRecordScreen(
                                                 id: "svc-count-action",
                                                 class: "svc-input",
                                                 value: "{action_now.wire()}",
-                                                disabled: decision_saving,
+                                                disabled: decision_saving || decision_locked_now,
                                                 onchange: move |event| {
                                                     let picked = event.value();
                                                     for act in InitialCountAction::ALL {
@@ -13571,7 +14735,7 @@ pub fn InitialCountRecordScreen(
                                                     r#type: "text",
                                                     placeholder: "Evidence set ids, comma separated (optional)",
                                                     value: "{attachments_text.read().clone()}",
-                                                    disabled: decision_saving,
+                                                    disabled: decision_saving || decision_locked_now,
                                                     oninput: move |event| attachments_text.set(event.value()),
                                                 }
                                             }
@@ -13584,7 +14748,7 @@ pub fn InitialCountRecordScreen(
                                                     r#type: "text",
                                                     placeholder: "Reviewed reason",
                                                     value: "{decision_reason_now}",
-                                                    disabled: decision_saving,
+                                                    disabled: decision_saving || decision_locked_now,
                                                     oninput: move |event| decision_reason.set(event.value()),
                                                 }
                                             }
@@ -13593,9 +14757,9 @@ pub fn InitialCountRecordScreen(
                                     div { class: "svc-actions",
                                         button {
                                             class: "svc-btn",
-                                            disabled: decision_saving || !initial_action_ok(record, action_now, &decision_reason_now, &decision_ids),
+                                            disabled: decision_saving || (!decision_locked_now && !initial_action_ok(record, action_now, &decision_reason_now, &decision_ids)),
                                             onclick: move |_| submit_decision.call(()),
-                                            if decision_saving { "Saving…" } else { "{action_now.label()}" }
+                                            if decision_saving { "Saving…" } else if decision_locked_now { "Try again" } else { "{action_now.label()}" }
                                         }
                                         if decision_saving {
                                             span { class: "svc-muted", role: "status", "Saving…" }
@@ -13613,7 +14777,7 @@ pub fn InitialCountRecordScreen(
                                                     id: "svc-count-step",
                                                     class: "svc-input",
                                                     value: "{step_now}",
-                                                    disabled: assign_saving,
+                                                    disabled: assign_saving || assign_locked_now,
                                                     onchange: move |event| { step_pick.set(event.value()); user_pick.set(String::new()); },
                                                     option { value: "", "Choose step" }
                                                     for step in current_flow.steps.clone().into_iter().filter(|s| s.status != "recorded" && !s.candidates.is_empty()) {
@@ -13627,7 +14791,7 @@ pub fn InitialCountRecordScreen(
                                                     id: "svc-count-user",
                                                     class: "svc-input",
                                                     value: "{user_now}",
-                                                    disabled: assign_saving,
+                                                    disabled: assign_saving || assign_locked_now,
                                                     onchange: move |event| user_pick.set(event.value()),
                                                     option { value: "", "Choose actual eligible person" }
                                                     if let Some(step) = current_flow.steps.iter().find(|s| s.key == step_now) {
@@ -13645,7 +14809,7 @@ pub fn InitialCountRecordScreen(
                                                     r#type: "text",
                                                     placeholder: "Assignment reason",
                                                     value: "{assign_reason_now}",
-                                                    disabled: assign_saving,
+                                                    disabled: assign_saving || assign_locked_now,
                                                     oninput: move |event| assign_reason.set(event.value()),
                                                 }
                                             }
@@ -13653,9 +14817,9 @@ pub fn InitialCountRecordScreen(
                                         div { class: "svc-actions",
                                             button {
                                                 class: "svc-btn",
-                                                disabled: assign_saving || !initial_assign_ok(current_flow, &step_now, &user_now, &assign_reason_now),
+                                                disabled: assign_saving || (!assign_locked_now && !initial_assign_ok(current_flow, &step_now, &user_now, &assign_reason_now)),
                                                 onclick: move |_| submit_assign.call(()),
-                                                if assign_saving { "Saving…" } else { "Assign this count only" }
+                                                if assign_saving { "Saving…" } else if assign_locked_now { "Try again" } else { "Assign this count only" }
                                             }
                                             if assign_saving {
                                                 span { class: "svc-muted", role: "status", "Saving…" }
@@ -13673,7 +14837,7 @@ pub fn InitialCountRecordScreen(
                     }
                 }
                 if let Some(error) = &assign_error {
-                    if matches!(error, ServiceError::Conflict(..)) {
+                    if job_reload(error) {
                         div { class: "svc-load-error",
                             p { class: "svc-error", role: "alert", "{error_line(error)}" }
                             button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh.call(()), "Refresh initial count" }
@@ -13683,7 +14847,7 @@ pub fn InitialCountRecordScreen(
                     }
                 }
                 if let Some(error) = &decision_error {
-                    if matches!(error, ServiceError::Conflict(..)) {
+                    if job_reload(error) {
                         div { class: "svc-load-error",
                             p { class: "svc-error", role: "alert", "{error_line(error)}" }
                             button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh.call(()), "Refresh initial count" }
@@ -13693,7 +14857,7 @@ pub fn InitialCountRecordScreen(
                     }
                 }
                 if let Some(error) = &update_error {
-                    if matches!(error, ServiceError::Conflict(..)) {
+                    if job_reload(error) {
                         div { class: "svc-load-error",
                             p { class: "svc-error", role: "alert", "{error_line(error)}" }
                             button { class: "svc-btn svc-btn-ghost", onclick: move |_| refresh.call(()), "Refresh initial count" }
@@ -13709,6 +14873,18 @@ pub fn InitialCountRecordScreen(
 
 #[allow(non_snake_case)]
 pub fn CollaborationList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}collaboration", scope_key(&holding_slug, &port));
+    rsx! {
+        CollaborationListBodyView { key: "{scope}", port: SvcPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn CollaborationListBodyView(port: SvcPort, holding_slug: String) -> Element {
+    collaboration_list_body(port.0, holding_slug)
+}
+
+fn collaboration_list_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -13866,7 +15042,8 @@ pub fn CollaborationList(port: Arc<dyn ServicePort>, holding_slug: String) -> El
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let saving_link = link_draft.read().is_some() && (*got_linked).is_none();
+    let saving_link =
+        link_draft.read().is_some() && *linked.state().read() == UseResourceState::Pending;
     let got_unlinked = unlinked.read();
     let saved_unlink = match view((*got_unlinked).as_ref()) {
         View::Ready(Some(receipt)) => Some(receipt.clone()),
@@ -13876,7 +15053,8 @@ pub fn CollaborationList(port: Arc<dyn ServicePort>, holding_slug: String) -> El
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let saving_unlink = unlink_draft.read().is_some() && (*got_unlinked).is_none();
+    let saving_unlink =
+        unlink_draft.read().is_some() && *unlinked.state().read() == UseResourceState::Pending;
     let got_created = created.read();
     let saved_card = match view((*got_created).as_ref()) {
         View::Ready(Some(receipt)) => Some(receipt.clone()),
@@ -13886,7 +15064,8 @@ pub fn CollaborationList(port: Arc<dyn ServicePort>, holding_slug: String) -> El
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let saving_new_card = new_card_draft.read().is_some() && (*got_created).is_none();
+    let saving_new_card =
+        new_card_draft.read().is_some() && *created.state().read() == UseResourceState::Pending;
     let got_changed = changed.read();
     let saved_change = match view((*got_changed).as_ref()) {
         View::Ready(Some(receipt)) => Some(receipt.clone()),
@@ -13896,7 +15075,8 @@ pub fn CollaborationList(port: Arc<dyn ServicePort>, holding_slug: String) -> El
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let saving_change = card_draft.read().is_some() && (*got_changed).is_none();
+    let saving_change =
+        card_draft.read().is_some() && *changed.state().read() == UseResourceState::Pending;
     let link_replay_held_now = {
         let held = link_draft.read().clone();
         link_replay_held(held.as_ref(), link_error.as_ref())
@@ -13904,6 +15084,22 @@ pub fn CollaborationList(port: Arc<dyn ServicePort>, holding_slug: String) -> El
     let new_card_replay_held_now = {
         let held = new_card_draft.read().clone();
         new_card_replay_held(held.as_ref(), new_card_error.as_ref())
+    };
+    let unlink_replay_held_now = {
+        let held = unlink_draft.read().clone();
+        let shown_id = shown_rel
+            .as_ref()
+            .map(|rel| rel.id.clone())
+            .unwrap_or_default();
+        unlink_replay_held(held.as_ref(), &shown_id, unlink_error.as_ref())
+    };
+    let card_replay_held_now = {
+        let held = card_draft.read().clone();
+        let shown_id = shown_card
+            .as_ref()
+            .map(|card| card.id.clone())
+            .unwrap_or_default();
+        card_replay_held(held.as_ref(), &shown_id, change_error.as_ref())
     };
     let action_now = {
         let held = act_pick.read().clone();
@@ -13978,6 +15174,9 @@ pub fn CollaborationList(port: Arc<dyn ServicePort>, holding_slug: String) -> El
             let replay_for_submit = link_replay_held_now;
             let linked_for_submit = linked;
             Callback::new(move |_: ()| {
+                if link_draft.read().is_some() && linked_for_submit.pending() {
+                    return;
+                }
                 if replay_for_submit {
                     link_key_error.set(None);
                     let mut r = linked_for_submit;
@@ -14029,7 +15228,18 @@ pub fn CollaborationList(port: Arc<dyn ServicePort>, holding_slug: String) -> El
         reason: Callback::new(move |value: String| unlink_reason.set(value)),
         submit: {
             let rel_for_submit = shown_rel.clone();
+            let replay_for_submit = unlink_replay_held_now;
+            let saved_for_submit = unlinked;
             Callback::new(move |_: ()| {
+                if replay_for_submit {
+                    unlink_key_error.set(None);
+                    let mut r = saved_for_submit;
+                    r.restart();
+                    return;
+                }
+                if unlink_draft.read().is_some() && saved_for_submit.pending() {
+                    return;
+                }
                 let Some(rel) = rel_for_submit.clone() else {
                     return;
                 };
@@ -14069,6 +15279,9 @@ pub fn CollaborationList(port: Arc<dyn ServicePort>, holding_slug: String) -> El
             let replay_for_submit = new_card_replay_held_now;
             let created_for_submit = created;
             Callback::new(move |_: ()| {
+                if new_card_draft.read().is_some() && created_for_submit.pending() {
+                    return;
+                }
                 if replay_for_submit {
                     new_card_key_error.set(None);
                     let mut r = created_for_submit;
@@ -14118,7 +15331,18 @@ pub fn CollaborationList(port: Arc<dyn ServicePort>, holding_slug: String) -> El
         reason: Callback::new(move |value: String| act_reason.set(value)),
         submit: {
             let card_for_submit = shown_card.clone();
+            let replay_for_submit = card_replay_held_now;
+            let saved_for_submit = changed;
             Callback::new(move |_: ()| {
+                if replay_for_submit {
+                    card_key_error.set(None);
+                    let mut r = saved_for_submit;
+                    r.restart();
+                    return;
+                }
+                if card_draft.read().is_some() && saved_for_submit.pending() {
+                    return;
+                }
                 let Some(card) = card_for_submit.clone() else {
                     return;
                 };
@@ -14248,20 +15472,32 @@ pub fn CollaborationList(port: Arc<dyn ServicePort>, holding_slug: String) -> El
                     h2 { class: "svc-h2", "Linked records" }
                     {relation_detail(rel)}
                 }
-                {unlink_view(can_write, &unlink_reason.read().clone(), saving_unlink, saved_unlink.as_ref(), unlink_error.as_ref(), unlink_key_error_now.as_deref(), unlink_handlers)}
+                {unlink_view(can_write, &unlink_reason.read().clone(), saving_unlink, unlink_replay_held_now, saved_unlink.as_ref(), unlink_error.as_ref(), unlink_key_error_now.as_deref(), unlink_handlers)}
             }
             if let Some(card) = &shown_card {
                 section { class: "svc-card", aria_label: "Action card record",
                     h2 { class: "svc-h2", "Action card" }
                     {card_detail(card)}
                 }
-                {card_action_view(card, &people_now, can_write, can_review, action_now, &act_owner.read().clone(), &act_due.read().clone(), &act_evidence.read().clone(), &act_reason.read().clone(), saving_change, saved_change.as_ref(), change_error.as_ref(), card_key_error_now.as_deref(), card_handlers)}
+                {card_action_view(card, &people_now, can_write, can_review, action_now, &act_owner.read().clone(), &act_due.read().clone(), &act_evidence.read().clone(), &act_reason.read().clone(), saving_change, card_replay_held_now, saved_change.as_ref(), change_error.as_ref(), card_key_error_now.as_deref(), card_handlers)}
             }
         }
     }
 }
 
 pub fn InboxList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}inbox", scope_key(&holding_slug, &port));
+    rsx! {
+        InboxListBodyView { key: "{scope}", port: SvcPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn InboxListBodyView(port: SvcPort, holding_slug: String) -> Element {
+    inbox_list_body(port.0, holding_slug)
+}
+
+fn inbox_list_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -14324,7 +15560,15 @@ pub fn InboxList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let saving = draft.read().is_some() && (*got_saved).is_none();
+    let saving = draft.read().is_some() && *saved.state().read() == UseResourceState::Pending;
+    let inbox_locked_now = {
+        let held = draft.read().clone();
+        let shown_id = shown
+            .as_ref()
+            .map(|item| item.id.clone())
+            .unwrap_or_default();
+        inbox_replay_held(held.as_ref(), &shown_id, save_error.as_ref())
+    };
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -14347,7 +15591,18 @@ pub fn InboxList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     });
     let submit = {
         let shown_for_submit = shown.clone();
+        let replay_for_submit = inbox_locked_now;
+        let saved_for_submit = saved;
         Callback::new(move |_: ()| {
+            if replay_for_submit {
+                key_error.set(None);
+                let mut r = saved_for_submit;
+                r.restart();
+                return;
+            }
+            if draft.read().is_some() && saved_for_submit.pending() {
+                return;
+            }
             let Some(item) = shown_for_submit.clone() else {
                 return;
             };
@@ -14428,6 +15683,14 @@ pub fn InboxList(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
                     }
                     if saving {
                         p { class: "svc-muted", role: "status", "Saving…" }
+                    } else if inbox_locked_now {
+                        div { class: "svc-actions",
+                            button {
+                                class: "svc-btn",
+                                onclick: move |_| submit.call(()),
+                                "Try again"
+                            }
+                        }
                     } else if can_write && saved_receipt.is_none() {
                         div { class: "svc-actions",
                             for act in inbox_actions(item, can_write) {
@@ -14652,6 +15915,18 @@ pub fn executive_evidence_record_row(record: &ExecutiveEvidenceRecord) -> Row {
 
 #[allow(non_snake_case)]
 pub fn ExecutiveScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}executive", scope_key(&holding_slug, &port));
+    rsx! {
+        ExecutiveBodyView { key: "{scope}", port: SvcPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn ExecutiveBodyView(port: SvcPort, holding_slug: String) -> Element {
+    executive_body(port.0, holding_slug)
+}
+
+fn executive_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let mut metric_pick = use_signal(|| ExecutiveMetric::Open);
     let mut breakdown_pick = use_signal(|| ExecutiveBreakdown::Default);
     let mut from_text = use_signal(String::new);
@@ -14669,10 +15944,11 @@ pub fn ExecutiveScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Elem
         let p = second.clone();
         async move {
             let want = submitted.read().clone();
-            match want {
-                Some(query) => p.executive_report(&query).await.map(Some),
+            let result = match want.as_ref() {
+                Some(query) => p.executive_report(query).await.map(Some),
                 None => Ok(None),
-            }
+            };
+            fresh_or_none(selection_current(&want, &*submitted.read()), result)
         }
     });
     let third = port.clone();
@@ -14695,7 +15971,12 @@ pub fn ExecutiveScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Elem
                 let mut query = base.clone();
                 query.evidence_limit = Some(limit);
                 query.before = cursor.take();
-                match p.executive_report(&query).await? {
+                let page_result = p.executive_report(&query).await;
+                let now = (submitted.read().clone(), *evidence_pages.read());
+                if !selection_current(&(Some(base.clone()), pages), &now) {
+                    return Ok(None);
+                }
+                match page_result? {
                     ExecutiveReport::Evidence(page) => {
                         cursor = executive_next_cursor(&page, limit);
                         more = cursor.is_some();
@@ -14948,6 +16229,18 @@ pub fn ExecutiveScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Elem
 
 #[allow(non_snake_case)]
 pub fn ExecutiveEvidenceScreen(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}executive-evidence", scope_key(&holding_slug, &port));
+    rsx! {
+        ExecutiveEvidenceBodyView { key: "{scope}", port: SvcPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn ExecutiveEvidenceBodyView(port: SvcPort, holding_slug: String) -> Element {
+    executive_evidence_body(port.0, holding_slug)
+}
+
+fn executive_evidence_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let mut from_text = use_signal(String::new);
     let mut to_text = use_signal(String::new);
     let mut currency_text = use_signal(|| "THB".to_owned());
@@ -14970,15 +16263,19 @@ pub fn ExecutiveEvidenceScreen(port: Arc<dyn ServicePort>, holding_slug: String)
             if page_count == 0 {
                 return Ok(None);
             }
+            let started = (Some(base.clone()), page_count);
             let mut cursor: Option<String> = None;
             let mut items: Vec<ExecutiveEvidenceItem> = Vec::new();
             let mut more = false;
             for _ in 0..page_count {
                 let mut query = base.query.clone();
                 query.cursor = cursor.take();
-                let page = p
-                    .executive_evidence_search(&query, &base.key)
-                    .await?;
+                let page_result = p.executive_evidence_search(&query, &base.key).await;
+                let now = (submitted.read().clone(), *pages.read());
+                if !selection_current(&started, &now) {
+                    return Ok(None);
+                }
+                let page = page_result?;
                 cursor = page.next_cursor.clone();
                 more = page.has_more;
                 items.extend(page.items);
@@ -14994,13 +16291,14 @@ pub fn ExecutiveEvidenceScreen(port: Arc<dyn ServicePort>, holding_slug: String)
         let p = second.clone();
         async move {
             let want = open_draft.read().clone();
-            match want {
+            let result = match want.as_ref() {
                 Some(draft) => p
                     .executive_evidence_open(&draft.query, &draft.id, &draft.key)
                     .await
                     .map(Some),
                 None => Ok(None),
-            }
+            };
+            fresh_or_none(selection_current(&want, &*open_draft.read()), result)
         }
     });
     let retry_found = Callback::new(move |_: ()| {
@@ -15301,6 +16599,56 @@ mod tests {
     }
 
     #[test]
+    fn stale_selection_completion_rejected_for_data_and_error() {
+        let started = Some("job-a".to_owned());
+        let newer = Some("job-b".to_owned());
+        assert!(selection_current(&started, &started.clone()));
+        assert!(!selection_current(&started, &newer));
+        let data: Result<Option<String>, ServiceError> = Ok(Some("prior".to_owned()));
+        assert!(matches!(
+            fresh_or_none(true, data.clone()),
+            Ok(Some(value)) if value == "prior"
+        ));
+        assert!(matches!(fresh_or_none(false, data), Ok(None)));
+        let failure: Result<Option<String>, ServiceError> =
+            Err(ServiceError::Unavailable("prior".to_owned()));
+        assert!(matches!(
+            fresh_or_none(true, failure.clone()),
+            Err(ServiceError::Unavailable(message)) if message == "prior"
+        ));
+        assert!(matches!(fresh_or_none(false, failure), Ok(None)));
+        let review_started = Some((
+            "w1".to_owned(),
+            "p1".to_owned(),
+            "2026-01-01".to_owned(),
+        ));
+        assert!(selection_current(&review_started, &review_started.clone()));
+        assert!(!selection_current(&review_started, &None));
+        assert!(selection_current(
+            &VisitPurpose::SitePhoto,
+            &VisitPurpose::SitePhoto
+        ));
+        assert!(!selection_current(
+            &VisitPurpose::SitePhoto,
+            &VisitPurpose::TechnicianReport
+        ));
+        let source = include_str!("screens.rs");
+        assert!(source.contains(
+            "fresh_or_none(selection_current(&want, &*picked.read()), result)"
+        ));
+        assert!(source.contains(
+            "fresh_or_none(selection_current(&want, &*submitted.read()), result)"
+        ));
+        assert!(source.contains("selection_current(&(Some(base.clone()), pages), &now)"));
+        assert!(source.contains("selection_current(&started, &now)"));
+        assert!(source.contains("if selection_current(&started, &*purpose.read())"));
+        assert!(source.contains("if selection_current(&picked, &*review.read())"));
+        assert!(source.contains(
+            "fresh_or_none(selection_current(&want, &*open_draft.read()), result)"
+        ));
+    }
+
+    #[test]
     fn actions_follow_status() {
         assert_eq!(
             actions_for(&job("j1", "open")),
@@ -15421,6 +16769,20 @@ mod tests {
         assert!(!draft_ok(DispatchAction::Dispatch, "", "", "no"));
         assert!(draft_ok(DispatchAction::Dispatch, "", "", "Ready now"));
         assert!(draft_ok(DispatchAction::Start, "", "", "Begin work"));
+    }
+
+    #[test]
+    fn dispatch_field_invalid_only_when_entered_value_is_wrong() {
+        assert!(!dispatch_at_invalid(""));
+        assert!(!dispatch_at_invalid("   "));
+        assert!(!dispatch_at_invalid("2024-03-01T09:00:00"));
+        assert!(dispatch_at_invalid("2024-13-01T09:00:00"));
+        assert!(dispatch_at_invalid("not-a-date"));
+        assert!(!dispatch_reason_invalid(""));
+        assert!(!dispatch_reason_invalid("   "));
+        assert!(!dispatch_reason_invalid("Book it"));
+        assert!(dispatch_reason_invalid("no"));
+        assert!(dispatch_reason_invalid(&"x".repeat(3001)));
     }
 
     #[test]
@@ -16167,6 +17529,158 @@ mod tests {
     }
 
     #[test]
+    fn job_reload_only_on_denied_or_conflict() {
+        assert!(job_reload(&ServiceError::Forbidden));
+        assert!(job_reload(&ServiceError::Conflict("stale".into(), None)));
+        assert!(!job_reload(&ServiceError::Unauthorized));
+        assert!(!job_reload(&ServiceError::Unavailable("lost".into())));
+        assert!(!job_reload(&ServiceError::NotFound));
+        assert!(!job_reload(&ServiceError::Invalid("bad".into())));
+    }
+
+    #[test]
+    fn completion_draft_survives_reload_after_failed_close() {
+        assert!(completion_draft_survives_reload(&ServiceError::Forbidden));
+        assert!(completion_draft_survives_reload(&ServiceError::Conflict(
+            "stale".into(),
+            None
+        )));
+        assert!(completion_draft_survives_reload(&ServiceError::Unavailable(
+            "saved but unread".into()
+        )));
+        assert!(completion_draft_survives_reload(&ServiceError::Unauthorized));
+        assert!(!completion_draft_survives_reload(&ServiceError::NotFound));
+        assert!(!completion_draft_survives_reload(&ServiceError::Invalid(
+            "bad".into()
+        )));
+    }
+
+    #[test]
+    fn work_order_draft_survives_reload_only_same_record_after_survivable_error() {
+        let conflict = ServiceError::Conflict("stale".into(), None);
+        let resume = ResumeDraft {
+            id: "j1".to_owned(),
+            expected_version: 3,
+            reason: "Access restored".to_owned(),
+            key: "k1".to_owned(),
+        };
+        let open = OpenDraft {
+            job_id: "j1".to_owned(),
+            source_version: 3,
+            policy_id: "pol1".to_owned(),
+            policy_version: 1,
+            title: "Gate locked".to_owned(),
+            issue: "No access to plant room".to_owned(),
+            priority: "normal".to_owned(),
+            owner_id: "user1".to_owned(),
+            key: "k2".to_owned(),
+        };
+        assert!(work_order_draft_survives_reload(
+            Some(&conflict),
+            Some(resume.id.as_str()),
+            "j1"
+        ));
+        assert!(work_order_draft_survives_reload(
+            Some(&conflict),
+            Some(open.job_id.as_str()),
+            "j1"
+        ));
+        assert!(work_order_draft_survives_reload(
+            Some(&ServiceError::Forbidden),
+            Some("j1"),
+            "j1"
+        ));
+        assert!(work_order_draft_survives_reload(
+            Some(&ServiceError::Unavailable("lost".into())),
+            Some("j1"),
+            "j1"
+        ));
+        assert!(work_order_draft_survives_reload(
+            Some(&ServiceError::Unauthorized),
+            Some("j1"),
+            "j1"
+        ));
+        assert!(!work_order_draft_survives_reload(
+            Some(&conflict),
+            Some("j1"),
+            "j2"
+        ));
+        assert!(!work_order_draft_survives_reload(
+            Some(&conflict),
+            Some("j1"),
+            ""
+        ));
+        assert!(!work_order_draft_survives_reload(
+            Some(&conflict),
+            None,
+            "j1"
+        ));
+        assert!(!work_order_draft_survives_reload(None, Some("j1"), "j1"));
+        assert!(!work_order_draft_survives_reload(
+            Some(&ServiceError::NotFound),
+            Some("j1"),
+            "j1"
+        ));
+        assert!(!work_order_draft_survives_reload(
+            Some(&ServiceError::Invalid("bad".into())),
+            Some("j1"),
+            "j1"
+        ));
+    }
+
+    #[test]
+    fn agreement_workspace_stale_invalidates_replay_but_generic_loss_preserves_it() {
+        let stale = ServiceError::Unavailable("malformed agreement workspace".to_owned());
+        assert!(agreement_workspace_stale(&stale));
+        assert!(!agreement_workspace_stale(&ServiceError::Unavailable(
+            "lost response".to_owned()
+        )));
+        assert!(!agreement_workspace_stale(&ServiceError::Unavailable(
+            "malformed agreement workspace ".to_owned()
+        )));
+        assert!(!agreement_workspace_stale(&ServiceError::Forbidden));
+        assert!(!agreement_workspace_stale(&ServiceError::Conflict(
+            "malformed agreement workspace".to_owned(),
+            None
+        )));
+        assert!(!agreement_workspace_stale(&ServiceError::Unauthorized));
+        let request = RequestDraft {
+            agreement_id: "a1".to_owned(),
+            agreement_version: 3,
+            title: "Repair".to_owned(),
+            issue: "Compressor fault".to_owned(),
+            site: "Plant 2".to_owned(),
+            technician_id: "tech1".to_owned(),
+            scheduled_at: None,
+            key: "k1".to_owned(),
+        };
+        let lost = ServiceError::Unavailable("lost response".to_owned());
+        let mut held = Some(request.clone());
+        let created: Option<Result<String, ServiceError>> = Some(Err(lost.clone()));
+        let workspace: Option<Result<String, ServiceError>> = Some(Ok("ready".to_owned()));
+        let workspace_view = view(workspace.as_ref());
+        let workspace_stale =
+            matches!(&workspace_view, View::Fail(error) if agreement_workspace_stale(error));
+        let error = match view(created.as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        };
+        assert!(request_replay_held(held.as_ref(), "a1", error.as_ref()) && !workspace_stale);
+        assert!(held.as_ref().is_some_and(|draft| draft.key == "k1"));
+        let stale_workspace: Option<Result<String, ServiceError>> = Some(Err(stale.clone()));
+        let stale_view = view(stale_workspace.as_ref());
+        let stale_now =
+            matches!(&stale_view, View::Fail(error) if agreement_workspace_stale(error));
+        assert!(stale_now);
+        assert!(!(request_replay_held(held.as_ref(), "a1", error.as_ref()) && !stale_now));
+        if stale_now {
+            held = None;
+        }
+        assert!(!request_replay_held(held.as_ref(), "a1", error.as_ref()));
+        assert!(!request_replay_held(Some(&request), "a2", Some(&lost)));
+    }
+
+    #[test]
     fn resume_open_only_in_exception() {
         assert!(resume_open(&job("j1", "exception")));
         assert!(!resume_open(&job("j1", "in_visit")));
@@ -16251,6 +17765,153 @@ mod tests {
         assert!(!cancel_draft_ok("  no  "));
         assert!(cancel_draft_ok(&"x".repeat(3000)));
         assert!(!cancel_draft_ok(&"x".repeat(3001)));
+    }
+
+    #[test]
+    fn unlocked_mutations_replay_held_lock_only_retryable_same_scope() {
+        let lost = ServiceError::Unavailable("lost response".into());
+        let conflict = ServiceError::Conflict("Refresh".into(), None);
+        let exc = ExceptionDraft {
+            id: "e1".to_owned(),
+            action: ExceptionAction::Acknowledge,
+            expected_version: 1,
+            owner_id: None,
+            resolution: None,
+            priority: None,
+            reason: "Triaging now".to_owned(),
+            key: "k1".to_owned(),
+        };
+        assert!(exception_replay_held(Some(&exc), "e1", Some(&lost)));
+        assert!(exception_replay_held(
+            Some(&exc),
+            "e1",
+            Some(&ServiceError::Unauthorized)
+        ));
+        assert!(!exception_replay_held(Some(&exc), "e2", Some(&lost)));
+        assert!(!exception_replay_held(Some(&exc), "e1", Some(&conflict)));
+        assert!(!exception_replay_held(Some(&exc), "e1", None));
+        assert!(!exception_replay_held(None, "e1", Some(&lost)));
+        let parts = PartsWant::Confirm(ExistingDraft {
+            expected_version: 0,
+            context_key: "ctx-1".to_owned(),
+            reason: "Reviewed mapping".to_owned(),
+            key: "k1".to_owned(),
+        });
+        assert!(parts_replay_held(Some(&parts), "ctx-1", Some(&lost)));
+        assert!(!parts_replay_held(Some(&parts), "ctx-2", Some(&lost)));
+        assert!(!parts_replay_held(Some(&parts), "ctx-1", Some(&conflict)));
+        assert!(!parts_replay_held(None, "ctx-1", Some(&lost)));
+        let review = AgreementReviewDraft {
+            id: "a1".to_owned(),
+            action: AgreementReviewAction::Activate,
+            expected_version: 1,
+            reason: "Approved".to_owned(),
+            key: "k1".to_owned(),
+        };
+        assert!(agreement_review_replay_held(Some(&review), "a1", Some(&lost)));
+        assert!(!agreement_review_replay_held(Some(&review), "a2", Some(&lost)));
+        assert!(!agreement_review_replay_held(
+            Some(&review),
+            "a1",
+            Some(&ServiceError::Forbidden)
+        ));
+        assert!(!agreement_review_replay_held(None, "a1", Some(&lost)));
+        let card = CardDraft {
+            id: "c1".to_owned(),
+            action: CardAct::Complete,
+            expected_version: 1,
+            owner_id: None,
+            due_at: None,
+            evidence: None,
+            reason: "Evidence attached".to_owned(),
+            key: "k1".to_owned(),
+        };
+        assert!(card_replay_held(Some(&card), "c1", Some(&lost)));
+        assert!(!card_replay_held(Some(&card), "c2", Some(&lost)));
+        assert!(!card_replay_held(Some(&card), "c1", Some(&conflict)));
+        assert!(!card_replay_held(None, "c1", Some(&lost)));
+        let unlink = UnlinkDraft {
+            id: "r1".to_owned(),
+            expected_version: 1,
+            reason: "Duplicate link".to_owned(),
+            key: "k1".to_owned(),
+        };
+        assert!(unlink_replay_held(Some(&unlink), "r1", Some(&lost)));
+        assert!(!unlink_replay_held(Some(&unlink), "r2", Some(&lost)));
+        assert!(!unlink_replay_held(Some(&unlink), "r1", None));
+        assert!(!unlink_replay_held(None, "r1", Some(&lost)));
+        let inbox = InboxDraft {
+            id: "i1".to_owned(),
+            act: InboxAct::MarkRead,
+            key: "k1".to_owned(),
+        };
+        assert!(inbox_replay_held(Some(&inbox), "i1", Some(&lost)));
+        assert!(!inbox_replay_held(Some(&inbox), "i2", Some(&lost)));
+        assert!(!inbox_replay_held(Some(&inbox), "i1", Some(&conflict)));
+        assert!(!inbox_replay_held(None, "i1", Some(&lost)));
+        let decision = InitialDecisionDraft {
+            id: "count-1".to_owned(),
+            action: InitialCountAction::Submit,
+            expected_version: 1,
+            reason: None,
+            attachment_set_ids: vec![],
+            key: "k1".to_owned(),
+        };
+        assert!(initial_decision_replay_held(
+            Some(&decision),
+            "count-1",
+            Some(&lost)
+        ));
+        assert!(!initial_decision_replay_held(
+            Some(&decision),
+            "count-2",
+            Some(&lost)
+        ));
+        assert!(!initial_decision_replay_held(
+            Some(&decision),
+            "count-1",
+            Some(&conflict)
+        ));
+        assert!(!initial_decision_replay_held(None, "count-1", Some(&lost)));
+        let assign = InitialAssignDraft {
+            id: "count-1".to_owned(),
+            step_key: "step-1".to_owned(),
+            user_id: "u1".to_owned(),
+            expected_version: 1,
+            record_version: 1,
+            reason: "Reassign step".to_owned(),
+            key: "k1".to_owned(),
+        };
+        assert!(initial_assign_replay_held(
+            Some(&assign),
+            "count-1",
+            "step-1",
+            Some(&lost)
+        ));
+        assert!(!initial_assign_replay_held(
+            Some(&assign),
+            "count-1",
+            "step-2",
+            Some(&lost)
+        ));
+        assert!(!initial_assign_replay_held(
+            Some(&assign),
+            "count-2",
+            "step-1",
+            Some(&lost)
+        ));
+        assert!(!initial_assign_replay_held(
+            Some(&assign),
+            "count-1",
+            "step-1",
+            Some(&conflict)
+        ));
+        assert!(!initial_assign_replay_held(
+            None,
+            "count-1",
+            "step-1",
+            Some(&lost)
+        ));
     }
 
     #[test]
@@ -16350,6 +18011,67 @@ mod tests {
         assert!(reserve_replay_held(Some(&reserve), "j1", Some(&lost)));
         assert!(!reserve_replay_held(Some(&reserve), "j2", Some(&lost)));
         assert!(!reserve_replay_held(None, "j1", Some(&lost)));
+    }
+
+    #[test]
+    fn complete_submit_replays_same_job_only_and_blocks_in_flight_overwrite() {
+        let lost =
+            ServiceError::Unavailable("Saved, but the updated job could not be re-read.".into());
+        let conflict = ServiceError::Conflict("Refresh".into(), None);
+        let complete = CompleteDraft {
+            id: "j1".to_owned(),
+            expected_version: 4,
+            labor_minutes: 45,
+            evidence: "Meter reading photo captured".to_owned(),
+            customer_confirmation: "Site manager signed the visit note".to_owned(),
+            reason: "Work finished on site".to_owned(),
+            key: "k2".to_owned(),
+        };
+        assert_eq!(
+            complete_submit_of(Some(&complete), "j1", Some(&lost), false),
+            CompleteSubmit::Replay
+        );
+        assert_eq!(
+            complete_submit_of(
+                Some(&complete),
+                "j1",
+                Some(&ServiceError::Unauthorized),
+                false
+            ),
+            CompleteSubmit::Replay
+        );
+        assert_eq!(
+            complete_submit_of(Some(&complete), "j1", Some(&lost), true),
+            CompleteSubmit::Replay
+        );
+        assert_eq!(
+            complete_submit_of(Some(&complete), "j2", Some(&lost), false),
+            CompleteSubmit::Fresh
+        );
+        assert_eq!(
+            complete_submit_of(Some(&complete), "j1", Some(&conflict), false),
+            CompleteSubmit::Fresh
+        );
+        assert_eq!(
+            complete_submit_of(Some(&complete), "j1", None, true),
+            CompleteSubmit::Pending
+        );
+        assert_eq!(
+            complete_submit_of(Some(&complete), "j2", None, true),
+            CompleteSubmit::Fresh
+        );
+        assert_eq!(
+            complete_submit_of(Some(&complete), "j1", None, false),
+            CompleteSubmit::Fresh
+        );
+        assert_eq!(
+            complete_submit_of(None, "j1", Some(&lost), false),
+            CompleteSubmit::Fresh
+        );
+        assert_eq!(
+            complete_submit_of(None, "j1", None, false),
+            CompleteSubmit::Fresh
+        );
     }
 
     #[test]
@@ -16865,6 +18587,26 @@ mod tests {
     }
 
     #[test]
+    fn card_source_href_only_accepts_field_service_relative_path() {
+        assert_eq!(
+            card_source_href(&card("open", true)),
+            Some("/field-service/job1")
+        );
+        let mut absolute = card("open", true);
+        absolute.source_href = "https://example.com/field-service/job1".to_owned();
+        assert_eq!(card_source_href(&absolute), None);
+        let mut other_path = card("open", true);
+        other_path.source_href = "/finance/invoices/inv1".to_owned();
+        assert_eq!(card_source_href(&other_path), None);
+        let mut nested = card("open", true);
+        nested.source_href = "/field-service/job1/extra".to_owned();
+        assert_eq!(card_source_href(&nested), None);
+        let mut blank = card("open", true);
+        blank.source_href = "/field-service/".to_owned();
+        assert_eq!(card_source_href(&blank), None);
+    }
+
+    #[test]
     fn collab_drafts_mirror_wire_rules() {
         assert!(link_draft_ok(
             "field_service_order",
@@ -17034,6 +18776,20 @@ mod tests {
     }
 
     #[test]
+    fn stock_branch_preparation_needed_when_no_branch() {
+        let mut ws = count_workspace();
+        assert!(!stock_branch_preparation_needed(&ws));
+        ws.branches.clear();
+        assert!(stock_branch_preparation_needed(&ws));
+        assert!(!stock_warehouse_open(&ws));
+        ws.can_create_warehouse = false;
+        assert!(!stock_branch_preparation_needed(&ws));
+        ws.can_create_warehouse = true;
+        ws.available = false;
+        assert!(!stock_branch_preparation_needed(&ws));
+    }
+
+    #[test]
     fn stock_warehouse_draft_gates_branch_code_name() {
         let ws = count_workspace();
         assert!(stock_warehouse_draft_ok(&ws, "br1", "WH1", "Main warehouse"));
@@ -17068,6 +18824,7 @@ mod tests {
             "12.50",
             "700"
         ));
+        assert!(!stock_product_draft_ok("SKU1", "Filter", "each", "", "12.50", "0"));
         assert!(!stock_product_draft_ok("S", "Filter", "each", "none", "12.50", "0"));
         assert!(!stock_product_draft_ok(
             "SKU1",
@@ -17839,6 +19596,95 @@ mod tests {
     }
 
     #[test]
+    fn settings_read_only_when_every_panel_closed() {
+        let mut prereqs = prereq_sample();
+        prereqs.available = false;
+        prereqs.can_create_chart = false;
+        prereqs.can_create_account = false;
+        prereqs.can_create_period = false;
+        prereqs.can_confirm_rate = false;
+        let mut setup = PartsSetup {
+            company_id: "co1".to_owned(),
+            available: false,
+            schema_available: false,
+            configured: Some(true),
+            source_ready: true,
+            version: Some(1),
+            can_configure: false,
+            can_confirm_existing: false,
+            context_key: None,
+            configuration: None,
+            charts: Vec::new(),
+            accounts: Vec::new(),
+            expected_sales_defaults: None,
+            approved_sales_defaults: None,
+            unavailable_reason: Some("authority-required".to_owned()),
+        };
+        let mut ws = count_workspace();
+        ws.available = false;
+        assert!(settings_read_only(&prereqs, &setup, &ws));
+        prereqs.available = true;
+        prereqs.can_confirm_rate = true;
+        assert!(!settings_read_only(&prereqs, &setup, &ws));
+        prereqs.available = false;
+        prereqs.can_confirm_rate = false;
+        setup.available = true;
+        setup.can_configure = true;
+        setup.configured = Some(false);
+        setup.context_key = Some("ctx-1".to_owned());
+        assert!(!settings_read_only(&prereqs, &setup, &ws));
+        setup.available = false;
+        ws.available = true;
+        assert!(!settings_read_only(&prereqs, &setup, &ws));
+    }
+
+    #[test]
+    fn settings_notices_surface_denied_reasons() {
+        assert_eq!(
+            prereq_unavailable_text(Some("authority-required")),
+            "Finance references require current Company Finance authority; rate confirmation uses its original approver. Stock roles continue without reading Finance references."
+        );
+        assert_eq!(
+            prereq_unavailable_text(Some("purchase-required")),
+            parts_unavailable_text(Some("purchase-required"))
+        );
+        let mut ws = count_workspace();
+        assert_eq!(
+            initial_notice_text(&ws),
+            Some(initial_unavailable_text(Some("selection-required")))
+        );
+        ws.unavailable_reason = Some("schema-required".to_owned());
+        assert!(initial_notice_text(&ws).is_some());
+        ws.unavailable_reason = Some("stock-authority-required".to_owned());
+        assert_eq!(initial_notice_text(&ws), None);
+        ws.unavailable_reason = None;
+        assert_eq!(initial_notice_text(&ws), None);
+        let mut setup = PartsSetup {
+            company_id: "co1".to_owned(),
+            available: true,
+            schema_available: true,
+            configured: Some(true),
+            source_ready: false,
+            version: Some(1),
+            can_configure: false,
+            can_confirm_existing: false,
+            context_key: None,
+            configuration: None,
+            charts: Vec::new(),
+            accounts: Vec::new(),
+            expected_sales_defaults: None,
+            approved_sales_defaults: None,
+            unavailable_reason: Some("sales-defaults-required".to_owned()),
+        };
+        assert!(parts_existing_pending(&setup));
+        setup.source_ready = true;
+        assert!(!parts_existing_pending(&setup));
+        setup.configured = Some(false);
+        setup.source_ready = false;
+        assert!(!parts_existing_pending(&setup));
+    }
+
+    #[test]
     fn prereq_draft_rules_mirror_server_validation() {
         let prereqs = prereq_sample();
         assert!(prereq_chart_ok("Main Chart", "thb", ""));
@@ -17865,6 +19711,12 @@ mod tests {
         assert!(!prereq_account_ok(
             &prereqs, "chart-1", "1100", "Receivables", "asset", "", "", "bogus"
         ));
+        assert!(!prereq_account_ok(
+            &prereqs, "chart-1", "1100", "Receivables", "", "", "", "none"
+        ));
+        assert!(!prereq_account_ok(
+            &prereqs, "chart-1", "1100", "Receivables", "asset", "", "", ""
+        ));
         assert!(prereq_period_ok("2026-01", "2026-01-01", "2026-01-31"));
         assert!(!prereq_period_ok("2026-01", "2026-02-01", "2026-01-01"));
         assert!(!prereq_period_ok("2026-02", "2023-02-29", "2023-03-01"));
@@ -17874,6 +19726,15 @@ mod tests {
         assert!(!prereq_rate_ok("thb", "2026-01-01", "35", ""));
         assert!(!prereq_rate_ok("THB", "2026-01-01", "0", ""));
         assert!(!prereq_rate_ok("THB", "2026-13-01", "35", ""));
+    }
+
+    #[test]
+    fn prereq_account_control_flag_derives_from_kind() {
+        assert!(prereq_account_is_control("receivable"));
+        assert!(prereq_account_is_control("payable"));
+        assert!(prereq_account_is_control("bank"));
+        assert!(!prereq_account_is_control("none"));
+        assert!(!prereq_account_is_control(" none "));
     }
 
     #[test]
@@ -17950,6 +19811,60 @@ mod tests {
             "ctx-1",
             Some(&err)
         ));
+    }
+
+    #[test]
+    fn prereq_replay_locks_block_duplicates_and_stale_chart_selection() {
+        let prereqs = prereq_sample();
+        let err = ServiceError::Unavailable("down".to_owned());
+        let chart_want = PrereqWant::Chart(PrereqChartDraft {
+            context_key: "ctx-1".to_owned(),
+            name: "Main Chart".to_owned(),
+            base_currency: "THB".to_owned(),
+            accounting_basis: None,
+            key: "k1".to_owned(),
+        });
+        assert_eq!(
+            prereq_replay_locks(Some(&chart_want), "ctx-1", Some(&err), &prereqs.charts),
+            [true, false, false, false]
+        );
+        assert_eq!(
+            prereq_replay_locks(Some(&chart_want), "ctx-2", Some(&err), &prereqs.charts),
+            [false; 4]
+        );
+        assert_eq!(
+            prereq_replay_locks(
+                Some(&chart_want),
+                "ctx-1",
+                Some(&ServiceError::Forbidden),
+                &prereqs.charts
+            ),
+            [false; 4]
+        );
+        let account_want = PrereqWant::Account(PrereqAccountDraft {
+            context_key: "ctx-1".to_owned(),
+            chart_id: "chart-1".to_owned(),
+            code: "1100".to_owned(),
+            name: "Receivables".to_owned(),
+            category: "asset".to_owned(),
+            parent_id: None,
+            currency: None,
+            is_control: false,
+            control_kind: "none".to_owned(),
+            key: "k2".to_owned(),
+        });
+        assert_eq!(
+            prereq_replay_locks(Some(&account_want), "ctx-1", Some(&err), &prereqs.charts),
+            [false, true, false, false]
+        );
+        assert_eq!(
+            prereq_replay_locks(Some(&account_want), "ctx-1", Some(&err), &[]),
+            [false; 4]
+        );
+        assert_eq!(
+            prereq_replay_locks(None, "ctx-1", Some(&err), &prereqs.charts),
+            [false; 4]
+        );
     }
 
     fn visit_link(link_state: &str, source_state: Option<&str>) -> VisitLink {
@@ -18139,5 +20054,133 @@ mod tests {
         };
         assert!(visit_withdraw_replay_held(Some(&withdraw), "link-1", Some(&err)));
         assert!(!visit_withdraw_replay_held(None, "link-1", Some(&err)));
+    }
+
+    use crate::port::{CollabPage, Fut};
+    use dioxus::prelude::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Denied(Arc<AtomicUsize>);
+
+    impl Denied {
+        fn hit(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    impl ServicePort for Denied {
+        fn list_jobs<'a>(&'a self) -> Fut<'a, JobPage> {
+            self.hit();
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn get_job<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Job>> {
+            self.hit();
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn list_exceptions<'a>(&'a self) -> Fut<'a, ExceptionPage> {
+            self.hit();
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn get_exception<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Exception>> {
+            self.hit();
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn get_job_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<JobDetail>> {
+            self.hit();
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn dispatch_roster<'a>(&'a self) -> Fut<'a, DispatchRoster> {
+            self.hit();
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn get_exception_detail<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> Fut<'a, Option<ExceptionDetail>> {
+            self.hit();
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn get_support<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<SupportDetail>> {
+            self.hit();
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn open_context<'a>(&'a self) -> Fut<'a, OpenContext> {
+            self.hit();
+            Box::pin(async move { Err(denied_err()) })
+        }
+
+        fn list_collaboration<'a>(&'a self) -> Fut<'a, CollabPage> {
+            self.hit();
+            Box::pin(async move { Err(denied_err()) })
+        }
+    }
+
+    fn denied_err() -> ServiceError {
+        ServiceError::Unavailable("denied".to_owned())
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct DeniedProps {
+        port: SvcPort,
+        holding_slug: String,
+        id: String,
+        section: String,
+    }
+
+    fn denied_root(props: DeniedProps) -> Element {
+        JobRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+    }
+
+    #[test]
+    fn job_record_section_selection_and_denied_state() {
+        use dioxus::dioxus_vdom::Mutation;
+
+        assert!(job_record_section_supported("overview"));
+        assert!(!job_record_section_supported("parts"));
+        assert!(!job_record_section_supported("history"));
+        assert!(!job_record_section_supported(""));
+        assert!(!job_record_section_supported("Overview"));
+        assert_eq!(job_record_section_or_default(None), Some("overview"));
+        assert_eq!(
+            job_record_section_or_default(Some("overview")),
+            Some("overview")
+        );
+        assert_eq!(job_record_section_or_default(Some("parts")), None);
+        assert_eq!(job_record_section_or_default(Some("")), None);
+        let calls = Arc::new(AtomicUsize::new(0));
+        for section in ["parts", "history", ""] {
+            let port: Arc<dyn ServicePort> = Arc::new(Denied(calls.clone()));
+            let props = DeniedProps {
+                port: SvcPort(port),
+                holding_slug: "acme".to_owned(),
+                id: "job1".to_owned(),
+                section: section.to_owned(),
+            };
+            let mut dom = VirtualDom::new_with_props(denied_root, props);
+            let mutations = dom.rebuild_to_vec();
+            let texts: Vec<String> = mutations
+                .edits
+                .iter()
+                .filter_map(|edit| match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        Some(value.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                texts.iter().any(|text| text.contains("Job not found")),
+                "denied section {section:?} rendered {texts:?}"
+            );
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 }

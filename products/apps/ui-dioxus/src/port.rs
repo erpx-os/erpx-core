@@ -3,8 +3,10 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use erpx_client::wire::{cursor_suffix, error_code, error_message, escape, valid_command_key};
-use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::wire::{
+    cursor_suffix, data_envelope, error_code, error_message, escape, text_of, valid_command_key,
+};
+use erpx_client::{Context, ContextIdentity, Transport, TransportResponse};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1900,13 +1902,16 @@ pub trait AppsPort: Send + Sync {
     }
 }
 
-const CTX_HEADERS: [&str; 6] = [
-    "x-erpx-context-company",
-    "x-erpx-context-assignment",
-    "x-erpx-context-revision",
-    "x-erpx-context-assignment-version",
-    "x-erpx-workspace-branch",
-    "x-erpx-workspace-department",
+const STALE_HEADERS: [&str; 9] = [
+    "x-erpx-context-branch",
+    "x-erpx-context-department",
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
+    "x-erpx-context-permissions",
+    "x-erpx-context-role",
+    "x-erpx-context-roles",
+    "x-erpx-requested-company",
 ];
 
 pub struct HttpAppsPort<T: Transport> {
@@ -1947,46 +1952,23 @@ impl<T: Transport> HttpAppsPort<T> {
             && user_id.chars().all(|ch| (' '..='~').contains(&ch))
         {
             self.context_user = Some(user_id);
+        } else {
+            self.context_user = None;
         }
         self
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
-        if let Some(context) = &self.context {
-            out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
-            out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((CTX_HEADERS[2].to_owned(), context.revision().to_string()));
-            out.push((
-                CTX_HEADERS[3].to_owned(),
-                context.assignment_version().to_string(),
-            ));
-            if let Some(branch) = context.branch() {
-                out.push((CTX_HEADERS[4].to_owned(), branch.to_owned()));
-            }
-            if let Some(department) = context.department() {
-                out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
-            }
-        }
-        if let Some(user_id) = &self.context_user {
-            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
-            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
-        }
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
-        }
+        let mut out = erpx_client::legal_wire::scoped_headers(
+            &self.headers,
+            self.context.as_ref(),
+            self.context_user.as_deref(),
+        );
+        out.retain(|(name, _)| {
+            !STALE_HEADERS
+                .iter()
+                .any(|seen| seen.eq_ignore_ascii_case(name))
+        });
         out
     }
 
@@ -2052,6 +2034,11 @@ impl<T: Transport> HttpAppsPort<T> {
         if self.slug.is_empty() {
             return Err(AppsError::Invalid("holding slug is required".into()));
         }
+        if !key_ok(key) {
+            return Err(AppsError::Invalid(
+                "a valid posting key is required".into(),
+            ));
+        }
         let mut headers = self.send_headers();
         headers.retain(|(name, _)| {
             !name.eq_ignore_ascii_case("content-type")
@@ -2064,9 +2051,7 @@ impl<T: Transport> HttpAppsPort<T> {
             }
         }
         headers.push(("content-type".to_owned(), "application/json".to_owned()));
-        if !key.is_empty() {
-            headers.push(("idempotency-key".to_owned(), key.to_owned()));
-        }
+        headers.push(("idempotency-key".to_owned(), key.to_owned()));
         let reply = self
             .transport
             .post(&self.url(suffix), &headers, body)
@@ -2221,7 +2206,7 @@ fn id_of(row: &Value) -> Option<String> {
 }
 
 fn req_str(row: &Value, key: &str) -> Option<String> {
-    row.get(key)?.as_str().map(str::to_owned)
+    text_of(row, key).map(str::to_owned)
 }
 
 fn req_int(row: &Value, key: &str) -> Option<i64> {
@@ -2521,7 +2506,10 @@ fn binding_ok(value: &str) -> bool {
                 || byte == b'.'
                 || byte == b'-'
         })
-        && value.split(['.', '_', '-']).next() != Some("core")
+        && !value.split('.').enumerate().any(|(index, segment)| {
+            segment == "core"
+                || (index == 0 && segment.split(['_', '-']).next() == Some("core"))
+        })
 }
 
 fn default_ok(kind: MenuFieldKind, value: &Value) -> bool {
@@ -2563,6 +2551,26 @@ fn rule_of(row: &Value) -> Option<(Option<i64>, Option<i64>, Option<i64>, Option
     Some(bounds)
 }
 
+fn audience_tags(row: &Value, key: &str) -> Option<Vec<String>> {
+    let tags = match row.get(key) {
+        None => return Some(Vec::new()),
+        Some(tags) => tags.as_array()?,
+    };
+    if tags.len() > 8 {
+        return None;
+    }
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut audience: Vec<String> = Vec::new();
+    for tag in tags {
+        let tag = tag.as_str()?;
+        if !bounded_text(tag, 64) || !seen.insert(tag) {
+            return None;
+        }
+        audience.push(tag.to_owned());
+    }
+    Some(audience)
+}
+
 fn menu_field_of(row: &Value) -> Option<MenuFieldDef> {
     let name = row.get("name")?.as_str()?;
     if !identifier_ok(name) {
@@ -2588,21 +2596,9 @@ fn menu_field_of(row: &Value) -> Option<MenuFieldDef> {
             Some(value.clone())
         }
     };
-    let mut audience: Vec<String> = Vec::new();
-    if let Some(tags) = row.get("audience") {
-        let tags = tags.as_array()?;
-        if tags.len() > 8 {
-            return None;
-        }
-        let mut seen: BTreeSet<&str> = BTreeSet::new();
-        for tag in tags {
-            let tag = tag.as_str()?;
-            if !bounded_text(tag, 64) || !seen.insert(tag) {
-                return None;
-            }
-            audience.push(tag.to_owned());
-        }
-    }
+    let audience = audience_tags(row, "audience")?;
+    audience_tags(row, "readAudience")?;
+    audience_tags(row, "exportAudience")?;
     let extension = row.get("extensionField")?.as_str()?;
     if !binding_ok(extension) {
         return None;
@@ -2718,6 +2714,20 @@ fn menu_cursor_of(data: &Value) -> Result<Option<String>, AppsError> {
     Ok(next_cursor)
 }
 
+fn submitted_value_ok(value: &Value) -> bool {
+    match value {
+        Value::String(text) => {
+            text.chars().count() <= 4000
+                && !text.chars().any(|character| {
+                    character.is_control() && character != '\n' && character != '\t'
+                })
+        }
+        Value::Bool(_) => true,
+        Value::Number(number) => number.as_i64().is_some(),
+        _ => false,
+    }
+}
+
 fn submitted_of(row: &Value, menu_id: &str, version: i64) -> Option<SubmittedMenu> {
     let got_id = row.get("menuId")?.as_str()?;
     let company_id = row.get("companyId")?.as_str()?;
@@ -2728,6 +2738,31 @@ fn submitted_of(row: &Value, menu_id: &str, version: i64) -> Option<SubmittedMen
         || !bounded_text(company_id, 180)
         || !binding_ok(collection)
     {
+        return None;
+    }
+    let mut counts: [Option<usize>; 2] = [None, None];
+    for (slot, key) in ["values", "extensionValues"].into_iter().enumerate() {
+        let map = match row.get(key) {
+            None => return None,
+            Some(Value::Object(map)) => map,
+            Some(_) => return None,
+        };
+        if map.len() > 100 {
+            return None;
+        }
+        for (name, value) in map {
+            let name_ok = if slot == 0 {
+                identifier_ok(name)
+            } else {
+                binding_ok(name)
+            };
+            if !name_ok || !submitted_value_ok(value) {
+                return None;
+            }
+        }
+        counts[slot] = Some(map.len());
+    }
+    if counts[0].is_none() || counts[1].is_none() || counts[0] != counts[1] {
         return None;
     }
     Some(SubmittedMenu {
@@ -5265,11 +5300,7 @@ fn executive_data_of(data: &Value) -> Result<ExecutiveData, AppsError> {
 }
 
 fn data_of(body: &str) -> Result<Value, AppsError> {
-    let root: Value =
-        serde_json::from_str(body).map_err(|error| AppsError::Unavailable(error.to_string()))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| AppsError::Unavailable("missing data envelope".into()))
+    data_envelope(body).map_err(AppsError::Unavailable)
 }
 
 fn rows_of<'a>(data: &'a Value, label: &str) -> Result<&'a Vec<Value>, AppsError> {
@@ -5382,19 +5413,16 @@ impl<T: Transport + Send + Sync> HttpAppsPort<T> {
 
 impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
     fn scope_stamp(&self) -> String {
-        match &self.context {
-            Some(context) => format!(
-                "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        let base = if self.context.is_none() && self.context_user.is_none() {
+            self.slug.clone()
+        } else {
+            format!(
+                "{}\u{1f}{}",
                 self.slug,
-                context.company(),
-                context.assignment(),
-                context.revision(),
-                context.assignment_version(),
-                context.branch().unwrap_or_default(),
-                context.department().unwrap_or_default()
-            ),
-            None => self.slug.clone(),
-        }
+                ContextIdentity::stamp_with_user(&self.context, self.context_user.as_deref())
+            )
+        };
+        ContextIdentity::stamp_with_selector(&base, &self.send_headers())
     }
 
     fn list_posts<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, PostPage> {
@@ -6212,11 +6240,12 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
         tag: Option<&'a str>,
     ) -> Fut<'a, crate::calendar::CalendarPage> {
         Box::pin(async move {
+            let headers = self.send_headers();
             crate::calendar::fetch_milestones(
                 &self.transport,
                 &self.base,
                 &self.slug,
-                &self.headers,
+                &headers,
                 self.context.as_ref(),
                 tag,
             )
@@ -7879,6 +7908,11 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
             if values.len() > 100 {
                 return Err(AppsError::Invalid("too many submitted fields".into()));
             }
+            for (name, value) in values {
+                if !identifier_ok(name) || !submitted_value_ok(value) {
+                    return Err(AppsError::Invalid("invalid submitted field".into()));
+                }
+            }
             if !key_ok(idempotency_key) {
                 return Err(AppsError::Invalid(
                     "a valid submission key is required".into(),
@@ -8021,14 +8055,14 @@ mod menu_tests {
     #[test]
     fn scope_stamp_tracks_slug_and_context() {
         let plain = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]));
-        assert_eq!(plain.scope_stamp(), "acme");
+        assert_eq!(plain.scope_stamp(), "4:acme|0|");
         let other_slug = HttpAppsPort::new(
             "http://127.0.0.1:4100",
             "northstar",
             vec![],
             Stub::new(vec![]),
         );
-        assert_eq!(other_slug.scope_stamp(), "northstar");
+        assert_eq!(other_slug.scope_stamp(), "9:northstar|0|");
         let ctx = Context::new("company", "assign", 3, 1, None, None).expect("valid context");
         let with_ctx =
             HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]))
@@ -8038,6 +8072,112 @@ mod menu_tests {
         let newer = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]))
             .with_context(ctx2);
         assert_ne!(newer.scope_stamp(), with_ctx.scope_stamp());
+    }
+
+    #[test]
+    fn scope_stamp_tracks_actor_module_destination_and_proof() {
+        let ctx = || Context::new("company", "assign", 3, 1, None, None).expect("valid context");
+        let build = |context: Context, user: Option<&str>| {
+            let port =
+                HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]))
+                    .with_context(context);
+            match user {
+                Some(user) => port.with_context_user(user),
+                None => port,
+            }
+        };
+        let first = build(ctx(), Some("user-1"));
+        assert_eq!(
+            first.scope_stamp(),
+            build(ctx(), Some("user-1")).scope_stamp()
+        );
+        assert_ne!(
+            first.scope_stamp(),
+            build(ctx(), Some("user-2")).scope_stamp()
+        );
+        assert_ne!(first.scope_stamp(), build(ctx(), None).scope_stamp());
+        assert_ne!(
+            first.scope_stamp(),
+            build(ctx().with_module("ops"), Some("user-1")).scope_stamp()
+        );
+        assert_ne!(
+            first.scope_stamp(),
+            build(ctx().with_destination("desk"), Some("user-1")).scope_stamp()
+        );
+        assert_ne!(
+            first.scope_stamp(),
+            build(ctx().with_proof("proof"), Some("user-1")).scope_stamp()
+        );
+        let plain = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]));
+        let actor_only = plain.with_context_user("user-1");
+        assert_ne!(actor_only.scope_stamp(), "4:acme|0|");
+    }
+
+    #[test]
+    fn scope_stamp_tracks_plain_requested_company() {
+        let build = |headers: Vec<(String, String)>| {
+            HttpAppsPort::new("http://127.0.0.1:4100", "acme", headers, Stub::new(vec![]))
+        };
+        let selector = |value: &str| {
+            vec![(
+                "x-erpx-requested-company".to_owned(),
+                value.to_owned(),
+            )]
+        };
+        assert_eq!(build(vec![]).scope_stamp(), "4:acme|0|");
+        assert!(build(selector("co-1"))
+            .send_headers()
+            .iter()
+            .all(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-requested-company")));
+        assert_eq!(build(selector("co-1")).scope_stamp(), "4:acme|0|");
+        assert_eq!(
+            build(selector("co-1")).scope_stamp(),
+            build(selector("co-2")).scope_stamp()
+        );
+        assert_eq!(
+            build(vec![("authorization".to_owned(), "Bearer secret".to_owned())])
+                .scope_stamp(),
+            "4:acme|0|"
+        );
+        assert_eq!(build(selector("bad\u{1}co")).scope_stamp(), "4:acme|0|");
+        assert_eq!(build(selector("")).scope_stamp(), "4:acme|0|");
+        let mut duplicated = selector("co-1");
+        duplicated.extend(selector("co-2"));
+        assert_eq!(build(duplicated).scope_stamp(), "4:acme|0|");
+        assert_eq!(
+            build(selector("co-1"))
+                .with_context_user("user-1")
+                .scope_stamp(),
+            build(vec![])
+                .with_context_user("user-1")
+                .scope_stamp()
+        );
+        let framed_slug = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "4:acme|0|",
+            vec![],
+            Stub::new(vec![]),
+        );
+        assert_eq!(framed_slug.scope_stamp(), "9:4:acme|0||0|");
+        assert_ne!(framed_slug.scope_stamp(), build(vec![]).scope_stamp());
+        let colliding_slug = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "x|1|1:a;",
+            vec![],
+            Stub::new(vec![]),
+        );
+        let colliding_selector = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "x",
+            selector("a"),
+            Stub::new(vec![]),
+        );
+        assert_eq!(colliding_slug.scope_stamp(), "8:x|1|1:a;|0|");
+        assert_eq!(colliding_selector.scope_stamp(), "1:x|0|");
+        assert_ne!(
+            colliding_slug.scope_stamp(),
+            colliding_selector.scope_stamp()
+        );
     }
 
     #[test]
@@ -8217,6 +8357,44 @@ mod menu_tests {
     }
 
     #[test]
+    fn post_inner_rejects_empty_and_invalid_keys_without_sending() {
+        let stub = Stub::new(vec![reply(200, r#"{"data":{}}"#)]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("idempotency-key".to_owned(), "stale-key-0001".to_owned())],
+            stub,
+        );
+        assert_eq!(
+            port.post_inner("/feed", "{}", "", true).err(),
+            Some(AppsError::Invalid("a valid posting key is required".into()))
+        );
+        assert_eq!(
+            port.post_inner("/feed", "{}", "bad key!", true).err(),
+            Some(AppsError::Invalid("a valid posting key is required".into()))
+        );
+        assert_eq!(calls.lock().expect("calls lock").len(), 0);
+        assert_eq!(
+            port.post_inner("/feed", "{}", "key-00000001", true)
+                .expect("valid key posts")
+                .status,
+            200
+        );
+        let logged = calls.lock().expect("calls lock");
+        assert_eq!(logged.len(), 1);
+        assert_eq!(
+            logged[0]
+                .2
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>(),
+            vec!["key-00000001"]
+        );
+    }
+
+    #[test]
     fn submit_maps_conflict_and_unavailable_without_success() {
         let conflict = Stub::new(vec![reply(
             409,
@@ -8246,6 +8424,93 @@ mod menu_tests {
                 "published menu version is required".into()
             ))
         );
+    }
+
+    #[test]
+    fn published_menu_rejects_core_bindings_and_bad_read_audiences() {
+        let bodies = [
+            r#"{"data":{"definition":{"id":"shift-record","companyId":"company","title":"Shift record","version":2,"state":"published","storage":{"collection":"ext.core"},"fields":[{"name":"note","label":"Note","kind":"text","extensionField":"shift.note"}]}}}"#,
+            r#"{"data":{"definition":{"id":"shift-record","companyId":"company","title":"Shift record","version":2,"state":"published","storage":{"collection":"ext_shift_records"},"fields":[{"name":"note","label":"Note","kind":"text","extensionField":"shift.core"}]}}}"#,
+            r#"{"data":{"definition":{"id":"shift-record","companyId":"company","title":"Shift record","version":2,"state":"published","storage":{"collection":"ext_shift_records"},"fields":[{"name":"note","label":"Note","kind":"text","readAudience":["managers","managers"],"extensionField":"shift.note"}]}}}"#,
+            r#"{"data":{"definition":{"id":"shift-record","companyId":"company","title":"Shift record","version":2,"state":"published","storage":{"collection":"ext_shift_records"},"fields":[{"name":"note","label":"Note","kind":"text","exportAudience":"managers","extensionField":"shift.note"}]}}}"#,
+        ];
+        for body in bodies {
+            let port = HttpAppsPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![],
+                Stub::new(vec![reply(200, body)]),
+            );
+            assert_eq!(
+                run(port.get_published_menu("shift-record")),
+                Err(AppsError::Unavailable("malformed published menu".into()))
+            );
+        }
+        let good = r#"{"data":{"definition":{"id":"shift-record","companyId":"company","title":"Shift record","version":2,"state":"published","storage":{"collection":"ext_shift_records"},"fields":[{"name":"note","label":"Note","kind":"text","readAudience":["managers"],"exportAudience":["managers"],"extensionField":"shift.note"}]}}}"#;
+        let port = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            Stub::new(vec![reply(200, good)]),
+        );
+        assert!(
+            run(port.get_published_menu("shift-record"))
+                .expect("published menu")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn submit_rejects_invalid_names_and_values_without_sending() {
+        let stub = Stub::new(vec![]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let mut bad_name = BTreeMap::new();
+        bad_name.insert("Bad Name".to_owned(), Value::String("ok".to_owned()));
+        let mut null_value = BTreeMap::new();
+        null_value.insert("note".to_owned(), Value::Null);
+        let mut float_value = BTreeMap::new();
+        float_value.insert("hours".to_owned(), serde_json::json!(1.5));
+        let mut nested_value = BTreeMap::new();
+        nested_value.insert("note".to_owned(), serde_json::json!({"x": 1}));
+        let mut long_value = BTreeMap::new();
+        long_value.insert("note".to_owned(), Value::String("x".repeat(4001)));
+        for values in [&bad_name, &null_value, &float_value, &nested_value, &long_value] {
+            assert_eq!(
+                run(port.submit_menu("shift-record", 2, values, "key-00000001")),
+                Err(AppsError::Invalid("invalid submitted field".into()))
+            );
+        }
+        assert_eq!(calls.lock().expect("calls lock").len(), 0);
+    }
+
+    #[test]
+    fn submit_rejects_malformed_receipt_values() {
+        let bodies = [
+            r#"{"data":{"menuId":"shift-record","companyId":"company","version":2,"collection":"ext_shift_records","values":[]}}"#,
+            r#"{"data":{"menuId":"shift-record","companyId":"company","version":2,"collection":"ext_shift_records","values":{"note":{"x":1}}}}"#,
+            r#"{"data":{"menuId":"shift-record","companyId":"company","version":2,"collection":"ext_shift_records","values":{"note":"ok"},"extensionValues":{"shift.note":"ok","shift.hours":4}}}"#,
+            r#"{"data":{"menuId":"shift-record","companyId":"company","version":2,"collection":"ext_shift_records","values":{"note":"ok"},"extensionValues":{"Bad Key":"ok"}}}"#,
+            r#"{"data":{"menuId":"shift-record","companyId":"company","version":2,"collection":"ext_shift_records","values":{"Bad Name":"ok"}}}"#,
+            r#"{"data":{"menuId":"shift-record","companyId":"company","version":2,"collection":"ext_shift_records","values":{"note":"ok"}}}"#,
+            r#"{"data":{"menuId":"shift-record","companyId":"company","version":2,"collection":"ext_shift_records"}}"#,
+        ];
+        for body in bodies {
+            let port = HttpAppsPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![],
+                Stub::new(vec![reply(200, body)]),
+            );
+            let mut values = BTreeMap::new();
+            values.insert("note".to_owned(), Value::String("ok".to_owned()));
+            assert_eq!(
+                run(port.submit_menu("shift-record", 2, &values, "key-00000001")),
+                Err(AppsError::Unavailable(
+                    "malformed submission receipt".into()
+                ))
+            );
+        }
     }
 
     #[test]
@@ -8770,6 +9035,260 @@ mod menu_tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn send_strips_stale_caller_authority_and_keeps_auth_headers() {
+        fn stamped<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            headers
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        fn forged() -> Vec<(String, String)> {
+            vec![
+                ("cookie".to_owned(), "session=abc".to_owned()),
+                ("authorization".to_owned(), "Bearer token".to_owned()),
+                ("x-erpx-context-company".to_owned(), "stale-co".to_owned()),
+                ("X-ERPX-Context-Assignment".to_owned(), "stale-asg".to_owned()),
+                ("x-erpx-context-revision".to_owned(), "999".to_owned()),
+                (
+                    "x-erpx-context-assignment-version".to_owned(),
+                    "999".to_owned(),
+                ),
+                ("x-erpx-workspace-branch".to_owned(), "stale-branch".to_owned()),
+                (
+                    "x-erpx-workspace-department".to_owned(),
+                    "stale-dept".to_owned(),
+                ),
+                ("x-erpx-context-branch".to_owned(), "stale-branch".to_owned()),
+                (
+                    "x-erpx-context-department".to_owned(),
+                    "stale-dept".to_owned(),
+                ),
+                ("x-erpx-context-module".to_owned(), "crm".to_owned()),
+                ("x-erpx-context-destination".to_owned(), "evil".to_owned()),
+                ("x-erpx-context-proof".to_owned(), "forged".to_owned()),
+                (
+                    "x-erpx-context-permissions".to_owned(),
+                    "admin".to_owned(),
+                ),
+                ("x-erpx-context-role".to_owned(), "owner".to_owned()),
+                ("x-erpx-context-roles".to_owned(), "owner".to_owned()),
+                ("x-erpx-requested-company".to_owned(), "stale-co".to_owned()),
+                ("X-ERPX-Context-Record".to_owned(), "stale-record".to_owned()),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+                ("x-erpx-context-user".to_owned(), "stale-user-2".to_owned()),
+            ]
+        }
+        const STALE: [&str; 16] = [
+            "x-erpx-context-company",
+            "x-erpx-context-assignment",
+            "x-erpx-context-revision",
+            "x-erpx-context-assignment-version",
+            "x-erpx-workspace-branch",
+            "x-erpx-workspace-department",
+            "x-erpx-context-branch",
+            "x-erpx-context-department",
+            "x-erpx-context-module",
+            "x-erpx-context-destination",
+            "x-erpx-context-proof",
+            "x-erpx-context-permissions",
+            "x-erpx-context-role",
+            "x-erpx-context-roles",
+            "x-erpx-requested-company",
+            "x-erpx-context-record",
+        ];
+        let ctx = Context::new(
+            "co-current",
+            "asg-current",
+            7,
+            3,
+            Some("bkk".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("valid context");
+        let stub = Stub::new(vec![reply(200, &definition("published"))]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", forged(), stub)
+            .with_context(ctx.clone())
+            .with_context_user("u-current");
+        run(port.get_published_menu("shift-record"))
+            .expect("published menu")
+            .expect("menu present");
+        let logged = calls.lock().expect("calls lock");
+        assert_eq!(logged.len(), 1);
+        let headers = &logged[0].2;
+        assert_eq!(stamped(headers, "x-erpx-context-company"), vec!["co-current"]);
+        assert_eq!(
+            stamped(headers, "x-erpx-context-assignment"),
+            vec!["asg-current"]
+        );
+        assert_eq!(stamped(headers, "x-erpx-context-revision"), vec!["7"]);
+        assert_eq!(
+            stamped(headers, "x-erpx-context-assignment-version"),
+            vec!["3"]
+        );
+        assert_eq!(stamped(headers, "x-erpx-workspace-branch"), vec!["bkk"]);
+        assert_eq!(stamped(headers, "x-erpx-workspace-department"), vec!["ops"]);
+        assert_eq!(stamped(headers, "x-erpx-context-user"), vec!["u-current"]);
+        for name in STALE {
+            if matches!(
+                name,
+                "x-erpx-context-company"
+                    | "x-erpx-context-assignment"
+                    | "x-erpx-context-revision"
+                    | "x-erpx-context-assignment-version"
+                    | "x-erpx-workspace-branch"
+                    | "x-erpx-workspace-department"
+            ) {
+                continue;
+            }
+            assert!(stamped(headers, name).is_empty(), "{name}");
+        }
+        assert_eq!(stamped(headers, "cookie"), vec!["session=abc"]);
+        assert_eq!(stamped(headers, "authorization"), vec!["Bearer token"]);
+        drop(logged);
+
+        let stub = Stub::new(vec![reply(200, &definition("published"))]);
+        let calls = stub.calls.clone();
+        let bare = HttpAppsPort::new("http://127.0.0.1:4100", "acme", forged(), stub);
+        run(bare.get_published_menu("shift-record"))
+            .expect("published menu")
+            .expect("menu present");
+        let logged = calls.lock().expect("calls lock");
+        let headers = &logged[0].2;
+        for name in STALE {
+            assert!(stamped(headers, name).is_empty(), "{name}");
+        }
+        assert!(stamped(headers, "x-erpx-context-user").is_empty());
+        assert_eq!(stamped(headers, "cookie"), vec!["session=abc"]);
+        drop(logged);
+
+        let stub = Stub::new(vec![reply(
+            201,
+            r#"{"data":{"id":"comment-key-00000003","version":1,"status":"published"}}"#,
+        )]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", forged(), stub)
+            .with_context(ctx.clone())
+            .with_context_user("u-current");
+        run(port.publish_comment_reply("post-1", "c2", "Replying here", "key-00000003"))
+            .expect("posted reply");
+        let logged = calls.lock().expect("calls lock");
+        assert_eq!(logged.len(), 1);
+        let headers = &logged[0].2;
+        assert!(stamped(headers, "x-erpx-context-record").is_empty());
+        assert_eq!(stamped(headers, "x-erpx-context-company"), vec!["co-current"]);
+        assert_eq!(stamped(headers, "x-erpx-context-user"), vec!["u-current"]);
+        for name in STALE {
+            if matches!(
+                name,
+                "x-erpx-context-company"
+                    | "x-erpx-context-assignment"
+                    | "x-erpx-context-revision"
+                    | "x-erpx-context-assignment-version"
+                    | "x-erpx-workspace-branch"
+                    | "x-erpx-workspace-department"
+            ) {
+                continue;
+            }
+            assert!(stamped(headers, name).is_empty(), "{name}");
+        }
+        drop(logged);
+
+        let body = r#"{"data":{"milestones":[{"id":"m1","kind":"system","author_name":"Ada","body":"Ship it","audienceLabel":"Everyone in the company","commentCount":2,"created_at":1704153600000}],"sourceOnly":false}}"#;
+        let stub = Stub::new(vec![reply(200, body)]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", forged(), stub)
+            .with_context(ctx)
+            .with_context_user("u-current");
+        run(port.list_milestones(None)).expect("milestone page");
+        let logged = calls.lock().expect("calls lock");
+        let headers = &logged[0].2;
+        assert_eq!(stamped(headers, "x-erpx-context-company"), vec!["co-current"]);
+        assert_eq!(stamped(headers, "x-erpx-context-user"), vec!["u-current"]);
+        for name in STALE {
+            if matches!(
+                name,
+                "x-erpx-context-company"
+                    | "x-erpx-context-assignment"
+                    | "x-erpx-context-revision"
+                    | "x-erpx-context-assignment-version"
+                    | "x-erpx-workspace-branch"
+                    | "x-erpx-workspace-department"
+            ) {
+                continue;
+            }
+            assert!(stamped(headers, name).is_empty(), "{name}");
+        }
+        assert_eq!(stamped(headers, "cookie"), vec!["session=abc"]);
+    }
+
+    #[test]
+    fn with_context_user_rejected_replacement_clears_prior_actor() {
+        fn stamped<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            headers
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        let long = "x".repeat(257);
+        for invalid in ["", "bad\u{1}user", long.as_str()] {
+            let port = HttpAppsPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![
+                    ("authorization".to_owned(), "Bearer token".to_owned()),
+                    ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+                ],
+                Stub::new(vec![]),
+            )
+            .with_context_user("u-current")
+            .with_context_user(invalid);
+            let headers = port.send_headers();
+            assert!(stamped(&headers, "x-erpx-context-user").is_empty());
+            assert_eq!(stamped(&headers, "authorization"), vec!["Bearer token"]);
+        }
+        let ctx = Context::new("co-current", "asg-current", 7, 3, None, None)
+            .expect("valid context");
+        let valid = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]))
+            .with_context(ctx.clone())
+            .with_context_user("u-current");
+        let preserved =
+            HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]))
+                .with_context_user("u-current")
+                .with_context(ctx.clone());
+        assert_eq!(preserved.scope_stamp(), valid.scope_stamp());
+        assert_eq!(
+            stamped(&preserved.send_headers(), "x-erpx-context-user"),
+            vec!["u-current"]
+        );
+        let valid_stamp = valid.scope_stamp();
+        let cleared = valid.with_context_user("");
+        let anonymous =
+            HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]))
+                .with_context(ctx);
+        assert_ne!(cleared.scope_stamp(), valid_stamp);
+        assert_eq!(cleared.scope_stamp(), anonymous.scope_stamp());
+        assert!(stamped(&cleared.send_headers(), "x-erpx-context-user").is_empty());
+        assert_eq!(
+            stamped(&cleared.send_headers(), "x-erpx-context-company"),
+            vec!["co-current"]
+        );
+        let port = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+            Stub::new(vec![]),
+        )
+        .with_context_user("u-current")
+        .with_context_user("")
+        .with_context_user("u-next");
+        let headers = port.send_headers();
+        assert_eq!(stamped(&headers, "x-erpx-context-user"), vec!["u-next"]);
     }
 
     #[test]

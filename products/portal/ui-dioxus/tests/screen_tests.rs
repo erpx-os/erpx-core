@@ -4,17 +4,17 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Transport, TransportResponse};
 use erpx_portal_product_ui::port::{
-    BytesTransport, EvidenceLink, EvidenceReservation, EvidenceSet, HttpPortalPort, PortalError,
-    PortalPage, PortalPort, PortalRecord, PurchaseControls, QuickAccess, Thread, ThreadResponse,
-    TicketItem, TicketProjection, TicketResponse, UploadFile, upload_media_type,
+    BindingScope, BytesTransport, EvidenceLink, EvidenceReservation, EvidenceSet, HttpPortalPort,
+    PortalError, PortalPage, PortalPort, PortalRecord, PurchaseControls, QuickAccess, Thread,
+    ThreadResponse, TicketItem, TicketProjection, TicketResponse, UploadFile, upload_media_type,
 };
 use erpx_portal_product_ui::screens::{
-    action_done, error_line, evidence_attach, evidence_create_key, evidence_pending,
+    accept_key, action_done, error_line, evidence_attach, evidence_create_key, evidence_pending,
     evidence_refresh_ids, evidence_refresh_key, evidence_reserve_key, evidence_set_for_upload,
-    find_ticket, name_ok, note_ok,
-    password_ok, quick_access_key, record_action_key, record_open, record_rows, retryable,
-    signup_ok, support_ack_key, support_ack_ready, support_acked, thread_rows, ticket_ack_key,
-    ticket_ack_ready, ticket_acked, ticket_rows,
+    evidence_tag, find_ticket, fresh, name_ok, note_ok, password_ok, quick_access_key,
+    record_action_key, record_open, record_rows, record_scope_matches, retryable, selected_record,
+    signup_key, signup_ok, support_ack_key, support_ack_ready, support_acked, thread_rows,
+    ticket_ack_key, ticket_ack_ready, ticket_acked, ticket_rows, ticket_scope_matches,
     upload_file_ok, verification_delivery_failed, withdraw_key, withdraw_ok,
 };
 
@@ -946,6 +946,92 @@ fn http_enroll_verification_delivery_failure_keeps_code() {
 }
 
 #[test]
+fn http_enroll_accept_rejects_wrong_holding_and_unaccepted_replies() {
+    let port = http(Rec::posting(
+        200,
+        r#"{"data":{"bindingId":"binding-1","holdingSlug":"acme","accepted":true,"portalUrl":"/customer-portal/northstar"}}"#,
+    ));
+    let err = run(port.enroll_accept("invite-token")).expect_err("other holding");
+    assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+    let port = http(Rec::posting(
+        200,
+        r#"{"data":{"bindingId":"binding-1","holdingSlug":"acme","accepted":false,"portalUrl":"/customer-portal/acme"}}"#,
+    ));
+    let err = run(port.enroll_accept("invite-token")).expect_err("not accepted");
+    assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+    let port = http(Rec::posting(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"sign in"}}"#,
+    ));
+    assert_eq!(
+        run(port.enroll_accept("stale-token")).expect_err("stale token"),
+        PortalError::Unauthorized
+    );
+    let absolute = "https://acme.jesadakorn.com/customer-portal/acme";
+    let port = http(Rec::posting(
+        200,
+        r#"{"data":{"bindingId":"binding-1","holdingSlug":"acme","accepted":true,"portalUrl":"https://acme.jesadakorn.com/customer-portal/acme"}}"#,
+    ));
+    assert_eq!(run(port.enroll_accept("invite-token")).expect("same holding"), absolute);
+}
+
+#[test]
+fn http_enroll_signup_rejects_token_reply_and_stale_token_without_call() {
+    let port = http(Rec::posting(
+        200,
+        r#"{"token":"session-secret","user":{"id":"user-1"}}"#,
+    ));
+    let err = run(port.enroll_signup("invite-token", "Ada", "correct-horse-12"))
+        .expect_err("token reply");
+    assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+    let port = http(Rec::posting(
+        200,
+        r#"{"token":null,"user":{"id":"user-1","name":"Ada","email":"ada@example.com","emailVerified":false,"image":null,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}}"#,
+    ));
+    run(port.enroll_signup("invite-token", "Ada", "correct-horse-12")).expect("full signup reply");
+    let rec = Rec::posting(200, "{}");
+    let port = http(rec.clone());
+    let long_token = "t".repeat(2049);
+    for result in [
+        run(port.enroll_signup("tok\u{0007}en", "Ada", "correct-horse-12")),
+        run(port.enroll_signup(&long_token, "Ada", "correct-horse-12")),
+    ] {
+        assert!(matches!(result, Err(PortalError::Invalid(_))), "{result:?}");
+    }
+    for result in [
+        run(port.enroll_accept("tok\u{0007}en")),
+        run(port.enroll_accept(&long_token)),
+    ] {
+        assert!(matches!(result, Err(PortalError::Invalid(_))), "{result:?}");
+    }
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn enroll_keys_bind_exact_token_against_stale_intents() {
+    assert_eq!(accept_key("token-a"), accept_key("token-a"));
+    assert_ne!(accept_key("token-a"), accept_key("token-b"));
+    assert!(erpx_client::wire::valid_command_key(&accept_key("token-a")));
+    assert_eq!(
+        signup_key("token-a", "Ada", "correct-horse-12"),
+        signup_key("token-a", " Ada ", "correct-horse-12")
+    );
+    assert_ne!(
+        signup_key("token-a", "Ada", "correct-horse-12"),
+        signup_key("token-b", "Ada", "correct-horse-12")
+    );
+    assert_ne!(
+        signup_key("token-a", "Ada", "correct-horse-12"),
+        signup_key("token-a", "Ada", "correct-horse-13")
+    );
+    assert!(erpx_client::wire::valid_command_key(&signup_key(
+        "token-a",
+        "Ada",
+        "correct-horse-12"
+    )));
+}
+
+#[test]
 fn portal_css_covers_link_focus_and_reduced_motion() {
     let css = include_str!("../src/portal.css");
     assert!(css.contains("a:focus-visible"), "{css}");
@@ -1355,6 +1441,33 @@ fn http_reserve_evidence_file_rejects_bad_inputs_and_bad_reply() {
 }
 
 #[test]
+fn http_reserve_evidence_file_rejects_foreign_upload_url() {
+    let reply = |url: &str| {
+        format!(
+            r#"{{"data":{{"uploadIntentId":"up-1","attachmentLinkId":"link-new","uploadUrl":"{url}","expiresAt":999}},"context":{{}}}}"#
+        )
+    };
+    for url in [
+        "/api/customer-portal/northstar/attachments/uploads/up-1/content",
+        "/api/customer-portal/acme/attachments/uploads/up-2/content",
+        "https://evil.example/api/customer-portal/acme/attachments/uploads/up-1/content",
+    ] {
+        let rec = Rec::posting(201, &reply(url));
+        let port = upload_http(rec.clone());
+        let err = run(port.reserve_evidence_file("set-ready", "photo.jpg", "image/jpeg", 10, "reserve-key-001"))
+            .expect_err("foreign upload url");
+        assert!(matches!(err, PortalError::Unavailable(_)), "{url} gave {err:?}");
+        assert_eq!(rec.calls().len(), 1);
+        assert_eq!(rec.calls()[0].0, "POST");
+    }
+    let absolute = "http://127.0.0.1:4100/api/customer-portal/acme/attachments/uploads/up-1/content";
+    let port = upload_http(Rec::posting(201, &reply(absolute)));
+    let reservation = run(port.reserve_evidence_file("set-ready", "photo.jpg", "image/jpeg", 10, "reserve-key-001"))
+        .expect("same-base absolute upload url");
+    assert_eq!(reservation.upload_url, absolute);
+}
+
+#[test]
 fn http_upload_evidence_file_puts_bytes_and_verifies_reply() {
     let rec = Rec::putting(200, UPLOAD_BODY);
     let port = upload_http(rec.clone());
@@ -1726,4 +1839,211 @@ fn support_ack_gate_and_mark_bind_exact_response() {
     assert_ne!(key, support_ack_key("req-1", "resp-1", 2));
     assert_ne!(key, support_ack_key("req-2", "resp-1", 1));
     assert!(erpx_client::wire::valid_command_key(&key));
+}
+
+#[test]
+fn http_stale_window_authority_headers_are_stripped_from_port_calls() {
+    let stale = [
+        "x-erpx-context-company",
+        "x-erpx-context-assignment",
+        "x-erpx-context-revision",
+        "x-erpx-workspace-branch",
+        "x-erpx-workspace-department",
+        "x-erpx-context-user",
+        "x-erpx-context-role",
+        "x-erpx-requested-company",
+    ];
+    let window_headers = |company: &str, branch: &str, assignment: &str| {
+        let mut headers = vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ("cookie".to_owned(), "session=keep".to_owned()),
+            ("X-ERPX-Context-Company".to_owned(), company.to_owned()),
+            ("x-erpx-workspace-branch".to_owned(), branch.to_owned()),
+            ("x-erpx-context-assignment".to_owned(), assignment.to_owned()),
+        ];
+        for name in stale {
+            if !headers.iter().any(|(key, _)| key.eq_ignore_ascii_case(name)) {
+                headers.push((name.to_owned(), "stale".to_owned()));
+            }
+        }
+        headers
+    };
+    let rec = Rec::new(200, SCOPE_BODY);
+    let authorized = HttpPortalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        window_headers("co1", "bkk", "asg1"),
+        rec.clone(),
+    );
+    let scope = run(authorized.get_record_scope("binding-1"))
+        .expect("scope")
+        .expect("some scope");
+    assert_eq!(scope.company_id, "co1");
+    assert_eq!(scope.branch_id.as_deref(), Some("bkk"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/portals/acme/customer-access/binding/binding-1"
+    );
+    for name in stale {
+        assert_eq!(header(&calls[0].2, name), None, "{name}");
+    }
+    assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&calls[0].2, "cookie"), Some("session=keep"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+
+    let post_rec = Rec::posting(
+        200,
+        r#"{"data":{"id":"customer-portal-action-1","bindingId":"binding-1","orderId":"order-1","action":"acknowledge_delivery","status":"recorded","createdAt":42}}"#,
+    );
+    let posting = HttpPortalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        window_headers("co1", "bkk", "asg1"),
+        post_rec.clone(),
+    );
+    run(posting.submit_record_action("binding-1", 3, "acknowledge_delivery", "", &[], "portal-key-0001"))
+        .expect("receipt");
+    let post_calls = post_rec.calls();
+    assert_eq!(post_calls.len(), 1);
+    for name in stale {
+        assert_eq!(header(&post_calls[0].2, name), None, "{name}");
+    }
+    assert_eq!(header(&post_calls[0].2, "host"), Some("acme.jesadakorn.com"));
+    assert_eq!(header(&post_calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(header(&post_calls[0].2, "idempotency-key"), Some("portal-key-0001"));
+
+    let denied_rec = Rec::new(
+        403,
+        r#"{"error":{"code":"CUSTOMER_PORTAL_BINDING_UNAVAILABLE","message":"denied"}}"#,
+    );
+    let denied = HttpPortalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        window_headers("co2", "hkt", "asg2"),
+        denied_rec.clone(),
+    );
+    assert_eq!(
+        run(denied.get_record_scope("binding-1")).expect_err("cross-window authority"),
+        PortalError::Unauthorized
+    );
+    let denied_calls = denied_rec.calls();
+    assert_eq!(denied_calls.len(), 1);
+    for name in stale {
+        assert_eq!(header(&denied_calls[0].2, name), None, "{name}");
+    }
+
+    let invalid_rec = Rec::new(200, SCOPE_BODY);
+    let invalid = HttpPortalPort::new(
+        "http://127.0.0.1:4100",
+        "",
+        window_headers("co1", "bkk", "asg1"),
+        invalid_rec.clone(),
+    );
+    assert_eq!(
+        run(invalid.get_record_scope("binding-1")).expect_err("invalid window"),
+        PortalError::Invalid("holding slug is required".to_owned())
+    );
+    assert!(invalid_rec.calls().is_empty());
+}
+
+#[test]
+fn evidence_scope_tag_rejects_stale_binding_and_version() {
+    let sets = vec![sample_set(
+        "draft",
+        Some("request_support"),
+        1,
+        vec![sample_link("l1", Some("available"), "draft")],
+    )];
+    let current = evidence_tag("binding-1", Some(3));
+    let tagged = Some((current.clone(), sets.clone()));
+    assert_eq!(fresh(Some(current.as_str()), &tagged), Some(&sets));
+    let stale_version = evidence_tag("binding-1", Some(4));
+    assert_ne!(stale_version, current);
+    assert_eq!(fresh(Some(stale_version.as_str()), &tagged), None);
+    let stale_binding = evidence_tag("binding-2", Some(3));
+    assert_ne!(stale_binding, current);
+    assert_eq!(fresh(Some(stale_binding.as_str()), &tagged), None);
+    let unversioned = evidence_tag("binding-1", None);
+    assert_ne!(unversioned, current);
+    assert_eq!(fresh(Some(unversioned.as_str()), &tagged), None);
+    assert_eq!(fresh(None, &tagged), None);
+    assert_eq!(fresh::<Vec<EvidenceSet>>(Some(current.as_str()), &None), None);
+    let mut refreshed = sets.clone();
+    refreshed[0].id = "set-fresh".to_owned();
+    let retagged = Some((current.clone(), refreshed.clone()));
+    assert_eq!(fresh(Some(current.as_str()), &retagged), Some(&refreshed));
+    assert_eq!(
+        fresh(Some(current.as_str()), &retagged)
+            .map(|live| live.iter().map(|set| set.id.as_str()).collect::<Vec<_>>()),
+        Some(vec!["set-fresh"])
+    );
+}
+
+#[test]
+fn stale_selection_and_scopes_resolve_only_current_ids() {
+    let page = sample_page();
+    assert_eq!(
+        selected_record(&page, Some("binding-1")).map(|record| record.number.as_str()),
+        Some("SO-1")
+    );
+    assert_eq!(selected_record(&page, Some("binding-unknown")), None);
+    assert_eq!(selected_record(&page, None), None);
+    let mut other = page.items[0].clone();
+    other.binding_id = "binding-2".to_owned();
+    let refreshed = PortalPage {
+        items: vec![other],
+    };
+    assert_eq!(selected_record(&refreshed, Some("binding-1")), None);
+    assert_eq!(
+        selected_record(&refreshed, Some("binding-2")).map(|record| record.binding_id.as_str()),
+        Some("binding-2")
+    );
+    assert_eq!(
+        selected_record(&PortalPage { items: Vec::new() }, Some("binding-1")),
+        None
+    );
+    let record = &page.items[0];
+    let scope = BindingScope {
+        id: "binding-1".to_owned(),
+        company_id: "co1".to_owned(),
+        branch_id: Some("bkk".to_owned()),
+        department_id: None,
+        version: 3,
+    };
+    assert!(record_scope_matches(record, &scope));
+    let foreign = BindingScope {
+        id: "binding-2".to_owned(),
+        ..scope.clone()
+    };
+    assert!(!record_scope_matches(record, &foreign));
+    let item = TicketItem {
+        id: "tb1".to_owned(),
+        ticket_id: "t1".to_owned(),
+        subject: "Help".to_owned(),
+        summary: "Need help".to_owned(),
+        customer_name: "Ann".to_owned(),
+        version: 2,
+        expires_at: 999,
+        response: None,
+        acknowledged_at: None,
+        shared_files: Vec::new(),
+    };
+    let projection = TicketProjection {
+        schema_available: true,
+        context_key: "ctx1".to_owned(),
+        items: vec![item.clone()],
+    };
+    assert!(ticket_scope_matches(&projection, "tb1", &item));
+    assert!(!ticket_scope_matches(&projection, "tb2", &item));
+    let mut foreign_item = item.clone();
+    foreign_item.id = "tb2".to_owned();
+    assert!(!ticket_scope_matches(&projection, "tb1", &foreign_item));
+    let empty = TicketProjection {
+        schema_available: true,
+        context_key: "ctx1".to_owned(),
+        items: Vec::new(),
+    };
+    assert!(!ticket_scope_matches(&empty, "tb1", &item));
 }

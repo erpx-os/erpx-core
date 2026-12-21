@@ -6,16 +6,19 @@ use std::sync::Arc;
 use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId};
 use dioxus::prelude::*;
 use erpx_finance_product_ui::port::{
-    AccrualWorkspace, Access, AccountRef, AccountingProfileWorkspace, AssetPolicyWorkspace,
+    AccrualAccount, AccrualRun, AccrualSchedule, AccrualWorkspace, Access, AccountRef,
+    AccountingProfileWorkspace, AssetPolicyWorkspace,
     BankMatch, BankPage, BankTransaction, BookAdjustmentPage, BookWorkspace, ChartRef,
-    DueDraftPage, FinanceError, FinancePort, FinancialReport, FixedAssetPage, Fut, InstrumentWorkspace,
-    Invoice, InvoiceDetail, InvoicePage, Journal, JournalDetail, JournalLine, JournalPage, Payment,
+    CreatedJournal, DueDraftPage, FinanceError, FinancePort, FinancialReport, FixedAssetPage, Fut,
+    InstrumentWorkspace, Invoice, InvoiceDetail, InvoicePage, Journal, JournalDetail,
+    JournalDraftInput, JournalLine, JournalPage, Payment,
     PaymentAllocation, PaymentCandidate, PaymentDetail, PaymentPage, PeriodPage, PeriodRef,
     Refund, RefundDetail, RefundInstruction, RefundPage, ReportBalanceSheet, ReportProfitAndLoss,
     SalesAccountRef, SalesChartRef, SalesDefaultsEdition, SalesDefaultsWorkspaceData, TaxWorkspace,
     StatementPackage, Today, TodayAmount, TodayAttention, TrialBalanceRow, YearClosingWorkspace,
 };
 use erpx_finance_product_ui::screens::{
+    AccrualRunRecord, AccrualRunRecordSection, AccrualScheduleRecord, AccrualScheduleRecordSection,
     Accruals, AccountingProfiles, AssetPolicies, BankReconciliation, BookAdjustments, BookMappings,
     DueDrafts, FinanceApp, FinanceHome, FinanceTab, FixedAssets, Instruments, InvoiceList,
     InvoiceRecord, InvoiceRecordPane, InvoiceRecordPaneSection, InvoiceRecordSection, JournalCreate,
@@ -138,6 +141,14 @@ fn payment_pane_section_root(props: SectionRootProps) -> Element {
     PaymentRecordPaneSection(props.port.0, props.holding_slug, props.id, props.section)
 }
 
+fn accrual_schedule_section_root(props: SectionRootProps) -> Element {
+    AccrualScheduleRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn accrual_run_section_root(props: SectionRootProps) -> Element {
+    AccrualRunRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
 fn reports_root(props: RootProps) -> Element {
     Reports(props.port.0, props.holding_slug)
 }
@@ -176,6 +187,14 @@ fn adjustments_root(props: RootProps) -> Element {
 
 fn accruals_root(props: RootProps) -> Element {
     Accruals(props.port.0, props.holding_slug)
+}
+
+fn accrual_schedule_record_root(props: RootProps) -> Element {
+    AccrualScheduleRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn accrual_run_record_root(props: RootProps) -> Element {
+    AccrualRunRecord(props.port.0, props.holding_slug, props.id)
 }
 
 fn profiles_root(props: RootProps) -> Element {
@@ -289,6 +308,121 @@ impl dioxus::html::HasFormData for FormText {
     }
 }
 
+struct Click;
+
+impl dioxus::html::InteractionLocation for Click {
+    fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
+        dioxus::html::geometry::ClientPoint::new(0.0, 0.0)
+    }
+
+    fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
+        dioxus::html::geometry::ScreenPoint::new(0.0, 0.0)
+    }
+
+    fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
+        dioxus::html::geometry::PagePoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::InteractionElementOffset for Click {
+    fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
+        dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::ModifiersInteraction for Click {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        dioxus::html::Modifiers::empty()
+    }
+}
+
+impl dioxus::html::PointerInteraction for Click {
+    fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
+        None
+    }
+
+    fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
+        dioxus::html::input_data::MouseButtonSet::empty()
+    }
+}
+
+impl dioxus::html::HasMouseData for Click {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct KeyData {
+    key: dioxus::html::Key,
+    code: dioxus::html::Code,
+}
+
+impl dioxus::html::ModifiersInteraction for KeyData {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        dioxus::html::Modifiers::empty()
+    }
+}
+
+impl dioxus::html::HasKeyboardData for KeyData {
+    fn key(&self) -> dioxus::html::Key {
+        self.key.clone()
+    }
+
+    fn code(&self) -> dioxus::html::Code {
+        self.code
+    }
+
+    fn location(&self) -> dioxus::html::Location {
+        dioxus::html::Location::Standard
+    }
+
+    fn is_auto_repeating(&self) -> bool {
+        false
+    }
+
+    fn is_composing(&self) -> bool {
+        false
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct CreateGate {
+    open: std::sync::Mutex<bool>,
+    waker: std::sync::Mutex<Option<std::task::Waker>>,
+}
+
+impl CreateGate {
+    fn new() -> Self {
+        Self {
+            open: std::sync::Mutex::new(false),
+            waker: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn release(&self) {
+        *self.open.lock().expect("create gate") = true;
+        if let Some(waker) = self.waker.lock().expect("create gate").take() {
+            waker.wake();
+        }
+    }
+
+    async fn wait(&self) {
+        std::future::poll_fn(|cx| {
+            let open = self.open.lock().expect("create gate");
+            if *open {
+                std::task::Poll::Ready(())
+            } else {
+                *self.waker.lock().expect("create gate") = Some(cx.waker().clone());
+                std::task::Poll::Pending
+            }
+        })
+        .await;
+    }
+}
+
 struct TestConverter;
 
 impl dioxus::html::HtmlEventConverter for TestConverter {
@@ -306,10 +440,19 @@ impl dioxus::html::HtmlEventConverter for TestConverter {
         })
     }
     fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
-    fn convert_keyboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData { panic!("unsupported") }
+    fn convert_keyboard_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData {
+        let data = e.downcast::<KeyData>().expect("key events carry key data");
+        dioxus::html::KeyboardData::new(KeyData {
+            key: data.key.clone(),
+            code: data.code,
+        })
+    }
     fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
     fn convert_mounted_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData { panic!("unsupported") }
-    fn convert_mouse_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData { panic!("unsupported") }
+    fn convert_mouse_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
+        let _ = e.downcast::<Click>().expect("click events carry click data");
+        dioxus::html::MouseData::new(Click)
+    }
     fn convert_pointer_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData { panic!("unsupported") }
     fn convert_resize_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData { panic!("unsupported") }
     fn convert_scroll_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData { panic!("unsupported") }
@@ -327,6 +470,8 @@ fn install_converter() {
 }
 
 struct TreeEl {
+    tag: String,
+    text: String,
     attrs: Vec<(String, String)>,
     kids: Vec<usize>,
     parent: Option<usize>,
@@ -342,6 +487,8 @@ impl Tree {
     fn new() -> Self {
         Self {
             els: vec![TreeEl {
+                tag: String::new(),
+                text: String::new(),
                 attrs: Vec::new(),
                 kids: Vec::new(),
                 parent: None,
@@ -372,6 +519,8 @@ impl Tree {
     fn clone_sub(&mut self, idx: usize) -> usize {
         let src = &self.els[idx];
         let copy = TreeEl {
+            tag: src.tag.clone(),
+            text: src.text.clone(),
             attrs: src.attrs.clone(),
             kids: Vec::new(),
             parent: None,
@@ -406,9 +555,22 @@ impl Tree {
                 Mutation::Pop => {
                     self.stack.pop();
                 }
-                Mutation::CreateElement { .. } | Mutation::CreateText { .. } => {
+                Mutation::CreateElement { tag, .. } => {
                     let at = self.els.len();
                     self.els.push(TreeEl {
+                        tag,
+                        text: String::new(),
+                        attrs: Vec::new(),
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::CreateText { value } => {
+                    let at = self.els.len();
+                    self.els.push(TreeEl {
+                        tag: String::new(),
+                        text: value,
                         attrs: Vec::new(),
                         kids: Vec::new(),
                         parent: None,
@@ -486,7 +648,10 @@ impl Tree {
                         self.els[node].attrs.push((name, text));
                     }
                 }
-                Mutation::SetText { .. } => {}
+                Mutation::SetText { value } => {
+                    let node = self.top();
+                    self.els[node].text = value;
+                }
                 Mutation::NewEventListener { .. } | Mutation::RemoveEventListener { .. } => {}
                 Mutation::Remove => {
                     if let Some(node) = self.stack.pop() {
@@ -520,6 +685,57 @@ impl Tree {
             .find(|(_, found)| **found == node)
             .map(|(raw, _)| ElementId::from_raw(*raw))
             .expect("field element id")
+    }
+
+    fn text_of(&self, idx: usize) -> String {
+        let mut text = self.els[idx].text.clone();
+        for kid in self.els[idx].kids.clone() {
+            text.push_str(&self.text_of(kid));
+        }
+        text
+    }
+
+    fn buttons(&self, label: &str) -> Vec<usize> {
+        fn walk(tree: &Tree, idx: usize, label: &str, out: &mut Vec<usize>) {
+            if tree.els[idx].tag == "button" && tree.text_of(idx).trim() == label {
+                out.push(idx);
+            }
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, label, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, 0, label, &mut out);
+        out
+    }
+
+    fn button_id(&self, label: &str) -> ElementId {
+        let node = *self
+            .buttons(label)
+            .first()
+            .expect("button element");
+        self.by_id
+            .iter()
+            .find(|(_, found)| **found == node)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+            .expect("button element id")
+    }
+
+    fn button_count(&self, label: &str) -> usize {
+        self.buttons(label).len()
+    }
+
+    fn button_id_at(&self, label: &str, index: usize) -> ElementId {
+        let node = self
+            .buttons(label)
+            .get(index)
+            .copied()
+            .expect("button element");
+        self.by_id
+            .iter()
+            .find(|(_, found)| **found == node)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+            .expect("button element id")
     }
 }
 
@@ -555,6 +771,186 @@ fn render_with_change<P: Clone + PartialEq + 'static>(
     );
     dom.runtime()
         .handle_event_for_target(RenderTargetId::ROOT, "change", event, id);
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect(&mut out, &mutations);
+        tree.apply(mutations);
+        if done {
+            break;
+        }
+    }
+    out
+}
+
+enum ClickStep<'a> {
+    ById(&'a str),
+    Button(&'a str),
+    ButtonAt(&'a str, usize),
+}
+
+fn render_with_clicks<P: Clone + PartialEq + 'static>(
+    root: fn(P) -> Element,
+    props: P,
+    steps: &[ClickStep],
+) -> (Vec<Rendered>, Tree) {
+    install_converter();
+    let mut dom = VirtualDom::new_with_props(root, props);
+    let mut tree = Tree::new();
+    let mut legs = Vec::new();
+    let mut leg = Rendered::default();
+    let mutations = dom.rebuild_to_vec();
+    collect(&mut leg, &mutations);
+    tree.apply(mutations);
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect(&mut leg, &mutations);
+        tree.apply(mutations);
+        if done {
+            break;
+        }
+    }
+    legs.push(leg);
+    for step in steps {
+        let id = match step {
+            ClickStep::ById(html_id) => tree.field_id(html_id),
+            ClickStep::Button(label) => tree.button_id(label),
+            ClickStep::ButtonAt(label, index) => tree.button_id_at(label, *index),
+        };
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(Box::new(Click))) as Rc<dyn Any>,
+            true,
+        );
+        dom.runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, "click", event, id);
+        let mut leg = Rendered::default();
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut leg, &mutations);
+            tree.apply(mutations);
+            if done {
+                break;
+            }
+        }
+        legs.push(leg);
+    }
+    (legs, tree)
+}
+
+enum DriveStep<'a> {
+    Change(&'a str, &'a str),
+    Input(&'a str, &'a str),
+    Enter(&'a str),
+    Button(&'a str),
+}
+
+fn drive_steps<P: Clone + PartialEq + 'static>(
+    root: fn(P) -> Element,
+    props: P,
+    steps: &[DriveStep],
+    hook: &mut dyn FnMut(usize, &Tree),
+) -> (Vec<Rendered>, Tree) {
+    install_converter();
+    let mut dom = VirtualDom::new_with_props(root, props);
+    let mut tree = Tree::new();
+    let mut legs = Vec::new();
+    let mut leg = Rendered::default();
+    let mutations = dom.rebuild_to_vec();
+    collect(&mut leg, &mutations);
+    tree.apply(mutations);
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect(&mut leg, &mutations);
+        tree.apply(mutations);
+        if done {
+            break;
+        }
+    }
+    legs.push(leg);
+    for (index, step) in steps.iter().enumerate() {
+        let (name, id, data): (&str, ElementId, Rc<dyn Any>) = match step {
+            DriveStep::Change(html_id, value) => (
+                "change",
+                tree.field_id(html_id),
+                Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+                    value: (*value).to_owned(),
+                }))) as Rc<dyn Any>,
+            ),
+            DriveStep::Input(html_id, value) => (
+                "input",
+                tree.field_id(html_id),
+                Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+                    value: (*value).to_owned(),
+                }))) as Rc<dyn Any>,
+            ),
+            DriveStep::Enter(html_id) => (
+                "keydown",
+                tree.field_id(html_id),
+                Rc::new(dioxus::html::PlatformEventData::new(Box::new(KeyData {
+                    key: dioxus::html::Key::Named(dioxus::html::NamedKey::Enter),
+                    code: dioxus::html::Code::Enter,
+                }))) as Rc<dyn Any>,
+            ),
+            DriveStep::Button(label) => (
+                "click",
+                tree.button_id(label),
+                Rc::new(dioxus::html::PlatformEventData::new(Box::new(Click))) as Rc<dyn Any>,
+            ),
+        };
+        dom.runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, name, Event::new(data, true), id);
+        let mut leg = Rendered::default();
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut leg, &mutations);
+            tree.apply(mutations);
+            if done {
+                break;
+            }
+        }
+        hook(index, &tree);
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut leg, &mutations);
+            tree.apply(mutations);
+            if done {
+                break;
+            }
+        }
+        legs.push(leg);
+    }
+    (legs, tree)
+}
+
+#[derive(Clone)]
+struct SwitchProps {
+    current: Arc<std::sync::Mutex<RootProps>>,
+}
+
+impl PartialEq for SwitchProps {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.current, &other.current)
+    }
+}
+
+fn switch_root(props: SwitchProps) -> Element {
+    let current = props.current.lock().expect("switch props").clone();
+    TodayScreen(current.port.0, current.holding_slug)
+}
+
+fn settle(dom: &mut VirtualDom, tree: &mut Tree) -> Rendered {
+    let mut out = Rendered::default();
     for _ in 0..48 {
         dom.process_events();
         let mutations = dom.render_immediate_to_vec();
@@ -912,6 +1308,11 @@ struct Fake {
     years: Option<YearClosingWorkspace>,
     statement_packages: Vec<StatementPackage>,
     today: Option<Today>,
+    create_keys: Arc<std::sync::Mutex<Vec<String>>>,
+    create_gate: Arc<CreateGate>,
+    today_gate: Option<Arc<CreateGate>>,
+    today_calls: Arc<std::sync::Mutex<usize>>,
+    today_errors: Arc<std::sync::Mutex<Vec<FinanceError>>>,
 }
 
 impl Fake {
@@ -1079,6 +1480,11 @@ impl Fake {
                 prepared_by: "user-1".to_owned(),
             }],
             today: Some(sample_today()),
+            create_keys: Arc::new(std::sync::Mutex::new(Vec::new())),
+            create_gate: Arc::new(CreateGate::new()),
+            today_gate: None,
+            today_calls: Arc::new(std::sync::Mutex::new(0)),
+            today_errors: Arc::new(std::sync::Mutex::new(Vec::new())),
         }
     }
 
@@ -1186,6 +1592,24 @@ impl FinancePort for Fake {
         })
     }
 
+    fn create_journal<'a>(
+        &'a self,
+        _input: &'a JournalDraftInput,
+        _base_currency: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CreatedJournal> {
+        let keys = self.create_keys.clone();
+        let gate = self.create_gate.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            keys.lock().expect("create keys").push(key);
+            gate.wait().await;
+            Err(FinanceError::Unavailable(
+                "journal create outcome is unknown".to_owned(),
+            ))
+        })
+    }
+
     fn get_invoice_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<InvoiceDetail>> {
         let found = self
             .invoice_detail
@@ -1257,7 +1681,23 @@ impl FinancePort for Fake {
     fn get_today<'a>(&'a self) -> Fut<'a, Today> {
         let today = self.today.clone();
         let fail = self.fail.clone();
+        let gate = self.today_gate.clone();
+        let queued = {
+            *self.today_calls.lock().expect("today calls") += 1;
+            let mut errors = self.today_errors.lock().expect("today errors");
+            if errors.is_empty() {
+                None
+            } else {
+                Some(errors.remove(0))
+            }
+        };
         Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.wait().await;
+            }
+            if let Some(error) = queued {
+                return Err(error);
+            }
             match fail {
                 Some(error) => Err(error),
                 None => today.ok_or_else(|| {
@@ -1883,6 +2323,226 @@ fn payment_record_section_ok_shows_detail() {
     assert_has(&rendered, "PAY-901");
 }
 
+fn accrual_fake() -> Fake {
+    let mut fake = Fake::sample();
+    fake.accruals = Some(AccrualWorkspace {
+        schedules: vec![
+            AccrualSchedule {
+                id: "sched-1".to_owned(),
+                description: "Monthly rent accrual".to_owned(),
+                debit_account_id: "acct-debit".to_owned(),
+                credit_account_id: "acct-credit".to_owned(),
+                debit_code: "6100".to_owned(),
+                debit_name: "Rent expense".to_owned(),
+                credit_code: "2100".to_owned(),
+                credit_name: "Accrued liabilities".to_owned(),
+                currency: "THB".to_owned(),
+                total_minor: 120_050,
+                start_date: "2026-01-01".to_owned(),
+                end_date: "2026-12-01".to_owned(),
+                next_run_date: "2026-01-01".to_owned(),
+                frequency: "monthly".to_owned(),
+                status: "active".to_owned(),
+                version: 3,
+                created_by: "user-1".to_owned(),
+            },
+            AccrualSchedule {
+                id: "sched-2".to_owned(),
+                description: "Substitute schedule leak".to_owned(),
+                debit_account_id: "acct-debit".to_owned(),
+                credit_account_id: "acct-credit".to_owned(),
+                debit_code: "6100".to_owned(),
+                debit_name: "Rent expense".to_owned(),
+                credit_code: "2100".to_owned(),
+                credit_name: "Accrued liabilities".to_owned(),
+                currency: "THB".to_owned(),
+                total_minor: 999_900,
+                start_date: "2027-02-01".to_owned(),
+                end_date: "2027-02-28".to_owned(),
+                next_run_date: "2027-02-01".to_owned(),
+                frequency: "quarterly".to_owned(),
+                status: "draft".to_owned(),
+                version: 7,
+                created_by: "user-2".to_owned(),
+            },
+        ],
+        runs: vec![
+            AccrualRun {
+                id: "run-1".to_owned(),
+                schedule_id: "sched-1".to_owned(),
+                description: "Monthly rent accrual".to_owned(),
+                period_start: "2026-01-01".to_owned(),
+                period_end: "2026-01-31".to_owned(),
+                amount_minor: 10_004,
+                currency: "THB".to_owned(),
+                journal_id: "journal-1".to_owned(),
+                schedule_version: 3,
+                status: "posted".to_owned(),
+                version: 2,
+                prepared_by: "user-1".to_owned(),
+            },
+            AccrualRun {
+                id: "run-2".to_owned(),
+                schedule_id: "sched-2".to_owned(),
+                description: "Substitute schedule leak".to_owned(),
+                period_start: "2027-02-01".to_owned(),
+                period_end: "2027-02-28".to_owned(),
+                amount_minor: 777_700,
+                currency: "THB".to_owned(),
+                journal_id: "journal-secret".to_owned(),
+                schedule_version: 7,
+                status: "prepared".to_owned(),
+                version: 5,
+                prepared_by: "user-2".to_owned(),
+            },
+        ],
+        accounts: vec![
+            AccrualAccount {
+                id: "acct-debit".to_owned(),
+                code: "6100".to_owned(),
+                name: "Rent expense".to_owned(),
+                currency: "THB".to_owned(),
+            },
+            AccrualAccount {
+                id: "acct-credit".to_owned(),
+                code: "2100".to_owned(),
+                name: "Accrued liabilities".to_owned(),
+                currency: "THB".to_owned(),
+            },
+        ],
+        access: full_access(),
+        current_user_id: Some("user-1".to_owned()),
+    });
+    fake
+}
+
+#[test]
+fn accrual_schedule_record_renders_matching_schedule_and_runs() {
+    let rendered = render(accrual_schedule_record_root, props(accrual_fake(), "sched-1"));
+    assert_has(&rendered, "Monthly rent accrual");
+    assert_has(&rendered, "6100 · Rent expense");
+    assert_has(&rendered, "2100 · Accrued liabilities");
+    assert_has(&rendered, "1,200.50 THB");
+    assert_has(&rendered, "2026-01-01 to 2026-12-01");
+    assert_has(&rendered, "Monthly");
+    assert_has(&rendered, "active");
+    assert_has(&rendered, "Accrual run 2026-01-01 to 2026-01-31");
+    assert_has(&rendered, "100.04 THB");
+    assert_has(&rendered, "journal-1");
+    assert_lacks(&rendered, "Accrual schedule not found");
+    assert_lacks(&rendered, "Substitute schedule leak");
+    assert_lacks(&rendered, "9,999.00 THB");
+    assert_lacks(&rendered, "journal-secret");
+    assert_lacks(&rendered, "2027-02-01 to 2027-02-28");
+    assert_lacks(&rendered, "7,777.00 THB");
+}
+
+#[test]
+fn accrual_run_record_renders_matching_run() {
+    let rendered = render(accrual_run_record_root, props(accrual_fake(), "run-1"));
+    assert_has(&rendered, "Accrual run 2026-01-01 to 2026-01-31");
+    assert_has(&rendered, "100.04 THB");
+    assert_has(&rendered, "journal-1");
+    assert_has(&rendered, "posted");
+    assert_lacks(&rendered, "Accrual run not found");
+    assert_lacks(&rendered, "journal-secret");
+    assert_lacks(&rendered, "7,777.00 THB");
+    assert_lacks(&rendered, "2027-02-01 to 2027-02-28");
+    assert_lacks(&rendered, "1,200.50 THB");
+}
+
+#[test]
+fn accrual_schedule_record_missing_shows_not_found_without_leak() {
+    let rendered = render(accrual_schedule_record_root, props(accrual_fake(), "gone"));
+    assert_has(&rendered, "Accrual schedule not found");
+    assert_lacks(&rendered, "Monthly rent accrual");
+    assert_lacks(&rendered, "Substitute schedule leak");
+    assert_lacks(&rendered, "journal-1");
+}
+
+#[test]
+fn accrual_run_record_missing_shows_not_found_without_leak() {
+    let rendered = render(accrual_run_record_root, props(accrual_fake(), "gone"));
+    assert_has(&rendered, "Accrual run not found");
+    assert_lacks(&rendered, "journal-1");
+    assert_lacks(&rendered, "journal-secret");
+    assert_lacks(&rendered, "100.04 THB");
+}
+
+#[test]
+fn accrual_records_substituted_id_shows_not_found_without_leak() {
+    let rendered = render(accrual_schedule_record_root, props(accrual_fake(), "run-1"));
+    assert_has(&rendered, "Accrual schedule not found");
+    assert_lacks(&rendered, "Monthly rent accrual");
+    assert_lacks(&rendered, "journal-1");
+    let rendered = render(accrual_run_record_root, props(accrual_fake(), "sched-1"));
+    assert_has(&rendered, "Accrual run not found");
+    assert_lacks(&rendered, "journal-1");
+    assert_lacks(&rendered, "100.04 THB");
+}
+
+#[test]
+fn accrual_schedule_record_denied_shows_sign_in_without_leak() {
+    let mut fake = accrual_fake();
+    fake.fail = Some(FinanceError::Unauthorized);
+    let rendered = render(accrual_schedule_record_root, props(fake, "sched-1"));
+    assert_has(&rendered, "Sign-in required");
+    assert_has(&rendered, "session has expired");
+    assert_lacks(&rendered, "Monthly rent accrual");
+    assert_lacks(&rendered, "journal-1");
+    assert_lacks(&rendered, "100.04 THB");
+    assert_lacks(&rendered, "Accrual schedule not found");
+}
+
+#[test]
+fn accrual_run_record_forbidden_shows_message_without_leak() {
+    let mut fake = accrual_fake();
+    fake.fail = Some(FinanceError::Forbidden(
+        "Finance access is denied for your role".to_owned(),
+    ));
+    let rendered = render(accrual_run_record_root, props(fake, "run-1"));
+    assert_has(&rendered, "Finance access is denied for your role");
+    assert_lacks(&rendered, "journal-1");
+    assert_lacks(&rendered, "100.04 THB");
+    assert_lacks(&rendered, "Accrual run not found");
+}
+
+#[test]
+fn accrual_schedule_record_section_gates() {
+    let rendered = render(
+        accrual_schedule_section_root,
+        section_props(accrual_fake(), "sched-1", Some("lines")),
+    );
+    assert_has(&rendered, "Accrual schedule not found");
+    assert_lacks(&rendered, "Monthly rent accrual");
+    for section in [None, Some(""), Some("overview")] {
+        let rendered = render(
+            accrual_schedule_section_root,
+            section_props(accrual_fake(), "sched-1", section),
+        );
+        assert_has(&rendered, "Monthly rent accrual");
+        assert_lacks(&rendered, "Accrual schedule not found");
+    }
+}
+
+#[test]
+fn accrual_run_record_section_gates() {
+    let rendered = render(
+        accrual_run_section_root,
+        section_props(accrual_fake(), "run-1", Some("history")),
+    );
+    assert_has(&rendered, "Accrual run not found");
+    assert_lacks(&rendered, "journal-1");
+    for section in [None, Some(""), Some("overview")] {
+        let rendered = render(
+            accrual_run_section_root,
+            section_props(accrual_fake(), "run-1", section),
+        );
+        assert_has(&rendered, "journal-1");
+        assert_lacks(&rendered, "Accrual run not found");
+    }
+}
+
 #[test]
 fn reports_render_trial_rows_and_amounts() {
     let rendered = render(reports_root, props(Fake::sample(), ""));
@@ -1981,6 +2641,105 @@ fn today_forbidden_shows_server_message() {
     );
     assert_has(&rendered, "Today is denied for this role");
     assert_lacks(&rendered, "Needs attention");
+}
+
+fn today_tab_id() -> String {
+    format!(
+        "fx-fin-tab-{}",
+        FinanceTab::ALL
+            .iter()
+            .position(|tab| *tab == FinanceTab::Today)
+            .expect("today tab")
+    )
+}
+
+#[test]
+fn today_open_button_navigates_to_invoices() {
+    let today_tab = today_tab_id();
+    let mut fake = Fake::sample();
+    fake.invoices[0].state = "posted".to_owned();
+    let (legs, _tree) = render_with_clicks(
+        app_root,
+        props(fake, ""),
+        &[ClickStep::ById(&today_tab), ClickStep::Button("Open")],
+    );
+    assert_has(&legs[1], "Overdue receivables");
+    assert!(legs[1].texts.iter().any(|text| text == "Open"));
+    assert_has(&legs[2], "Showing open invoices (posted or partially paid)");
+    assert_has(&legs[2], "INV-901");
+    assert_lacks(&legs[2], "INV-902");
+    assert_lacks(&legs[2], "Overdue receivables");
+}
+
+#[test]
+fn today_unmappable_href_suppresses_open_button() {
+    let mut fake = Fake::sample();
+    fake.today
+        .as_mut()
+        .expect("today")
+        .attention[1]
+        .href = "expenses".to_owned();
+    let today_tab = today_tab_id();
+    let (legs, tree) = render_with_clicks(
+        app_root,
+        props(fake, ""),
+        &[ClickStep::ById(&today_tab)],
+    );
+    assert_has(&legs[1], "Documents to review");
+    assert_eq!(tree.button_count("Open"), 1);
+    let rendered = render(today_root, props(Fake::sample(), ""));
+    assert!(rendered.texts.iter().all(|text| text != "Open"));
+}
+
+#[test]
+fn today_denied_suppresses_open_button() {
+    let today_tab = today_tab_id();
+    let (legs, tree) = render_with_clicks(
+        app_root,
+        props(
+            Fake::failing(FinanceError::Forbidden(
+                "Today is denied for this role".to_owned(),
+            )),
+            "",
+        ),
+        &[ClickStep::ById(&today_tab)],
+    );
+    assert_has(&legs[1], "Today is denied for this role");
+    assert_lacks(&legs[1], "Overdue receivables");
+    assert_eq!(tree.button_count("Open"), 0);
+}
+
+#[test]
+fn today_draft_open_filters_invoices_and_denied_clears_rows() {
+    let today_tab = today_tab_id();
+    let (legs, tree) = render_with_clicks(
+        app_root,
+        props(Fake::sample(), ""),
+        &[
+            ClickStep::ById(&today_tab),
+            ClickStep::ButtonAt("Open", 1),
+        ],
+    );
+    assert_has(&legs[1], "Documents to review");
+    assert_eq!(tree.button_count("Open"), 0);
+    assert_has(&legs[2], "Showing draft invoices filtered from Today.");
+    assert_has(&legs[2], "INV-902");
+    assert_lacks(&legs[2], "INV-901");
+    assert_lacks(&legs[2], "Overdue receivables");
+    assert_lacks(&legs[2], "Documents to review");
+    let rendered = render(
+        invoice_list_root,
+        props(
+            Fake::failing(FinanceError::Forbidden(
+                "Invoices are denied for this role".to_owned(),
+            )),
+            "",
+        ),
+    );
+    assert_has(&rendered, "Invoices are denied for this role");
+    assert_lacks(&rendered, "INV-901");
+    assert_lacks(&rendered, "INV-902");
+    assert_lacks(&rendered, "Showing draft invoices filtered from Today.");
 }
 
 #[test]
@@ -2312,4 +3071,244 @@ fn viewer_year_hides_prepare_after_chart_pick() {
     let rendered = render_with_change(year_root, props(Fake::sample(), ""), "fin-year-chart", "chart1");
     assert_has(&rendered, "Prepare closing");
     assert_lacks(&rendered, "view fiscal closings but cannot prepare one");
+}
+
+#[test]
+fn refund_record_forbidden_hides_beneficiary_and_approval() {
+    let rendered = render(
+        refund_record_root,
+        props(
+            Fake::failing(FinanceError::Forbidden(
+                "Refund record is denied for this role".to_owned(),
+            )),
+            "ref1",
+        ),
+    );
+    assert_has(&rendered, "Refund record is denied for this role");
+    assert_lacks(&rendered, "RF-901");
+    assert_lacks(&rendered, "Niran");
+    assert_lacks(&rendered, "123-4");
+    assert_lacks(&rendered, "KBANK 123");
+    assert_lacks(&rendered, "Prepare approval");
+    let rendered = render(refund_record_root, props(Fake::sample(), "ref1"));
+    assert_has(&rendered, "Prepare approval");
+    assert_lacks(&rendered, "Refund record is denied for this role");
+}
+
+#[test]
+fn payment_record_forbidden_hides_bank_and_approval() {
+    let rendered = render(
+        payment_record_root,
+        props(
+            Fake::failing(FinanceError::Forbidden(
+                "Payment record is denied for this role".to_owned(),
+            )),
+            "pay1",
+        ),
+    );
+    assert_has(&rendered, "Payment record is denied for this role");
+    assert_lacks(&rendered, "PAY-901");
+    assert_lacks(&rendered, "KBANK 123");
+    assert_lacks(&rendered, "u-creator");
+    assert_lacks(&rendered, "Prepare approval");
+    assert_lacks(&rendered, "Prepare release");
+    let rendered = render(payment_record_root, props(Fake::sample(), "pay1"));
+    assert_has(&rendered, "Prepare approval");
+    assert_lacks(&rendered, "Payment record is denied for this role");
+}
+
+fn journal_fill_steps() -> [DriveStep<'static>; 6] {
+    [
+        DriveStep::Change("fin-period", "period1"),
+        DriveStep::Input("fin-entry-date", "2026-01-15"),
+        DriveStep::Change("fin-line-account-0", "acct-cash"),
+        DriveStep::Input("fin-line-debit-0", "100.00"),
+        DriveStep::Change("fin-line-account-1", "acct-sales"),
+        DriveStep::Input("fin-line-credit-1", "100.00"),
+    ]
+}
+
+#[test]
+fn journal_create_pending_resubmit_and_unknown_retry_reuse_one_key() {
+    let fake = Fake::sample();
+    let keys = fake.create_keys.clone();
+    let gate = fake.create_gate.clone();
+    let mut steps = Vec::new();
+    steps.extend(journal_fill_steps());
+    steps.push(DriveStep::Enter("fin-line-credit-1"));
+    steps.push(DriveStep::Enter("fin-line-credit-1"));
+    steps.push(DriveStep::Button("Create journal"));
+    steps.push(DriveStep::Button("Creating…"));
+    steps.push(DriveStep::Enter("fin-line-credit-1"));
+    steps.push(DriveStep::Button("Try again"));
+    let mut hook = |index: usize, tree: &Tree| match index {
+        6 | 7 => {
+            assert_eq!(
+                tree.button_count("Create journal"),
+                1,
+                "Enter prepares exactly one draft"
+            );
+            assert!(
+                keys.lock().expect("create keys").is_empty(),
+                "Enter alone never creates"
+            );
+        }
+        8 => {
+            assert_eq!(tree.button_count("Creating…"), 1, "create is in flight");
+            assert_eq!(keys.lock().expect("create keys").len(), 1);
+        }
+        9 => {
+            assert_eq!(
+                keys.lock().expect("create keys").len(),
+                1,
+                "second click while pending is ignored"
+            );
+        }
+        10 => {
+            assert_eq!(
+                keys.lock().expect("create keys").len(),
+                1,
+                "Enter while pending is ignored"
+            );
+            gate.release();
+        }
+        _ => {}
+    };
+    let (legs, _tree) = drive_steps(
+        journal_create_root,
+        props(fake, ""),
+        &steps,
+        &mut hook,
+    );
+    assert_has(&legs[11], "Result unknown: this attempt may already have reached the server");
+    assert_has(&legs[12], "Result unknown: this attempt may already have reached the server");
+    let recorded = keys.lock().expect("create keys").clone();
+    assert_eq!(recorded.len(), 2, "unknown retry resubmits once");
+    assert_eq!(recorded[0], recorded[1], "retry reuses the held reference");
+}
+
+#[test]
+fn journal_create_stale_prepared_draft_is_discarded_before_submit() {
+    let fake = Fake::sample();
+    let keys = fake.create_keys.clone();
+    let gate = fake.create_gate.clone();
+    let mut steps = Vec::new();
+    steps.extend(journal_fill_steps());
+    steps.push(DriveStep::Enter("fin-line-credit-1"));
+    steps.push(DriveStep::Input("fin-memo", "Edited after prepare"));
+    steps.push(DriveStep::Enter("fin-line-credit-1"));
+    steps.push(DriveStep::Button("Create journal"));
+    let mut hook = |index: usize, tree: &Tree| match index {
+        6 => {
+            assert_eq!(tree.button_count("Create journal"), 1);
+            assert!(keys.lock().expect("create keys").is_empty());
+        }
+        7 => {
+            assert_eq!(
+                tree.button_count("Create journal"),
+                0,
+                "editing after prepare discards the stale draft"
+            );
+            assert_eq!(tree.button_count("Prepare journal"), 1);
+            assert!(keys.lock().expect("create keys").is_empty());
+        }
+        8 => {
+            assert_eq!(tree.button_count("Create journal"), 1);
+            assert!(keys.lock().expect("create keys").is_empty());
+        }
+        9 => {
+            assert_eq!(keys.lock().expect("create keys").len(), 1);
+            gate.release();
+        }
+        _ => {}
+    };
+    let (legs, _tree) = drive_steps(
+        journal_create_root,
+        props(fake, ""),
+        &steps,
+        &mut hook,
+    );
+    assert_lacks(&legs[8], "Prepared journal");
+    assert_has(&legs[10], "Result unknown: this attempt may already have reached the server");
+    assert_eq!(keys.lock().expect("create keys").len(), 1);
+}
+
+#[test]
+fn today_stale_session_error_never_presented_after_port_switch_and_retry_keeps_new_scope() {
+    install_converter();
+    let mut old_fake = Fake::sample();
+    let old_gate = Arc::new(CreateGate::new());
+    old_fake.today_gate = Some(old_gate.clone());
+    old_fake.today_errors = Arc::new(std::sync::Mutex::new(vec![FinanceError::Unavailable(
+        "OLD-SESSION-ERROR".to_owned(),
+    )]));
+    let old_calls = old_fake.today_calls.clone();
+    let old_port: Arc<dyn FinancePort> = Arc::new(old_fake);
+    let shared = Arc::new(std::sync::Mutex::new(RootProps {
+        port: Port(old_port.clone()),
+        holding_slug: "acme".to_owned(),
+        id: String::new(),
+    }));
+    let mut new_fake = Fake::sample();
+    new_fake.today_errors = Arc::new(std::sync::Mutex::new(vec![FinanceError::Unavailable(
+        "NEW-SCOPE-FIRST-ERROR".to_owned(),
+    )]));
+    if let Some(today) = &mut new_fake.today {
+        today.attention[0].label = "NEW-SCOPE-ITEM".to_owned();
+    }
+    let new_calls = new_fake.today_calls.clone();
+    let mut dom = VirtualDom::new_with_props(
+        switch_root,
+        SwitchProps {
+            current: shared.clone(),
+        },
+    );
+    let mut tree = Tree::new();
+    let mut leg = Rendered::default();
+    let mutations = dom.rebuild_to_vec();
+    collect(&mut leg, &mutations);
+    tree.apply(mutations);
+    leg.texts.extend(settle(&mut dom, &mut tree).texts);
+    assert_has(&leg, "Finance · acme");
+    assert_lacks(&leg, "OLD-SESSION-ERROR");
+    assert_lacks(&leg, "NEW-SCOPE-FIRST-ERROR");
+    assert_eq!(*old_calls.lock().expect("today calls"), 1);
+    assert_eq!(*new_calls.lock().expect("today calls"), 0);
+    *shared.lock().expect("switch props") = RootProps {
+        port: Port(Arc::new(new_fake)),
+        holding_slug: "northstar".to_owned(),
+        id: String::new(),
+    };
+    dom.mark_all_dirty();
+    let switched = settle(&mut dom, &mut tree);
+    assert_has(&switched, "Finance · northstar");
+    assert_has(&switched, "NEW-SCOPE-FIRST-ERROR");
+    assert_lacks(&switched, "OLD-SESSION-ERROR");
+    assert!(tree.text_of(0).contains("NEW-SCOPE-FIRST-ERROR"));
+    assert!(!tree.text_of(0).contains("OLD-SESSION-ERROR"));
+    assert_eq!(*old_calls.lock().expect("today calls"), 1);
+    assert_eq!(*new_calls.lock().expect("today calls"), 1);
+    old_gate.release();
+    let released = settle(&mut dom, &mut tree);
+    assert_lacks(&released, "OLD-SESSION-ERROR");
+    assert!(!tree.text_of(0).contains("OLD-SESSION-ERROR"));
+    assert!(tree.text_of(0).contains("NEW-SCOPE-FIRST-ERROR"));
+    assert_eq!(*old_calls.lock().expect("today calls"), 1);
+    assert_eq!(*new_calls.lock().expect("today calls"), 1);
+    assert_eq!(tree.button_count("Try again"), 1);
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(Click))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "click", event, tree.button_id("Try again"));
+    let retried = settle(&mut dom, &mut tree);
+    assert_has(&retried, "NEW-SCOPE-ITEM");
+    assert_lacks(&retried, "OLD-SESSION-ERROR");
+    assert_lacks(&retried, "NEW-SCOPE-FIRST-ERROR");
+    assert!(tree.text_of(0).contains("NEW-SCOPE-ITEM"));
+    assert!(!tree.text_of(0).contains("OLD-SESSION-ERROR"));
+    assert_eq!(*new_calls.lock().expect("today calls"), 2);
+    assert_eq!(*old_calls.lock().expect("today calls"), 1);
+    drop(old_port);
 }

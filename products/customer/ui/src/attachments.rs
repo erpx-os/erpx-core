@@ -585,33 +585,46 @@ impl<T: Transport> HttpAttachmentPort<T> {
         self
     }
 
-    fn held_context_user(&self) -> Option<String> {
-        match self.context_user.lock() {
-            Ok(held) => held.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
-    }
-
-    fn held_context(&self) -> Option<Context> {
-        match self.context.lock() {
-            Ok(held) => held.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
-    }
-
-    fn generation(&self) -> u64 {
-        match self.generation.lock() {
-            Ok(held) => *held,
-            Err(poisoned) => *poisoned.into_inner(),
-        }
-    }
-
-    fn check_generation(&self, generation: u64) -> Result<(), CustomerError> {
-        if self.generation() == generation {
+    fn check_stamp(
+        &self,
+        stamp: &(u64, Option<Context>, Option<String>),
+    ) -> Result<(), CustomerError> {
+        let generation = match self.generation.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let user = match self.context_user.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let context = match self.context.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if *generation == stamp.0 && *context == stamp.1 && *user == stamp.2 {
             Ok(())
         } else {
             Err(stale_org_error())
         }
+    }
+
+    fn stamp_headers(
+        &self,
+    ) -> ((u64, Option<Context>, Option<String>), Vec<(String, String)>) {
+        let generation = match self.generation.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let user = match self.context_user.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let context = match self.context.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let headers = scoped_headers(&self.headers, context.as_ref(), user.as_deref());
+        ((*generation, context.clone(), user.clone()), headers)
     }
 
     fn check_slug(&self) -> Result<(), CustomerError> {
@@ -619,12 +632,6 @@ impl<T: Transport> HttpAttachmentPort<T> {
             return Err(CustomerError::Invalid("holding slug is required".into()));
         }
         Ok(())
-    }
-
-    fn send_headers(&self) -> Vec<(String, String)> {
-        let context = self.held_context();
-        let user_id = self.held_context_user();
-        scoped_headers(&self.headers, context.as_ref(), user_id.as_deref())
     }
 
     fn evidence_url(&self, suffix: &str) -> String {
@@ -637,10 +644,10 @@ impl<T: Transport> HttpAttachmentPort<T> {
     }
 
     fn get(&self, url: &str) -> Result<TransportResponse, CustomerError> {
-        let reply = self
-            .transport
-            .get(url, &self.send_headers())
-            .map_err(CustomerError::Unavailable)?;
+        let (stamp, headers) = self.stamp_headers();
+        let reply = self.transport.get(url, &headers);
+        self.check_stamp(&stamp)?;
+        let reply = reply.map_err(CustomerError::Unavailable)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
         }
@@ -648,13 +655,12 @@ impl<T: Transport> HttpAttachmentPort<T> {
     }
 
     fn post(&self, url: &str, key: &str, body: &str) -> Result<TransportResponse, CustomerError> {
-        let mut source = self.send_headers();
+        let (stamp, mut source) = self.stamp_headers();
         source.retain(|(name, _)| !name.eq_ignore_ascii_case("idempotency-key"));
         let headers = command_headers(source, key);
-        let reply = self
-            .transport
-            .post(url, &headers, body)
-            .map_err(CustomerError::Unavailable)?;
+        let reply = self.transport.post(url, &headers, body);
+        self.check_stamp(&stamp)?;
+        let reply = reply.map_err(CustomerError::Unavailable)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
         }
@@ -691,12 +697,12 @@ impl<T: Transport> HttpAttachmentPort<T> {
                 "Support evidence uploads are not available in this workspace.".into(),
             )
         })?;
-        let mut headers = self.send_headers();
+        let (stamp, mut headers) = self.stamp_headers();
         headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
         headers.push(("content-type".to_owned(), media_type.to_owned()));
-        let reply = transport
-            .put_bytes(url, &headers, body)
-            .map_err(CustomerError::Unavailable)?;
+        let reply = transport.put_bytes(url, &headers, body);
+        self.check_stamp(&stamp)?;
+        let reply = reply.map_err(CustomerError::Unavailable)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
         }
@@ -718,13 +724,11 @@ impl<T: Transport + Send + Sync> AttachmentPort for HttpAttachmentPort<T> {
                 "purposeKey": PURPOSE_KEY,
                 "expectedTargetVersion": doc.binding_version,
             });
-            let generation = self.generation();
             let reply = self.post(
                 &self.evidence_url("/attachment-sets"),
                 key,
                 &body.to_string(),
             )?;
-            self.check_generation(generation)?;
             created_set_of(&data_of(&reply.body)?, doc)
         })
     }
@@ -767,13 +771,11 @@ impl<T: Transport + Send + Sync> AttachmentPort for HttpAttachmentPort<T> {
                 "bytes": bytes_len,
                 "caption": null,
             });
-            let generation = self.generation();
             let reply = self.post(
                 &self.evidence_url(&format!("/attachment-sets/{}/files", escape(set_id))),
                 key,
                 &body.to_string(),
             )?;
-            self.check_generation(generation)?;
             reservation_of(&data_of(&reply.body)?)
         })
     }
@@ -802,9 +804,7 @@ impl<T: Transport + Send + Sync> AttachmentPort for HttpAttachmentPort<T> {
                 ));
             }
             let url = self.upload_url_for(reservation)?;
-            let generation = self.generation();
             let reply = self.put_bytes(&url, media_type, bytes)?;
-            self.check_generation(generation)?;
             upload_of(&data_of(&reply.body)?, reservation)
         })
     }
@@ -815,11 +815,9 @@ impl<T: Transport + Send + Sync> AttachmentPort for HttpAttachmentPort<T> {
             if !valid_id(link_id) {
                 return Err(CustomerError::Invalid("evidence file is required".into()));
             }
-            let generation = self.generation();
             let reply = self.get(
                 &self.evidence_url(&format!("/attachment-links/{}/status", escape(link_id))),
             )?;
-            self.check_generation(generation)?;
             link_status_of(&data_of(&reply.body)?, link_id)
         })
     }
@@ -838,13 +836,11 @@ impl<T: Transport + Send + Sync> AttachmentPort for HttpAttachmentPort<T> {
             check_key(key)?;
             let reason = withdraw_reason(reason)?;
             let body = serde_json::json!({ "reason": reason });
-            let generation = self.generation();
             let reply = self.post(
                 &self.evidence_url(&format!("/attachment-links/{}/withdraw", escape(link_id))),
                 key,
                 &body.to_string(),
             )?;
-            self.check_generation(generation)?;
             let status = link_status_of(&data_of(&reply.body)?, link_id)?;
             if status.link_state != "withdrawn" || status.withdrawn_at.is_none() {
                 return Err(CustomerError::Unavailable(
@@ -1213,6 +1209,281 @@ mod tests {
             evidence_reserve_key("set-1", &first),
             evidence_reserve_key("set-1", &replay)
         );
+    }
+
+    fn futures_block<F: std::future::Future>(future: F) -> F::Output {
+        use std::task::{Context, Poll};
+        let waker = std::task::Waker::noop().clone();
+        let mut context = Context::from_waker(&waker);
+        let mut future = Box::pin(future);
+        loop {
+            match future.as_mut().poll(&mut context) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    struct ActorSwap {
+        user: Arc<Mutex<Option<String>>>,
+        swapped: Option<String>,
+        swap: bool,
+        status: u16,
+        body: String,
+        transport_error: Option<String>,
+    }
+
+    impl ActorSwap {
+        fn reply(&self) -> Result<TransportResponse, String> {
+            if self.swap {
+                *self.user.lock().unwrap() = self.swapped.clone();
+            }
+            if let Some(error) = &self.transport_error {
+                return Err(error.clone());
+            }
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+    }
+
+    impl Transport for ActorSwap {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.reply()
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.reply()
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.reply()
+        }
+    }
+
+    struct ActorSwapBytes {
+        user: Arc<Mutex<Option<String>>>,
+        swapped: Option<String>,
+        swap: bool,
+        status: u16,
+        body: String,
+        transport_error: Option<String>,
+    }
+
+    impl BytesTransport for ActorSwapBytes {
+        fn put_bytes(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &[u8],
+        ) -> Result<TransportResponse, String> {
+            if self.swap {
+                *self.user.lock().unwrap() = self.swapped.clone();
+            }
+            if let Some(error) = &self.transport_error {
+                return Err(error.clone());
+            }
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+    }
+
+    fn actor_port(
+        swap: bool,
+        status: u16,
+        body: &str,
+        transport_error: Option<&str>,
+    ) -> HttpAttachmentPort<ActorSwap> {
+        let user = Arc::new(Mutex::new(Some("usr-old-7d2e".to_owned())));
+        let stub = ActorSwap {
+            user: user.clone(),
+            swapped: Some("usr-new-51ab".to_owned()),
+            swap,
+            status,
+            body: body.to_owned(),
+            transport_error: transport_error.map(str::to_owned),
+        };
+        HttpAttachmentPort::new("http://127.0.0.1:4100", "acme", Vec::new(), stub).with_live(
+            Arc::new(Mutex::new(None)),
+            Arc::new(Mutex::new(0)),
+            user,
+        )
+    }
+
+    fn actor_upload_port(
+        swap: bool,
+        status: u16,
+        body: &str,
+        transport_error: Option<&str>,
+    ) -> HttpAttachmentPort<ActorSwap> {
+        let user = Arc::new(Mutex::new(Some("usr-old-7d2e".to_owned())));
+        let stub = ActorSwap {
+            user: user.clone(),
+            swapped: Some("usr-new-51ab".to_owned()),
+            swap: false,
+            status: 200,
+            body: String::new(),
+            transport_error: None,
+        };
+        let bytes = ActorSwapBytes {
+            user: user.clone(),
+            swapped: Some("usr-new-51ab".to_owned()),
+            swap,
+            status,
+            body: body.to_owned(),
+            transport_error: transport_error.map(str::to_owned),
+        };
+        HttpAttachmentPort::new("http://127.0.0.1:4100", "acme", Vec::new(), stub)
+            .with_live(
+                Arc::new(Mutex::new(None)),
+                Arc::new(Mutex::new(0)),
+                user,
+            )
+            .with_upload_transport(Arc::new(bytes))
+    }
+
+    fn actor_doc() -> Doc {
+        Doc {
+            id: "bind-1".to_owned(),
+            number: "DOC-1".to_owned(),
+            kind: "invoice".to_owned(),
+            state: "open".to_owned(),
+            due_date: "2026-01-01".to_owned(),
+            currency: "THB".to_owned(),
+            shared_files: 0,
+            binding_version: 1,
+            order_id: String::new(),
+            actions: Vec::new(),
+        }
+    }
+
+    fn actor_reservation() -> EvidenceReservation {
+        EvidenceReservation {
+            upload_intent_id: "intent-1".to_owned(),
+            attachment_link_id: "link-1".to_owned(),
+            upload_url: "http://127.0.0.1:4100/api/customer-portal/acme/attachments/uploads/intent-1/content"
+                .to_owned(),
+            expires_at: 100,
+        }
+    }
+
+    #[test]
+    fn actor_switch_mid_flight_discards_status_success() {
+        let body = "{\"data\":{\"linkId\":\"link-1\",\"setId\":\"set-1\",\"sourceState\":\"ready\",\"linkState\":\"pending\",\"scan\":{\"attempts\":0,\"lastResult\":null},\"previewAvailable\":false,\"bindable\":false,\"expiresAt\":100,\"boundAt\":null,\"withdrawnAt\":null}}";
+        let port = actor_port(false, 200, body, None);
+        assert_eq!(
+            futures_block(port.link_status("link-1"))
+                .expect("same actor status")
+                .link_state,
+            "pending"
+        );
+        let port = actor_port(true, 200, body, None);
+        let error =
+            futures_block(port.link_status("link-1")).expect_err("swapped actor status");
+        assert_eq!(error, stale_org_error());
+        assert!(!error.to_string().contains("usr-old-7d2e"));
+        assert!(!error.to_string().contains("usr-new-51ab"));
+    }
+
+    #[test]
+    fn actor_switch_mid_flight_discards_transport_failure() {
+        let port = actor_port(false, 200, "{}", Some("dial-reset-9911"));
+        assert_eq!(
+            futures_block(port.link_status("link-1")),
+            Err(CustomerError::Unavailable("dial-reset-9911".to_owned()))
+        );
+        let port = actor_port(true, 200, "{}", Some("dial-reset-9911"));
+        let error = futures_block(port.link_status("link-1"))
+            .expect_err("swapped actor transport failure");
+        assert_eq!(error, stale_org_error());
+        assert!(!error.to_string().contains("dial-reset-9911"));
+        assert!(!error.to_string().contains("usr-old-7d2e"));
+        assert!(!error.to_string().contains("usr-new-51ab"));
+    }
+
+    #[test]
+    fn actor_switch_mid_flight_discards_non_2xx_failure() {
+        let port = actor_port(
+            false,
+            409,
+            "{\"error\":{\"message\":\"co1-secret-9911\"}}",
+            None,
+        );
+        assert_eq!(
+            futures_block(port.link_status("link-1")),
+            Err(CustomerError::Conflict("co1-secret-9911".to_owned()))
+        );
+        let port = actor_port(
+            true,
+            409,
+            "{\"error\":{\"message\":\"co1-secret-9911\"}}",
+            None,
+        );
+        let error =
+            futures_block(port.link_status("link-1")).expect_err("swapped actor conflict");
+        assert_eq!(error, stale_org_error());
+        assert!(!error.to_string().contains("co1-secret-9911"));
+    }
+
+    #[test]
+    fn actor_switch_mid_flight_discards_write_transport_failure() {
+        let doc = actor_doc();
+        let port = actor_port(false, 200, "{}", Some("dial-reset-9911"));
+        assert_eq!(
+            futures_block(port.create_set(&doc, "test-key-1")),
+            Err(CustomerError::Unavailable("dial-reset-9911".to_owned()))
+        );
+        let port = actor_port(true, 200, "{}", Some("dial-reset-9911"));
+        let error = futures_block(port.create_set(&doc, "test-key-1"))
+            .expect_err("swapped actor write failure");
+        assert_eq!(error, stale_org_error());
+        assert!(!error.to_string().contains("dial-reset-9911"));
+        assert!(!error.to_string().contains("usr-new-51ab"));
+    }
+
+    #[test]
+    fn actor_switch_mid_flight_discards_upload_outcomes() {
+        let reservation = actor_reservation();
+        let body = "{\"data\":{\"uploadIntentId\":\"intent-1\",\"attachmentLinkId\":\"link-1\",\"sourceId\":\"source-1\",\"state\":\"pending\",\"status\":\"scan_pending\"}}";
+        let port = actor_upload_port(false, 200, body, None);
+        assert_eq!(
+            futures_block(port.upload_file(&reservation, "application/pdf", b"bytes"))
+                .expect("same actor upload")
+                .source_id,
+            "source-1"
+        );
+        let port = actor_upload_port(true, 200, body, None);
+        assert_eq!(
+            futures_block(port.upload_file(&reservation, "application/pdf", b"bytes")),
+            Err(stale_org_error())
+        );
+        let port = actor_upload_port(false, 200, "{}", Some("dial-reset-9911"));
+        assert_eq!(
+            futures_block(port.upload_file(&reservation, "application/pdf", b"bytes")),
+            Err(CustomerError::Unavailable("dial-reset-9911".to_owned()))
+        );
+        let port = actor_upload_port(true, 200, "{}", Some("dial-reset-9911"));
+        let error = futures_block(port.upload_file(&reservation, "application/pdf", b"bytes"))
+            .expect_err("swapped actor upload failure");
+        assert_eq!(error, stale_org_error());
+        assert!(!error.to_string().contains("dial-reset-9911"));
     }
 }
 

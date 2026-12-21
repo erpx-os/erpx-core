@@ -400,14 +400,23 @@ fn http_stay_change_dates_and_upgrade_post() {
 #[test]
 fn http_context_user_stamp_reaches_stay_get_and_post_once() {
     let ctx = Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context");
+    let stale = vec![
+        ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+        ("X-ErPx-CoNtExT-UsEr".to_owned(), "stale-user".to_owned()),
+        ("x-ERPX-context-USER".to_owned(), "stale-user-2".to_owned()),
+    ];
+    fn sent<'a>(call: &'a (String, String, Vec<(String, String)>)) -> Vec<&'a str> {
+        call.2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.as_str())
+            .collect::<Vec<&'a str>>()
+    }
     let rec = StayRec::new();
     let port = HttpPmsPort::new(
         "http://127.0.0.1:4100",
         "acme",
-        vec![
-            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
-            ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
-        ],
+        stale.clone(),
         rec.clone(),
     )
     .with_context(ctx.clone())
@@ -415,33 +424,39 @@ fn http_context_user_stamp_reaches_stay_get_and_post_once() {
     run(port.stay_action(&stay_intent(change_dates()))).expect("change dates post");
     let calls = rec.calls();
     assert_eq!(calls.len(), 2);
-    for call in [&calls[0], &calls[1]] {
-        assert_eq!(
-            call.2
-                .iter()
-                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
-                .count(),
-            1
-        );
-        assert_eq!(header(&call.2, "x-erpx-context-user"), Some("u-1"));
+    for call in &calls {
+        assert_eq!(sent(call), vec!["u-1"]);
         assert_eq!(header(&call.2, "x-erpx-context-company"), Some("co1"));
     }
-    let rec = StayRec::new();
-    let port = HttpPmsPort::new(
-        "http://127.0.0.1:4100",
-        "acme",
-        vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
-        rec.clone(),
-    )
-    .with_context(ctx)
-    .with_context_user("");
-    run(port.stay_action(&stay_intent(change_dates()))).expect("change dates passthrough");
-    let calls = rec.calls();
-    assert_eq!(calls.len(), 2);
-    assert_eq!(
-        header(&calls[1].2, "x-erpx-context-user"),
-        Some("stale-user")
-    );
+    let long = "u".repeat(257);
+    for replacement in [None, Some(""), Some("üser-1"), Some(long.as_str())] {
+        let rec = StayRec::new();
+        let mut port = HttpPmsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale.clone(),
+            rec.clone(),
+        )
+        .with_context(ctx.clone());
+        if let Some(user) = replacement {
+            port = port.with_context_user(user);
+        }
+        run(port.stay_action(&stay_intent(change_dates()))).expect("change dates unstamped");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        for (index, call) in calls.iter().enumerate() {
+            assert_eq!(
+                header(&call.2, "x-erpx-context-user"),
+                None,
+                "replacement {replacement:?} call {index}"
+            );
+            assert!(
+                sent(call).is_empty(),
+                "replacement {replacement:?} call {index} sent {:?}",
+                sent(call)
+            );
+        }
+    }
 }
 
 struct StayRenderPort {

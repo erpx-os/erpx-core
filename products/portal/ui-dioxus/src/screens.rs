@@ -115,6 +115,17 @@ pub fn retryable(error: &PortalError) -> bool {
     )
 }
 
+pub fn malformed_evidence_reply(error: &PortalError) -> bool {
+    matches!(
+        error,
+        PortalError::Unavailable(message) if message == "malformed support evidence reply"
+    )
+}
+
+pub fn upload_retryable(error: &PortalError) -> bool {
+    retryable(error) && !malformed_evidence_reply(error)
+}
+
 pub fn record_row(record: &PortalRecord) -> Row {
     Row {
         id: record.binding_id.clone(),
@@ -148,6 +159,44 @@ pub fn ticket_rows(projection: &TicketProjection) -> Vec<Row> {
 
 pub fn find_ticket<'a>(projection: &'a TicketProjection, id: &str) -> Option<&'a TicketItem> {
     projection.items.iter().find(|item| item.id == id)
+}
+
+pub fn ticket_scope_matches(projection: &TicketProjection, binding_id: &str, item: &TicketItem) -> bool {
+    item.id == binding_id && find_ticket(projection, binding_id).is_some()
+}
+
+pub fn record_scope_matches(record: &PortalRecord, scope: &BindingScope) -> bool {
+    scope.id == record.binding_id && scope.version == record.binding_version
+}
+
+pub fn selected_record<'a>(
+    page: &'a PortalPage,
+    picked_id: Option<&str>,
+) -> Option<&'a PortalRecord> {
+    let picked_id = picked_id?;
+    page.items.iter().find(|record| record.binding_id == picked_id)
+}
+
+pub fn pinned_rows(page: &PortalPage, pinned_ids: Option<&[String]>) -> Vec<Row> {
+    match pinned_ids {
+        Some(ids) => {
+            let mut seen = std::collections::BTreeSet::new();
+            let mut rows = Vec::new();
+            for id in ids {
+                if !seen.insert(id.as_str()) {
+                    continue;
+                }
+                if let Some(record) = page.items.iter().find(|record| &record.pin_id() == id) {
+                    rows.push(record_row(record));
+                    if rows.len() == 6 {
+                        break;
+                    }
+                }
+            }
+            rows
+        }
+        None => page.items.iter().take(6).map(record_row).collect(),
+    }
 }
 
 pub fn ticket_ack_ready(schema_available: bool, item: &TicketItem) -> bool {
@@ -276,6 +325,14 @@ pub fn accept_key(token: &str) -> String {
     enrollment_accept_key(token)
 }
 
+pub fn accept_token_ok(token: &str) -> bool {
+    !token.is_empty() && token.chars().count() <= 2048 && !token.chars().any(char::is_control)
+}
+
+pub fn accept_retry_ready(accept: &Option<Result<String, PortalError>>) -> bool {
+    matches!(accept, Some(Err(_)))
+}
+
 pub fn record_open(record: &PortalRecord) -> bool {
     record.purchase.as_ref().map(|purchase| purchase.open()).unwrap_or(true)
 }
@@ -290,6 +347,10 @@ pub fn shared_file_href(slug: &str, link_id: &str) -> String {
         escape(slug),
         escape(link_id)
     )
+}
+
+pub fn order_anchor(binding_id: &str) -> String {
+    format!("customer-order-{}", escape(binding_id))
 }
 
 pub fn ticket_file_href(slug: &str, item_id: &str, link_id: &str) -> String {
@@ -521,32 +582,37 @@ pub fn RecordDetail(
         .iter()
         .map(|file| (file.link_id.clone(), file.label.clone()))
         .collect();
-    let pending_evidence = evidence_pending(&evidence);
+    let anchor = order_anchor(&record.binding_id);
+    let pending_evidence = allowed && evidence_pending(&evidence);
     let withdraw_value = withdraw_reason.read().clone();
     let withdraw_valid = withdraw_ok(&withdraw_value);
     let withdraw_busy = withdraw_attempt.is_some();
     let withdraw_held = withdraw_busy && withdraw_failed.as_ref().is_some_and(retryable);
     let can_withdraw = allowed && open && !support_requested;
     let upload_busy = upload_attempt.is_some();
-    let upload_held = upload_busy && upload_failed.as_ref().is_some_and(retryable);
+    let upload_held = upload_busy && upload_failed.as_ref().is_some_and(upload_retryable);
     let can_upload = allowed && open && !support_requested;
     let upload_ready = upload_file.as_ref().is_some_and(upload_file_ok);
-    let evidence_links: Vec<(String, String, String, &'static str, bool)> = evidence
-        .iter()
-        .flat_map(|set| set.links.iter())
-        .filter(|link| link.active())
-        .map(|link| {
-            (
-                link.id.clone(),
-                link.filename.clone(),
-                link.media_type.clone(),
-                evidence_state_text(link),
-                evidence_preview_ready(link),
-            )
-        })
-        .collect();
+    let evidence_links: Vec<(String, String, String, &'static str, bool)> = if allowed {
+        evidence
+            .iter()
+            .flat_map(|set| set.links.iter())
+            .filter(|link| link.active())
+            .map(|link| {
+                (
+                    link.id.clone(),
+                    link.filename.clone(),
+                    link.media_type.clone(),
+                    evidence_state_text(link),
+                    evidence_preview_ready(link),
+                )
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     rsx! {
-        section { class: "ptl-card", aria_label: "Document {record.number}",
+        section { id: "{anchor}", class: "ptl-card", aria_label: "Document {record.number}",
             h2 { class: "ptl-h2", "{record.number}" }
             dl { class: "ptl-fields",
                 div { class: "ptl-field", dt { "Kind" } dd { "{record.kind}" } }
@@ -572,7 +638,7 @@ pub fn RecordDetail(
             if !open {
                 p { class: "ptl-muted", role: "status", "This document is retained for history. New actions are unavailable." }
             }
-            if !files.is_empty() {
+            if allowed && !files.is_empty() {
                 h3 { class: "ptl-h3", "Files shared by the company" }
                 for (link_id, label) in &files {
                     a {
@@ -585,7 +651,9 @@ pub fn RecordDetail(
                 }
             }
             h3 { class: "ptl-h3", "Support request evidence" }
-            if evidence_loading {
+            if !allowed {
+                p { class: "ptl-muted", "No evidence files yet. Ready files will be attached to your support request." }
+            } else if evidence_loading {
                 p { class: "ptl-muted", "Loading evidence files…" }
             } else if let Some(error) = &evidence_error {
                 div { role: "alert",
@@ -609,6 +677,11 @@ pub fn RecordDetail(
                             let withdraw_disabled = (withdraw_busy && !held_mine)
                                 || (!held_mine && !withdraw_valid);
                             let withdraw_id = link_id.clone();
+                            let withdraw_name = if held_mine {
+                                format!("Retry withdrawal of {filename}")
+                            } else {
+                                format!("Withdraw file {filename}")
+                            };
                             rsx! {
                                 li { key: "{link_id}",
                                     if *preview {
@@ -627,6 +700,7 @@ pub fn RecordDetail(
                                         button {
                                             class: "ptl-btn ptl-btn-ghost",
                                             type: "button",
+                                            aria_label: "{withdraw_name}",
                                             disabled: withdraw_disabled,
                                             onclick: move |_| on_withdraw.call(withdraw_id.clone()),
                                             if held_mine { "Retry withdrawal" } else { "Withdraw file" }
@@ -641,7 +715,7 @@ pub fn RecordDetail(
             if pending_evidence && !evidence_links.is_empty() {
                 p { class: "ptl-muted", role: "status", "Wait for every selected file to pass its security scan, or withdraw it before sending." }
             }
-            if evidence_refreshing {
+            if allowed && evidence_refreshing {
                 p { class: "ptl-muted", role: "status", "Checking whether your files have passed their security scan…" }
             }
             if can_upload {
@@ -767,7 +841,9 @@ pub fn RecordDetail(
                 p { class: "ptl-error", role: "alert", "{error_line(error)}" }
             }
             h3 { class: "ptl-h3", "Support threads" }
-            if threads_loading {
+            if !allowed {
+                p { class: "ptl-muted", "No support threads yet." }
+            } else if threads_loading {
                 p { class: "ptl-muted", "Loading support threads…" }
             } else if let Some(error) = &threads_error {
                 div { role: "alert",
@@ -871,53 +947,126 @@ fn arm_record(
     notice.set(None);
 }
 
+#[derive(Clone)]
+struct Port(Arc<dyn PortalPort>);
+
+impl PartialEq for Port {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+pub fn scope_key(holding_slug: &str, port: &Arc<dyn PortalPort>) -> String {
+    let ptr = Arc::as_ptr(port) as *const () as usize;
+    format!("{holding_slug}\u{1f}{ptr:x}")
+}
+
+pub fn fresh<'a, T>(want: Option<&str>, tagged: &'a Option<(String, T)>) -> Option<&'a T> {
+    match tagged {
+        Some((tag, value)) if want == Some(tag.as_str()) => Some(value),
+        _ => None,
+    }
+}
+
+pub fn evidence_tag(binding_id: &str, version: Option<i64>) -> String {
+    match version {
+        Some(version) => format!("{binding_id}\u{1f}{version}"),
+        None => format!("{binding_id}\u{1f}none"),
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port);
+    rsx! {
+        PortalHomeBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug, order: None }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PortalHomePreselected(
+    port: Arc<dyn PortalPort>,
+    holding_slug: String,
+    order: Option<String>,
+) -> Element {
+    let order = order.filter(|value| !value.is_empty());
+    let scope = format!(
+        "{}\u{1f}{}",
+        scope_key(&holding_slug, &port),
+        order.as_deref().unwrap_or("")
+    );
+    rsx! {
+        PortalHomeBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug, order: order }
+    }
+}
+
+#[component]
+fn PortalHomeBodyView(port: Port, holding_slug: String, order: Option<String>) -> Element {
+    portal_home_body(port.0, holding_slug, order)
+}
+
+fn portal_home_body(
+    port: Arc<dyn PortalPort>,
+    holding_slug: String,
+    order: Option<String>,
+) -> Element {
     let slug = holding_slug.clone();
-    let first = port.clone();
+    let held = use_signal(|| (port.clone(), slug.clone(), order.clone()));
     let list = use_resource(move || {
-        let p = first.clone();
-        async move { p.list_records().await }
+        async move {
+            let at_start = held.read().clone();
+            let out = at_start.0.list_records().await;
+            (at_start, out)
+        }
     });
-    let mut picked = use_signal(|| None::<String>);
+    let initial_pick = order.clone();
+    let mut picked = use_signal(move || initial_pick.clone());
     let mut picked_ver = use_signal(|| None::<i64>);
-    let second = port.clone();
     let scope = use_resource(move || {
-        let p = second.clone();
         async move {
-            match picked.read().clone() {
-                Some(id) => p.get_record_scope(&id).await,
-                None => Ok(None),
-            }
+            let at_start = held.read().clone();
+            let inner = match picked.read().clone() {
+                Some(id) => Some((id.clone(), at_start.0.get_record_scope(&id).await)),
+                None => None,
+            };
+            (at_start, inner)
         }
     });
-    let third = port.clone();
     let threads = use_resource(move || {
-        let p = third.clone();
         async move {
-            match picked.read().clone() {
-                Some(id) => p.list_support_threads(&id).await,
-                None => Ok(None),
-            }
+            let at_start = held.read().clone();
+            let inner = match picked.read().clone() {
+                Some(id) => Some((id.clone(), at_start.0.list_support_threads(&id).await)),
+                None => None,
+            };
+            (at_start, inner)
         }
     });
-    let ev_port = port.clone();
     let evidence = use_resource(move || {
-        let p = ev_port.clone();
         async move {
-            match (picked.read().clone(), picked_ver.read().clone()) {
-                (Some(id), Some(version)) => Some(p.list_evidence_sets(&id, version).await),
-                (Some(_), None) => Some(Err(PortalError::Invalid(
-                    "Reload the document before viewing its evidence files.".into(),
-                ))),
+            let at_start = held.read().clone();
+            let inner = match (picked.read().clone(), picked_ver.read().clone()) {
+                (Some(id), Some(version)) => Some((
+                    evidence_tag(&id, Some(version)),
+                    at_start.0.list_evidence_sets(&id, version).await,
+                )),
+                (Some(id), None) => Some((
+                    evidence_tag(&id, None),
+                    Err(PortalError::Invalid(
+                        "Reload the document before viewing its evidence files.".into(),
+                    )),
+                )),
                 (None, _) => None,
-            }
+            };
+            (at_start, inner)
         }
     });
-    let fourth = port.clone();
     let quick = use_resource(move || {
-        let p = fourth.clone();
-        async move { p.get_quick_access().await }
+        async move {
+            let at_start = held.read().clone();
+            let out = at_start.0.get_quick_access().await;
+            (at_start, out)
+        }
     });
     let note = use_signal(String::new);
     let attempt = use_signal(|| None::<RecordAttempt>);
@@ -934,44 +1083,56 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
     let upload_failed = use_signal(|| None::<PortalError>);
     let upload_notice = use_signal(|| None::<String>);
     let picked_file = use_signal(|| None::<dioxus::html::FileData>);
+    let mut pick_gen = use_signal(|| 0u64);
     let upload_file = use_signal(|| None::<UploadFile>);
     let pick_failed = use_signal(|| None::<String>);
     let picked_read = use_resource(move || {
         let picked = picked_file;
+        let gen_sig = pick_gen;
         async move {
-            match picked.read().clone() {
-                Some(data) => {
-                    let name = data.name();
-                    let size = data.size();
-                    match upload_media_type(&name, data.content_type().as_deref()) {
-                        Some(media_type)
-                            if (1..=(UPLOAD_MAX_BYTES as u64)).contains(&size) =>
-                        {
-                            match data.read_bytes().await {
-                                Ok(bytes) => Ok(Some(UploadFile {
-                                    name,
-                                    media_type,
-                                    bytes: Arc::new(bytes.to_vec()),
-                                })),
-                                Err(_) => Err(
-                                    "The selected file could not be read.".to_owned()
-                                ),
+            let r#gen = *gen_sig.read();
+            (
+                r#gen,
+                match picked.read().clone() {
+                    Some(data) => {
+                        let name = data.name();
+                        let size = data.size();
+                        match upload_media_type(&name, data.content_type().as_deref()) {
+                            Some(media_type)
+                                if (1..=(UPLOAD_MAX_BYTES as u64)).contains(&size) =>
+                            {
+                                match data.read_bytes().await {
+                                    Ok(bytes) => Ok(Some(UploadFile {
+                                        name,
+                                        media_type,
+                                        bytes: Arc::new(bytes.to_vec()),
+                                    })),
+                                    Err(_) => Err(
+                                        "The selected file could not be read.".to_owned()
+                                    ),
+                                }
                             }
+                            _ => Err(
+                                "Select a PDF, image, or document between 1 byte and 10 MB."
+                                    .to_owned(),
+                            ),
                         }
-                        _ => Err(
-                            "Select a PDF, image, or document between 1 byte and 10 MB."
-                                .to_owned(),
-                        ),
                     }
-                }
-                None => Ok(None),
-            }
+                    None => Ok(None),
+                },
+            )
         }
     });
     use_effect(move || {
-        match &*picked_read.read() {
-            Some(Ok(Some(file))) => {
-                if upload_file.read().as_ref() != Some(file) {
+        let Some((r#gen, result)) = (*picked_read.read()).clone() else {
+            return;
+        };
+        if r#gen != *pick_gen.read() {
+            return;
+        }
+        match result {
+            Ok(Some(file)) => {
+                if upload_file.read().as_ref() != Some(&file) {
                     let mut current = upload_file;
                     current.set(Some(file.clone()));
                 }
@@ -980,7 +1141,7 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                     failed.set(None);
                 }
             }
-            Some(Err(message)) => {
+            Err(message) => {
                 if pick_failed.read().as_deref() != Some(message.as_str()) {
                     let mut failed = pick_failed;
                     failed.set(Some(message.clone()));
@@ -1035,6 +1196,9 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
         un.set(None);
         let mut pf = picked_file;
         pf.set(None);
+        let next_gen = *pick_gen.read() + 1;
+        let mut pg = pick_gen;
+        pg.set(next_gen);
         let mut fu = upload_file;
         fu.set(None);
         let mut pe = pick_failed;
@@ -1049,39 +1213,74 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
         stn.set(None);
     });
     use_effect(move || {
+        if picked_ver.read().is_some() {
+            return;
+        }
+        let Some(want) = picked.read().clone() else {
+            return;
+        };
+        let Some((at_start, Ok(page))) = (*list.read()).clone() else {
+            return;
+        };
+        let live_now = held.read().clone();
+        if !Arc::ptr_eq(&at_start.0, &live_now.0) || at_start.1 != live_now.1 || at_start.2 != live_now.2 {
+            return;
+        }
+        if let Some(record) = page.items.iter().find(|record| record.binding_id == want) {
+            let version = record.binding_version;
+            let mut ver = picked_ver;
+            ver.set(Some(version));
+        }
+    });
+    use_effect(move || {
         if pins.read().is_some() {
             return;
         }
+        let live_now = held.read().clone();
         let pref = match (*quick.read()).clone() {
-            Some(Ok(pref)) => pref,
+            Some((at_start, Ok(pref)))
+                if Arc::ptr_eq(&at_start.0, &live_now.0)
+                    && at_start.1 == live_now.1
+                    && at_start.2 == live_now.2 =>
+            {
+                pref
+            }
             _ => return,
         };
         let draft = match pref.pinned_ids.clone() {
             Some(ids) => ids,
             None => match (*list.read()).clone() {
-                Some(Ok(page)) => page.pin_ids().into_iter().take(6).collect(),
+                Some((at_start, Ok(page)))
+                    if Arc::ptr_eq(&at_start.0, &live_now.0)
+                        && at_start.1 == live_now.1
+                        && at_start.2 == live_now.2 =>
+                {
+                    page.pin_ids().into_iter().take(6).collect()
+                }
                 _ => return,
             },
         };
         let mut p = pins;
         p.set(Some(draft));
     });
-    let fifth = port.clone();
     let run = use_resource(move || {
-        let p = fifth.clone();
         async move {
+            let at_start = held.read().clone();
             match attempt.read().clone() {
                 Some(a) => Some((
+                    at_start.clone(),
                     a.key.clone(),
-                    p.submit_record_action(
-                        &a.binding_id,
-                        a.version,
-                        &a.action,
-                        &a.note,
-                        &a.attachments,
-                        &a.key,
-                    )
-                    .await,
+                    at_start
+                        .0
+                        .submit_record_action(
+                            &a.binding_id,
+                            a.version,
+                            &a.action,
+                            &a.note,
+                            &a.attachments,
+                            &a.key,
+                        )
+                        .await,
                 )),
                 None => None,
             }
@@ -1091,10 +1290,14 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let Some(Some((came_key, result))) = (*run.read()).clone() else {
+        let Some(Some((at_start, came_key, result))) = (*run.read()).clone() else {
             return;
         };
         if came_key != current.key {
+            return;
+        }
+        let live_now = held.read().clone();
+        if !Arc::ptr_eq(&at_start.0, &live_now.0) || at_start.1 != live_now.1 || at_start.2 != live_now.2 {
             return;
         }
         if picked.read().as_deref() != Some(current.binding_id.as_str()) {
@@ -1135,14 +1338,16 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
             }
         }
     });
-    let sixth = port.clone();
     let quick_run = use_resource(move || {
-        let p = sixth.clone();
         async move {
+            let at_start = held.read().clone();
             match quick_attempt.read().clone() {
                 Some(a) => Some((
+                    at_start.clone(),
                     a.key.clone(),
-                    p.save_quick_access(a.pinned_ids.as_deref(), a.expected_version, &a.key)
+                    at_start
+                        .0
+                        .save_quick_access(a.pinned_ids.as_deref(), a.expected_version, &a.key)
                         .await,
                 )),
                 None => None,
@@ -1153,10 +1358,14 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
         let Some(current) = quick_attempt.read().clone() else {
             return;
         };
-        let Some(Some((came_key, result))) = (*quick_run.read()).clone() else {
+        let Some(Some((at_start, came_key, result))) = (*quick_run.read()).clone() else {
             return;
         };
         if came_key != current.key {
+            return;
+        }
+        let live_now = held.read().clone();
+        if !Arc::ptr_eq(&at_start.0, &live_now.0) || at_start.1 != live_now.1 || at_start.2 != live_now.2 {
             return;
         }
         match result {
@@ -1180,14 +1389,14 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
             }
         }
     });
-    let w_port = port.clone();
     let withdraw_run = use_resource(move || {
-        let p = w_port.clone();
         async move {
+            let at_start = held.read().clone();
             match withdraw_attempt.read().clone() {
                 Some(a) => Some((
+                    at_start.clone(),
                     a.key.clone(),
-                    p.withdraw_evidence(&a.link_id, &a.reason, &a.key).await,
+                    at_start.0.withdraw_evidence(&a.link_id, &a.reason, &a.key).await,
                 )),
                 None => None,
             }
@@ -1197,10 +1406,14 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
         let Some(current) = withdraw_attempt.read().clone() else {
             return;
         };
-        let Some(Some((came_key, result))) = (*withdraw_run.read()).clone() else {
+        let Some(Some((at_start, came_key, result))) = (*withdraw_run.read()).clone() else {
             return;
         };
         if came_key != current.key {
+            return;
+        }
+        let live_now = held.read().clone();
+        if !Arc::ptr_eq(&at_start.0, &live_now.0) || at_start.1 != live_now.1 || at_start.2 != live_now.2 {
             return;
         }
         match result {
@@ -1228,16 +1441,15 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
             }
         }
     });
-    let s_port = port.clone();
     let status_run = use_resource(move || {
-        let p = s_port.clone();
         async move {
+            let at_start = held.read().clone();
             match status_attempt.read().clone() {
                 Some(ids) => {
                     let mut done: Vec<LinkStatus> = Vec::new();
                     let mut first_error: Option<PortalError> = None;
                     for id in &ids {
-                        match p.get_evidence_status(id).await {
+                        match at_start.0.get_evidence_status(id).await {
                             Ok(status) => done.push(status),
                             Err(error) => {
                                 if first_error.is_none() {
@@ -1246,7 +1458,7 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                             }
                         }
                     }
-                    Some((ids.join("\u{1f}"), done, first_error))
+                    Some((at_start.clone(), ids.join("\u{1f}"), done, first_error))
                 }
                 None => None,
             }
@@ -1259,9 +1471,18 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
         let Some(version) = picked_ver.read().clone() else {
             return;
         };
-        let Some(Ok(sets)) = (*evidence.read()).clone().flatten() else {
+        let live_now = held.read().clone();
+        let evidence_now = (*evidence.read()).clone().and_then(|(at_start, inner)| {
+            (Arc::ptr_eq(&at_start.0, &live_now.0) && at_start.1 == live_now.1 && at_start.2 == live_now.2)
+                .then_some(inner)
+                .flatten()
+        });
+        let Some((tag, Ok(sets))) = evidence_now else {
             return;
         };
+        if tag != evidence_tag(&binding_id, Some(version)) {
+            return;
+        }
         let ids = evidence_refresh_ids(&sets);
         if ids.is_empty() {
             return;
@@ -1281,10 +1502,14 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
         let Some(current) = status_attempt.read().clone() else {
             return;
         };
-        let Some(Some((came_key, done, first_error))) = (*status_run.read()).clone() else {
+        let Some(Some((at_start, came_key, done, first_error))) = (*status_run.read()).clone() else {
             return;
         };
         if came_key != current.join("\u{1f}") {
+            return;
+        }
+        let live_now = held.read().clone();
+        if !Arc::ptr_eq(&at_start.0, &live_now.0) || at_start.1 != live_now.1 || at_start.2 != live_now.2 {
             return;
         }
         let mut a = status_attempt;
@@ -1297,21 +1522,20 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
             ev.restart();
         }
     });
-    let u_port = port.clone();
     let upload_run = use_resource(move || {
-        let p = u_port.clone();
         async move {
+            let at_start = held.read().clone();
             match upload_attempt.read().clone() {
                 Some(a) => {
                     let ready: Result<EvidenceReservation, PortalError> = async {
                         let set_id = match &a.set_id {
                             Some(id) => Ok(id.clone()),
-                            None => p.create_evidence_set(&a.binding_id, a.version, &a.create_key)
+                            None => at_start.0.create_evidence_set(&a.binding_id, a.version, &a.create_key)
                                 .await
                                 .map(|set| set.id),
                         }?;
                         let reserve_key = evidence_reserve_key(&set_id, &a.file);
-                        p.reserve_evidence_file(
+                        at_start.0.reserve_evidence_file(
                             &set_id,
                             &a.file.name,
                             &a.file.media_type,
@@ -1322,7 +1546,8 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                     }
                     .await;
                     let result = match ready {
-                        Ok(reservation) => p
+                        Ok(reservation) => at_start
+                            .0
                             .upload_evidence_file(
                                 &reservation,
                                 &a.file.media_type,
@@ -1332,7 +1557,7 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                             .map(|_| ()),
                         Err(error) => Err(error),
                     };
-                    Some((a.create_key.clone(), result))
+                    Some((at_start.clone(), a.create_key.clone(), result))
                 }
                 None => None,
             }
@@ -1342,10 +1567,14 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
         let Some(current) = upload_attempt.read().clone() else {
             return;
         };
-        let Some(Some((came_key, result))) = (*upload_run.read()).clone() else {
+        let Some(Some((at_start, came_key, result))) = (*upload_run.read()).clone() else {
             return;
         };
         if came_key != current.create_key {
+            return;
+        }
+        let live_now = held.read().clone();
+        if !Arc::ptr_eq(&at_start.0, &live_now.0) || at_start.1 != live_now.1 || at_start.2 != live_now.2 {
             return;
         }
         match result {
@@ -1369,37 +1598,49 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                     fu.set(None);
                     let mut pf = picked_file;
                     pf.set(None);
+                    let next_gen = *pick_gen.read() + 1;
+                    let mut pg = pick_gen;
+                    pg.set(next_gen);
                 }
                 let mut ev = evidence;
                 ev.restart();
             }
             Err(error) => {
-                if !retryable(&error) {
+                let denied = malformed_evidence_reply(&error);
+                if denied || !retryable(&error) {
                     let mut a = upload_attempt;
                     a.set(None);
+                }
+                if denied {
+                    let mut m = upload_notice;
+                    m.set(None);
+                    let mut ev = evidence;
+                    ev.restart();
                 }
                 let mut f = upload_failed;
                 f.set(Some(error));
             }
         }
     });
-    let seventh = port.clone();
     let support_run = use_resource(move || {
-        let p = seventh.clone();
         async move {
+            let at_start = held.read().clone();
             match support_attempt.read().clone() {
                 Some(a) => Some((
+                    at_start.clone(),
                     a.key.clone(),
-                    p.acknowledge_support(
-                        &a.binding_id,
-                        a.version,
-                        &a.request_id,
-                        &a.response_id,
-                        a.response_version,
-                        &a.note,
-                        &a.key,
-                    )
-                    .await,
+                    at_start
+                        .0
+                        .acknowledge_support(
+                            &a.binding_id,
+                            a.version,
+                            &a.request_id,
+                            &a.response_id,
+                            a.response_version,
+                            &a.note,
+                            &a.key,
+                        )
+                        .await,
                 )),
                 None => None,
             }
@@ -1409,10 +1650,14 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
         let Some(current) = support_attempt.read().clone() else {
             return;
         };
-        let Some(Some((came_key, result))) = (*support_run.read()).clone() else {
+        let Some(Some((at_start, came_key, result))) = (*support_run.read()).clone() else {
             return;
         };
         if came_key != current.key {
+            return;
+        }
+        let live_now = held.read().clone();
+        if !Arc::ptr_eq(&at_start.0, &live_now.0) || at_start.1 != live_now.1 || at_start.2 != live_now.2 {
             return;
         }
         match result {
@@ -1448,7 +1693,96 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
             }
         }
     });
+    if !Arc::ptr_eq(&held.read().0, &port) || held.read().1 != slug || held.read().2 != order {
+        let mut next_held = held;
+        next_held.set((port.clone(), slug.clone(), order.clone()));
+        let mut next_picked = picked;
+        next_picked.set(order.clone());
+        let mut next_picked_ver = picked_ver;
+        next_picked_ver.set(None);
+        let mut next_note = note;
+        next_note.set(String::new());
+        let mut next_attempt = attempt;
+        next_attempt.set(None);
+        let mut next_failed = failed;
+        next_failed.set(None);
+        let mut next_notice = notice;
+        next_notice.set(None);
+        let mut next_withdraw_reason = withdraw_reason;
+        next_withdraw_reason.set(String::new());
+        let mut next_withdraw_attempt = withdraw_attempt;
+        next_withdraw_attempt.set(None);
+        let mut next_withdraw_failed = withdraw_failed;
+        next_withdraw_failed.set(None);
+        let mut next_withdraw_notice = withdraw_notice;
+        next_withdraw_notice.set(None);
+        let mut next_status_attempt = status_attempt;
+        next_status_attempt.set(None);
+        let mut next_status_error = status_error;
+        next_status_error.set(None);
+        let mut next_status_seen = status_seen;
+        next_status_seen.set(None);
+        let mut next_upload_attempt = upload_attempt;
+        next_upload_attempt.set(None);
+        let mut next_upload_failed = upload_failed;
+        next_upload_failed.set(None);
+        let mut next_upload_notice = upload_notice;
+        next_upload_notice.set(None);
+        let mut next_picked_file = picked_file;
+        next_picked_file.set(None);
+        let mut next_pick_gen = pick_gen;
+        next_pick_gen.set(*pick_gen.read() + 1);
+        let mut next_upload_file = upload_file;
+        next_upload_file.set(None);
+        let mut next_pick_failed = pick_failed;
+        next_pick_failed.set(None);
+        let mut next_quick_attempt = quick_attempt;
+        next_quick_attempt.set(None);
+        let mut next_quick_failed = quick_failed;
+        next_quick_failed.set(None);
+        let mut next_quick_notice = quick_notice;
+        next_quick_notice.set(None);
+        let mut next_support_attempt = support_attempt;
+        next_support_attempt.set(None);
+        let mut next_support_failed = support_failed;
+        next_support_failed.set(None);
+        let mut next_support_failed_for = support_failed_for;
+        next_support_failed_for.set(None);
+        let mut next_support_notice = support_notice;
+        next_support_notice.set(None);
+        let mut next_pins = pins;
+        next_pins.set(None);
+        let mut next_pick_seen = pick_seen;
+        next_pick_seen.set(None);
+        let mut next_list = list;
+        next_list.restart();
+        let mut next_scope = scope;
+        next_scope.restart();
+        let mut next_threads = threads;
+        next_threads.restart();
+        let mut next_evidence = evidence;
+        next_evidence.restart();
+        let mut next_quick = quick;
+        next_quick.restart();
+        let mut next_picked_read = picked_read;
+        next_picked_read.restart();
+        let mut next_run = run;
+        next_run.restart();
+        let mut next_quick_run = quick_run;
+        next_quick_run.restart();
+        let mut next_withdraw_run = withdraw_run;
+        next_withdraw_run.restart();
+        let mut next_status_run = status_run;
+        next_status_run.restart();
+        let mut next_upload_run = upload_run;
+        next_upload_run.restart();
+        let mut next_support_run = support_run;
+        next_support_run.restart();
+    }
     let page_value = list.read();
+    let fresh_page = page_value.as_ref().and_then(|(at_start, out)| {
+        (Arc::ptr_eq(&at_start.0, &port) && at_start.1 == slug && at_start.2 == order).then_some(out)
+    });
     let retry_list = Callback::new(move |_: ()| {
         let mut l = list;
         l.restart();
@@ -1473,27 +1807,48 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
     rsx! {
         div { class: "ptl-root",
             style { "{CSS}" }
+            a { class: "skip-link", href: "#customer-portal-content", "Skip to documents" }
             {head("Customer documents", &slug)}
             p { class: "ptl-muted", "Only documents explicitly approved for your verified account are shown. Each view is recorded in the access audit." }
             a { href: "/customer-portal/{escape(&slug)}/tickets", "Support tickets" }
-            match view(page_value.as_ref()) {
+            match view(fresh_page) {
                 View::Wait => rsx! { p { class: "ptl-muted", "Loading your documents…" } },
                 View::Fail(error) => fail_block(error, retry_list),
                 View::Ready(page) => {
                     let rows = record_rows(page);
                     let picked_id = picked.read().clone();
-                    let picked_record = page.items.iter().find(|record| Some(&record.binding_id) == picked_id.as_ref()).cloned();
-                    let scope_value = scope.read();
-                    let threads_value = threads.read();
+                    let picked_record = selected_record(page, picked_id.as_deref()).cloned();
+                    let picked_ver_now = picked_ver.read().clone();
+                    let scope_guard = (*scope.read()).clone().and_then(|(at_start, inner)| {
+                        (Arc::ptr_eq(&at_start.0, &port) && at_start.1 == slug && at_start.2 == order)
+                            .then_some(inner)
+                            .flatten()
+                    });
+                    let scope_value = fresh(picked_id.as_deref(), &scope_guard);
+                    let threads_guard = (*threads.read()).clone().and_then(|(at_start, inner)| {
+                        (Arc::ptr_eq(&at_start.0, &port) && at_start.1 == slug && at_start.2 == order)
+                            .then_some(inner)
+                            .flatten()
+                    });
+                    let threads_value = fresh(picked_id.as_deref(), &threads_guard);
                     let quick_value = quick.read();
+                    let fresh_quick = quick_value.as_ref().and_then(|(at_start, out)| {
+                        (Arc::ptr_eq(&at_start.0, &port) && at_start.1 == slug && at_start.2 == order).then_some(out)
+                    });
                     let pins_now = pins.read().clone();
                     let quick_busy = quick_attempt.read().is_some();
                     let quick_held = quick_busy && quick_failed.read().as_ref().is_some_and(retryable);
                     let detail = match (&picked_record, picked_id.is_some()) {
                         (Some(record), _) => {
-                            let evidence_value = (*evidence.read()).clone().flatten();
+                            let evidence_now = (*evidence.read()).clone().and_then(|(at_start, inner)| {
+                                (Arc::ptr_eq(&at_start.0, &port) && at_start.1 == slug && at_start.2 == order)
+                                    .then_some(inner)
+                                    .flatten()
+                            });
+                            let evidence_want = evidence_tag(&record.binding_id, picked_ver_now);
+                            let evidence_value = fresh(Some(evidence_want.as_str()), &evidence_now);
                             let (evidence_sets, evidence_loading, evidence_error) =
-                                match view(evidence_value.as_ref()) {
+                                match view(evidence_value) {
                                     View::Wait => (Vec::new(), true, None),
                                     View::Fail(error) => (Vec::new(), false, Some(error.clone())),
                                     View::Ready(sets) => (sets.clone(), false, status_error.read().clone()),
@@ -1503,6 +1858,9 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                             let mut fail_ack = failed;
                             let mut notice_ack = notice;
                             let on_ack = Callback::new(move |_: ()| {
+                                if att_ack.read().is_some() {
+                                    return;
+                                }
                                 arm_record(&mut att_ack, &mut fail_ack, &mut notice_ack, &record_ack, "acknowledge_delivery", String::new(), Vec::new());
                             });
                             let record_note = record.clone();
@@ -1513,6 +1871,9 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                             let attach_now = evidence_attach(&evidence_sets);
                             let pending_now = evidence_pending(&evidence_sets);
                             let on_support = Callback::new(move |_: ()| {
+                                if att_sup.read().is_some() {
+                                    return;
+                                }
                                 if note_ok(&note_now) && !pending_now {
                                     arm_record(&mut att_sup, &mut fail_sup, &mut notice_sup, &record_note, "request_support", note_now.trim().to_owned(), attach_now.clone());
                                 }
@@ -1522,14 +1883,18 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                             let notice_withdraw = withdraw_notice;
                             let reason_now = withdraw_reason;
                             let on_withdraw = Callback::new(move |link_id: String| {
-                                if held_withdraw
-                                    .read()
-                                    .as_ref()
-                                    .is_some_and(|held| held.link_id == link_id)
-                                {
-                                    let mut r = withdraw_run;
-                                    r.restart();
-                                } else if withdraw_ok(&reason_now.read()) {
+                                if let Some(held) = held_withdraw.read().clone() {
+                                    if held.link_id == link_id
+                                        && fail_withdraw.read().as_ref().is_some_and(retryable)
+                                    {
+                                        let mut f = fail_withdraw;
+                                        f.set(None);
+                                        let mut r = withdraw_run;
+                                        r.restart();
+                                    }
+                                    return;
+                                }
+                                if withdraw_ok(&reason_now.read()) {
                                     let reason = reason_now.read().trim().to_owned();
                                     let mut a = held_withdraw;
                                     a.set(Some(WithdrawAttempt {
@@ -1581,8 +1946,12 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                             let picked_sig = picked_file;
                             let pick_read = picked_read;
                             let pick_fail = pick_failed;
+                            let pick_gen_sig = pick_gen;
                             let on_upload_pick =
                                 Callback::new(move |data: dioxus::html::FileData| {
+                                    let next_gen = *pick_gen_sig.read() + 1;
+                                    let mut g = pick_gen_sig;
+                                    g.set(next_gen);
                                     let mut p = picked_sig;
                                     p.set(Some(data));
                                     let mut r = pick_read;
@@ -1596,27 +1965,29 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                                 .map(PortalError::Invalid)
                                 .or_else(|| upload_failed.read().clone());
                             let record_ack_thread = record.clone();
-                            let threads_ack: Vec<Thread> = match view(threads_value.as_ref()) {
+                            let threads_ack: Vec<Thread> = match view(threads_value) {
                                 View::Ready(found) => found.clone().unwrap_or_default(),
                                 _ => Vec::new(),
                             };
-                            let support_allowed = matches!(scope_value.as_ref(), Some(Ok(Some(_))));
+                            let support_allowed = matches!(scope_value, Some(Ok(Some(scope))) if record_scope_matches(&record_ack_thread, scope));
                             let open_ack = record_open(&record_ack_thread);
                             let held_support = support_attempt;
                             let fail_support = support_failed;
                             let fail_for_support = support_failed_for;
                             let notice_support = support_notice;
                             let on_support_ack = Callback::new(move |request_id: String| {
-                                if held_support
-                                    .read()
-                                    .as_ref()
-                                    .is_some_and(|held| held.request_id == request_id)
-                                {
-                                    let mut r = support_run;
-                                    r.restart();
-                                    return;
-                                }
-                                if held_support.read().is_some() {
+                                if let Some(held) = held_support.read().clone() {
+                                    if held.request_id == request_id
+                                        && fail_support.read().as_ref().is_some_and(retryable)
+                                        && fail_for_support.read().as_deref() == Some(request_id.as_str())
+                                    {
+                                        let mut f = fail_support;
+                                        f.set(None);
+                                        let mut ff = fail_for_support;
+                                        ff.set(None);
+                                        let mut r = support_run;
+                                        r.restart();
+                                    }
                                     return;
                                 }
                                 let Some(thread) = threads_ack
@@ -1648,19 +2019,22 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                                 let mut n = notice_support;
                                 n.set(None);
                             });
-                            let (scope_opt, scope_node): (Option<BindingScope>, Element) = match view(scope_value.as_ref()) {
+                            let (scope_opt, scope_node): (Option<BindingScope>, Element) = match view(scope_value) {
                                 View::Wait => (None, rsx! { p { class: "ptl-muted", "Opening document…" } }),
                                 View::Fail(error) => (None, fail_block(error, retry_scope)),
-                                View::Ready(scope) => (scope.clone(), rsx! {}),
+                                View::Ready(scope) => (
+                                    scope.as_ref().filter(|scope| record_scope_matches(record, scope)).cloned(),
+                                    rsx! {},
+                                ),
                             };
-                            let (thread_list, threads_loading, threads_error) = match view(threads_value.as_ref()) {
+                            let (thread_list, threads_loading, threads_error) = match view(threads_value) {
                                 View::Wait => (Vec::new(), true, None),
                                 View::Fail(error) => (Vec::new(), false, Some(error.clone())),
                                 View::Ready(threads) => (threads.clone().unwrap_or_default(), false, None),
                             };
                             rsx! {
                                 {scope_node}
-                                if scope_value.is_some() || matches!(view(scope_value.as_ref()), View::Ready(_)) {
+                                if scope_value.is_some() || matches!(view(scope_value), View::Ready(_)) {
                                     RecordDetail {
                                         slug: slug_now.clone(),
                                         record: record.clone(),
@@ -1687,7 +2061,12 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                                         notice: notice.read().clone(),
                                         on_ack,
                                         on_support,
-                                        on_retry: Callback::new(move |_: ()| { let mut r = run; r.restart(); }),
+                                        on_retry: Callback::new(move |_: ()| {
+                                            let mut f = failed;
+                                            f.set(None);
+                                            let mut r = run;
+                                            r.restart();
+                                        }),
                                         on_retry_threads: retry_threads,
                                         on_retry_evidence: retry_evidence,
                                         on_withdraw,
@@ -1698,23 +2077,54 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                                         upload_notice: upload_notice.read().clone(),
                                         on_upload_pick,
                                         on_upload,
-                                        on_retry_upload: Callback::new(move |_: ()| { let mut r = upload_run; r.restart(); }),
+                                        on_retry_upload: Callback::new(move |_: ()| {
+                                            let mut f = upload_failed;
+                                            f.set(None);
+                                            let mut r = upload_run;
+                                            r.restart();
+                                        }),
                                     }
                                 }
                             }
                         }
+                        (None, true) => rsx! {
+                            p { class: "ptl-muted", role: "status", "This document is not available to your account." }
+                        },
                         _ => rsx! {},
                     };
                     rsx! {
                         section { class: "ptl-card", aria_label: "Quick access",
                             h2 { class: "ptl-h2", "Quick access" }
-                            match view(quick_value.as_ref()) {
+                            match view(fresh_quick) {
                                 View::Wait => rsx! { p { class: "ptl-muted", "Loading quick access…" } },
                                 View::Fail(error) => fail_block(error, retry_quick),
                                 View::Ready(pref) => {
                                     let draft = pins_now.clone().unwrap_or_default();
                                     let expected = pref.version;
+                                    let open_rows = pinned_rows(page, pref.pinned_ids.as_deref());
                                     rsx! {
+                                        if !open_rows.is_empty() {
+                                            div { class: "ptl-action-row",
+                                                for row in &open_rows {
+                                                    {
+                                                        let open_id = row.id.clone();
+                                                        let open_ver = row.version;
+                                                        rsx! {
+                                                            button {
+                                                                key: "open-{open_id}",
+                                                                class: "ptl-btn ptl-btn-ghost",
+                                                                aria_label: "Open {row.title}",
+                                                                onclick: move |_| {
+                                                                    picked.set(Some(open_id.clone()));
+                                                                    picked_ver.set(Some(open_ver));
+                                                                },
+                                                                "Open {row.title}"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                         div { class: "ptl-pins",
                                             for record in &page.items {
                                                 {
@@ -1754,6 +2164,9 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                                                 class: "ptl-btn",
                                                 disabled: quick_busy || pins_now.is_none(),
                                                 onclick: move |_| {
+                                                    if quick_attempt.read().is_some() {
+                                                        return;
+                                                    }
                                                     let mut a = quick_attempt;
                                                     a.set(Some(QuickAttempt {
                                                         pinned_ids: pins_now.clone(),
@@ -1770,7 +2183,12 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                                             if quick_held {
                                                 button {
                                                     class: "ptl-btn ptl-btn-ghost",
-                                                    onclick: move |_| { let mut r = quick_run; r.restart(); },
+                                                    onclick: move |_| {
+                                                        let mut f = quick_failed;
+                                                        f.set(None);
+                                                        let mut r = quick_run;
+                                                        r.restart();
+                                                    },
                                                     "Retry save"
                                                 }
                                             }
@@ -1785,7 +2203,7 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
                                 }
                             }
                         }
-                        main { id: "ptl-records",
+                        main { id: "customer-portal-content", tabindex: "-1",
                             if rows.is_empty() {
                                 div { class: "ptl-empty",
                                     p { class: "ptl-empty-title", "No approved documents yet" }
@@ -1823,25 +2241,41 @@ pub fn PortalHome(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn TicketList(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port);
+    rsx! {
+        TicketListBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn TicketListBodyView(port: Port, holding_slug: String) -> Element {
+    ticket_list_body(port.0, holding_slug)
+}
+
+fn ticket_list_body(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
     let slug = holding_slug.clone();
-    let first = port.clone();
+    let held = use_signal(|| (port.clone(), slug.clone()));
     let list = use_resource(move || {
-        let p = first.clone();
-        async move { p.list_tickets().await }
+        async move {
+            let at_start = held.read().clone();
+            let out = at_start.0.list_tickets().await;
+            (at_start, out)
+        }
     });
     let attempt = use_signal(|| None::<TicketAttempt>);
     let failed = use_signal(|| None::<PortalError>);
     let failed_for = use_signal(|| None::<String>);
     let notice_for = use_signal(|| None::<TicketAckMark>);
     let notes = use_signal(HashMap::<String, String>::new);
-    let second = port.clone();
+    let opened = use_signal(|| None::<String>);
     let run = use_resource(move || {
-        let p = second.clone();
         async move {
+            let at_start = held.read().clone();
             match attempt.read().clone() {
                 Some(a) => Some((
+                    at_start.clone(),
                     a.key.clone(),
-                    p.acknowledge_ticket(&a.item_id, a.version, &a.response_id, a.response_version, &a.note, &a.key)
+                    at_start.0.acknowledge_ticket(&a.item_id, a.version, &a.response_id, a.response_version, &a.note, &a.key)
                         .await,
                 )),
                 None => None,
@@ -1852,10 +2286,14 @@ pub fn TicketList(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let Some(Some((came_key, result))) = (*run.read()).clone() else {
+        let Some(Some((at_start, came_key, result))) = (*run.read()).clone() else {
             return;
         };
         if came_key != current.key {
+            return;
+        }
+        let live_now = held.read().clone();
+        if !Arc::ptr_eq(&at_start.0, &live_now.0) || at_start.1 != live_now.1 {
             return;
         }
         match result {
@@ -1891,7 +2329,30 @@ pub fn TicketList(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
             }
         }
     });
+    if !Arc::ptr_eq(&held.read().0, &port) || held.read().1 != slug {
+        let mut next_held = held;
+        next_held.set((port.clone(), slug.clone()));
+        let mut next_attempt = attempt;
+        next_attempt.set(None);
+        let mut next_failed = failed;
+        next_failed.set(None);
+        let mut next_failed_for = failed_for;
+        next_failed_for.set(None);
+        let mut next_notice = notice_for;
+        next_notice.set(None);
+        let mut next_notes = notes;
+        next_notes.set(HashMap::new());
+        let mut next_opened = opened;
+        next_opened.set(None);
+        let mut next_list = list;
+        next_list.restart();
+        let mut next_run = run;
+        next_run.restart();
+    }
     let page_value = list.read();
+    let fresh_page = page_value.as_ref().and_then(|(at_start, out)| {
+        (Arc::ptr_eq(&at_start.0, &port) && at_start.1 == slug).then_some(out)
+    });
     let retry_list = Callback::new(move |_: ()| {
         let mut l = list;
         l.restart();
@@ -1903,23 +2364,64 @@ pub fn TicketList(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
             {head("Support tickets", &slug)}
             p { class: "ptl-muted", "Only the public case summary and responses explicitly approved for your verified account appear here. Staff notes and original private files are not shared." }
             a { href: "/customer-portal/{escape(&slug_now)}", "Customer documents" }
-            match view(page_value.as_ref()) {
+            match view(fresh_page) {
                 View::Wait => rsx! { p { class: "ptl-muted", "Loading your tickets…" } },
                 View::Fail(error) => fail_block(error, retry_list),
                 View::Ready(projection) => {
                     let busy = attempt.read().is_some();
+                    let opened_now = opened.read().clone();
+                    let detail_port = port.clone();
+                    let detail_slug = slug_now.clone();
                     rsx! {
                         if !projection.schema_available {
                             p { class: "ptl-muted", role: "status", "Support ticket access is not ready. Contact your administrator to finish setup." }
                         }
-                        if projection.items.is_empty() {
-                            if projection.schema_available {
-                                p { class: "ptl-muted", "No support tickets have been approved for this verified account." }
-                            }
-                        } else {
-                            for item in &projection.items {
-                                {ticket_card(item, &slug_now, notes, attempt, failed.read().clone(), failed_for.read().clone(), notice_for.read().clone(), busy, projection.schema_available)}
-                            }
+                        match &opened_now {
+                            Some(id) => rsx! {
+                                button {
+                                    class: "ptl-btn ptl-btn-ghost",
+                                    aria_label: "Back to support tickets",
+                                    onclick: move |_| {
+                                        let mut o = opened;
+                                        o.set(None);
+                                    },
+                                    "Back to support tickets"
+                                }
+                                {TicketRecord(detail_port, detail_slug, id.clone())}
+                            },
+                            None => rsx! {
+                                if projection.items.is_empty() {
+                                    if projection.schema_available {
+                                        p { class: "ptl-muted", "No support tickets have been approved for this verified account." }
+                                    }
+                                } else {
+                                    for item in &projection.items {
+                                        {
+                                            let open_id = item.id.clone();
+                                            let open_subject = item.subject.clone();
+                                            rsx! {
+                                                button {
+                                                    class: "ptl-btn ptl-btn-ghost",
+                                                    aria_label: "Open ticket {open_subject}",
+                                                    onclick: move |_| {
+                                                        let mut o = opened;
+                                                        o.set(Some(open_id.clone()));
+                                                    },
+                                                    "Open ticket"
+                                                }
+                                                {ticket_card(item, &slug_now, notes, attempt, failed.read().clone(), failed_for.read().clone(), notice_for.read().clone(), busy, Callback::new(move |_: ()| {
+                                                    let mut f = failed;
+                                                    f.set(None);
+                                                    let mut ff = failed_for;
+                                                    ff.set(None);
+                                                    let mut r = run;
+                                                    r.restart();
+                                                }), projection.schema_available)}
+                                            }
+                                        }
+                                    }
+                                }
+                            },
                         }
                     }
                 }
@@ -1933,32 +2435,47 @@ pub fn TicketList(port: Arc<dyn PortalPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn TicketRecord(port: Arc<dyn PortalPort>, holding_slug: String, binding_id: String) -> Element {
+    let scope = format!("{}\u{1f}{binding_id}", scope_key(&holding_slug, &port));
+    rsx! {
+        TicketRecordBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug, binding_id: binding_id }
+    }
+}
+
+#[component]
+fn TicketRecordBodyView(port: Port, holding_slug: String, binding_id: String) -> Element {
+    ticket_record_body(port.0, holding_slug, binding_id)
+}
+
+fn ticket_record_body(port: Arc<dyn PortalPort>, holding_slug: String, binding_id: String) -> Element {
     let slug = holding_slug.clone();
-    let first = port.clone();
-    let want = binding_id.clone();
+    let held = use_signal(|| (port.clone(), slug.clone(), binding_id.clone()));
     let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move { p.get_ticket(&want).await }
+        async move {
+            let at_start = held.read().clone();
+            let out = at_start.0.get_ticket(&at_start.2).await;
+            (at_start, out)
+        }
     });
-    let second = port.clone();
     let list = use_resource(move || {
-        let p = second.clone();
-        async move { p.list_tickets().await }
+        async move {
+            let at_start = held.read().clone();
+            let out = at_start.0.list_tickets().await;
+            (at_start, out)
+        }
     });
     let attempt = use_signal(|| None::<TicketAttempt>);
     let failed = use_signal(|| None::<PortalError>);
     let failed_for = use_signal(|| None::<String>);
     let notice_for = use_signal(|| None::<TicketAckMark>);
     let notes = use_signal(HashMap::<String, String>::new);
-    let third = port.clone();
     let run = use_resource(move || {
-        let p = third.clone();
         async move {
+            let at_start = held.read().clone();
             match attempt.read().clone() {
                 Some(a) => Some((
+                    at_start.clone(),
                     a.key.clone(),
-                    p.acknowledge_ticket(&a.item_id, a.version, &a.response_id, a.response_version, &a.note, &a.key)
+                    at_start.0.acknowledge_ticket(&a.item_id, a.version, &a.response_id, a.response_version, &a.note, &a.key)
                         .await,
                 )),
                 None => None,
@@ -1969,10 +2486,14 @@ pub fn TicketRecord(port: Arc<dyn PortalPort>, holding_slug: String, binding_id:
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let Some(Some((came_key, result))) = (*run.read()).clone() else {
+        let Some(Some((at_start, came_key, result))) = (*run.read()).clone() else {
             return;
         };
         if came_key != current.key {
+            return;
+        }
+        let live_now = held.read().clone();
+        if !Arc::ptr_eq(&at_start.0, &live_now.0) || at_start.1 != live_now.1 || at_start.2 != live_now.2 {
             return;
         }
         match result {
@@ -2010,6 +2531,26 @@ pub fn TicketRecord(port: Arc<dyn PortalPort>, holding_slug: String, binding_id:
             }
         }
     });
+    if !Arc::ptr_eq(&held.read().0, &port) || held.read().1 != slug || held.read().2 != binding_id {
+        let mut next_held = held;
+        next_held.set((port.clone(), slug.clone(), binding_id.clone()));
+        let mut next_attempt = attempt;
+        next_attempt.set(None);
+        let mut next_failed = failed;
+        next_failed.set(None);
+        let mut next_failed_for = failed_for;
+        next_failed_for.set(None);
+        let mut next_notice = notice_for;
+        next_notice.set(None);
+        let mut next_notes = notes;
+        next_notes.set(HashMap::new());
+        let mut next_record = record;
+        next_record.restart();
+        let mut next_list = list;
+        next_list.restart();
+        let mut next_run = run;
+        next_run.restart();
+    }
     let retry_record = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -2021,13 +2562,19 @@ pub fn TicketRecord(port: Arc<dyn PortalPort>, holding_slug: String, binding_id:
     let slug_now = slug.clone();
     let record_value = record.read();
     let list_value = list.read();
+    let fresh_record = record_value.as_ref().and_then(|(at_start, out)| {
+        (Arc::ptr_eq(&at_start.0, &port) && at_start.1 == slug && at_start.2 == binding_id).then_some(out)
+    });
+    let fresh_list = list_value.as_ref().and_then(|(at_start, out)| {
+        (Arc::ptr_eq(&at_start.0, &port) && at_start.1 == slug && at_start.2 == binding_id).then_some(out)
+    });
     rsx! {
         div { class: "ptl-root",
             style { "{CSS}" }
             {head("Support ticket", &slug)}
             p { class: "ptl-muted", "Only the public case summary and responses explicitly approved for your verified account appear here. Staff notes and original private files are not shared." }
             a { href: "/customer-portal/{escape(&slug_now)}/tickets", "Support tickets" }
-            match view(list_value.as_ref()) {
+            match view(fresh_list) {
                 View::Wait => rsx! { p { class: "ptl-muted", "Loading your tickets…" } },
                 View::Fail(error) => fail_block(error, retry_list),
                 View::Ready(projection) => {
@@ -2036,13 +2583,20 @@ pub fn TicketRecord(port: Arc<dyn PortalPort>, holding_slug: String, binding_id:
                         if !projection.schema_available {
                             p { class: "ptl-muted", role: "status", "Support ticket access is not ready. Contact your administrator to finish setup." }
                         }
-                        match view(record_value.as_ref()) {
+                        match view(fresh_record) {
                             View::Wait => rsx! { p { class: "ptl-muted", "Loading this ticket…" } },
                             View::Fail(error) => fail_block(error, retry_record),
-                            View::Ready(Some(item)) => {
-                                {ticket_card(item, &slug_now, notes, attempt, failed.read().clone(), failed_for.read().clone(), notice_for.read().clone(), busy, projection.schema_available)}
+                            View::Ready(Some(item)) if ticket_scope_matches(projection, &binding_id, item) => {
+                                {ticket_card(item, &slug_now, notes, attempt, failed.read().clone(), failed_for.read().clone(), notice_for.read().clone(), busy, Callback::new(move |_: ()| {
+                                    let mut f = failed;
+                                    f.set(None);
+                                    let mut ff = failed_for;
+                                    ff.set(None);
+                                    let mut r = run;
+                                    r.restart();
+                                }), projection.schema_available)}
                             }
-                            View::Ready(None) => rsx! {
+                            View::Ready(_) => rsx! {
                                 div { class: "ptl-empty", role: "status",
                                     p { class: "ptl-empty-title", "Ticket not found" }
                                     p { class: "ptl-muted", "This ticket is not approved for your verified account, or it may belong to another holding." }
@@ -2069,6 +2623,7 @@ fn ticket_card(
     failed_for: Option<String>,
     notice_for: Option<TicketAckMark>,
     busy: bool,
+    on_retry: Callback<()>,
     schema_available: bool,
 ) -> Element {
     let acknowledged = ticket_acked(item, notice_for.as_ref());
@@ -2150,8 +2705,17 @@ fn ticket_card(
                             button {
                                 class: "ptl-btn",
                                 type: "button",
-                                disabled: other_busy || !ack_ready || !note_valid,
+                                disabled: other_busy || (mine && !held) || !ack_ready || !note_valid,
                                 onclick: move |_| {
+                                    if mine {
+                                        if held {
+                                            on_retry.call(());
+                                        }
+                                        return;
+                                    }
+                                    if busy {
+                                        return;
+                                    }
                                     let note_text = notes.read().get(&ack_id).cloned().unwrap_or_default().trim().to_owned();
                                     if note_ok(&note_text) {
                                         attempt.set(Some(TicketAttempt {
@@ -2249,16 +2813,29 @@ fn enroll_view(intent: &Option<SignupIntent>, signup: &Option<Result<(), PortalE
 
 #[allow(non_snake_case)]
 pub fn EnrollForm(port: Arc<dyn PortalPort>, token: String, verified: bool) -> Element {
+    let scope = scope_key(&token, &port);
+    rsx! {
+        EnrollBodyView { key: "{scope}", port: Port(port), token: token, verified: verified }
+    }
+}
+
+#[component]
+fn EnrollBodyView(port: Port, token: String, verified: bool) -> Element {
+    enroll_body(port.0, token, verified)
+}
+
+fn enroll_body(port: Arc<dyn PortalPort>, token: String, verified: bool) -> Element {
     let mut name = use_signal(String::new);
     let mut password = use_signal(String::new);
     let intent = use_signal(|| None::<SignupIntent>);
     let accept_intent = use_signal(|| None::<AcceptIntent>);
+    let accept_retry = use_signal(|| 0i64);
     let first = port.clone();
     let signup_run = use_resource(move || {
         let p = first.clone();
         async move {
             match intent.read().clone() {
-                Some(current) => Some(p.enroll_signup_with_key(&current.token, &current.name, &current.password, &current.key).await),
+                Some(current) => Some((current.key.clone(), p.enroll_signup_with_key(&current.token, &current.name, &current.password, &current.key).await)),
                 None => None,
             }
         }
@@ -2267,23 +2844,31 @@ pub fn EnrollForm(port: Arc<dyn PortalPort>, token: String, verified: bool) -> E
     let accept_run = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = accept_retry.read();
             match accept_intent.read().clone() {
-                Some(current) => Some(p.enroll_accept_with_key(&current.token, &current.key).await),
+                Some(current) => Some((current.key.clone(), p.enroll_accept_with_key(&current.token, &current.key).await)),
                 None => None,
             }
         }
     });
-    let signup_value = (*signup_run.read()).clone().flatten();
-    let accept_value = (*accept_run.read()).clone().flatten();
-    use_effect(move || {
-        if let Some(Some(Err(error))) = (*accept_run.read()).clone() {
-            if !retryable(&error) {
-                let mut t = accept_intent;
-                t.set(None);
-            }
+    let signup_tagged = (*signup_run.read()).clone().flatten();
+    let intent_now = intent.read().clone();
+    let signup_value = match signup_tagged {
+        Some((key, result)) if intent_now.as_ref().is_some_and(|current| current.key == key) => {
+            Some(result)
         }
-    });
+        _ => None,
+    };
+    let accept_tagged = (*accept_run.read()).clone().flatten();
+    let accept_now = accept_intent.read().clone();
+    let accept_value = match accept_tagged {
+        Some((key, result)) if accept_now.as_ref().is_some_and(|current| current.key == key) => {
+            Some(result)
+        }
+        _ => None,
+    };
     let view = enroll_view(&intent.read(), &signup_value, &accept_value, accept_intent.read().is_some());
+    let accept_failed = accept_retry_ready(&accept_value);
     let name_now = name.read().clone();
     let password_now = password.read().clone();
     let name_error = if name_now.trim().is_empty() || name_ok(&name_now) { None } else { Some("Enter your name (up to 100 characters).") };
@@ -2306,10 +2891,15 @@ pub fn EnrollForm(port: Arc<dyn PortalPort>, token: String, verified: bool) -> E
     });
     let token_accept = token.clone();
     let on_accept = Callback::new(move |_: ()| {
-        if !token_accept.is_empty()
-            && token_accept.chars().count() <= 2048
-            && !token_accept.chars().any(char::is_control)
-        {
+        if accept_intent.read().is_some() {
+            if accept_failed {
+                let next = *accept_retry.read() + 1;
+                let mut r = accept_retry;
+                r.set(next);
+            }
+            return;
+        }
+        if accept_token_ok(&token_accept) {
             let mut t = accept_intent;
             t.set(Some(AcceptIntent {
                 key: accept_key(&token_accept),
@@ -2328,6 +2918,9 @@ pub fn EnrollForm(port: Arc<dyn PortalPort>, token: String, verified: bool) -> E
             style { "{CSS}" }
             {head("Accept Customer Portal invitation", "")}
             if token.is_empty() {
+                if verified {
+                    p { class: "ptl-notice", role: "status", "Your email verification step is complete. Sign in with the invited account, then accept the invitation." }
+                }
                 div { class: "ptl-empty", role: "alert",
                     p { class: "ptl-empty-title", "Invitation link required" }
                     p { class: "ptl-muted", "Open the complete private invitation link from your email. The link is removed from the address bar after it is read." }
@@ -2350,7 +2943,7 @@ pub fn EnrollForm(port: Arc<dyn PortalPort>, token: String, verified: bool) -> E
                         }
                         if let EnrollView::Failed(error) = &view {
                             {fail_block(error, retry)}
-                            if verification_delivery_failed(error) {
+                            if matches!(&signup_value, Some(Err(signup_error)) if verification_delivery_failed(signup_error)) {
                                 p { class: "ptl-muted", role: "status",
                                     "If an account was created, request a fresh verification email for the invited address from "
                                     a { href: "/verify-email", "Resend verification email" }
@@ -2411,7 +3004,7 @@ pub fn EnrollForm(port: Arc<dyn PortalPort>, token: String, verified: bool) -> E
                                 button {
                                     class: "ptl-btn ptl-btn-ghost",
                                     type: "button",
-                                    disabled: accept_intent.read().is_some() || token.chars().count() > 2048,
+                                    disabled: (accept_intent.read().is_some() && !accept_failed) || !accept_token_ok(&token),
                                     onclick: move |_| on_accept.call(()),
                                     "Accept while signed in"
                                 }
@@ -2447,9 +3040,16 @@ mod tests {
     use dioxus::prelude::*;
 
     use super::{
-        RecordDetail, evidence_preview_href, evidence_preview_ready, evidence_state_text,
+        EnrollForm, EnrollView, RecordDetail, accept_retry_ready, accept_token_ok, enroll_view,
+        evidence_preview_href, evidence_preview_ready, evidence_state_text, evidence_tag, fresh,
+        malformed_evidence_reply, order_anchor, pinned_rows, record_scope_matches, retryable,
+        scope_key,
+        selected_record, ticket_scope_matches, upload_retryable,
     };
-    use crate::port::{BindingScope, EvidenceLink, EvidenceSet, PortalRecord};
+    use crate::port::{
+        BindingScope, EvidenceLink, EvidenceSet, Fut, PortalError, PortalPage, PortalPort,
+        PortalRecord, QuickAccess, SharedFile, Thread, TicketItem, TicketProjection,
+    };
 
     fn sample_link(id: &str, source: Option<&str>, state: &str, preview: bool) -> EvidenceLink {
         EvidenceLink {
@@ -2551,6 +3151,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn malformed_evidence_reply_denies_upload_retry() {
+        let denied = PortalError::Unavailable("malformed support evidence reply".to_owned());
+        assert!(malformed_evidence_reply(&denied));
+        assert!(retryable(&denied));
+        assert!(!upload_retryable(&denied));
+        for error in [
+            PortalError::Unavailable("down".to_owned()),
+            PortalError::Unauthorized,
+            PortalError::VerificationDeliveryFailed("undelivered".to_owned()),
+        ] {
+            assert!(!malformed_evidence_reply(&error), "{error:?}");
+            assert!(upload_retryable(&error), "{error:?}");
+        }
+        for error in [
+            PortalError::Conflict("changed".to_owned()),
+            PortalError::NotFound,
+            PortalError::Invalid("bad".to_owned()),
+        ] {
+            assert!(!malformed_evidence_reply(&error), "{error:?}");
+            assert!(!upload_retryable(&error), "{error:?}");
+        }
+    }
+
     fn sample_record() -> PortalRecord {
         PortalRecord {
             binding_id: "binding-1".to_owned(),
@@ -2640,6 +3264,70 @@ mod tests {
         }
     }
 
+    fn denied_record() -> PortalRecord {
+        let mut record = sample_record();
+        record.shared_files = vec![SharedFile {
+            link_id: "shared-1".to_owned(),
+            label: "Shared invoice".to_owned(),
+            preview_available: true,
+        }];
+        record
+    }
+
+    #[component]
+    fn DeniedDetailRoot() -> Element {
+        let withdraw_reason = use_signal(String::new);
+        let note = use_signal(String::new);
+        rsx! {
+            RecordDetail {
+                slug: "acme".to_owned(),
+                record: denied_record(),
+                scope: None,
+                threads: vec![Thread {
+                    request_id: "req-1".to_owned(),
+                    requested_at: 5,
+                    note: "secret-note".to_owned(),
+                    response: None,
+                    acknowledged_at: None,
+                    closed_at: None,
+                }],
+                threads_loading: false,
+                threads_error: Some(PortalError::Unavailable("denied-threads-error".to_owned())),
+                support_attempt: None,
+                support_failed: None,
+                support_failed_for: None,
+                support_notice: None,
+                on_support_ack: Callback::new(|_: String| {}),
+                evidence: sample_sets(),
+                evidence_loading: false,
+                evidence_error: Some(PortalError::Unavailable("denied-evidence-error".to_owned())),
+                evidence_refreshing: true,
+                withdraw_reason,
+                withdraw_attempt: None,
+                withdraw_failed: None,
+                withdraw_notice: None,
+                note,
+                attempt: None,
+                failed: None,
+                notice: None,
+                on_ack: Callback::new(|_: ()| {}),
+                on_support: Callback::new(|_: ()| {}),
+                on_retry: Callback::new(|_: ()| {}),
+                on_retry_threads: Callback::new(|_: ()| {}),
+                on_retry_evidence: Callback::new(|_: ()| {}),
+                on_withdraw: Callback::new(|_: String| {}),
+                upload_available: true,
+                upload_file: None,
+                upload_attempt: None,
+                upload_failed: None,
+                upload_notice: None,
+                on_upload_pick: Callback::new(|_: dioxus::html::FileData| {}),
+                on_upload: Callback::new(|_: ()| {}),
+                on_retry_upload: Callback::new(|_: ()| {}),
+            }
+        }
+    }
+
     fn collect_texts(out: &mut Vec<String>, mutations: &Mutations) {
         for edit in &mutations.edits {
             match edit {
@@ -2686,7 +3374,405 @@ mod tests {
         assert!(has("Sent with your support request"));
         assert!(has("link-rejected.jpg"));
         assert!(has("Security scan failed"));
+        assert!(has("Withdraw file link-ready.jpg"));
+        assert!(has("Withdraw file link-scan.jpg"));
+        assert!(has("Withdraw file link-bound.jpg"));
+        assert!(has("Withdraw file link-rejected.jpg"));
+        assert!(!has("Withdraw file link-gone.jpg"));
         assert!(!has("attachment-links/link-rejected/content"));
         assert!(!texts.iter().any(|text| text.contains("variant=original")));
+    }
+
+    struct Stub;
+
+    impl PortalPort for Stub {
+        fn list_records<'a>(&'a self) -> Fut<'a, PortalPage> {
+            Box::pin(async move { Err(PortalError::Unavailable("stub".into())) })
+        }
+
+        fn get_record_scope<'a>(&'a self, _binding_id: &'a str) -> Fut<'a, Option<BindingScope>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_support_threads<'a>(
+            &'a self,
+            _binding_id: &'a str,
+        ) -> Fut<'a, Option<Vec<Thread>>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_quick_access<'a>(&'a self) -> Fut<'a, QuickAccess> {
+            Box::pin(async move { Err(PortalError::Unavailable("stub".into())) })
+        }
+
+        fn list_tickets<'a>(&'a self) -> Fut<'a, TicketProjection> {
+            Box::pin(async move { Err(PortalError::Unavailable("stub".into())) })
+        }
+
+        fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TicketItem>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    #[test]
+    fn scope_key_tracks_slug_and_port_instance() {
+        let first: std::sync::Arc<dyn PortalPort> = std::sync::Arc::new(Stub);
+        let same = first.clone();
+        let switched: std::sync::Arc<dyn PortalPort> = std::sync::Arc::new(Stub);
+        let base = scope_key("acme", &first);
+        assert_eq!(scope_key("acme", &same), base);
+        assert_ne!(scope_key("northstar", &first), base);
+        assert_ne!(scope_key("acme", &switched), base);
+    }
+
+    #[test]
+    fn fresh_rejects_prior_selection_and_keeps_same_scope_refresh() {
+        let prior = Some(("binding-1".to_owned(), Ok::<i64, PortalError>(1)));
+        let refreshed = Some(("binding-1".to_owned(), Ok::<i64, PortalError>(2)));
+        assert_eq!(fresh(Some("binding-2"), &prior), None);
+        assert_eq!(fresh(Some("binding-1"), &prior), Some(&Ok::<i64, PortalError>(1)));
+        assert_eq!(fresh(Some("binding-1"), &refreshed), Some(&Ok::<i64, PortalError>(2)));
+        let failed = Some((
+            "binding-1".to_owned(),
+            Err::<i64, PortalError>(PortalError::NotFound),
+        ));
+        assert_eq!(fresh(Some("binding-2"), &failed), None);
+        assert_eq!(fresh(None, &prior), None);
+        assert_eq!(fresh::<i64>(Some("binding-1"), &None), None);
+    }
+
+    #[test]
+    fn evidence_tag_tracks_binding_and_version() {
+        assert_eq!(evidence_tag("binding-1", Some(3)), "binding-1\u{1f}3");
+        assert_ne!(evidence_tag("binding-1", Some(3)), evidence_tag("binding-1", Some(4)));
+        assert_ne!(evidence_tag("binding-1", Some(3)), evidence_tag("binding-2", Some(3)));
+        assert_ne!(evidence_tag("binding-1", None), evidence_tag("binding-1", Some(3)));
+        let source = include_str!("screens.rs");
+        assert!(source.contains("fresh(picked_id.as_deref(), &*scope_guard)"));
+        assert!(source.contains("fresh(picked_id.as_deref(), &*threads_guard)"));
+        assert!(source.contains("evidence_tag(&id, Some(version))"));
+        assert!(source.contains("tag != evidence_tag(&binding_id, Some(version))"));
+        assert!(source.contains("gen != *pick_gen.read()"));
+    }
+
+    #[test]
+    fn every_screen_entry_is_keyed_by_scope() {
+        let source = include_str!("screens.rs");
+        for name in ["PortalHome", "TicketList", "TicketRecord", "Enroll"] {
+            let needle = format!("{name}BodyView {{ key:");
+            assert!(source.contains(&needle), "missing keyed {name}");
+        }
+    }
+
+    fn pinned_record(id: &str, number: &str, version: i64) -> PortalRecord {
+        let mut record = sample_record();
+        record.binding_id = id.to_owned();
+        record.number = number.to_owned();
+        record.binding_version = version;
+        record
+    }
+
+    #[test]
+    fn pinned_rows_resolve_saved_order_and_drop_unknown_ids() {
+        let page = PortalPage {
+            items: vec![
+                pinned_record("binding-1", "SO-1", 3),
+                pinned_record("binding-2", "SO-2", 1),
+                pinned_record("binding-3", "SO-3", 2),
+            ],
+        };
+        let rows = pinned_rows(
+            &page,
+            Some(&[
+                "order:binding-3".to_owned(),
+                "order:binding-unknown".to_owned(),
+                "order:binding-1".to_owned(),
+                "order:binding-3".to_owned(),
+            ]),
+        );
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            vec!["binding-3", "binding-1"]
+        );
+        assert_eq!(rows[0].title, "SO-3");
+        assert_eq!(rows[0].version, 2);
+        assert_eq!(rows[1].version, 3);
+        assert!(include_str!("screens.rs").contains("pinned_rows(page, pref.pinned_ids.as_deref())"));
+    }
+
+    #[test]
+    fn pinned_rows_default_to_first_six_when_no_saved_pins() {
+        let page = PortalPage {
+            items: (1..=8)
+                .map(|n| pinned_record(&format!("binding-{n}"), &format!("SO-{n}"), n))
+                .collect(),
+        };
+        let rows = pinned_rows(&page, None);
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[0].id, "binding-1");
+        assert_eq!(rows[5].id, "binding-6");
+        assert!(pinned_rows(&page, Some(&[])).is_empty());
+    }
+
+    #[test]
+    fn pinned_rows_cap_saved_at_six() {
+        let page = PortalPage {
+            items: (1..=8)
+                .map(|n| pinned_record(&format!("binding-{n}"), &format!("SO-{n}"), n))
+                .collect(),
+        };
+        let mut saved = vec!["order:binding-unknown".to_owned()];
+        saved.extend((1..=8).rev().map(|n| format!("order:binding-{n}")));
+        let rows = pinned_rows(&page, Some(&saved));
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            vec!["binding-8", "binding-7", "binding-6", "binding-5", "binding-4", "binding-3"]
+        );
+    }
+
+    #[test]
+    fn pinned_rows_ignore_unsaved_and_rejected() {
+        let page = PortalPage {
+            items: vec![
+                pinned_record("binding-1", "SO-1", 3),
+                pinned_record("binding-2", "SO-2", 1),
+                pinned_record("binding-3", "SO-3", 2),
+            ],
+        };
+        let saved = vec!["order:binding-3".to_owned(), "order:binding-1".to_owned()];
+        let draft = vec!["order:binding-2".to_owned()];
+        let want = vec!["binding-3", "binding-1"];
+        assert_eq!(
+            pinned_rows(&page, Some(&saved)).iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            want
+        );
+        assert_ne!(
+            pinned_rows(&page, Some(&draft)).iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            want
+        );
+        assert_eq!(
+            pinned_rows(&page, Some(&saved.clone())).iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            want
+        );
+        let source = include_str!("screens.rs");
+        assert!(source.contains("pinned_rows(page, pref.pinned_ids.as_deref())"));
+        assert!(!source.contains(&format!("pinned_rows(page, Some(&{})", "draft")));
+        assert!(!source.contains(&format!("pinned_rows(page, {})", "pins_now.as_deref()")));
+    }
+
+    fn sample_ticket_item(id: &str) -> TicketItem {
+        TicketItem {
+            id: id.to_owned(),
+            ticket_id: format!("t-{id}"),
+            subject: "Help".to_owned(),
+            summary: "Need help".to_owned(),
+            customer_name: "Ann".to_owned(),
+            version: 2,
+            expires_at: 999,
+            response: None,
+            acknowledged_at: None,
+            shared_files: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn ticket_scope_matches_rejects_mismatched_ids() {
+        let item = sample_ticket_item("tb1");
+        let projection = TicketProjection {
+            schema_available: true,
+            context_key: "ctx1".to_owned(),
+            items: vec![item.clone()],
+        };
+        assert!(ticket_scope_matches(&projection, "tb1", &item));
+        assert!(!ticket_scope_matches(&projection, "tb2", &item));
+        assert!(!ticket_scope_matches(&projection, "tb1", &sample_ticket_item("other")));
+        let empty = TicketProjection {
+            schema_available: true,
+            context_key: "ctx1".to_owned(),
+            items: Vec::new(),
+        };
+        assert!(!ticket_scope_matches(&empty, "tb1", &item));
+        assert!(include_str!("screens.rs").contains("ticket_scope_matches(projection, &binding_id, item)"));
+        assert!(include_str!("screens.rs").contains("TicketRecord(detail_port, detail_slug, id.clone())"));
+    }
+
+    #[test]
+    fn pending_retries_never_restart_in_flight_attempts() {
+        let source = include_str!("screens.rs");
+        assert!(source.contains("if att_ack.read().is_some()"));
+        assert!(source.contains("fail_withdraw.read().as_ref().is_some_and(retryable)"));
+        assert!(source.contains("fail_support.read().as_ref().is_some_and(retryable)"));
+        assert!(source.contains("other_busy || (mine && !held)"));
+        assert!(source.contains("on_retry.call(())"));
+        let held_link = format!(".is_some_and(|held| held.{} == {})", "link_id", "link_id");
+        let held_req = format!(".is_some_and(|held| held.{} == {})", "request_id", "request_id");
+        assert!(!source.contains(&held_link));
+        assert!(!source.contains(&held_req));
+    }
+
+    #[test]
+    fn record_scope_matches_requires_selected_binding() {
+        let record = sample_record();
+        let scope = BindingScope {
+            id: "binding-1".to_owned(),
+            company_id: "co1".to_owned(),
+            branch_id: None,
+            department_id: None,
+            version: 3,
+        };
+        assert!(record_scope_matches(&record, &scope));
+        let foreign = BindingScope {
+            id: "binding-2".to_owned(),
+            ..scope.clone()
+        };
+        assert!(!record_scope_matches(&record, &foreign));
+        let source = include_str!("screens.rs");
+        assert!(source.contains("record_scope_matches(record, scope)"));
+        assert!(source.contains("record_scope_matches(&record_ack_thread, scope)"));
+    }
+
+    #[test]
+    fn selected_record_only_resolves_supported_page_items() {
+        let page = PortalPage {
+            items: vec![pinned_record("binding-1", "SO-1", 3)],
+        };
+        assert_eq!(
+            selected_record(&page, Some("binding-1")).map(|record| record.number.as_str()),
+            Some("SO-1")
+        );
+        assert_eq!(selected_record(&page, Some("binding-unknown")), None);
+        assert_eq!(selected_record(&page, None), None);
+        assert!(include_str!("screens.rs").contains("(None, true) => rsx!"));
+    }
+
+    #[test]
+    fn record_detail_denied_hides_shared_evidence_and_threads() {
+        let mut dom = VirtualDom::new_with_props(DeniedDetailRoot, ());
+        let mut texts = Vec::new();
+        collect_texts(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect_texts(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        let has = |needle: &str| texts.iter().any(|text| text.contains(needle));
+        assert!(has("This document is not available to your account."));
+        assert!(!has("Shared invoice"));
+        assert!(!has("attachments/shared/shared-1/content"));
+        assert!(!has("link-ready.jpg"));
+        assert!(!has("attachment-links/link-ready/content"));
+        assert!(!has("secret-note"));
+        assert!(!has("denied-evidence-error"));
+        assert!(!has("denied-threads-error"));
+        assert!(!has("Try again"));
+        assert!(has("No evidence files yet"));
+        assert!(has("No support threads yet."));
+        assert!(!has("Withdraw file"));
+        assert!(!has("Photo or document (up to 10 MB)"));
+        assert!(!has("Wait for file scan"));
+        assert!(!has("Checking whether your files have passed their security scan"));
+        assert!(has("Send support request"));
+    }
+
+    fn EnrollEmptyVerifiedRoot() -> Element {
+        EnrollForm(std::sync::Arc::new(Stub), String::new(), true)
+    }
+
+    #[test]
+    fn enroll_form_verified_empty_token_shows_verified_note() {
+        let mut dom = VirtualDom::new_with_props(EnrollEmptyVerifiedRoot, ());
+        let mut texts = Vec::new();
+        collect_texts(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect_texts(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        let has = |needle: &str| texts.iter().any(|text| text.contains(needle));
+        assert!(has("Invitation link required"));
+        assert!(has(
+            "Your email verification step is complete. Sign in with the invited account, then accept the invitation."
+        ));
+        assert!(!has("Create the invited account"));
+    }
+
+    #[test]
+    fn enroll_view_accept_denial_outranks_signup_success() {
+        let denied = PortalError::Conflict("already accepted".to_owned());
+        match enroll_view(&None, &Some(Ok(())), &Some(Err(denied.clone())), true) {
+            EnrollView::Failed(error) => assert_eq!(error, denied),
+            _ => panic!("accept denial must stay visible after signup success"),
+        }
+        let missing = PortalError::NotFound;
+        match enroll_view(&None, &None, &Some(Err(missing.clone())), true) {
+            EnrollView::Failed(error) => assert_eq!(error, missing),
+            _ => panic!("accept denial must stay visible without signup"),
+        }
+        let signup_denied = PortalError::Conflict("signup denied".to_owned());
+        match enroll_view(&None, &Some(Err(signup_denied)), &Some(Err(denied.clone())), true) {
+            EnrollView::Failed(error) => assert_eq!(error, denied),
+            _ => panic!("accept denial must outrank signup failure"),
+        }
+        let flat: String = include_str!("screens.rs").chars().filter(|c| !c.is_whitespace()).collect();
+        let clear = format!("letmutt=accept_intent;{}.set(None)", "t");
+        let arm = format!("letmutt=accept_intent;{}.set(Some(AcceptIntent", "t");
+        assert!(!flat.contains(clear.as_str()));
+        assert!(flat.contains(arm.as_str()));
+    }
+
+    #[test]
+    fn accept_retry_ready_only_after_failed_attempt() {
+        assert!(accept_retry_ready(&Some(Err(PortalError::Conflict(
+            "already accepted".to_owned()
+        )))));
+        assert!(accept_retry_ready(&Some(Err(PortalError::Invalid(
+            "bad token".to_owned()
+        )))));
+        assert!(accept_retry_ready(&Some(Err(PortalError::NotFound))));
+        assert!(!accept_retry_ready(&None));
+        assert!(!accept_retry_ready(&Some(Ok(
+            "/customer-portal/acme".to_owned()
+        ))));
+        let flat: String = include_str!("screens.rs").chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(flat.contains("accept_intent.read().is_some()&&!accept_failed"));
+        assert!(flat.contains("letmutr=accept_retry;"));
+    }
+
+    #[test]
+    fn accept_token_ok_matches_enrollment_token_bounds() {
+        assert!(accept_token_ok("tok-1"));
+        assert!(accept_token_ok(&"t".repeat(2048)));
+        assert!(!accept_token_ok(""));
+        assert!(!accept_token_ok("tok\u{1}1"));
+        assert!(!accept_token_ok(&"t".repeat(2049)));
+    }
+
+    #[test]
+    fn order_anchor_matches_legacy_card_id() {
+        assert_eq!(order_anchor("binding-1"), "customer-order-binding-1");
+        assert_eq!(order_anchor("a/b c"), "customer-order-a%2Fb%20c");
+    }
+
+    #[test]
+    fn portal_home_preselected_wires_order_into_scoped_detail() {
+        let source = include_str!("screens.rs");
+        assert!(source.contains("pub fn PortalHomePreselected("));
+        assert!(source.contains(
+            "PortalHomeBodyView { key: \"{scope}\", port: Port(port), holding_slug: holding_slug, order: order }"
+        ));
+        assert!(source.contains("use_signal(move || initial_pick.clone())"));
+        assert!(source.contains("record.binding_id == want"));
+        assert!(source.contains("id: \"{anchor}\""));
+        assert!(source.contains("href: \"#customer-portal-content\""));
+        assert!(source.contains("main { id: \"customer-portal-content\", tabindex: \"-1\","));
+        assert!(source.contains("(None, true) => rsx!"));
     }
 }

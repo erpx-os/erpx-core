@@ -181,7 +181,7 @@ impl Db {
             let parsed: serde_json::Value = serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
             let title = parsed["title"].as_str().unwrap_or_default().to_owned();
             let needed = parsed["neededDate"].as_str().unwrap_or_default().to_owned();
-            let id = format!("rfq-live-{}", self.rows.len() + 1);
+            let id = format!("rfq-{key}");
             self.by_key.push((key, id.clone()));
             self.rows.push(Row {
                 id: id.clone(),

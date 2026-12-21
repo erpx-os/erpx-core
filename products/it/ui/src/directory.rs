@@ -1633,6 +1633,14 @@ fn stale() -> ItError {
     stale_text(STALE_TEXT)
 }
 
+fn stamp_guard<T>(stamp: &str, now: &str, outcome: Result<T, ItError>) -> Result<T, ItError> {
+    if stamp != now {
+        Err(stale())
+    } else {
+        outcome
+    }
+}
+
 #[derive(Clone, PartialEq)]
 enum DirAttempt {
     Retry(DirJob, String),
@@ -1674,17 +1682,40 @@ enum DirOutcome {
 
 #[allow(non_snake_case)]
 pub fn DirectoryList(port: Arc<dyn DirectoryPort>, holding_slug: String) -> Element {
-    let first = port.clone();
+    let stamp = port.scope_stamp();
+    rsx! {
+        div { key: "{stamp}",
+            DirectoryBodyView { port: DirPortHandle(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct DirPortHandle(Arc<dyn DirectoryPort>);
+
+impl PartialEq for DirPortHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn DirectoryBodyView(port: DirPortHandle, holding_slug: String) -> Element {
+    DirectoryBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn DirectoryBody(port: Arc<dyn DirectoryPort>, holding_slug: String) -> Element {
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+    }
     let list = use_resource(move || {
-        let p = first.clone();
+        let p = bound.read().clone();
         async move {
             let stamp = p.scope_stamp();
             let outcome = p.list_directory().await;
-            if stamp != p.scope_stamp() {
-                Err(stale())
-            } else {
-                outcome
-            }
+            stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
         }
     });
     let got_list = list.read();
@@ -1699,12 +1730,12 @@ pub fn DirectoryList(port: Arc<dyn DirectoryPort>, holding_slug: String) -> Elem
     let notice = use_signal(|| None::<String>);
     let failed = use_signal(|| None::<ItError>);
     let held = use_signal(|| None::<(DirChange, DirPreview)>);
-    let write_port = port.clone();
     let trans = use_resource(move || {
-        let p = write_port.clone();
+        let p = bound.read().clone();
         async move {
+            let stamp = p.scope_stamp();
             let current = attempt.read().clone();
-            match current {
+            let done = match current {
                 Some(DirAttempt::Retry(job, key)) => Some((
                     key.clone(),
                     p.retry_job(&job, &key)
@@ -1835,6 +1866,12 @@ pub fn DirectoryList(port: Arc<dyn DirectoryPort>, holding_slug: String) -> Elem
                             ))
                         }),
                 )),
+                None => None,
+            };
+            match done {
+                Some((key, result)) => {
+                    Some((key, stamp_guard(&stamp, &bound.read().scope_stamp(), result)))
+                }
                 None => None,
             }
         }
@@ -3276,6 +3313,40 @@ mod tests {
         assert!(calls2[0].2.contains("\"previewToken\":\"tok-1\""));
         assert!(calls2[0].2.contains("co-1"));
         assert_eq!(calls2[0].3, key);
+    }
+
+    #[test]
+    fn stamp_guard_rejects_stale_outcome() {
+        let body = r#"{"data":{"connections":[],"jobs":[],"cases":[],"canApply":true,"canManage":true,"canReview":true}}"#;
+        let old_port = HttpDirectoryPort::new("http://127.0.0.1:4100", "acme", Vec::new(), Rec::new(body))
+            .with_context(
+                Context::new("co-1", "asg-1", 7, 3, Some("main".to_owned()), None)
+                    .expect("old context"),
+            );
+        let new_port = HttpDirectoryPort::new("http://127.0.0.1:4100", "acme", Vec::new(), Rec::new(body))
+            .with_context(
+                Context::new("co-2", "asg-2", 9, 4, Some("main".to_owned()), None)
+                    .expect("new context"),
+            );
+        assert_ne!(old_port.scope_stamp(), new_port.scope_stamp());
+        let started_old = old_port.scope_stamp();
+        let old_outcome = run(old_port.list_directory());
+        let switched = stamp_guard(&started_old, &new_port.scope_stamp(), old_outcome);
+        assert!(matches!(switched, Err(ItError::Unavailable(_))));
+        let started_new = new_port.scope_stamp();
+        let fresh = stamp_guard(
+            &started_new,
+            &new_port.scope_stamp(),
+            run(new_port.list_directory()),
+        )
+        .expect("fresh list");
+        assert!(fresh.is_empty());
+        let failed = stamp_guard(
+            &started_new,
+            &new_port.scope_stamp(),
+            Err::<DirectoryData, _>(ItError::Invalid("x".into())),
+        );
+        assert!(matches!(failed, Err(ItError::Invalid(_))));
     }
 
     #[test]

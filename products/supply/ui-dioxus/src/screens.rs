@@ -1,4 +1,6 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use dioxus::prelude::*;
 
@@ -7,7 +9,8 @@ use crate::port::{
     BillDetail, BillPage, BillPolicyEvent, BillPolicyInput, BillPolicyView, CaptureReceiptRef,
     CountStockOption, LandedAccount, LandedCost,
     LandedCostDetail, LandedCreateInput, LandedOptions, LandedTransitionInput, Movement,
-    PostingAccount, PostingSetupInput, PostingSetupView, PromiseDetail, PromiseHistory,
+    PostingAccount, PostingReceipt, PostingSetupInput, PostingSetupView, PromiseDetail,
+    PromiseHistory,
     PromiseLine, PromiseOpenLine, PromiseScheduleLine,
     PromiseReceipt, PromiseRecordInput, PromiseRecordLine, Product, ProductPage,
     ProductSaveInput, PurchaseOrder, PurchaseOrderDetail,
@@ -21,7 +24,7 @@ use crate::port::{
     QualityProductOption, QualityReleaseInput, QualitySpec, QualitySpecActionInput,
     QualitySpecMetricInput, QualitySpecSaveInput, QualityWorkspace, Rfq,
     RfqActInput, RfqCreateInput, RfqCreateLine, RfqDetail, RfqDetailLine, RfqOfferInput,
-    RfqOfferLineInput, RfqPage, RfqSupplierOption, RfqTransitionInput, StockCount,
+    RfqOfferLineInput, RfqPage, RfqReceipt, RfqSupplierOption, RfqTransitionInput, StockCount,
     StockCountDetail, StockCountLine, StockCountOptions, StockCountPage, StockCountSaveAllocation,
     StockCountSaveInput, StockCountSaveLine, StockCountSaveSeed, StockCountTransitionInput,
     StockRegister, StockRegisterCount, StockRegisterLot, Supplier, SupplierPage,
@@ -59,6 +62,43 @@ pub fn view<'a, T>(value: Option<&'a Result<T, SupplyError>>) -> View<'a, T> {
         Some(Ok(page)) => View::Ready(page),
         Some(Err(error)) => View::Fail(error),
     }
+}
+
+pub fn scoped_view<'a, T>(
+    value: Option<&'a (String, Result<T, SupplyError>)>,
+    scope: &str,
+) -> View<'a, T> {
+    match value {
+        Some((tag, result)) if tag == scope => view(Some(result)),
+        _ => View::Wait,
+    }
+}
+
+static PORT_SCOPES: OnceLock<Mutex<HashMap<usize, (usize, Weak<dyn SupplyPort>)>>> =
+    OnceLock::new();
+static NEXT_PORT_SCOPE: AtomicUsize = AtomicUsize::new(1);
+
+pub fn port_scope(port: &Arc<dyn SupplyPort>) -> usize {
+    let key = Arc::as_ptr(port).cast::<()>() as usize;
+    let mut scopes = PORT_SCOPES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    scopes.retain(|_, (_, weak)| weak.upgrade().is_some());
+    if let Some((id, weak)) = scopes.get(&key) {
+        if let Some(live) = weak.upgrade() {
+            if Arc::ptr_eq(&live, port) {
+                return *id;
+            }
+        }
+    }
+    let id = NEXT_PORT_SCOPE.fetch_add(1, Ordering::Relaxed);
+    scopes.insert(key, (id, Arc::downgrade(port)));
+    id
+}
+
+pub fn scope_key(holding_slug: &str, port: &Arc<dyn SupplyPort>, extra: &str) -> String {
+    format!("{holding_slug}\u{1f}{}\u{1f}{extra}", port_scope(port))
 }
 
 pub fn money(minor: i64, currency: &str) -> String {
@@ -578,6 +618,10 @@ pub fn create_input(
     }
 }
 
+pub fn rfq_create_ok(key: &str, receipt: &RfqReceipt) -> bool {
+    receipt.id == format!("rfq-{key}") && receipt.version == 1
+}
+
 pub fn decide_ready(detail: &BillDetail) -> bool {
     detail.can_review && detail.version >= 1
 }
@@ -901,6 +945,17 @@ pub fn count_ready(detail: &StockCountDetail) -> bool {
     detail.count.version >= 1
         && detail.quality_hold_id.is_none()
         && !count_actions(&detail.count.status).is_empty()
+}
+
+pub fn count_section(section: &str) -> Option<&'static str> {
+    match section {
+        "" | "overview" => Some("overview"),
+        _ => None,
+    }
+}
+
+pub fn count_section_ok(section: &str) -> bool {
+    section == "overview"
 }
 
 pub fn count_problems(action: &str, status: &str, version: i64, reason: &str) -> Vec<String> {
@@ -2511,6 +2566,10 @@ pub fn rfq_act_replay_held(
     error: Option<&SupplyError>,
 ) -> bool {
     held_id == Some(rfq_id) && error.is_some_and(retryable)
+}
+
+pub fn rfq_act_pending_blocked(held_id: Option<&str>, rfq_id: &str, pending: bool) -> bool {
+    held_id == Some(rfq_id) && pending
 }
 
 pub fn tax_bps_of(percent: &str) -> Option<i64> {
@@ -4757,14 +4816,42 @@ pub fn quality_history_changed(error: &SupplyError) -> bool {
     )
 }
 
+pub fn posting_company_ok(view: &PostingSetupView) -> bool {
+    let company_id = &view.company_id;
+    !company_id.is_empty()
+        && company_id.len() <= 200
+        && company_id.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+        })
+}
+
 pub fn posting_ready(view: &PostingSetupView) -> bool {
-    view.available
+    posting_company_ok(view)
+        && view.available
         && view.can_configure
         && view.configured != Some(true)
         && view.context_key.as_deref().is_some_and(|key| {
             key.len() == 64
                 && key.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         })
+}
+
+pub fn posting_create_ok(company_id: &str, key: &str, receipt: &PostingReceipt) -> bool {
+    !company_id.is_empty()
+        && !key.is_empty()
+        && receipt.id == company_id
+        && receipt.version == 1
+}
+
+pub fn posting_replay_held(
+    held: Option<(&str, &str)>,
+    view: Option<&PostingSetupView>,
+    error: Option<&SupplyError>,
+) -> bool {
+    let bound = matches!(held, Some((company_id, context_key)) if view.is_some_and(|view| {
+        view.company_id == company_id && view.context_key.as_deref() == Some(context_key)
+    }));
+    bound && error.is_some_and(retryable)
 }
 
 pub const POSTING_ACCOUNT_FIELDS: [(&str, &str, &str, &str); 9] = [
@@ -4892,6 +4979,18 @@ fn mint_posting_key(attempt: u64) -> Option<String> {
 #[allow(non_snake_case)]
 #[allow(non_snake_case)]
 pub fn StockRegisterJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let scope = scope_key("", &port, "stock-register");
+    rsx! {
+        StockRegisterJourneyScopedView { key: "{scope}", port: Port(port) }
+    }
+}
+
+#[component]
+fn StockRegisterJourneyScopedView(port: Port) -> Element {
+    stock_register_journey_body(port.0)
+}
+
+fn stock_register_journey_body(port: Arc<dyn SupplyPort>) -> Element {
     let first = port.clone();
     let register_res = use_resource(move || {
         let p = first.clone();
@@ -5073,6 +5172,18 @@ pub fn StockRegisterJourney(port: Arc<dyn SupplyPort>) -> Element {
 
 #[allow(non_snake_case)]
 pub fn StockRegisterList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port, "stock-register-list");
+    rsx! {
+        StockRegisterListView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn StockRegisterListView(port: Port, holding_slug: String) -> Element {
+    stock_register_list_body(port.0, holding_slug)
+}
+
+fn stock_register_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
@@ -5083,6 +5194,18 @@ pub fn StockRegisterList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Ele
 }
 
 pub fn StockMovementJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let scope = scope_key("", &port, "stock-movement");
+    rsx! {
+        StockMovementJourneyScopedView { key: "{scope}", port: Port(port) }
+    }
+}
+
+#[component]
+fn StockMovementJourneyScopedView(port: Port) -> Element {
+    stock_movement_journey_body(port.0)
+}
+
+fn stock_movement_journey_body(port: Arc<dyn SupplyPort>) -> Element {
     let first = port.clone();
     let avail = use_resource(move || {
         let p = first.clone();
@@ -5095,10 +5218,11 @@ pub fn StockMovementJourney(port: Arc<dyn SupplyPort>) -> Element {
         let p = second.clone();
         async move {
             let cur = stack.read().last().cloned().unwrap_or_default();
-            match cur.as_deref() {
+            let out = match cur.as_deref() {
                 Some(c) => p.list_movements(Some(c)).await,
                 None => p.list_movements(None).await,
-            }
+            };
+            (cur.unwrap_or_default(), out)
         }
     });
     let mut picked_stock = use_signal(|| None::<String>);
@@ -5107,25 +5231,29 @@ pub fn StockMovementJourney(port: Arc<dyn SupplyPort>) -> Element {
     let stock_record = use_resource(move || {
         let p = third.clone();
         async move {
-            match picked_stock.read().clone() {
-                Some(key) => match stock_refs(&key) {
+            let picked = picked_stock.read().clone();
+            let out = match &picked {
+                Some(key) => match stock_refs(key) {
                     Some((warehouse_id, product_id)) => {
                         p.get_availability_detail(&warehouse_id, &product_id).await
                     }
                     None => Ok(None),
                 },
                 None => Ok(None),
-            }
+            };
+            (picked.unwrap_or_default(), out)
         }
     });
     let fourth = port.clone();
     let movement_record = use_resource(move || {
         let p = fourth.clone();
         async move {
-            match picked_movement.read().clone() {
-                Some(id) => p.get_movement(&id).await,
+            let picked = picked_movement.read().clone();
+            let out = match &picked {
+                Some(id) => p.get_movement(id).await,
                 None => Ok(None),
-            }
+            };
+            (picked.unwrap_or_default(), out)
         }
     });
     let got_avail = avail.read();
@@ -5134,13 +5262,20 @@ pub fn StockMovementJourney(port: Arc<dyn SupplyPort>) -> Element {
         View::Fail(error) => (Vec::new(), Some(error.clone()), false),
         View::Wait => (Vec::new(), None, true),
     };
+    let moves_scope = stack
+        .read()
+        .last()
+        .cloned()
+        .flatten()
+        .unwrap_or_default();
     let got_moves = moves.read();
-    let (move_items, move_error, move_waiting) = match view((*got_moves).as_ref()) {
+    let (move_items, move_error, move_waiting) =
+        match scoped_view((*got_moves).as_ref(), &moves_scope) {
         View::Ready(page) => (page.items.clone(), None, false),
         View::Fail(error) => (Vec::new(), Some(error.clone()), false),
         View::Wait => (Vec::new(), None, true),
     };
-    let next_cursor = match view((*got_moves).as_ref()) {
+    let next_cursor = match scoped_view((*got_moves).as_ref(), &moves_scope) {
         View::Ready(page) => page.next_cursor.clone(),
         _ => None,
     };
@@ -5161,6 +5296,8 @@ pub fn StockMovementJourney(port: Arc<dyn SupplyPort>) -> Element {
     let want_movement = picked_movement.read().clone();
     let got_stock_record = stock_record.read();
     let got_movement_record = movement_record.read();
+    let stock_scope = want_stock.clone().unwrap_or_default();
+    let movement_scope = want_movement.clone().unwrap_or_default();
     let retry_stock_record = Callback::new(move |_: ()| {
         let mut r = stock_record;
         r.restart();
@@ -5219,7 +5356,7 @@ pub fn StockMovementJourney(port: Arc<dyn SupplyPort>) -> Element {
         if want_stock.is_some() {
             section { class: "sup-card", aria_label: "Stock position record",
                 h2 { class: "sup-h2", "Stock position record" }
-                match view((*got_stock_record).as_ref()) {
+                match scoped_view((*got_stock_record).as_ref(), &stock_scope) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_stock_record),
                     View::Ready(Some(item)) => rsx! { {stock_detail_view(item)} },
@@ -5273,7 +5410,7 @@ pub fn StockMovementJourney(port: Arc<dyn SupplyPort>) -> Element {
         if let Some(id) = &want_movement {
             section { class: "sup-card", aria_label: "Inventory movement record",
                 h2 { class: "sup-h2", "Inventory movement {id}" }
-                match view((*got_movement_record).as_ref()) {
+                match scoped_view((*got_movement_record).as_ref(), &movement_scope) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_movement_record),
                     View::Ready(Some(item)) => rsx! { {movement_detail_view(item)} },
@@ -5365,6 +5502,18 @@ fn PostingSetupJourneyView(port: Port) -> Element {
 
 #[allow(non_snake_case)]
 pub fn SupplyHome(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port, "home");
+    rsx! {
+        SupplyHomeView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn SupplyHomeView(port: Port, holding_slug: String) -> Element {
+    supply_home_body(port.0, holding_slug)
+}
+
+fn supply_home_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let rfqs = use_resource(move || {
         let p = first.clone();
@@ -5417,8 +5566,86 @@ pub fn SupplyHome(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     }
 }
 
+pub fn inventory_quality_pages() -> Vec<Row> {
+    [
+        ("stock", "Stock & movements"),
+        ("counts", "Stock counts"),
+        ("transfers", "Transfers & receiving"),
+        ("transit", "Stock in transit"),
+        ("products", "Products"),
+        ("warehouses", "Warehouses"),
+        ("quality", "Quality"),
+    ]
+    .into_iter()
+    .map(|(segment, title)| Row {
+        id: segment.to_owned(),
+        title: title.to_owned(),
+        sub: format!("inventory-quality/{segment}"),
+        tag: String::new(),
+    })
+    .collect()
+}
+
+#[allow(non_snake_case)]
+pub fn InventoryQualityHome(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port, "inventory-quality-home");
+    rsx! {
+        InventoryQualityHomeView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn InventoryQualityHomeView(port: Port, holding_slug: String) -> Element {
+    inventory_quality_home_body(port.0, holding_slug)
+}
+
+fn inventory_quality_home_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let gate = use_resource(move || {
+        let p = first.clone();
+        async move { p.list_availability().await }
+    });
+    let got = gate.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut g = gate;
+        g.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Inventory & quality", &holding_slug)}
+            match view((*got).as_ref()) {
+                View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                View::Fail(error) => fail_block(error, retry),
+                View::Ready(_) => rsx! {
+                    StockMovementJourneyView { port: Port(port.clone()) }
+                    StockRegisterJourneyView { port: Port(port.clone()) }
+                    TransferJourneyView { port: Port(port.clone()) }
+                    TransitJourneyView { port: Port(port.clone()) }
+                    StockCountJourneyView { port: Port(port.clone()) }
+                    ProductJourneyView { port: Port(port.clone()) }
+                    WarehouseJourneyView { port: Port(port.clone()) }
+                    QualityJourneyView { port: Port(port.clone()) }
+                },
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn RfqCreateJourney(port: Arc<dyn SupplyPort>, on_created: Callback<String>) -> Element {
+    let scope = scope_key("", &port, "rfq-create");
+    rsx! {
+        RfqCreateJourneyScopedView { key: "{scope}", port: Port(port), on_created: on_created }
+    }
+}
+
+#[component]
+fn RfqCreateJourneyScopedView(port: Port, on_created: Callback<String>) -> Element {
+    rfq_create_journey_body(port.0, on_created)
+}
+
+fn rfq_create_journey_body(port: Arc<dyn SupplyPort>, on_created: Callback<String>) -> Element {
     let first = port.clone();
     let options_src = use_resource(move || {
         let p = first.clone();
@@ -5453,8 +5680,13 @@ pub fn RfqCreateJourney(port: Arc<dyn SupplyPort>, on_created: Callback<String>)
     let warehouses = warehouse_options(&stock_items);
     let products = product_options(&stock_items);
     let got_made = made.read();
+    let held_now = draft.read().clone();
     let created = match view((*got_made).as_ref()) {
-        View::Ready(Some(receipt)) => Some(receipt.clone()),
+        View::Ready(Some(receipt))
+            if matches!(&held_now, Some((_, key)) if rfq_create_ok(key, receipt)) =>
+        {
+            Some(receipt.clone())
+        }
         _ => None,
     };
     let create_error = match view((*got_made).as_ref()) {
@@ -5466,7 +5698,10 @@ pub fn RfqCreateJourney(port: Arc<dyn SupplyPort>, on_created: Callback<String>)
     use_effect(move || {
         let got = made.read();
         if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
-            if announced.read().as_deref() != Some(receipt.id.as_str()) {
+            let held_now = draft.read().clone();
+            if matches!(&held_now, Some((_, key)) if rfq_create_ok(key, receipt))
+                && announced.read().as_deref() != Some(receipt.id.as_str())
+            {
                 announced.set(Some(receipt.id.clone()));
                 on_created.call(receipt.id.clone());
             }
@@ -5725,6 +5960,18 @@ pub fn RfqCreateJourney(port: Arc<dyn SupplyPort>, on_created: Callback<String>)
 
 #[allow(non_snake_case)]
 pub fn RfqList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port, "rfq-list");
+    rsx! {
+        RfqListView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn RfqListView(port: Port, holding_slug: String) -> Element {
+    rfq_list_body(port.0, holding_slug)
+}
+
+fn rfq_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -5736,10 +5983,11 @@ pub fn RfqList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
         let p = second.clone();
         async move {
             let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_rfq_detail(&id).await,
+            let out = match &want {
+                Some(id) => p.get_rfq_detail(id).await,
                 None => Ok(None),
-            }
+            };
+            (want.unwrap_or_default(), out)
         }
     });
     let got = list.read();
@@ -5751,6 +5999,7 @@ pub fn RfqList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
+    let record_scope = want.clone().unwrap_or_default();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -5808,7 +6057,7 @@ pub fn RfqList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
             if let Some(id) = &want {
                 section { class: "sup-card", aria_label: "Quotation request record",
                     h2 { class: "sup-h2", "Request {id}" }
-                    match view((*got_record).as_ref()) {
+                    match scoped_view((*got_record).as_ref(), &record_scope) {
                         View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) => rsx! {
@@ -5825,13 +6074,31 @@ pub fn RfqList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn RfqRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
-    let want = id.clone();
+    let scope = scope_key(&holding_slug, &port, &id);
+    rsx! {
+        RfqRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn RfqRecordView(port: Port, holding_slug: String, id: String) -> Element {
+    rfq_record_body(port.0, holding_slug, id)
+}
+
+fn rfq_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let mut held = use_signal(|| (port.clone(), id.clone()));
+    let held_now = held.read().clone();
+    if held_now.1 != id || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((port.clone(), id.clone()));
+    }
     let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move { p.get_rfq_detail(&want).await }
+        async move {
+            let (p, want) = held.read().clone();
+            let out = p.get_rfq_detail(&want).await;
+            (want, out)
+        }
     });
+    let want = held.read().clone().1;
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -5846,7 +6113,7 @@ pub fn RfqRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) ->
             style { "{CSS}" }
             {head("Request for quotation", &holding_slug)}
             section { class: "sup-card", aria_label: "Quotation request record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), &want) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) => rsx! {
@@ -5862,6 +6129,22 @@ pub fn RfqRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) ->
 
 #[allow(non_snake_case)]
 pub fn RfqActJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: RfqDetail,
+    on_acted: Callback<String>,
+) -> Element {
+    let scope = scope_key("", &port, &format!("rfq-act\u{1f}{}", detail.rfq.id));
+    rsx! {
+        RfqActJourneyScopedView { key: "{scope}", port: Port(port), detail: detail, on_acted: on_acted }
+    }
+}
+
+#[component]
+fn RfqActJourneyScopedView(port: Port, detail: RfqDetail, on_acted: Callback<String>) -> Element {
+    rfq_act_journey_body(port.0, detail, on_acted)
+}
+
+fn rfq_act_journey_body(
     port: Arc<dyn SupplyPort>,
     detail: RfqDetail,
     on_acted: Callback<String>,
@@ -5924,19 +6207,25 @@ pub fn RfqActJourney(
     } else {
         None
     };
-    let saving = held_for_rfq && (*got_made).is_none() && acted.is_none();
+    let saving = held_for_rfq && made.pending() && acted.is_none();
     let replay_held = rfq_act_replay_held(
         held_id.as_deref(),
         &rfq_id_now,
         act_error.as_ref(),
     );
+    let rfq_id_then = rfq_id_now.clone();
     use_effect(move || {
         let got = made.read();
         if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
-            let tag = format!("{}:{}", receipt.id, receipt.version);
-            if announced.read().as_deref() != Some(tag.as_str()) {
-                announced.set(Some(tag));
-                on_acted.call(receipt.id.clone());
+            let held_now = draft.read().clone();
+            let held_here =
+                matches!(&held_now, Some((held_id, _, _)) if held_id.as_str() == rfq_id_then.as_str());
+            if held_here && receipt.id.as_str() == rfq_id_then.as_str() {
+                let tag = format!("{}:{}", receipt.id, receipt.version);
+                if announced.read().as_deref() != Some(tag.as_str()) {
+                    announced.set(Some(tag));
+                    on_acted.call(receipt.id.clone());
+                }
             }
         }
     });
@@ -5950,6 +6239,15 @@ pub fn RfqActJourney(
     });
     let detail_now = detail.clone();
     let submit_offer = Callback::new(move |_: ()| {
+        let held_now = draft.read().clone();
+        let pending_now = made.pending();
+        if rfq_act_pending_blocked(
+            held_now.as_ref().map(|(held_id, _, _)| held_id.as_str()),
+            &detail_now.rfq.id,
+            pending_now,
+        ) {
+            return;
+        }
         if replay_held {
             offer_problems.set(Vec::new());
             let mut r = made;
@@ -6024,6 +6322,15 @@ pub fn RfqActJourney(
     });
     let detail_then = detail.clone();
     let submit_transition = Callback::new(move |_: ()| {
+        let held_now = draft.read().clone();
+        let pending_now = made.pending();
+        if rfq_act_pending_blocked(
+            held_now.as_ref().map(|(held_id, _, _)| held_id.as_str()),
+            &detail_then.rfq.id,
+            pending_now,
+        ) {
+            return;
+        }
         if replay_held {
             transition_problems.set(Vec::new());
             let mut r = made;
@@ -6321,6 +6628,22 @@ pub fn BillDecisionJourney(
     detail: BillDetail,
     on_decided: Callback<String>,
 ) -> Element {
+    let scope = scope_key("", &port, &format!("bill-decision\u{1f}{}", detail.bill.id));
+    rsx! {
+        BillDecisionJourneyScopedView { key: "{scope}", port: Port(port), detail: detail, on_decided: on_decided }
+    }
+}
+
+#[component]
+fn BillDecisionJourneyScopedView(port: Port, detail: BillDetail, on_decided: Callback<String>) -> Element {
+    bill_decision_journey_body(port.0, detail, on_decided)
+}
+
+fn bill_decision_journey_body(
+    port: Arc<dyn SupplyPort>,
+    detail: BillDetail,
+    on_decided: Callback<String>,
+) -> Element {
     let mut draft = use_signal(|| None::<(String, BillDecisionInput, String)>);
     let second = port.clone();
     let made = use_resource(move || {
@@ -6507,6 +6830,18 @@ pub fn BillDecisionJourney(
 
 #[allow(non_snake_case)]
 pub fn BillCaptureJourney(port: Arc<dyn SupplyPort>, on_captured: Callback<String>) -> Element {
+    let scope = scope_key("", &port, "bill-capture");
+    rsx! {
+        BillCaptureJourneyScopedView { key: "{scope}", port: Port(port), on_captured: on_captured }
+    }
+}
+
+#[component]
+fn BillCaptureJourneyScopedView(port: Port, on_captured: Callback<String>) -> Element {
+    bill_capture_journey_body(port.0, on_captured)
+}
+
+fn bill_capture_journey_body(port: Arc<dyn SupplyPort>, on_captured: Callback<String>) -> Element {
     let mut draft = use_signal(|| None::<(BillCaptureInput, String)>);
     let second = port.clone();
     let made = use_resource(move || {
@@ -6851,6 +7186,18 @@ pub fn BillCaptureJourney(port: Arc<dyn SupplyPort>, on_captured: Callback<Strin
 #[allow(non_snake_case)]
 #[allow(non_snake_case)]
 pub fn BillPolicyJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let scope = scope_key("", &port, "bill-policy");
+    rsx! {
+        BillPolicyJourneyScopedView { key: "{scope}", port: Port(port) }
+    }
+}
+
+#[component]
+fn BillPolicyJourneyScopedView(port: Port) -> Element {
+    bill_policy_journey_body(port.0)
+}
+
+fn bill_policy_journey_body(port: Arc<dyn SupplyPort>) -> Element {
     let first = port.clone();
     let view_src = use_resource(move || {
         let p = first.clone();
@@ -7081,6 +7428,18 @@ pub fn BillPolicyJourney(port: Arc<dyn SupplyPort>) -> Element {
 }
 
 pub fn BillList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port, "bill-list");
+    rsx! {
+        BillListView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn BillListView(port: Port, holding_slug: String) -> Element {
+    bill_list_body(port.0, holding_slug)
+}
+
+fn bill_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -7092,10 +7451,11 @@ pub fn BillList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
         let p = second.clone();
         async move {
             let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_bill_detail(&id).await,
+            let out = match &want {
+                Some(id) => p.get_bill_detail(id).await,
                 None => Ok(None),
-            }
+            };
+            (want.unwrap_or_default(), out)
         }
     });
     let got = list.read();
@@ -7107,6 +7467,7 @@ pub fn BillList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
+    let record_scope = want.clone().unwrap_or_default();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -7165,7 +7526,7 @@ pub fn BillList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
             if let Some(id) = &want {
                 section { class: "sup-card", aria_label: "Supplier bill record",
                     h2 { class: "sup-h2", "Bill {id}" }
-                    match view((*got_record).as_ref()) {
+                    match scoped_view((*got_record).as_ref(), &record_scope) {
                         View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) => rsx! {
@@ -7350,8 +7711,38 @@ fn count_lines_view(lines: Vec<StockCountLine>, currency: &str) -> Element {
     }
 }
 
+fn count_record_sections(
+    port: Arc<dyn SupplyPort>,
+    detail: StockCountDetail,
+    on_transitioned: Callback<String>,
+) -> Element {
+    rsx! {
+        {count_detail_view(&detail)}
+        h3 { class: "sup-h3", "Counted lines" }
+        {count_lines_view(detail.lines.clone(), &detail.currency)}
+        StockCountReviseJourneyView { port: Port(port.clone()), detail: detail.clone(), on_transitioned: on_transitioned.clone() }
+        StockCountTransitionJourneyView { port: Port(port.clone()), detail: detail.clone(), on_transitioned }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn StockCountTransitionJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: StockCountDetail,
+    on_transitioned: Callback<String>,
+) -> Element {
+    let scope = scope_key("", &port, "stock-count-transition");
+    rsx! {
+        StockCountTransitionJourneyScopedView { key: "{scope}", port: Port(port), detail: detail, on_transitioned: on_transitioned }
+    }
+}
+
+#[component]
+fn StockCountTransitionJourneyScopedView(port: Port, detail: StockCountDetail, on_transitioned: Callback<String>) -> Element {
+    stock_count_transition_journey_body(port.0, detail, on_transitioned)
+}
+
+fn stock_count_transition_journey_body(
     port: Arc<dyn SupplyPort>,
     detail: StockCountDetail,
     on_transitioned: Callback<String>,
@@ -7814,6 +8205,18 @@ fn count_line_rows(
 
 #[allow(non_snake_case)]
 pub fn StockCountSaveJourney(port: Arc<dyn SupplyPort>, on_saved: Callback<String>) -> Element {
+    let scope = scope_key("", &port, "stock-count-save");
+    rsx! {
+        StockCountSaveJourneyScopedView { key: "{scope}", port: Port(port), on_saved: on_saved }
+    }
+}
+
+#[component]
+fn StockCountSaveJourneyScopedView(port: Port, on_saved: Callback<String>) -> Element {
+    stock_count_save_journey_body(port.0, on_saved)
+}
+
+fn stock_count_save_journey_body(port: Arc<dyn SupplyPort>, on_saved: Callback<String>) -> Element {
     let first = port.clone();
     let options_src = use_resource(move || {
         let p = first.clone();
@@ -8074,6 +8477,22 @@ pub fn StockCountSaveJourney(port: Arc<dyn SupplyPort>, on_saved: Callback<Strin
 
 #[allow(non_snake_case)]
 pub fn StockCountReviseJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: StockCountDetail,
+    on_saved: Callback<String>,
+) -> Element {
+    let scope = scope_key("", &port, "stock-count-revise");
+    rsx! {
+        StockCountReviseJourneyScopedView { key: "{scope}", port: Port(port), detail: detail, on_saved: on_saved }
+    }
+}
+
+#[component]
+fn StockCountReviseJourneyScopedView(port: Port, detail: StockCountDetail, on_saved: Callback<String>) -> Element {
+    stock_count_revise_journey_body(port.0, detail, on_saved)
+}
+
+fn stock_count_revise_journey_body(
     port: Arc<dyn SupplyPort>,
     detail: StockCountDetail,
     on_saved: Callback<String>,
@@ -8375,6 +8794,22 @@ pub fn StockCountReviseJourney(
 
 #[allow(non_snake_case)]
 pub fn TransferTransitionJourney(
+    port: Arc<dyn SupplyPort>,
+    transfer: Transfer,
+    on_transitioned: Callback<String>,
+) -> Element {
+    let scope = scope_key("", &port, &format!("transfer-transition\u{1f}{}", transfer.id));
+    rsx! {
+        TransferTransitionJourneyScopedView { key: "{scope}", port: Port(port), transfer: transfer, on_transitioned: on_transitioned }
+    }
+}
+
+#[component]
+fn TransferTransitionJourneyScopedView(port: Port, transfer: Transfer, on_transitioned: Callback<String>) -> Element {
+    transfer_transition_journey_body(port.0, transfer, on_transitioned)
+}
+
+fn transfer_transition_journey_body(
     port: Arc<dyn SupplyPort>,
     transfer: Transfer,
     on_transitioned: Callback<String>,
@@ -8702,6 +9137,22 @@ pub fn TransitDispatchJourney(
     detail: TransitDetail,
     on_acted: Callback<String>,
 ) -> Element {
+    let scope = scope_key("", &port, &format!("transit-dispatch\u{1f}{}", detail.transit.id));
+    rsx! {
+        TransitDispatchJourneyScopedView { key: "{scope}", port: Port(port), detail: detail, on_acted: on_acted }
+    }
+}
+
+#[component]
+fn TransitDispatchJourneyScopedView(port: Port, detail: TransitDetail, on_acted: Callback<String>) -> Element {
+    transit_dispatch_journey_body(port.0, detail, on_acted)
+}
+
+fn transit_dispatch_journey_body(
+    port: Arc<dyn SupplyPort>,
+    detail: TransitDetail,
+    on_acted: Callback<String>,
+) -> Element {
     let mut draft = use_signal(|| None::<(String, TransitActInput, String)>);
     let second = port.clone();
     let made = use_resource(move || {
@@ -8885,6 +9336,22 @@ pub fn TransitCancelJourney(
     detail: TransitDetail,
     on_acted: Callback<String>,
 ) -> Element {
+    let scope = scope_key("", &port, &format!("transit-cancel\u{1f}{}", detail.transit.id));
+    rsx! {
+        TransitCancelJourneyScopedView { key: "{scope}", port: Port(port), detail: detail, on_acted: on_acted }
+    }
+}
+
+#[component]
+fn TransitCancelJourneyScopedView(port: Port, detail: TransitDetail, on_acted: Callback<String>) -> Element {
+    transit_cancel_journey_body(port.0, detail, on_acted)
+}
+
+fn transit_cancel_journey_body(
+    port: Arc<dyn SupplyPort>,
+    detail: TransitDetail,
+    on_acted: Callback<String>,
+) -> Element {
     let mut draft = use_signal(|| None::<(String, TransitActInput, String)>);
     let second = port.clone();
     let made = use_resource(move || {
@@ -9035,6 +9502,22 @@ pub fn TransitCancelJourney(
 
 #[allow(non_snake_case)]
 pub fn TransitReceiveJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: TransitDetail,
+    on_acted: Callback<String>,
+) -> Element {
+    let scope = scope_key("", &port, &format!("transit-receive\u{1f}{}", detail.transit.id));
+    rsx! {
+        TransitReceiveJourneyScopedView { key: "{scope}", port: Port(port), detail: detail, on_acted: on_acted }
+    }
+}
+
+#[component]
+fn TransitReceiveJourneyScopedView(port: Port, detail: TransitDetail, on_acted: Callback<String>) -> Element {
+    transit_receive_journey_body(port.0, detail, on_acted)
+}
+
+fn transit_receive_journey_body(
     port: Arc<dyn SupplyPort>,
     detail: TransitDetail,
     on_acted: Callback<String>,
@@ -9314,8 +9797,9 @@ pub fn TransitReceiveJourney(
                             let label = transit_lot_label(&lot);
                             rsx! {
                                 div { class: "sup-form-field", key: "{lot.id}",
-                                    label { class: "sup-search-label", "{label}" }
+                                    label { class: "sup-search-label", r#for: "sup-transit-lot-{lot.id}", "{label}" }
                                     input {
+                                        id: "sup-transit-lot-{lot.id}",
                                         class: "sup-search-input",
                                         r#type: "text",
                                         value: "{entered}",
@@ -9395,6 +9879,23 @@ pub fn TransitReceiveJourney(
 
 #[allow(non_snake_case)]
 pub fn TransitLossDecideJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: TransitDetail,
+    event: TransitEvent,
+    on_acted: Callback<String>,
+) -> Element {
+    let scope = scope_key("", &port, &format!("transit-loss\u{1f}{}\u{1f}{}", detail.transit.id, event.id));
+    rsx! {
+        TransitLossDecideJourneyScopedView { key: "{scope}", port: Port(port), detail: detail, event: event, on_acted: on_acted }
+    }
+}
+
+#[component]
+fn TransitLossDecideJourneyScopedView(port: Port, detail: TransitDetail, event: TransitEvent, on_acted: Callback<String>) -> Element {
+    transit_loss_decide_journey_body(port.0, detail, event, on_acted)
+}
+
+fn transit_loss_decide_journey_body(
     port: Arc<dyn SupplyPort>,
     detail: TransitDetail,
     event: TransitEvent,
@@ -9823,6 +10324,18 @@ fn transfer_line_rows(
 
 #[allow(non_snake_case)]
 pub fn TransferCreateJourney(port: Arc<dyn SupplyPort>, on_created: Callback<String>) -> Element {
+    let scope = scope_key("", &port, "transfer-create");
+    rsx! {
+        TransferCreateJourneyScopedView { key: "{scope}", port: Port(port), on_created: on_created }
+    }
+}
+
+#[component]
+fn TransferCreateJourneyScopedView(port: Port, on_created: Callback<String>) -> Element {
+    transfer_create_journey_body(port.0, on_created)
+}
+
+fn transfer_create_journey_body(port: Arc<dyn SupplyPort>, on_created: Callback<String>) -> Element {
     let first = port.clone();
     let options_src = use_resource(move || {
         let p = first.clone();
@@ -10146,6 +10659,18 @@ pub fn TransferCreateJourney(port: Arc<dyn SupplyPort>, on_created: Callback<Str
 
 #[allow(non_snake_case)]
 pub fn TransferJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let scope = scope_key("", &port, "transfer-journey");
+    rsx! {
+        TransferJourneyScopedView { key: "{scope}", port: Port(port) }
+    }
+}
+
+#[component]
+fn TransferJourneyScopedView(port: Port) -> Element {
+    transfer_journey_body(port.0)
+}
+
+fn transfer_journey_body(port: Arc<dyn SupplyPort>) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -10157,10 +10682,11 @@ pub fn TransferJourney(port: Arc<dyn SupplyPort>) -> Element {
         let p = second.clone();
         async move {
             let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_transfer(&id).await,
+            let out = match &want {
+                Some(id) => p.get_transfer(id).await,
                 None => Ok(None),
-            }
+            };
+            (want.unwrap_or_default(), out)
         }
     });
     let got = list.read();
@@ -10172,6 +10698,7 @@ pub fn TransferJourney(port: Arc<dyn SupplyPort>) -> Element {
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
+    let record_scope = want.clone().unwrap_or_default();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -10226,7 +10753,7 @@ pub fn TransferJourney(port: Arc<dyn SupplyPort>) -> Element {
         if let Some(id) = &want {
             section { class: "sup-card", aria_label: "Warehouse transfer record",
                 h2 { class: "sup-h2", "Warehouse transfer {id}" }
-                match view((*got_record).as_ref()) {
+                match scoped_view((*got_record).as_ref(), &record_scope) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_record),
                     View::Ready(Some(transfer)) => rsx! {
@@ -10242,6 +10769,18 @@ pub fn TransferJourney(port: Arc<dyn SupplyPort>) -> Element {
 
 #[allow(non_snake_case)]
 pub fn StockCountJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let scope = scope_key("", &port, "stock-count-journey");
+    rsx! {
+        StockCountJourneyScopedView { key: "{scope}", port: Port(port) }
+    }
+}
+
+#[component]
+fn StockCountJourneyScopedView(port: Port) -> Element {
+    stock_count_journey_body(port.0)
+}
+
+fn stock_count_journey_body(port: Arc<dyn SupplyPort>) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -10253,10 +10792,11 @@ pub fn StockCountJourney(port: Arc<dyn SupplyPort>) -> Element {
         let p = second.clone();
         async move {
             let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_stock_count_detail(&id).await,
+            let out = match &want {
+                Some(id) => p.get_stock_count_detail(id).await,
                 None => Ok(None),
-            }
+            };
+            (want.unwrap_or_default(), out)
         }
     });
     let got = list.read();
@@ -10268,6 +10808,7 @@ pub fn StockCountJourney(port: Arc<dyn SupplyPort>) -> Element {
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
+    let record_scope = want.clone().unwrap_or_default();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -10322,15 +10863,11 @@ pub fn StockCountJourney(port: Arc<dyn SupplyPort>) -> Element {
         if let Some(id) = &want {
             section { class: "sup-card", aria_label: "Stock count record",
                 h2 { class: "sup-h2", "Stock count {id}" }
-                match view((*got_record).as_ref()) {
+                match scoped_view((*got_record).as_ref(), &record_scope) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_record),
                     View::Ready(Some(detail)) => rsx! {
-                        {count_detail_view(detail)}
-                        h3 { class: "sup-h3", "Counted lines" }
-                        {count_lines_view(detail.lines.clone(), &detail.currency)}
-                        StockCountReviseJourneyView { port: Port(port.clone()), detail: detail.clone(), on_transitioned: on_transitioned.clone() }
-                        StockCountTransitionJourneyView { port: Port(port.clone()), detail: detail.clone(), on_transitioned }
+                        {count_record_sections(port.clone(), detail.clone(), on_transitioned)}
                     },
                     View::Ready(None) => not_found("Stock count not found"),
                 }
@@ -10341,6 +10878,18 @@ pub fn StockCountJourney(port: Arc<dyn SupplyPort>) -> Element {
 
 #[allow(non_snake_case)]
 pub fn SupplierPromiseJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let scope = scope_key("", &port, "supplier-promise");
+    rsx! {
+        SupplierPromiseJourneyScopedView { key: "{scope}", port: Port(port) }
+    }
+}
+
+#[component]
+fn SupplierPromiseJourneyScopedView(port: Port) -> Element {
+    supplier_promise_journey_body(port.0)
+}
+
+fn supplier_promise_journey_body(port: Arc<dyn SupplyPort>) -> Element {
     let mut wanted = use_signal(|| None::<String>);
     let mut load_no = use_signal(|| 0_u64);
     let first = port.clone();
@@ -10349,10 +10898,11 @@ pub fn SupplierPromiseJourney(port: Arc<dyn SupplyPort>) -> Element {
         async move {
             let _load = load_no.read().clone();
             let want = wanted.read().clone();
-            match want {
-                Some(id) => p.get_promise_detail(&id).await,
+            let out = match &want {
+                Some(id) => p.get_promise_detail(id).await,
                 None => Ok(None),
-            }
+            };
+            (want.unwrap_or_default(), out)
         }
     });
     let third = port.clone();
@@ -10361,10 +10911,11 @@ pub fn SupplierPromiseJourney(port: Arc<dyn SupplyPort>) -> Element {
         async move {
             let _load = load_no.read().clone();
             let want = wanted.read().clone();
-            match want {
-                Some(id) => p.get_promise_history(&id).await,
+            let out = match &want {
+                Some(id) => p.get_promise_history(id).await,
                 None => Ok(None),
-            }
+            };
+            (want.unwrap_or_default(), out)
         }
     });
     let mut draft = use_signal(|| None::<(String, PromiseRecordInput, String)>);
@@ -10393,12 +10944,13 @@ pub fn SupplierPromiseJourney(port: Arc<dyn SupplyPort>) -> Element {
     let mut qtys = use_signal(Vec::<String>::new);
     let mut dates = use_signal(Vec::<String>::new);
     let got_detail = detail_src.read();
-    let detail_now = match view((*got_detail).as_ref()) {
+    let wanted_now = wanted.read().clone();
+    let wanted_scope = wanted_now.clone().unwrap_or_default();
+    let detail_now = match scoped_view((*got_detail).as_ref(), &wanted_scope) {
         View::Ready(Some(detail)) => Some(detail.clone()),
         _ => None,
     };
     let got_made = made.read();
-    let wanted_now = wanted.read().clone();
     let held_id = draft.read().as_ref().map(|(held_id, _, _)| held_id.clone());
     let held_for_order = wanted_now.is_some() && held_id == wanted_now;
     let record_error = if held_for_order {
@@ -10599,7 +11151,7 @@ pub fn SupplierPromiseJourney(port: Arc<dyn SupplyPort>) -> Element {
                 p { class: "sup-muted", "No purchase order loaded yet." }
             }
             if wanted_now.is_some() {
-                match view((*got_detail).as_ref()) {
+                match scoped_view((*got_detail).as_ref(), &wanted_scope) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_detail),
                     View::Ready(None) => not_found("Purchase order not found"),
@@ -10612,7 +11164,7 @@ pub fn SupplierPromiseJourney(port: Arc<dyn SupplyPort>) -> Element {
                             {promise_lines_view(&detail.lines)}
                         }
                         h3 { class: "sup-h3", "Current promised deliveries" }
-                        match view((*got_history).as_ref()) {
+                        match scoped_view((*got_history).as_ref(), &wanted_scope) {
                             View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                             View::Fail(error) => fail_block(error, retry_history.clone()),
                             View::Ready(None) => not_found("Purchase order not found"),
@@ -10621,7 +11173,7 @@ pub fn SupplierPromiseJourney(port: Arc<dyn SupplyPort>) -> Element {
                             },
                         }
                         h3 { class: "sup-h3", "Immutable confirmation history" }
-                        match view((*got_history).as_ref()) {
+                        match scoped_view((*got_history).as_ref(), &wanted_scope) {
                             View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                             View::Fail(error) => fail_block(error, retry_history),
                             View::Ready(None) => not_found("Purchase order not found"),
@@ -10766,6 +11318,18 @@ pub fn SupplierPromiseJourney(port: Arc<dyn SupplyPort>) -> Element {
 
 #[allow(non_snake_case)]
 pub fn StockCountList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port, "stock-count-list");
+    rsx! {
+        StockCountListView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn StockCountListView(port: Port, holding_slug: String) -> Element {
+    stock_count_list_body(port.0, holding_slug)
+}
+
+fn stock_count_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
@@ -10777,12 +11341,64 @@ pub fn StockCountList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Elemen
 
 #[allow(non_snake_case)]
 pub fn StockCountRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    StockCountRecordSection(port, holding_slug, id, "overview".to_owned())
+}
+
+#[allow(non_snake_case)]
+pub fn StockCountRecordSection(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    let scope = scope_key(
+        &holding_slug,
+        &port,
+        &format!("{id}\u{1f}{record_section}"),
+    );
+    rsx! {
+        StockCountRecordSectionView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id, record_section: record_section }
+    }
+}
+
+#[component]
+fn StockCountRecordSectionView(
+    port: Port,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    stock_count_record_section_body(port.0, holding_slug, id, record_section)
+}
+
+fn stock_count_record_section_body(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    let section = count_section(&record_section);
+    let record_scope = scope_key(
+        &holding_slug,
+        &port,
+        &format!("{id}\u{1f}{record_section}"),
+    );
     let first = port.clone();
     let want = id.clone();
+    let tag = record_scope.clone();
+    let fetch = section.is_some();
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_stock_count_detail(&want).await }
+        let tag = tag.clone();
+        async move {
+            let out = if fetch {
+                p.get_stock_count_detail(&want).await
+            } else {
+                Ok(None)
+            };
+            (tag, out)
+        }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -10793,23 +11409,23 @@ pub fn StockCountRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: Str
         let mut r = record;
         r.restart();
     });
+    let inner = match section {
+        None => not_found("Stock count section not found"),
+        Some(_) => match scoped_view((*got).as_ref(), &record_scope) {
+            View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+            View::Fail(error) => fail_block(error, retry),
+            View::Ready(Some(detail)) => rsx! {
+                {count_record_sections(port.clone(), detail.clone(), on_transitioned)}
+            },
+            View::Ready(None) => not_found("Stock count not found"),
+        },
+    };
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
             {head("Stock count", &holding_slug)}
             section { class: "sup-card", aria_label: "Stock count record",
-                match view((*got).as_ref()) {
-                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! {
-                        {count_detail_view(detail)}
-                        h3 { class: "sup-h3", "Counted lines" }
-                        {count_lines_view(detail.lines.clone(), &detail.currency)}
-                        StockCountReviseJourneyView { port: Port(port.clone()), detail: detail.clone(), on_transitioned: on_transitioned.clone() }
-                        StockCountTransitionJourneyView { port: Port(port.clone()), detail: detail.clone(), on_transitioned }
-                    },
-                    View::Ready(None) => not_found("Stock count not found"),
-                }
+                {inner}
             }
         }
     }
@@ -10817,13 +11433,31 @@ pub fn StockCountRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: Str
 
 #[allow(non_snake_case)]
 pub fn BillRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
-    let want = id.clone();
+    let scope = scope_key(&holding_slug, &port, &id);
+    rsx! {
+        BillRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn BillRecordView(port: Port, holding_slug: String, id: String) -> Element {
+    bill_record_body(port.0, holding_slug, id)
+}
+
+fn bill_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let mut held = use_signal(|| (port.clone(), id.clone()));
+    let held_now = held.read().clone();
+    if held_now.1 != id || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((port.clone(), id.clone()));
+    }
     let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move { p.get_bill_detail(&want).await }
+        async move {
+            let (p, want) = held.read().clone();
+            let out = p.get_bill_detail(&want).await;
+            (want, out)
+        }
     });
+    let want = held.read().clone().1;
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -10838,7 +11472,7 @@ pub fn BillRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -
             style { "{CSS}" }
             {head("Supplier bill", &holding_slug)}
             section { class: "sup-card", aria_label: "Supplier bill record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), &want) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) => rsx! {
@@ -10854,6 +11488,18 @@ pub fn BillRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -
 
 #[allow(non_snake_case)]
 pub fn TransferList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port, "transfer-list");
+    rsx! {
+        TransferListView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn TransferListView(port: Port, holding_slug: String) -> Element {
+    transfer_list_body(port.0, holding_slug)
+}
+
+fn transfer_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
@@ -10865,13 +11511,31 @@ pub fn TransferList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element 
 
 #[allow(non_snake_case)]
 pub fn TransferRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
-    let want = id.clone();
+    let scope = scope_key(&holding_slug, &port, &id);
+    rsx! {
+        TransferRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn TransferRecordView(port: Port, holding_slug: String, id: String) -> Element {
+    transfer_record_body(port.0, holding_slug, id)
+}
+
+fn transfer_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let mut held = use_signal(|| (port.clone(), id.clone()));
+    let held_now = held.read().clone();
+    if held_now.1 != id || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((port.clone(), id.clone()));
+    }
     let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move { p.get_transfer(&want).await }
+        async move {
+            let (p, want) = held.read().clone();
+            let out = p.get_transfer(&want).await;
+            (want, out)
+        }
     });
+    let want = held.read().clone().1;
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -10886,7 +11550,7 @@ pub fn TransferRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: Strin
             style { "{CSS}" }
             {head("Warehouse transfer", &holding_slug)}
             section { class: "sup-card", aria_label: "Warehouse transfer record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), &want) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(transfer)) => rsx! {
@@ -10907,15 +11571,42 @@ pub fn StockPositionRecord(
     warehouse_id: String,
     product_id: String,
 ) -> Element {
-    let first = port.clone();
-    let want_warehouse = warehouse_id.clone();
-    let want_product = product_id.clone();
+    let scope = scope_key(&holding_slug, &port, &format!("{warehouse_id}\u{1f}{product_id}"));
+    rsx! {
+        StockPositionRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, warehouse_id: warehouse_id, product_id: product_id }
+    }
+}
+
+#[component]
+fn StockPositionRecordView(
+    port: Port,
+    holding_slug: String,
+    warehouse_id: String,
+    product_id: String,
+) -> Element {
+    stock_position_record_body(port.0, holding_slug, warehouse_id, product_id)
+}
+
+fn stock_position_record_body(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    warehouse_id: String,
+    product_id: String,
+) -> Element {
+    let mut held = use_signal(|| (port.clone(), (warehouse_id.clone(), product_id.clone())));
+    let held_now = held.read().clone();
+    if held_now.1.0 != warehouse_id || held_now.1.1 != product_id || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((port.clone(), (warehouse_id.clone(), product_id.clone())));
+    }
     let record = use_resource(move || {
-        let p = first.clone();
-        let warehouse_id = want_warehouse.clone();
-        let product_id = want_product.clone();
-        async move { p.get_availability_detail(&warehouse_id, &product_id).await }
+        async move {
+            let (p, want) = held.read().clone();
+            let out = p.get_availability_detail(&want.0, &want.1).await;
+            (format!("{}\u{1f}{}", want.0, want.1), out)
+        }
     });
+    let want_pair = held.read().clone().1;
+    let want = format!("{}\u{1f}{}", want_pair.0, want_pair.1);
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -10926,7 +11617,7 @@ pub fn StockPositionRecord(
             style { "{CSS}" }
             {head("Stock position", &holding_slug)}
             section { class: "sup-card", aria_label: "Stock position record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), &want) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(item)) => rsx! { {stock_detail_view(item)} },
@@ -10939,13 +11630,31 @@ pub fn StockPositionRecord(
 
 #[allow(non_snake_case)]
 pub fn MovementRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
-    let want = id.clone();
+    let scope = scope_key(&holding_slug, &port, &id);
+    rsx! {
+        MovementRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn MovementRecordView(port: Port, holding_slug: String, id: String) -> Element {
+    movement_record_body(port.0, holding_slug, id)
+}
+
+fn movement_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let mut held = use_signal(|| (port.clone(), id.clone()));
+    let held_now = held.read().clone();
+    if held_now.1 != id || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((port.clone(), id.clone()));
+    }
     let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move { p.get_movement(&want).await }
+        async move {
+            let (p, want) = held.read().clone();
+            let out = p.get_movement(&want).await;
+            (want, out)
+        }
     });
+    let want = held.read().clone().1;
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -10956,7 +11665,7 @@ pub fn MovementRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: Strin
             style { "{CSS}" }
             {head("Inventory movement", &holding_slug)}
             section { class: "sup-card", aria_label: "Inventory movement record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), &want) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(item)) => rsx! { {movement_detail_view(item)} },
@@ -10969,12 +11678,31 @@ pub fn MovementRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: Strin
 
 #[allow(non_snake_case)]
 pub fn InventoryLotRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
-    let want = id.clone();
+    let scope = scope_key(&holding_slug, &port, &id);
+    rsx! {
+        InventoryLotRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn InventoryLotRecordView(port: Port, holding_slug: String, id: String) -> Element {
+    inventory_lot_record_body(port.0, holding_slug, id)
+}
+
+fn inventory_lot_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let mut held = use_signal(|| (port.clone(), id.clone()));
+    let held_now = held.read().clone();
+    if held_now.1 != id || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((port.clone(), id.clone()));
+    }
     let record = use_resource(move || {
-        let p = first.clone();
-        async move { p.list_stock_register().await }
+        async move {
+            let (p, want) = held.read().clone();
+            let out = p.list_stock_register().await;
+            (want, out)
+        }
     });
+    let want = held.read().clone().1;
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -10986,7 +11714,7 @@ pub fn InventoryLotRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: S
             {head("Inventory lot", &holding_slug)}
             section { class: "sup-card", aria_label: "Inventory lot record",
                 h2 { class: "sup-h2", "Inventory lot {id}" }
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), &want) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(register) => {
@@ -11086,6 +11814,18 @@ fn transit_record_sections(
 
 #[allow(non_snake_case)]
 pub fn TransitJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let scope = scope_key("", &port, "transit-journey");
+    rsx! {
+        TransitJourneyScopedView { key: "{scope}", port: Port(port) }
+    }
+}
+
+#[component]
+fn TransitJourneyScopedView(port: Port) -> Element {
+    transit_journey_body(port.0)
+}
+
+fn transit_journey_body(port: Arc<dyn SupplyPort>) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -11097,10 +11837,11 @@ pub fn TransitJourney(port: Arc<dyn SupplyPort>) -> Element {
         let p = second.clone();
         async move {
             let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_transit_detail(&id).await,
+            let out = match &want {
+                Some(id) => p.get_transit_detail(id).await,
                 None => Ok(None),
-            }
+            };
+            (want.unwrap_or_default(), out)
         }
     });
     let got = list.read();
@@ -11112,6 +11853,7 @@ pub fn TransitJourney(port: Arc<dyn SupplyPort>) -> Element {
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
+    let record_scope = want.clone().unwrap_or_default();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -11161,7 +11903,7 @@ pub fn TransitJourney(port: Arc<dyn SupplyPort>) -> Element {
         if let Some(id) = &want {
             section { class: "sup-card", aria_label: "Transport record",
                 h2 { class: "sup-h2", "Transport {id}" }
-                match view((*got_record).as_ref()) {
+                match scoped_view((*got_record).as_ref(), &record_scope) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_record),
                     View::Ready(Some(detail)) => rsx! {
@@ -11176,6 +11918,18 @@ pub fn TransitJourney(port: Arc<dyn SupplyPort>) -> Element {
 
 #[allow(non_snake_case)]
 pub fn TransitList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port, "transit-list");
+    rsx! {
+        TransitListView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn TransitListView(port: Port, holding_slug: String) -> Element {
+    transit_list_body(port.0, holding_slug)
+}
+
+fn transit_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
@@ -11187,13 +11941,31 @@ pub fn TransitList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn TransitRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
-    let want = id.clone();
+    let scope = scope_key(&holding_slug, &port, &id);
+    rsx! {
+        TransitRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn TransitRecordView(port: Port, holding_slug: String, id: String) -> Element {
+    transit_record_body(port.0, holding_slug, id)
+}
+
+fn transit_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let mut held = use_signal(|| (port.clone(), id.clone()));
+    let held_now = held.read().clone();
+    if held_now.1 != id || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((port.clone(), id.clone()));
+    }
     let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move { p.get_transit_detail(&want).await }
+        async move {
+            let (p, want) = held.read().clone();
+            let out = p.get_transit_detail(&want).await;
+            (want, out)
+        }
     });
+    let want = held.read().clone().1;
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -11208,7 +11980,7 @@ pub fn TransitRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String
             style { "{CSS}" }
             {head("Transport", &holding_slug)}
             section { class: "sup-card", aria_label: "Transport record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), &want) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) => rsx! {
@@ -11223,6 +11995,22 @@ pub fn TransitRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String
 
 #[allow(non_snake_case)]
 pub fn PurchaseOrderTransitionJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: PurchaseOrderDetail,
+    on_transitioned: Callback<String>,
+) -> Element {
+    let scope = scope_key("", &port, &format!("purchase-order-transition\u{1f}{}", detail.id));
+    rsx! {
+        PurchaseOrderTransitionJourneyScopedView { key: "{scope}", port: Port(port), detail: detail, on_transitioned: on_transitioned }
+    }
+}
+
+#[component]
+fn PurchaseOrderTransitionJourneyScopedView(port: Port, detail: PurchaseOrderDetail, on_transitioned: Callback<String>) -> Element {
+    purchase_order_transition_journey_body(port.0, detail, on_transitioned)
+}
+
+fn purchase_order_transition_journey_body(
     port: Arc<dyn SupplyPort>,
     detail: PurchaseOrderDetail,
     on_transitioned: Callback<String>,
@@ -11426,6 +12214,22 @@ pub fn PurchaseOrderTransitionJourney(
 
 #[allow(non_snake_case)]
 pub fn GoodsReceiptJourney(
+    port: Arc<dyn SupplyPort>,
+    order_id: String,
+    on_received: Callback<String>,
+) -> Element {
+    let scope = scope_key("", &port, &order_id);
+    rsx! {
+        GoodsReceiptJourneyScopedView { key: "{scope}", port: Port(port), order_id: order_id, on_received: on_received }
+    }
+}
+
+#[component]
+fn GoodsReceiptJourneyScopedView(port: Port, order_id: String, on_received: Callback<String>) -> Element {
+    goods_receipt_journey_body(port.0, order_id, on_received)
+}
+
+fn goods_receipt_journey_body(
     port: Arc<dyn SupplyPort>,
     order_id: String,
     on_received: Callback<String>,
@@ -11829,6 +12633,22 @@ pub fn GoodsReceiptJourney(
 
 #[allow(non_snake_case)]
 pub fn PurchaseOrderReviseJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: PurchaseOrderDetail,
+    on_saved: Callback<String>,
+) -> Element {
+    let scope = scope_key("", &port, &format!("purchase-order-revise\u{1f}{}", detail.id));
+    rsx! {
+        PurchaseOrderReviseJourneyScopedView { key: "{scope}", port: Port(port), detail: detail, on_saved: on_saved }
+    }
+}
+
+#[component]
+fn PurchaseOrderReviseJourneyScopedView(port: Port, detail: PurchaseOrderDetail, on_saved: Callback<String>) -> Element {
+    purchase_order_revise_journey_body(port.0, detail, on_saved)
+}
+
+fn purchase_order_revise_journey_body(
     port: Arc<dyn SupplyPort>,
     detail: PurchaseOrderDetail,
     on_saved: Callback<String>,
@@ -12522,6 +13342,21 @@ pub fn PurchaseOrderCreateJourney(
     port: Arc<dyn SupplyPort>,
     on_created: Callback<String>,
 ) -> Element {
+    let scope = scope_key("", &port, "purchase-order-create");
+    rsx! {
+        PurchaseOrderCreateJourneyScopedView { key: "{scope}", port: Port(port), on_created: on_created }
+    }
+}
+
+#[component]
+fn PurchaseOrderCreateJourneyScopedView(port: Port, on_created: Callback<String>) -> Element {
+    purchase_order_create_journey_body(port.0, on_created)
+}
+
+fn purchase_order_create_journey_body(
+    port: Arc<dyn SupplyPort>,
+    on_created: Callback<String>,
+) -> Element {
     let first = port.clone();
     let suppliers = use_resource(move || {
         let p = first.clone();
@@ -12928,6 +13763,18 @@ pub fn PurchaseOrderCreateJourney(
 }
 
 pub fn PurchaseOrderListJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let scope = scope_key("", &port, "purchase-order-list-journey");
+    rsx! {
+        PurchaseOrderListJourneyScopedView { key: "{scope}", port: Port(port) }
+    }
+}
+
+#[component]
+fn PurchaseOrderListJourneyScopedView(port: Port) -> Element {
+    purchase_order_list_journey_body(port.0)
+}
+
+fn purchase_order_list_journey_body(port: Arc<dyn SupplyPort>) -> Element {
     let first = port.clone();
     let orders = use_resource(move || {
         let p = first.clone();
@@ -12938,10 +13785,12 @@ pub fn PurchaseOrderListJourney(port: Arc<dyn SupplyPort>) -> Element {
     let record = use_resource(move || {
         let p = second.clone();
         async move {
-            match wanted.read().clone() {
-                Some(id) => p.get_purchase_order_detail(&id).await.map(Some),
+            let want = wanted.read().clone();
+            let out = match &want {
+                Some(id) => p.get_purchase_order_detail(id).await.map(Some),
                 None => Ok(None),
-            }
+            };
+            (want.unwrap_or_default(), out)
         }
     });
     let mut query = use_signal(String::new);
@@ -12969,6 +13818,7 @@ pub fn PurchaseOrderListJourney(port: Arc<dyn SupplyPort>) -> Element {
         list.restart();
     });
     let selected_now = wanted.read().clone();
+    let record_scope = selected_now.clone().unwrap_or_default();
     let search_text = query.read().clone();
     rsx! {
         {PurchaseOrderCreateJourney(port.clone(), on_created)}
@@ -13026,7 +13876,7 @@ pub fn PurchaseOrderListJourney(port: Arc<dyn SupplyPort>) -> Element {
             }
             if selected_now.is_some() {
                 h3 { class: "sup-h3", "Purchase order record" }
-                match view((*got_record).as_ref()) {
+                match scoped_view((*got_record).as_ref(), &record_scope) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_record),
                     View::Ready(Some(Some(detail))) => rsx! {
@@ -13042,13 +13892,31 @@ pub fn PurchaseOrderListJourney(port: Arc<dyn SupplyPort>) -> Element {
 
 #[allow(non_snake_case)]
 pub fn PurchaseOrderRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
-    let want = id.clone();
+    let scope = scope_key(&holding_slug, &port, &id);
+    rsx! {
+        PurchaseOrderRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn PurchaseOrderRecordView(port: Port, holding_slug: String, id: String) -> Element {
+    purchase_order_record_body(port.0, holding_slug, id)
+}
+
+fn purchase_order_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let mut held = use_signal(|| (port.clone(), id.clone()));
+    let held_now = held.read().clone();
+    if held_now.1 != id || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((port.clone(), id.clone()));
+    }
     let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move { p.get_purchase_order_detail(&want).await }
+        async move {
+            let (p, want) = held.read().clone();
+            let out = p.get_purchase_order_detail(&want).await;
+            (want, out)
+        }
     });
+    let want = held.read().clone().1;
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -13063,7 +13931,7 @@ pub fn PurchaseOrderRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: 
             style { "{CSS}" }
             {head("Purchase order", &holding_slug)}
             section { class: "sup-card", aria_label: "Purchase order record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), &want) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) => rsx! {
@@ -13078,6 +13946,18 @@ pub fn PurchaseOrderRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: 
 
 #[allow(non_snake_case)]
 pub fn PurchaseOrderList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port, "purchase-order-list");
+    rsx! {
+        PurchaseOrderListView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn PurchaseOrderListView(port: Port, holding_slug: String) -> Element {
+    purchase_order_list_body(port.0, holding_slug)
+}
+
+fn purchase_order_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
@@ -13089,6 +13969,18 @@ pub fn PurchaseOrderList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Ele
 
 #[allow(non_snake_case)]
 pub fn SupplierListJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let scope = scope_key("", &port, "supplier-list-journey");
+    rsx! {
+        SupplierListJourneyScopedView { key: "{scope}", port: Port(port) }
+    }
+}
+
+#[component]
+fn SupplierListJourneyScopedView(port: Port) -> Element {
+    supplier_list_journey_body(port.0)
+}
+
+fn supplier_list_journey_body(port: Arc<dyn SupplyPort>) -> Element {
     let first = port.clone();
     let suppliers = use_resource(move || {
         let p = first.clone();
@@ -13154,6 +14046,18 @@ pub fn SupplierListJourney(port: Arc<dyn SupplyPort>) -> Element {
 
 #[allow(non_snake_case)]
 pub fn SupplierList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port, "supplier-list");
+    rsx! {
+        SupplierListView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn SupplierListView(port: Port, holding_slug: String) -> Element {
+    supplier_list_body(port.0, holding_slug)
+}
+
+fn supplier_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
@@ -13165,6 +14069,18 @@ pub fn SupplierList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element 
 
 #[allow(non_snake_case)]
 pub fn SupplierSaveJourney(port: Arc<dyn SupplyPort>, on_saved: Callback<String>) -> Element {
+    let scope = scope_key("", &port, "supplier-save");
+    rsx! {
+        SupplierSaveJourneyScopedView { key: "{scope}", port: Port(port), on_saved: on_saved }
+    }
+}
+
+#[component]
+fn SupplierSaveJourneyScopedView(port: Port, on_saved: Callback<String>) -> Element {
+    supplier_save_journey_body(port.0, on_saved)
+}
+
+fn supplier_save_journey_body(port: Arc<dyn SupplyPort>, on_saved: Callback<String>) -> Element {
     let mut draft = use_signal(|| None::<(SupplierSaveInput, String)>);
     let second = port.clone();
     let made = use_resource(move || {
@@ -13373,6 +14289,22 @@ fn supplier_detail_view(supplier: &Supplier) -> Element {
 
 #[allow(non_snake_case)]
 pub fn SupplierReviseJourney(
+    port: Arc<dyn SupplyPort>,
+    supplier: Supplier,
+    on_saved: Callback<String>,
+) -> Element {
+    let scope = scope_key("", &port, &format!("supplier-revise\u{1f}{}", supplier.id));
+    rsx! {
+        SupplierReviseJourneyScopedView { key: "{scope}", port: Port(port), supplier: supplier, on_saved: on_saved }
+    }
+}
+
+#[component]
+fn SupplierReviseJourneyScopedView(port: Port, supplier: Supplier, on_saved: Callback<String>) -> Element {
+    supplier_revise_journey_body(port.0, supplier, on_saved)
+}
+
+fn supplier_revise_journey_body(
     port: Arc<dyn SupplyPort>,
     supplier: Supplier,
     on_saved: Callback<String>,
@@ -13588,6 +14520,18 @@ pub fn SupplierReviseJourney(
 
 #[allow(non_snake_case)]
 pub fn SupplierJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let scope = scope_key("", &port, "supplier-journey");
+    rsx! {
+        SupplierJourneyScopedView { key: "{scope}", port: Port(port) }
+    }
+}
+
+#[component]
+fn SupplierJourneyScopedView(port: Port) -> Element {
+    supplier_journey_body(port.0)
+}
+
+fn supplier_journey_body(port: Arc<dyn SupplyPort>) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -13690,12 +14634,31 @@ pub fn SupplierJourney(port: Arc<dyn SupplyPort>) -> Element {
 
 #[allow(non_snake_case)]
 pub fn SupplierRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
-    let want = id.clone();
+    let scope = scope_key(&holding_slug, &port, &id);
+    rsx! {
+        SupplierRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn SupplierRecordView(port: Port, holding_slug: String, id: String) -> Element {
+    supplier_record_body(port.0, holding_slug, id)
+}
+
+fn supplier_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let mut held = use_signal(|| (port.clone(), id.clone()));
+    let held_now = held.read().clone();
+    if held_now.1 != id || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((port.clone(), id.clone()));
+    }
     let list = use_resource(move || {
-        let p = first.clone();
-        async move { p.list_suppliers().await }
+        async move {
+            let (p, want) = held.read().clone();
+            let out = p.list_suppliers().await;
+            (want, out)
+        }
     });
+    let want = held.read().clone().1;
     let got = list.read();
     let retry_list = Callback::new(move |_: ()| {
         let mut l = list;
@@ -13711,7 +14674,7 @@ pub fn SupplierRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: Strin
             {head("Supplier", &holding_slug)}
             section { class: "sup-card", aria_label: "Supplier record",
                 h2 { class: "sup-h2", "Supplier {id}" }
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), &want) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_list),
                     View::Ready(page) => {
@@ -13731,6 +14694,18 @@ pub fn SupplierRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: Strin
 
 #[allow(non_snake_case)]
 pub fn ProductSaveJourney(port: Arc<dyn SupplyPort>, on_saved: Callback<String>) -> Element {
+    let scope = scope_key("", &port, "product-save");
+    rsx! {
+        ProductSaveJourneyScopedView { key: "{scope}", port: Port(port), on_saved: on_saved }
+    }
+}
+
+#[component]
+fn ProductSaveJourneyScopedView(port: Port, on_saved: Callback<String>) -> Element {
+    product_save_journey_body(port.0, on_saved)
+}
+
+fn product_save_journey_body(port: Arc<dyn SupplyPort>, on_saved: Callback<String>) -> Element {
     let mut draft = use_signal(|| None::<(ProductSaveInput, String)>);
     let second = port.clone();
     let made = use_resource(move || {
@@ -13998,6 +14973,22 @@ fn product_detail_view(product: &Product, currency: &str) -> Element {
 
 #[allow(non_snake_case)]
 pub fn ProductReviseJourney(
+    port: Arc<dyn SupplyPort>,
+    product: Product,
+    on_saved: Callback<String>,
+) -> Element {
+    let scope = scope_key("", &port, &format!("product-revise\u{1f}{}", product.id));
+    rsx! {
+        ProductReviseJourneyScopedView { key: "{scope}", port: Port(port), product: product, on_saved: on_saved }
+    }
+}
+
+#[component]
+fn ProductReviseJourneyScopedView(port: Port, product: Product, on_saved: Callback<String>) -> Element {
+    product_revise_journey_body(port.0, product, on_saved)
+}
+
+fn product_revise_journey_body(
     port: Arc<dyn SupplyPort>,
     product: Product,
     on_saved: Callback<String>,
@@ -14270,6 +15261,18 @@ pub fn ProductReviseJourney(
 
 #[allow(non_snake_case)]
 pub fn ProductJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let scope = scope_key("", &port, "product-journey");
+    rsx! {
+        ProductJourneyScopedView { key: "{scope}", port: Port(port) }
+    }
+}
+
+#[component]
+fn ProductJourneyScopedView(port: Port) -> Element {
+    product_journey_body(port.0)
+}
+
+fn product_journey_body(port: Arc<dyn SupplyPort>) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -14373,6 +15376,18 @@ pub fn ProductJourney(port: Arc<dyn SupplyPort>) -> Element {
 
 #[allow(non_snake_case)]
 pub fn ProductList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port, "product-list");
+    rsx! {
+        ProductListView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn ProductListView(port: Port, holding_slug: String) -> Element {
+    product_list_body(port.0, holding_slug)
+}
+
+fn product_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
@@ -14384,12 +15399,31 @@ pub fn ProductList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn ProductRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
-    let want = id.clone();
+    let scope = scope_key(&holding_slug, &port, &id);
+    rsx! {
+        ProductRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn ProductRecordView(port: Port, holding_slug: String, id: String) -> Element {
+    product_record_body(port.0, holding_slug, id)
+}
+
+fn product_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let mut held = use_signal(|| (port.clone(), id.clone()));
+    let held_now = held.read().clone();
+    if held_now.1 != id || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((port.clone(), id.clone()));
+    }
     let list = use_resource(move || {
-        let p = first.clone();
-        async move { p.list_products().await }
+        async move {
+            let (p, want) = held.read().clone();
+            let out = p.list_products().await;
+            (want, out)
+        }
     });
+    let want = held.read().clone().1;
     let got = list.read();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
@@ -14405,7 +15439,7 @@ pub fn ProductRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String
             {head("Product", &holding_slug)}
             section { class: "sup-card", aria_label: "Product record",
                 h2 { class: "sup-h2", "Product {id}" }
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), &want) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_list),
                     View::Ready(page) => {
@@ -14425,6 +15459,18 @@ pub fn ProductRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String
 
 #[allow(non_snake_case)]
 pub fn WarehouseSaveJourney(port: Arc<dyn SupplyPort>, on_saved: Callback<String>) -> Element {
+    let scope = scope_key("", &port, "warehouse-save");
+    rsx! {
+        WarehouseSaveJourneyScopedView { key: "{scope}", port: Port(port), on_saved: on_saved }
+    }
+}
+
+#[component]
+fn WarehouseSaveJourneyScopedView(port: Port, on_saved: Callback<String>) -> Element {
+    warehouse_save_journey_body(port.0, on_saved)
+}
+
+fn warehouse_save_journey_body(port: Arc<dyn SupplyPort>, on_saved: Callback<String>) -> Element {
     let mut draft = use_signal(|| None::<(WarehouseSaveInput, String)>);
     let second = port.clone();
     let made = use_resource(move || {
@@ -14621,6 +15667,22 @@ fn warehouse_detail_view(warehouse: &Warehouse) -> Element {
 
 #[allow(non_snake_case)]
 pub fn WarehouseReviseJourney(
+    port: Arc<dyn SupplyPort>,
+    warehouse: Warehouse,
+    on_saved: Callback<String>,
+) -> Element {
+    let scope = scope_key("", &port, &format!("warehouse-revise\u{1f}{}", warehouse.id));
+    rsx! {
+        WarehouseReviseJourneyScopedView { key: "{scope}", port: Port(port), warehouse: warehouse, on_saved: on_saved }
+    }
+}
+
+#[component]
+fn WarehouseReviseJourneyScopedView(port: Port, warehouse: Warehouse, on_saved: Callback<String>) -> Element {
+    warehouse_revise_journey_body(port.0, warehouse, on_saved)
+}
+
+fn warehouse_revise_journey_body(
     port: Arc<dyn SupplyPort>,
     warehouse: Warehouse,
     on_saved: Callback<String>,
@@ -14826,6 +15888,18 @@ pub fn WarehouseReviseJourney(
 
 #[allow(non_snake_case)]
 pub fn WarehouseJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let scope = scope_key("", &port, "warehouse-journey");
+    rsx! {
+        WarehouseJourneyScopedView { key: "{scope}", port: Port(port) }
+    }
+}
+
+#[component]
+fn WarehouseJourneyScopedView(port: Port) -> Element {
+    warehouse_journey_body(port.0)
+}
+
+fn warehouse_journey_body(port: Arc<dyn SupplyPort>) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -14929,6 +16003,18 @@ pub fn WarehouseJourney(port: Arc<dyn SupplyPort>) -> Element {
 
 #[allow(non_snake_case)]
 pub fn WarehouseList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port, "warehouse-list");
+    rsx! {
+        WarehouseListView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn WarehouseListView(port: Port, holding_slug: String) -> Element {
+    warehouse_list_body(port.0, holding_slug)
+}
+
+fn warehouse_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
@@ -14940,12 +16026,31 @@ pub fn WarehouseList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element
 
 #[allow(non_snake_case)]
 pub fn WarehouseRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
-    let want = id.clone();
+    let scope = scope_key(&holding_slug, &port, &id);
+    rsx! {
+        WarehouseRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn WarehouseRecordView(port: Port, holding_slug: String, id: String) -> Element {
+    warehouse_record_body(port.0, holding_slug, id)
+}
+
+fn warehouse_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let mut held = use_signal(|| (port.clone(), id.clone()));
+    let held_now = held.read().clone();
+    if held_now.1 != id || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((port.clone(), id.clone()));
+    }
     let list = use_resource(move || {
-        let p = first.clone();
-        async move { p.list_warehouses().await }
+        async move {
+            let (p, want) = held.read().clone();
+            let out = p.list_warehouses().await;
+            (want, out)
+        }
     });
+    let want = held.read().clone().1;
     let got = list.read();
     let retry_list = Callback::new(move |_: ()| {
         let mut l = list;
@@ -14961,7 +16066,7 @@ pub fn WarehouseRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: Stri
             {head("Warehouse", &holding_slug)}
             section { class: "sup-card", aria_label: "Warehouse record",
                 h2 { class: "sup-h2", "Warehouse {id}" }
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), &want) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_list),
                     View::Ready(page) => {
@@ -14981,6 +16086,22 @@ pub fn WarehouseRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: Stri
 
 #[allow(non_snake_case)]
 pub fn QualityHoldCreateJourney(
+    port: Arc<dyn SupplyPort>,
+    workspace: QualityWorkspace,
+    on_created: Callback<String>,
+) -> Element {
+    let scope = scope_key("", &port, "quality-hold-create");
+    rsx! {
+        QualityHoldCreateJourneyScopedView { key: "{scope}", port: Port(port), workspace: workspace, on_created: on_created }
+    }
+}
+
+#[component]
+fn QualityHoldCreateJourneyScopedView(port: Port, workspace: QualityWorkspace, on_created: Callback<String>) -> Element {
+    quality_hold_create_journey_body(port.0, workspace, on_created)
+}
+
+fn quality_hold_create_journey_body(
     port: Arc<dyn SupplyPort>,
     workspace: QualityWorkspace,
     on_created: Callback<String>,
@@ -15211,6 +16332,18 @@ pub fn QualityHoldCreateJourney(
 
 #[allow(non_snake_case)]
 pub fn QualityJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let scope = scope_key("", &port, "quality-journey");
+    rsx! {
+        QualityJourneyScopedView { key: "{scope}", port: Port(port) }
+    }
+}
+
+#[component]
+fn QualityJourneyScopedView(port: Port) -> Element {
+    quality_journey_body(port.0)
+}
+
+fn quality_journey_body(port: Arc<dyn SupplyPort>) -> Element {
     let first = port.clone();
     let workspace_src = use_resource(move || {
         let p = first.clone();
@@ -15222,16 +16355,18 @@ pub fn QualityJourney(port: Arc<dyn SupplyPort>) -> Element {
         let p = second.clone();
         async move {
             let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_quality_detail(&id).await,
+            let out = match &want {
+                Some(id) => p.get_quality_detail(id).await,
                 None => Ok(None),
-            }
+            };
+            (want.unwrap_or_default(), out)
         }
     });
     let mut query = use_signal(String::new);
     let got = workspace_src.read();
     let got_detail = detail_src.read();
     let want_hold = picked.read().clone();
+    let detail_scope = want_hold.clone().unwrap_or_default();
     let retry = Callback::new(move |_: ()| {
         let mut r = workspace_src;
         r.restart();
@@ -15312,7 +16447,7 @@ pub fn QualityJourney(port: Arc<dyn SupplyPort>) -> Element {
         if let Some(id) = &want_hold {
             section { class: "sup-card", aria_label: "Quality hold record",
                 h2 { class: "sup-h2", "Hold {id}" }
-                match view((*got_detail).as_ref()) {
+                match scoped_view((*got_detail).as_ref(), &detail_scope) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_detail),
                     View::Ready(Some(detail)) => rsx! {
@@ -15336,6 +16471,22 @@ pub fn QualityJourney(port: Arc<dyn SupplyPort>) -> Element {
 
 #[allow(non_snake_case)]
 pub fn QualityInspectJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: QualityDetail,
+    on_acted: Callback<String>,
+) -> Element {
+    let scope = scope_key("", &port, &format!("quality-inspect\u{1f}{}", detail.hold.id));
+    rsx! {
+        QualityInspectJourneyScopedView { key: "{scope}", port: Port(port), detail: detail, on_acted: on_acted }
+    }
+}
+
+#[component]
+fn QualityInspectJourneyScopedView(port: Port, detail: QualityDetail, on_acted: Callback<String>) -> Element {
+    quality_inspect_journey_body(port.0, detail, on_acted)
+}
+
+fn quality_inspect_journey_body(
     port: Arc<dyn SupplyPort>,
     detail: QualityDetail,
     on_acted: Callback<String>,
@@ -15550,6 +16701,22 @@ pub fn QualityReleaseJourney(
     detail: QualityDetail,
     on_acted: Callback<String>,
 ) -> Element {
+    let scope = scope_key("", &port, &format!("quality-release\u{1f}{}", detail.hold.id));
+    rsx! {
+        QualityReleaseJourneyScopedView { key: "{scope}", port: Port(port), detail: detail, on_acted: on_acted }
+    }
+}
+
+#[component]
+fn QualityReleaseJourneyScopedView(port: Port, detail: QualityDetail, on_acted: Callback<String>) -> Element {
+    quality_release_journey_body(port.0, detail, on_acted)
+}
+
+fn quality_release_journey_body(
+    port: Arc<dyn SupplyPort>,
+    detail: QualityDetail,
+    on_acted: Callback<String>,
+) -> Element {
     let mut draft = use_signal(|| None::<(String, QualityReleaseInput, String)>);
     let second = port.clone();
     let made = use_resource(move || {
@@ -15692,6 +16859,22 @@ pub fn QualityReleaseJourney(
 
 #[allow(non_snake_case)]
 pub fn QualityDispositionJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: QualityDetail,
+    on_acted: Callback<String>,
+) -> Element {
+    let scope = scope_key("", &port, &format!("quality-disposition\u{1f}{}", detail.hold.id));
+    rsx! {
+        QualityDispositionJourneyScopedView { key: "{scope}", port: Port(port), detail: detail, on_acted: on_acted }
+    }
+}
+
+#[component]
+fn QualityDispositionJourneyScopedView(port: Port, detail: QualityDetail, on_acted: Callback<String>) -> Element {
+    quality_disposition_journey_body(port.0, detail, on_acted)
+}
+
+fn quality_disposition_journey_body(
     port: Arc<dyn SupplyPort>,
     detail: QualityDetail,
     on_acted: Callback<String>,
@@ -15887,6 +17070,22 @@ pub fn QualityDispositionJourney(
 
 #[allow(non_snake_case)]
 pub fn QualityCancelJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: QualityDetail,
+    on_acted: Callback<String>,
+) -> Element {
+    let scope = scope_key("", &port, &format!("quality-cancel\u{1f}{}", detail.hold.id));
+    rsx! {
+        QualityCancelJourneyScopedView { key: "{scope}", port: Port(port), detail: detail, on_acted: on_acted }
+    }
+}
+
+#[component]
+fn QualityCancelJourneyScopedView(port: Port, detail: QualityDetail, on_acted: Callback<String>) -> Element {
+    quality_cancel_journey_body(port.0, detail, on_acted)
+}
+
+fn quality_cancel_journey_body(
     port: Arc<dyn SupplyPort>,
     detail: QualityDetail,
     on_acted: Callback<String>,
@@ -16137,6 +17336,22 @@ pub fn QualitySpecCreateJourney(
     workspace: QualityWorkspace,
     on_saved: Callback<String>,
 ) -> Element {
+    let scope = scope_key("", &port, "quality-spec-create");
+    rsx! {
+        QualitySpecCreateJourneyScopedView { key: "{scope}", port: Port(port), workspace: workspace, on_saved: on_saved }
+    }
+}
+
+#[component]
+fn QualitySpecCreateJourneyScopedView(port: Port, workspace: QualityWorkspace, on_saved: Callback<String>) -> Element {
+    quality_spec_create_journey_body(port.0, workspace, on_saved)
+}
+
+fn quality_spec_create_journey_body(
+    port: Arc<dyn SupplyPort>,
+    workspace: QualityWorkspace,
+    on_saved: Callback<String>,
+) -> Element {
     let mut draft = use_signal(|| None::<(QualitySpecSaveInput, String)>);
     let second = port.clone();
     let made = use_resource(move || {
@@ -16330,6 +17545,23 @@ pub fn QualitySpecReviseJourney(
     workspace: QualityWorkspace,
     on_saved: Callback<String>,
 ) -> Element {
+    let scope = scope_key("", &port, "quality-spec-revise");
+    rsx! {
+        QualitySpecReviseJourneyScopedView { key: "{scope}", port: Port(port), spec: spec, workspace: workspace, on_saved: on_saved }
+    }
+}
+
+#[component]
+fn QualitySpecReviseJourneyScopedView(port: Port, spec: QualitySpec, workspace: QualityWorkspace, on_saved: Callback<String>) -> Element {
+    quality_spec_revise_journey_body(port.0, spec, workspace, on_saved)
+}
+
+fn quality_spec_revise_journey_body(
+    port: Arc<dyn SupplyPort>,
+    spec: QualitySpec,
+    workspace: QualityWorkspace,
+    on_saved: Callback<String>,
+) -> Element {
     let seed_name = spec.name.clone();
     let seed_metrics = quality_spec_lines_text(&quality_spec_metrics_for(&workspace, &spec.id));
     let mut draft = use_signal(|| None::<(String, QualitySpecSaveInput, String)>);
@@ -16509,6 +17741,22 @@ pub fn QualitySpecReviseJourney(
 
 #[allow(non_snake_case)]
 pub fn QualitySpecTransitionJourney(
+    port: Arc<dyn SupplyPort>,
+    spec: QualitySpec,
+    on_saved: Callback<String>,
+) -> Element {
+    let scope = scope_key("", &port, "quality-spec-transition");
+    rsx! {
+        QualitySpecTransitionJourneyScopedView { key: "{scope}", port: Port(port), spec: spec, on_saved: on_saved }
+    }
+}
+
+#[component]
+fn QualitySpecTransitionJourneyScopedView(port: Port, spec: QualitySpec, on_saved: Callback<String>) -> Element {
+    quality_spec_transition_journey_body(port.0, spec, on_saved)
+}
+
+fn quality_spec_transition_journey_body(
     port: Arc<dyn SupplyPort>,
     spec: QualitySpec,
     on_saved: Callback<String>,
@@ -16712,6 +17960,22 @@ pub fn QualitySpecJourney(
     workspace: QualityWorkspace,
     on_saved: Callback<String>,
 ) -> Element {
+    let scope = scope_key("", &port, "quality-spec-journey");
+    rsx! {
+        QualitySpecJourneyScopedView { key: "{scope}", port: Port(port), workspace: workspace, on_saved: on_saved }
+    }
+}
+
+#[component]
+fn QualitySpecJourneyScopedView(port: Port, workspace: QualityWorkspace, on_saved: Callback<String>) -> Element {
+    quality_spec_journey_body(port.0, workspace, on_saved)
+}
+
+fn quality_spec_journey_body(
+    port: Arc<dyn SupplyPort>,
+    workspace: QualityWorkspace,
+    on_saved: Callback<String>,
+) -> Element {
     let revise_pick = use_signal(|| None::<String>);
     let rows = quality_spec_rows(&workspace);
     let want_revise = revise_pick.read().clone();
@@ -16772,6 +18036,21 @@ pub fn QualitySpecJourney(
 
 #[allow(non_snake_case)]
 pub fn QualityCancellationHistoryJourney(
+    port: Arc<dyn SupplyPort>,
+    hold_id: String,
+) -> Element {
+    let scope = scope_key("", &port, &hold_id);
+    rsx! {
+        QualityCancellationHistoryJourneyScopedView { key: "{scope}", port: Port(port), hold_id: hold_id }
+    }
+}
+
+#[component]
+fn QualityCancellationHistoryJourneyScopedView(port: Port, hold_id: String) -> Element {
+    quality_cancellation_history_journey_body(port.0, hold_id)
+}
+
+fn quality_cancellation_history_journey_body(
     port: Arc<dyn SupplyPort>,
     hold_id: String,
 ) -> Element {
@@ -16958,6 +18237,22 @@ pub fn QualityAlertAckJourney(
     alert: QualityAlertRow,
     on_acknowledged: Callback<String>,
 ) -> Element {
+    let scope = scope_key("", &port, "quality-alert-ack");
+    rsx! {
+        QualityAlertAckJourneyScopedView { key: "{scope}", port: Port(port), alert: alert, on_acknowledged: on_acknowledged }
+    }
+}
+
+#[component]
+fn QualityAlertAckJourneyScopedView(port: Port, alert: QualityAlertRow, on_acknowledged: Callback<String>) -> Element {
+    quality_alert_ack_journey_body(port.0, alert, on_acknowledged)
+}
+
+fn quality_alert_ack_journey_body(
+    port: Arc<dyn SupplyPort>,
+    alert: QualityAlertRow,
+    on_acknowledged: Callback<String>,
+) -> Element {
     let mut draft = use_signal(|| None::<(String, QualityAlertAckInput, String)>);
     let second = port.clone();
     let made = use_resource(move || {
@@ -17138,6 +18433,18 @@ fn quality_alert_detail_view(alert: &QualityAlertRow) -> Element {
 
 #[allow(non_snake_case)]
 pub fn QualityAlertsJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let scope = scope_key("", &port, "quality-alerts");
+    rsx! {
+        QualityAlertsJourneyScopedView { key: "{scope}", port: Port(port) }
+    }
+}
+
+#[component]
+fn QualityAlertsJourneyScopedView(port: Port) -> Element {
+    quality_alerts_journey_body(port.0)
+}
+
+fn quality_alerts_journey_body(port: Arc<dyn SupplyPort>) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -17230,6 +18537,18 @@ pub fn QualityAlertsJourney(port: Arc<dyn SupplyPort>) -> Element {
 }
 
 pub fn QualityHoldList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port, "quality-hold-list");
+    rsx! {
+        QualityHoldListView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn QualityHoldListView(port: Port, holding_slug: String) -> Element {
+    quality_hold_list_body(port.0, holding_slug)
+}
+
+fn quality_hold_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
@@ -17241,13 +18560,31 @@ pub fn QualityHoldList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Eleme
 
 #[allow(non_snake_case)]
 pub fn QualityHoldRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
-    let want = id.clone();
+    let scope = scope_key(&holding_slug, &port, &id);
+    rsx! {
+        QualityHoldRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn QualityHoldRecordView(port: Port, holding_slug: String, id: String) -> Element {
+    quality_hold_record_body(port.0, holding_slug, id)
+}
+
+fn quality_hold_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let mut held = use_signal(|| (port.clone(), id.clone()));
+    let held_now = held.read().clone();
+    if held_now.1 != id || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((port.clone(), id.clone()));
+    }
     let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move { p.get_quality_detail(&want).await }
+        async move {
+            let (p, want) = held.read().clone();
+            let out = p.get_quality_detail(&want).await;
+            (want, out)
+        }
     });
+    let want = held.read().clone().1;
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -17262,7 +18599,7 @@ pub fn QualityHoldRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: St
             style { "{CSS}" }
             {head("Quality hold", &holding_slug)}
             section { class: "sup-card", aria_label: "Quality hold record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), &want) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) => rsx! {
@@ -17277,15 +18614,29 @@ pub fn QualityHoldRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: St
 
 #[allow(non_snake_case)]
 pub fn LandedCreateJourney(port: Arc<dyn SupplyPort>, on_created: Callback<String>) -> Element {
+    let scope = scope_key("", &port, "landed-create");
+    rsx! {
+        LandedCreateJourneyScopedView { key: "{scope}", port: Port(port), on_created: on_created }
+    }
+}
+
+#[component]
+fn LandedCreateJourneyScopedView(port: Port, on_created: Callback<String>) -> Element {
+    landed_create_journey_body(port.0, on_created)
+}
+
+fn landed_create_journey_body(port: Arc<dyn SupplyPort>, on_created: Callback<String>) -> Element {
     let mut wanted = use_signal(|| None::<String>);
     let first = port.clone();
     let options_src = use_resource(move || {
         let p = first.clone();
         async move {
-            match wanted.read().clone() {
-                Some(id) => p.list_landed_options(&id).await.map(Some),
+            let want = wanted.read().clone();
+            let out = match &want {
+                Some(id) => p.list_landed_options(id).await.map(Some),
                 None => Ok(None),
-            }
+            };
+            (want.unwrap_or_default(), out)
         }
     });
     let mut draft = use_signal(|| None::<(LandedCreateInput, String)>);
@@ -17310,11 +18661,13 @@ pub fn LandedCreateJourney(port: Arc<dyn SupplyPort>, on_created: Callback<Strin
     let mut amount = use_signal(String::new);
     let mut credit = use_signal(String::new);
     let got_options = options_src.read();
-    let options_now: Option<LandedOptions> = match view((*got_options).as_ref()) {
-        View::Ready(Some(options)) => Some(options.clone()),
-        _ => None,
-    };
-    let options_error = match view((*got_options).as_ref()) {
+    let wanted_scope = wanted.read().clone().unwrap_or_default();
+    let options_now: Option<LandedOptions> =
+        match scoped_view((*got_options).as_ref(), &wanted_scope) {
+            View::Ready(Some(options)) => Some(options.clone()),
+            _ => None,
+        };
+    let options_error = match scoped_view((*got_options).as_ref(), &wanted_scope) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
@@ -17554,6 +18907,22 @@ pub fn LandedCreateJourney(port: Arc<dyn SupplyPort>, on_created: Callback<Strin
 
 #[allow(non_snake_case)]
 pub fn LandedTransitionJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: LandedCostDetail,
+    on_transitioned: Callback<String>,
+) -> Element {
+    let scope = scope_key("", &port, &format!("landed-transition\u{1f}{}", detail.cost.id));
+    rsx! {
+        LandedTransitionJourneyScopedView { key: "{scope}", port: Port(port), detail: detail, on_transitioned: on_transitioned }
+    }
+}
+
+#[component]
+fn LandedTransitionJourneyScopedView(port: Port, detail: LandedCostDetail, on_transitioned: Callback<String>) -> Element {
+    landed_transition_journey_body(port.0, detail, on_transitioned)
+}
+
+fn landed_transition_journey_body(
     port: Arc<dyn SupplyPort>,
     detail: LandedCostDetail,
     on_transitioned: Callback<String>,
@@ -17798,15 +19167,29 @@ fn landed_record_sections(
 
 #[allow(non_snake_case)]
 pub fn LandedJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let scope = scope_key("", &port, "landed-journey");
+    rsx! {
+        LandedJourneyScopedView { key: "{scope}", port: Port(port) }
+    }
+}
+
+#[component]
+fn LandedJourneyScopedView(port: Port) -> Element {
+    landed_journey_body(port.0)
+}
+
+fn landed_journey_body(port: Arc<dyn SupplyPort>) -> Element {
     let mut wanted_order = use_signal(|| None::<String>);
     let first = port.clone();
     let for_order = use_resource(move || {
         let p = first.clone();
         async move {
-            match wanted_order.read().clone() {
-                Some(id) => p.list_landed_for_order(&id).await.map(Some),
+            let want = wanted_order.read().clone();
+            let out = match &want {
+                Some(id) => p.list_landed_for_order(id).await.map(Some),
                 None => Ok(None),
-            }
+            };
+            (want.unwrap_or_default(), out)
         }
     });
     let mut wanted_cost = use_signal(|| None::<String>);
@@ -17814,10 +19197,12 @@ pub fn LandedJourney(port: Arc<dyn SupplyPort>) -> Element {
     let detail_src = use_resource(move || {
         let p = second.clone();
         async move {
-            match wanted_cost.read().clone() {
-                Some(id) => p.get_landed_cost_detail(&id).await.map(Some),
+            let want = wanted_cost.read().clone();
+            let out = match &want {
+                Some(id) => p.get_landed_cost_detail(id).await.map(Some),
                 None => Ok(None),
-            }
+            };
+            (want.unwrap_or_default(), out)
         }
     });
     let mut order_text = use_signal(String::new);
@@ -17835,6 +19220,8 @@ pub fn LandedJourney(port: Arc<dyn SupplyPort>) -> Element {
     let on_transitioned = Callback::new(move |_: String| {
         let mut r = detail_src;
         r.restart();
+        let mut l = for_order;
+        l.restart();
     });
     let on_created = Callback::new(move |_: String| {
         let mut r = for_order;
@@ -17842,6 +19229,9 @@ pub fn LandedJourney(port: Arc<dyn SupplyPort>) -> Element {
     });
     let order_now = order_text.read().clone();
     let cost_now = cost_text.read().clone();
+    let want_cost = wanted_cost.read().clone();
+    let order_scope = wanted_order.read().clone().unwrap_or_default();
+    let cost_scope = want_cost.clone().unwrap_or_default();
     rsx! {
         section { class: "sup-card", aria_label: "Landed costs",
             h2 { class: "sup-h2", "Landed costs" }
@@ -17868,7 +19258,7 @@ pub fn LandedJourney(port: Arc<dyn SupplyPort>) -> Element {
                     "Load landed costs"
                 }
             }
-            match view((*got_order).as_ref()) {
+            match scoped_view((*got_order).as_ref(), &order_scope) {
                 View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                 View::Fail(error) => fail_block(error, retry_order),
                 View::Ready(Some(items)) => {
@@ -17882,9 +19272,14 @@ pub fn LandedJourney(port: Arc<dyn SupplyPort>) -> Element {
                         }
                         div { class: "sup-rows",
                             for row in rows {
-                                div {
+                                button {
                                     key: "{row.id}",
-                                    class: "sup-row",
+                                    class: if want_cost.as_ref() == Some(&row.id) { "sup-row sup-row-active" } else { "sup-row" },
+                                    aria_pressed: if want_cost.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                    onclick: move |_| {
+                                        wanted_cost.set(Some(row.id.clone()));
+                                        cost_text.set(row.id.clone());
+                                    },
                                     span {
                                         span { class: "sup-row-title", "{row.title}" }
                                         span { class: "sup-row-sub", "{row.sub}" }
@@ -17920,7 +19315,7 @@ pub fn LandedJourney(port: Arc<dyn SupplyPort>) -> Element {
                     "Load landed cost"
                 }
             }
-            match view((*got_detail).as_ref()) {
+            match scoped_view((*got_detail).as_ref(), &cost_scope) {
                 View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                 View::Fail(error) => fail_block(error, retry_detail),
                 View::Ready(Some(Some(detail))) => rsx! {
@@ -17936,6 +19331,18 @@ pub fn LandedJourney(port: Arc<dyn SupplyPort>) -> Element {
 
 #[allow(non_snake_case)]
 pub fn LandedCostList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port, "landed-cost-list");
+    rsx! {
+        LandedCostListView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn LandedCostListView(port: Port, holding_slug: String) -> Element {
+    landed_cost_list_body(port.0, holding_slug)
+}
+
+fn landed_cost_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
@@ -17947,13 +19354,31 @@ pub fn LandedCostList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Elemen
 
 #[allow(non_snake_case)]
 pub fn LandedCostRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
-    let want = id.clone();
+    let scope = scope_key(&holding_slug, &port, &id);
+    rsx! {
+        LandedCostRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn LandedCostRecordView(port: Port, holding_slug: String, id: String) -> Element {
+    landed_cost_record_body(port.0, holding_slug, id)
+}
+
+fn landed_cost_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let mut held = use_signal(|| (port.clone(), id.clone()));
+    let held_now = held.read().clone();
+    if held_now.1 != id || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((port.clone(), id.clone()));
+    }
     let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move { p.get_landed_cost_detail(&want).await }
+        async move {
+            let (p, want) = held.read().clone();
+            let out = p.get_landed_cost_detail(&want).await;
+            (want, out)
+        }
     });
+    let want = held.read().clone().1;
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -17968,7 +19393,7 @@ pub fn LandedCostRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: Str
             style { "{CSS}" }
             {head("Landed cost", &holding_slug)}
             section { class: "sup-card", aria_label: "Landed cost record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), &want) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) => rsx! {
@@ -17983,6 +19408,18 @@ pub fn LandedCostRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: Str
 
 #[allow(non_snake_case)]
 pub fn ReorderJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let scope = scope_key("", &port, "reorder-journey");
+    rsx! {
+        ReorderJourneyScopedView { key: "{scope}", port: Port(port) }
+    }
+}
+
+#[component]
+fn ReorderJourneyScopedView(port: Port) -> Element {
+    reorder_journey_body(port.0)
+}
+
+fn reorder_journey_body(port: Arc<dyn SupplyPort>) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -18081,6 +19518,18 @@ pub fn ReorderJourney(port: Arc<dyn SupplyPort>) -> Element {
 
 #[allow(non_snake_case)]
 pub fn ReorderPolicyList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port, "reorder-policy-list");
+    rsx! {
+        ReorderPolicyListView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn ReorderPolicyListView(port: Port, holding_slug: String) -> Element {
+    reorder_policy_list_body(port.0, holding_slug)
+}
+
+fn reorder_policy_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
@@ -18092,6 +19541,18 @@ pub fn ReorderPolicyList(port: Arc<dyn SupplyPort>, holding_slug: String) -> Ele
 
 #[allow(non_snake_case)]
 pub fn ReorderPolicyRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let scope = scope_key(&holding_slug, &port, &id);
+    rsx! {
+        ReorderPolicyRecordView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn ReorderPolicyRecordView(port: Port, holding_slug: String, id: String) -> Element {
+    reorder_policy_record_body(port.0, holding_slug, id)
+}
+
+fn reorder_policy_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let record = use_resource(move || {
         let p = first.clone();
@@ -18133,6 +19594,22 @@ pub fn ReorderPolicyRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: 
 
 #[allow(non_snake_case)]
 pub fn ReorderTransitionJourney(
+    port: Arc<dyn SupplyPort>,
+    policy: ReorderPolicy,
+    on_transitioned: Callback<String>,
+) -> Element {
+    let scope = scope_key("", &port, "reorder-transition");
+    rsx! {
+        ReorderTransitionJourneyScopedView { key: "{scope}", port: Port(port), policy: policy, on_transitioned: on_transitioned }
+    }
+}
+
+#[component]
+fn ReorderTransitionJourneyScopedView(port: Port, policy: ReorderPolicy, on_transitioned: Callback<String>) -> Element {
+    reorder_transition_journey_body(port.0, policy, on_transitioned)
+}
+
+fn reorder_transition_journey_body(
     port: Arc<dyn SupplyPort>,
     policy: ReorderPolicy,
     on_transitioned: Callback<String>,
@@ -18367,6 +19844,22 @@ pub fn ReorderSaveJourney(
     policies: Vec<ReorderPolicy>,
     on_saved: Callback<String>,
 ) -> Element {
+    let scope = scope_key("", &port, "reorder-save");
+    rsx! {
+        ReorderSaveJourneyScopedView { key: "{scope}", port: Port(port), policies: policies, on_saved: on_saved }
+    }
+}
+
+#[component]
+fn ReorderSaveJourneyScopedView(port: Port, policies: Vec<ReorderPolicy>, on_saved: Callback<String>) -> Element {
+    reorder_save_journey_body(port.0, policies, on_saved)
+}
+
+fn reorder_save_journey_body(
+    port: Arc<dyn SupplyPort>,
+    policies: Vec<ReorderPolicy>,
+    on_saved: Callback<String>,
+) -> Element {
     let mut draft = use_signal(|| None::<(ReorderSaveInput, String)>);
     let second = port.clone();
     let made = use_resource(move || {
@@ -18574,19 +20067,31 @@ pub fn ReorderSaveJourney(
 
 #[allow(non_snake_case)]
 pub fn PostingSetupJourney(port: Arc<dyn SupplyPort>) -> Element {
+    let scope = scope_key("", &port, "posting-setup-journey");
+    rsx! {
+        PostingSetupJourneyScopedView { key: "{scope}", port: Port(port) }
+    }
+}
+
+#[component]
+fn PostingSetupJourneyScopedView(port: Port) -> Element {
+    posting_setup_journey_body(port.0)
+}
+
+fn posting_setup_journey_body(port: Arc<dyn SupplyPort>) -> Element {
     let first = port.clone();
     let view_src = use_resource(move || {
         let p = first.clone();
         async move { p.get_posting_setup().await }
     });
-    let mut draft = use_signal(|| None::<(PostingSetupInput, String)>);
+    let mut draft = use_signal(|| None::<(String, PostingSetupInput, String)>);
     let second = port.clone();
     let made = use_resource(move || {
         let p = second.clone();
         async move {
             let held = draft.read().clone();
             match held {
-                Some((input, key)) => p.initialize_posting_setup(&input, &key).await.map(Some),
+                Some((_, input, key)) => p.initialize_posting_setup(&input, &key).await.map(Some),
                 None => Ok(None),
             }
         }
@@ -18602,17 +20107,11 @@ pub fn PostingSetupJourney(port: Arc<dyn SupplyPort>) -> Element {
         View::Ready(view) => Some(view.clone()),
         _ => None,
     };
-    let view_error = match view((*got_view).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
     let got_made = made.read();
     let held_now = draft.read().clone();
     let created = match view((*got_made).as_ref()) {
         View::Ready(Some(receipt))
-            if matches!(&held_now, Some((_, key)) if !key.is_empty())
-                && receipt.id == view_now.as_ref().map(|view| view.company_id.clone()).unwrap_or_default()
-                && receipt.version == 1 =>
+            if matches!(&held_now, Some((company, _, key)) if posting_create_ok(company, key, receipt)) =>
         {
             Some(receipt.clone())
         }
@@ -18623,7 +20122,13 @@ pub fn PostingSetupJourney(port: Arc<dyn SupplyPort>) -> Element {
         _ => None,
     };
     let saving = draft.read().is_some() && (*got_made).is_none() && created.is_none();
-    let replay_held = draft.read().is_some() && create_error.as_ref().is_some_and(retryable);
+    let replay_held = posting_replay_held(
+        held_now
+            .as_ref()
+            .map(|(company, input, _)| (company.as_str(), input.context_key.as_str())),
+        view_now.as_ref(),
+        create_error.as_ref(),
+    );
     use_effect(move || {
         let got = made.read();
         if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
@@ -18636,8 +20141,14 @@ pub fn PostingSetupJourney(port: Arc<dyn SupplyPort>) -> Element {
         }
     });
     let retry_made = Callback::new(move |_: ()| {
-        let mut r = made;
-        r.restart();
+        if replay_held {
+            let mut r = made;
+            r.restart();
+        } else {
+            problems.set(vec![
+                "Return to the original company before retrying posting setup.".to_owned(),
+            ]);
+        }
     });
     let retry_view = Callback::new(move |_: ()| {
         let mut r = view_src;
@@ -18676,8 +20187,8 @@ pub fn PostingSetupJourney(port: Arc<dyn SupplyPort>) -> Element {
             return;
         };
         problems.set(Vec::new());
-        if let Some((held_input, _)) = &draft.read().clone() {
-            if *held_input == input {
+        if let Some((held_company, held_input, _)) = &draft.read().clone() {
+            if *held_input == input && held_company == &view.company_id {
                 let mut r = made;
                 r.restart();
                 return;
@@ -18689,7 +20200,7 @@ pub fn PostingSetupJourney(port: Arc<dyn SupplyPort>) -> Element {
             return;
         };
         attempts.set(next);
-        draft.set(Some((input, key)));
+        draft.set(Some((view.company_id.clone(), input, key)));
     });
     let dismiss = Callback::new(move |_: ()| draft.set(None));
     let chart_now = chart_pick.read().clone();
@@ -18802,9 +20313,6 @@ pub fn PostingSetupJourney(port: Arc<dyn SupplyPort>) -> Element {
                     }
                 }
             }
-            if let Some(error) = &view_error {
-                {fail_block(error, retry_view)}
-            }
             if !problems_now.is_empty() {
                 div { class: "sup-problems", role: "alert",
                     for problem in problems_now.clone() {
@@ -18834,6 +20342,18 @@ pub fn PostingSetupJourney(port: Arc<dyn SupplyPort>) -> Element {
 
 #[allow(non_snake_case)]
 pub fn PostingSetupPage(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port, "posting-setup");
+    rsx! {
+        PostingSetupPageView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn PostingSetupPageView(port: Port, holding_slug: String) -> Element {
+    posting_setup_page_body(port.0, holding_slug)
+}
+
+fn posting_setup_page_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
@@ -18846,6 +20366,7 @@ pub fn PostingSetupPage(port: Arc<dyn SupplyPort>, holding_slug: String) -> Elem
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::port::Fut;
     use crate::port::{
         LandedCost, PostingAccount, PostingChart, PromiseHistory, PromiseHistoryEntry,
         PromiseOpenLine, PromiseScheduleLine, PurchaseOrderDetailLine, QualityAlertRow,
@@ -18871,6 +20392,35 @@ mod tests {
             credit_account_id: "acct-1".to_owned(),
             warehouse_name: "Main".to_owned(),
         }
+    }
+
+    #[test]
+    fn rfq_create_receipt_bound_to_held_key() {
+        let key = "supply-rfq-0123456789abcdef0123456789abcdef-1";
+        let good = RfqReceipt {
+            id: format!("rfq-{key}"),
+            version: 1,
+        };
+        assert!(rfq_create_ok(key, &good));
+        let wrong_id = RfqReceipt {
+            id: "rfq-new-1".to_owned(),
+            version: 1,
+        };
+        assert!(!rfq_create_ok(key, &wrong_id));
+        let wrong_version = RfqReceipt {
+            id: format!("rfq-{key}"),
+            version: 2,
+        };
+        assert!(!rfq_create_ok(key, &wrong_version));
+        assert!(!rfq_create_ok("supply-rfq-0123456789abcdef0123456789abcdef-2", &good));
+    }
+
+    #[test]
+    fn rfq_act_pending_blocks_second_submit() {
+        assert!(rfq_act_pending_blocked(Some("rfq-1"), "rfq-1", true));
+        assert!(!rfq_act_pending_blocked(Some("rfq-1"), "rfq-1", false));
+        assert!(!rfq_act_pending_blocked(Some("rfq-2"), "rfq-1", true));
+        assert!(!rfq_act_pending_blocked(None, "rfq-1", true));
     }
 
     #[test]
@@ -19897,6 +21447,41 @@ mod tests {
         let input = posting_input(&view, "chart-1", "THB", "Initial company setup", &good).expect("posting input");
         assert_eq!(input.cash_account_id, "cash");
         assert_eq!(posting_account_options(&view, "chart-1", "THB", "asset", "bank").len(), 1);
+        let mut alien = view.clone();
+        alien.company_id = "company-2".to_owned();
+        assert!(posting_ready(&alien));
+        let mut rotated = view.clone();
+        rotated.context_key = Some("b".repeat(64));
+        for bad_company in ["", "bad company!", "co 1"] {
+            let mut bad = view.clone();
+            bad.company_id = bad_company.to_owned();
+            assert!(!posting_ready(&bad), "{bad_company:?}");
+            assert!(!posting_problems(&bad, "chart-1", "THB", "Initial company setup", &good).is_empty());
+        }
+        let mut long_company = view.clone();
+        long_company.company_id = "c".repeat(201);
+        assert!(!posting_ready(&long_company));
+        let receipt = PostingReceipt {
+            id: "company-1".to_owned(),
+            status: "configured".to_owned(),
+            version: 1,
+        };
+        assert!(posting_create_ok("company-1", "supply-posting-x-1", &receipt));
+        assert!(!posting_create_ok("company-2", "supply-posting-x-1", &receipt));
+        assert!(!posting_create_ok("", "supply-posting-x-1", &receipt));
+        assert!(!posting_create_ok("company-1", "", &receipt));
+        let mut version_two = receipt.clone();
+        version_two.version = 2;
+        assert!(!posting_create_ok("company-1", "supply-posting-x-1", &version_two));
+        let held = Some(("company-1", view.context_key.as_deref().unwrap()));
+        let down = SupplyError::Unavailable("down".to_owned());
+        assert!(posting_replay_held(held, Some(&view), Some(&down)));
+        assert!(!posting_replay_held(held, Some(&alien), Some(&down)));
+        assert!(!posting_replay_held(held, Some(&rotated), Some(&down)));
+        assert!(!posting_replay_held(held, None, Some(&down)));
+        assert!(!posting_replay_held(None, Some(&view), Some(&down)));
+        assert!(!posting_replay_held(held, Some(&view), Some(&SupplyError::Invalid("no".to_owned()))));
+        assert!(!posting_replay_held(held, Some(&view), None));
     }
 
     fn po_detail(state: &str, discount: bool) -> PurchaseOrderDetail {
@@ -20884,5 +22469,397 @@ mod tests {
             .collect::<Vec<StockRegisterLot>>();
         assert_eq!(siblings.len(), 1);
         assert_eq!(siblings[0].id, "lot-1");
+    }
+
+    struct ScopePort;
+
+    impl SupplyPort for ScopePort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    struct CountDetailPort(Arc<AtomicUsize>);
+
+    impl SupplyPort for CountDetailPort {
+        fn list_rfqs<'a>(&'a self) -> Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_stock_count_detail<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> Fut<'a, Option<StockCountDetail>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct CountSectionProps {
+        port: Port,
+        holding_slug: String,
+        id: String,
+        section: String,
+    }
+
+    fn count_section_root(props: CountSectionProps) -> Element {
+        StockCountRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+    }
+
+    fn render_count_texts(props: CountSectionProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(count_section_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn landed_rows_carry_detail_ids_for_row_navigation() {
+        let mut second = landed("approved");
+        second.id = "cost-2".to_owned();
+        let rows = landed_rows(&[landed("submitted"), second]);
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            vec!["cost-1", "cost-2"]
+        );
+        assert_eq!(rows[0].title, "LC-1");
+        assert!(landed_rows(&[]).is_empty());
+    }
+
+    #[test]
+    fn scope_key_changes_with_port_slug_and_record() {
+        let first: Arc<dyn SupplyPort> = Arc::new(ScopePort);
+        let alias = Arc::clone(&first);
+        let base = scope_key("acme", &first, "bill-1");
+        assert_eq!(base, scope_key("acme", &alias, "bill-1"));
+        assert_ne!(base, scope_key("northstar", &first, "bill-1"));
+        assert_ne!(base, scope_key("acme", &first, "bill-2"));
+        drop(first);
+        drop(alias);
+        let second: Arc<dyn SupplyPort> = Arc::new(ScopePort);
+        assert_ne!(base, scope_key("acme", &second, "bill-1"));
+        assert_eq!(
+            scope_key("acme", &second, "bill-1"),
+            scope_key("acme", &second, "bill-1")
+        );
+    }
+
+    #[test]
+    fn scoped_view_rejects_stale_data_and_errors() {
+        let stale_ok: (String, Result<Option<String>, SupplyError>) =
+            ("bill-1".to_owned(), Ok(Some("old".to_owned())));
+        assert!(matches!(
+            scoped_view(Some(&stale_ok), "bill-2"),
+            View::Wait
+        ));
+        let stale_fail: (String, Result<Option<String>, SupplyError>) =
+            ("bill-1".to_owned(), Err(SupplyError::NotFound));
+        assert!(matches!(
+            scoped_view(Some(&stale_fail), "bill-2"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&stale_ok), "bill-1"),
+            View::Ready(Some(value)) if value.as_str() == "old"
+        ));
+        assert!(matches!(
+            scoped_view(Some(&stale_fail), "bill-1"),
+            View::Fail(error) if matches!(error, &SupplyError::NotFound)
+        ));
+        let pending: Option<(String, Result<Option<String>, SupplyError>)> = None;
+        assert!(matches!(scoped_view(pending.as_ref(), "bill-1"), View::Wait));
+    }
+
+    #[test]
+    fn count_supplement_scope_rejects_stale_and_denied_detail() {
+        let detail = StockCountDetail {
+            count: StockCount {
+                id: "count-1".to_owned(),
+                number: "SC-1".to_owned(),
+                status: "draft".to_owned(),
+                version: 1,
+                warehouse_name: "Main".to_owned(),
+                count_date: "2026-12-20".to_owned(),
+                reason: "Quarterly count".to_owned(),
+                net_value_minor: 0,
+            },
+            currency: "THB".to_owned(),
+            quality_hold_id: None,
+            lines: Vec::new(),
+        };
+        let stale_ok: (String, Result<Option<StockCountDetail>, SupplyError>) =
+            ("count-1".to_owned(), Ok(Some(detail.clone())));
+        assert!(matches!(
+            scoped_view(Some(&stale_ok), "count-2"),
+            View::Wait
+        ));
+        let stale_denied: (String, Result<Option<StockCountDetail>, SupplyError>) =
+            ("count-1".to_owned(), Err(SupplyError::Forbidden));
+        assert!(matches!(
+            scoped_view(Some(&stale_denied), "count-2"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&stale_denied), "count-1"),
+            View::Fail(error) if matches!(error, &SupplyError::Forbidden)
+        ));
+        let current: (String, Result<Option<StockCountDetail>, SupplyError>) =
+            ("count-1".to_owned(), Ok(Some(detail.clone())));
+        assert!(matches!(
+            scoped_view(Some(&current), "count-1"),
+            View::Ready(Some(value)) if value.count.id == "count-1"
+        ));
+        let unknown: (String, Result<Option<StockCountDetail>, SupplyError>) =
+            ("count-9".to_owned(), Ok(None));
+        assert!(matches!(
+            scoped_view(Some(&unknown), "count-9"),
+            View::Ready(None)
+        ));
+        assert!(count_ready(&detail));
+        let held = StockCountDetail {
+            quality_hold_id: Some("hold-1".to_owned()),
+            ..detail
+        };
+        assert!(!count_ready(&held));
+    }
+
+    #[test]
+    fn count_record_section_selection_and_scope() {
+        assert_eq!(count_section(""), Some("overview"));
+        assert_eq!(count_section("overview"), Some("overview"));
+        assert_eq!(count_section("history"), None);
+        assert_eq!(count_section("Overview"), None);
+        assert_eq!(count_section(" overview"), None);
+        assert_eq!(count_section("bogus"), None);
+        assert!(count_section_ok("overview"));
+        assert!(!count_section_ok(""));
+        assert!(!count_section_ok("history"));
+        assert!(!count_section_ok("Overview"));
+        let denied: (String, Result<Option<StockCountDetail>, SupplyError>) =
+            ("count-1\u{1f}overview".to_owned(), Err(SupplyError::Forbidden));
+        assert!(matches!(
+            scoped_view(Some(&denied), "count-1\u{1f}history"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "count-2\u{1f}overview"),
+            View::Wait
+        ));
+        assert!(matches!(
+            scoped_view(Some(&denied), "count-1\u{1f}overview"),
+            View::Fail(error) if matches!(error, &SupplyError::Forbidden)
+        ));
+        assert!(error_line(&SupplyError::Forbidden).contains("permission"));
+    }
+
+    #[test]
+    fn count_record_history_skips_detail_fetch() {
+        let history_calls = Arc::new(AtomicUsize::new(0));
+        let history_port: Arc<dyn SupplyPort> =
+            Arc::new(CountDetailPort(history_calls.clone()));
+        let history_texts = render_count_texts(CountSectionProps {
+            port: Port(history_port),
+            holding_slug: "acme".to_owned(),
+            id: "count-1".to_owned(),
+            section: "history".to_owned(),
+        });
+        assert_eq!(history_calls.load(Ordering::SeqCst), 0);
+        assert!(
+            history_texts
+                .iter()
+                .any(|text| text == "Stock count section not found"),
+            "{history_texts:?}"
+        );
+        let overview_calls = Arc::new(AtomicUsize::new(0));
+        let overview_port: Arc<dyn SupplyPort> =
+            Arc::new(CountDetailPort(overview_calls.clone()));
+        let overview_texts = render_count_texts(CountSectionProps {
+            port: Port(overview_port),
+            holding_slug: "acme".to_owned(),
+            id: "count-1".to_owned(),
+            section: "overview".to_owned(),
+        });
+        assert!(
+            overview_calls.load(Ordering::SeqCst) >= 1,
+            "{overview_texts:?}"
+        );
+        assert!(
+            overview_texts
+                .iter()
+                .any(|text| text == "Stock count not found"),
+            "{overview_texts:?}"
+        );
+    }
+
+    #[test]
+    fn inventory_quality_pages_carry_old_category_segments() {
+        let pages = inventory_quality_pages();
+        assert_eq!(
+            pages.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            vec![
+                "stock", "counts", "transfers", "transit", "products", "warehouses", "quality"
+            ]
+        );
+        assert_eq!(pages[0].title, "Stock & movements");
+        assert_eq!(pages[0].sub, "inventory-quality/stock");
+        assert_eq!(pages[6].title, "Quality");
+        assert_eq!(pages[6].sub, "inventory-quality/quality");
+        assert!(pages.iter().all(|row| row.tag.is_empty()));
+    }
+
+    struct InventoryQualityGatePort(SupplyError);
+
+    impl SupplyPort for InventoryQualityGatePort {
+        fn list_rfqs<'a>(&'a self) -> crate::port::Fut<'a, RfqPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_rfq<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Rfq>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_bills<'a>(&'a self) -> crate::port::Fut<'a, BillPage> {
+            Box::pin(async { Err(SupplyError::Unavailable("unused".into())) })
+        }
+
+        fn get_bill<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Bill>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_availability<'a>(&'a self) -> crate::port::Fut<'a, crate::port::AvailabilityPage> {
+            Box::pin(async move { Err(self.0.clone()) })
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct InventoryQualityProps {
+        port: Port,
+        holding_slug: String,
+    }
+
+    fn inventory_quality_root(props: InventoryQualityProps) -> Element {
+        InventoryQualityHome(props.port.0, props.holding_slug)
+    }
+
+    fn render_inventory_quality_texts(props: InventoryQualityProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(inventory_quality_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn inventory_quality_home_denies_without_permission() {
+        let forbidden_port: Arc<dyn SupplyPort> =
+            Arc::new(InventoryQualityGatePort(SupplyError::Forbidden));
+        let forbidden_texts = render_inventory_quality_texts(InventoryQualityProps {
+            port: Port(forbidden_port),
+            holding_slug: "acme".to_owned(),
+        });
+        assert!(
+            forbidden_texts.iter().any(|text| text == "No permission"),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            forbidden_texts
+                .iter()
+                .any(|text| text.contains("permission")),
+            "{forbidden_texts:?}"
+        );
+        assert!(
+            !forbidden_texts.iter().any(|text| text == "Stock on hand"),
+            "{forbidden_texts:?}"
+        );
+        let denied_port: Arc<dyn SupplyPort> =
+            Arc::new(InventoryQualityGatePort(SupplyError::Unauthorized));
+        let denied_texts = render_inventory_quality_texts(InventoryQualityProps {
+            port: Port(denied_port),
+            holding_slug: "acme".to_owned(),
+        });
+        assert!(
+            denied_texts.iter().any(|text| text == "Sign-in required"),
+            "{denied_texts:?}"
+        );
+        assert!(
+            denied_texts.iter().any(|text| text == SIGN_IN_TEXT),
+            "{denied_texts:?}"
+        );
+        assert!(
+            !denied_texts.iter().any(|text| text == "Stock on hand"),
+            "{denied_texts:?}"
+        );
     }
 }

@@ -17,7 +17,8 @@ pub use port::{
     StartupRate, StartupWarehouse, StartupWorkspace, Ticket,
 };
 pub use screens::{
-    CashTicket, DayCloseList, DayReportRecord, HistoryList, InitialStockList, InitialStockRecord,
+    CashTicket, DayCloseList, DayReportRecord, FrontDeskRecord, HistoryList, InitialStockList,
+    InitialStockRecord,
     KitchenList, PendingTransfers, PosHome, PosPackageNotice, PosReadiness, PosStartup,
     ProviderPayments, ReceiptRecord, RoomChargeReviews, RoomChargeSubmitPanel, SaleList,
     SaleRecord, SettingsList,

@@ -13,8 +13,9 @@ use erpx_pos_product_ui::port::{
     Ticket, SETTINGS_ACCOUNT_KEYS,
 };
 use erpx_pos_product_ui::screens::{
-    add_landed, add_line_ready, add_product_ok, blockers, cash_amount_ok, cash_count_ok,
-    create_locked, create_sale_ready, day_branch_ok, day_can_confirm, day_can_prepare,
+    DayReportRecord, FrontDeskRecord, add_landed, add_line_ready, add_product_ok, blockers,
+    cash_amount_ok, cash_count_ok,
+    create_locked, create_sale_ready, ctx_scope, front_desk_record_ok, day_branch_ok, day_can_confirm, day_can_prepare,
     day_close_for, day_conf_landed, day_date_ok, day_done_text, day_load_ready, day_prep_landed,
     catalog_landed, catalog_ready, day_recent_closes, day_state_label, due_minor, error_line,
     guests_from_text, history_rows, register_landed, seats_from_text, settings_done_text,
@@ -27,13 +28,15 @@ use erpx_pos_product_ui::screens::{
     kitchen_done_text, kitchen_items, kitchen_reason_ok, kitchen_state_label, kitchen_stations,
     line_editable, lookup_ready, lookup_sale_id, minor_from_text, money, movement_approved,
     movement_can_approve, movement_landed, movement_recorded, open_landed, open_recorded,
-    open_shifts, option_summary, refund_review_done_text, refund_review_landed, refund_reviewable,
-    retryable, return_reason_ok, sale_currency_ok, sale_mode_label, sale_mode_ok, sale_rows,
+    open_shifts, option_summary, port_scope, refund_review_done_text, refund_review_landed, refund_reviewable,
+    refresh_only, retryable, return_reason_ok, revoked, sale_currency_ok, sale_mode_label,
+    sale_mode_ok, sale_rows, ticket_shown,
     same_create_intent, shift_act_landed, shift_can_close, shift_can_move, shift_can_open,
     shift_can_review, shift_done_text, shift_movements, shift_reason_ok, shift_rows,
     bps_from_text, ops_landed, ops_ready, policy_landed, policy_ready, same_profiles,
     schedules_landed, schedules_ok, schedules_ready,
     room_charge_done, room_charge_done_text, room_charge_held, room_charge_held_text,
+    room_charge_ticket_ready,
     room_charge_sync_pending, room_charge_sync_text, room_charge_unknown,
     room_charge_unresolved, room_charge_waiting, room_status_consistent, room_submit_can_check,
     room_submit_can_send, room_submit_can_start_new, room_submit_request,
@@ -921,6 +924,225 @@ fn http_port_never_derives_proof_from_cookie_header() {
 }
 
 #[test]
+fn http_window_switch_scopes_request_and_rejects_other_company() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"companyId":"co1","sale":{"id":"s1","number":"S-1","state":"completed","total_minor":12345,"currency":"THB","business_date":"2026-12-16"},"lines":[],"payments":[]},"context":{}}"#,
+    );
+    let first = HttpPosPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("user-1");
+    let sale = run(first.get_sale("s1")).expect("first window sale");
+    assert_eq!(sale.map(|sale| sale.id), Some("s1".to_owned()));
+
+    let second_ctx = Context::new(
+        "co2",
+        "asg2",
+        9,
+        5,
+        Some("chi".to_owned()),
+        Some("ops".to_owned()),
+    )
+    .expect("second window context");
+    let second = HttpPosPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![
+            ("host".to_owned(), "northstar.jesadakorn.com".to_owned()),
+            ("x-erpx-context-company".to_owned(), "co1".to_owned()),
+            ("x-erpx-context-user".to_owned(), "user-1".to_owned()),
+        ],
+        rec.clone(),
+    )
+    .with_context(second_ctx)
+    .with_context_user("user-2");
+    assert_eq!(
+        run(second.get_sale("s1")).expect_err("other company reply must fail"),
+        PosError::Unavailable("workspace company mismatch".to_owned())
+    );
+
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/workspace?sale=s1"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("user-1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/pos/workspace?sale=s1"
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-context-company"), Some("co2"));
+    assert_eq!(header(&calls[1].2, "x-erpx-context-assignment"), Some("asg2"));
+    assert_eq!(header(&calls[1].2, "x-erpx-context-revision"), Some("9"));
+    assert_eq!(
+        header(&calls[1].2, "x-erpx-context-assignment-version"),
+        Some("5")
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-workspace-branch"), Some("chi"));
+    assert_eq!(
+        header(&calls[1].2, "x-erpx-workspace-department"),
+        Some("ops")
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-context-user"), Some("user-2"));
+    for name in [
+        "x-erpx-context-company",
+        "x-erpx-context-assignment",
+        "x-erpx-context-revision",
+        "x-erpx-context-assignment-version",
+        "x-erpx-workspace-branch",
+        "x-erpx-workspace-department",
+        "x-erpx-context-user",
+    ] {
+        assert_eq!(header_count(&calls[1].2, name), 1, "{name}");
+    }
+    assert!(!calls[1].2.iter().any(|(_, value)| matches!(
+        value.as_str(),
+        "co1" | "asg1" | "bkk" | "user-1"
+    )));
+    assert_eq!(
+        Context::new(
+            "co2",
+            "asg2",
+            9,
+            0,
+            Some("chi".to_owned()),
+            Some("ops".to_owned())
+        ),
+        None
+    );
+    assert_eq!(
+        Context::new("co2", "asg2", 9, 5, Some("Chi Mai".to_owned()), None),
+        None
+    );
+    assert_eq!(rec.calls().len(), 2);
+}
+
+#[test]
+fn stale_payment_completion_after_company_switch_is_rejected() {
+    let stale_cash =
+        r#"{"data":{"id":"pay1","saleId":"s1","version":4,"companyId":"co1"},"context":{"companyId":"co1"}}"#;
+    let first_rec = CmdRec::new(200, stale_cash);
+    let first = HttpPosPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        first_rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("user-1");
+    run(first.record_cash_payment("s1", 3, 10_000)).expect("co1 cash payment");
+    assert_eq!(
+        header(&first_rec.calls()[0].2, "x-erpx-context-company"),
+        Some("co1")
+    );
+    let switch_ctx = || {
+        Context::new(
+            "co2",
+            "asg2",
+            9,
+            5,
+            Some("chi".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("switch context")
+    };
+    let stale_rec = CmdRec::new(200, stale_cash);
+    let stale_port = HttpPosPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![
+            ("host".to_owned(), "northstar.jesadakorn.com".to_owned()),
+            ("x-erpx-context-company".to_owned(), "co1".to_owned()),
+            ("x-erpx-context-user".to_owned(), "user-1".to_owned()),
+        ],
+        stale_rec.clone(),
+    )
+    .with_context(switch_ctx())
+    .with_context_user("user-2");
+    assert_eq!(
+        run(stale_port.record_cash_payment("s1", 3, 10_000))
+            .expect_err("stale co1 cash receipt must fail in co2"),
+        PosError::Unavailable("payment receipt mismatch".to_owned())
+    );
+    let stale_calls = stale_rec.calls();
+    assert_eq!(stale_calls.len(), 1);
+    assert_eq!(
+        stale_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/pos/commands/payment.create"
+    );
+    assert_eq!(
+        header(&stale_calls[0].2, "x-erpx-context-company"),
+        Some("co2")
+    );
+    assert_eq!(
+        header(&stale_calls[0].2, "x-erpx-context-assignment"),
+        Some("asg2")
+    );
+    assert_eq!(header(&stale_calls[0].2, "x-erpx-context-user"), Some("user-2"));
+    assert_eq!(header_count(&stale_calls[0].2, "x-erpx-context-company"), 1);
+    assert_eq!(header_count(&stale_calls[0].2, "x-erpx-context-user"), 1);
+    assert!(!stale_calls[0].2.iter().any(|(_, value)| matches!(
+        value.as_str(),
+        "co1" | "asg1" | "user-1"
+    )));
+    let stale_complete_rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"s1","state":"completed","version":4,"companyId":"co1"},"context":{"companyId":"co1"}}"#,
+    );
+    let stale_complete = HttpPosPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![("host".to_owned(), "northstar.jesadakorn.com".to_owned())],
+        stale_complete_rec.clone(),
+    )
+    .with_context(switch_ctx())
+    .with_context_user("user-2");
+    assert_eq!(
+        run(stale_complete.complete_sale("s1", 3))
+            .expect_err("stale co1 completion receipt must fail in co2"),
+        PosError::Unavailable("completion receipt mismatch".to_owned())
+    );
+    assert_eq!(
+        stale_complete_rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/pos/commands/sale.complete"
+    );
+    let cash_rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"pay1","saleId":"s1","version":4,"companyId":"co2"},"context":{"companyId":"co2"}}"#,
+    );
+    let cash_port = HttpPosPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![("host".to_owned(), "northstar.jesadakorn.com".to_owned())],
+        cash_rec,
+    )
+    .with_context(switch_ctx())
+    .with_context_user("user-2");
+    run(cash_port.record_cash_payment("s1", 3, 10_000)).expect("co2 cash payment");
+    let complete_rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"s1","state":"completed","version":4,"companyId":"co2"},"context":{"companyId":"co2"}}"#,
+    );
+    let complete_port = HttpPosPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![("host".to_owned(), "northstar.jesadakorn.com".to_owned())],
+        complete_rec,
+    )
+    .with_context(switch_ctx())
+    .with_context_user("user-2");
+    run(complete_port.complete_sale("s1", 3)).expect("co2 sale completion");
+}
+
+#[test]
 fn http_get_sale_malformed_success_is_unavailable() {
     let port = http(Rec::new(
         200,
@@ -1267,6 +1489,8 @@ fn make_ticket(state: &str, fulfillment: &str, can_sell: bool, version: i64) -> 
         price_minor: 5000,
         discount_minor: 0,
         subtotal_minor: 10000,
+        note: String::new(),
+        modifiers: Vec::new(),
     };
     let ticket = Ticket {
         sale: Sale {
@@ -1283,6 +1507,7 @@ fn make_ticket(state: &str, fulfillment: &str, can_sell: bool, version: i64) -> 
         version,
         can_sell,
         can_approve: false,
+        room_charge_enabled: false,
         refunds: Vec::new(),
         refunds_known: true,
     };
@@ -1427,10 +1652,38 @@ fn http_set_line_qty_discount_bound_stays_local() {
     assert!(rec.calls().is_empty());
 }
 
+fn without_tests(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut lines = src.lines();
+    while let Some(line) = lines.next() {
+        if line == "#[cfg(test)]" {
+            match lines.next() {
+                Some(next) if next.starts_with("mod ") && next.trim_end().ends_with('{') => {
+                    for inner in lines.by_ref() {
+                        if inner == "}" {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                Some(next) => {
+                    out.push_str(next);
+                    out.push('\n');
+                    continue;
+                }
+                None => break,
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
 #[test]
 fn screens_source_has_no_mock_rows() {
-    let src = include_str!("../src/screens.rs");
-    let port = include_str!("../src/port.rs");
+    let src = without_tests(include_str!("../src/screens.rs"));
+    let port = without_tests(include_str!("../src/port.rs"));
     for banned in ["Mock::", "sample()", "S-1", "Counter 1"] {
         assert!(!src.contains(banned), "screens.rs contains {banned}");
         assert!(!port.contains(banned), "port.rs contains {banned}");
@@ -2022,6 +2275,136 @@ fn http_refund_review_receipt_and_validation_fail_closed() {
         PosError::Invalid("Enter a reason between 3 and 1000 characters.".to_owned())
     );
     assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_retry_and_cancel_payment_wire_and_receipt() {
+    let body = r#"{"data":{"id":"pay1","version":3,"queued":true,"operation":"payment.retry"},"context":{}}"#;
+    let rec = CmdRec::new(200, body);
+    let port = cmd_http(rec.clone());
+    run(port.retry_payment("pay1", 2, Some("  payer@example.com  "))).expect("retry payment");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/payment.retry"
+    );
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""id":"pay1""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":2"#));
+    assert!(calls[0].0.contains(r#""payerEmail":"payer@example.com""#));
+    let key = command_key("pos.payment.retry", &["pay1", "2", "payer@example.com"]);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some(key.as_str()));
+    let replay_rec = CmdRec::new(200, body);
+    let replay_port = cmd_http(replay_rec.clone());
+    run(replay_port.retry_payment("pay1", 2, Some("payer@example.com"))).expect("retry replay");
+    assert_eq!(
+        header(&replay_rec.calls()[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+    let bare_rec = CmdRec::new(200, body);
+    let bare_port = cmd_http(bare_rec.clone());
+    run(bare_port.retry_payment("pay1", 2, None)).expect("retry without email");
+    let bare_calls = bare_rec.calls();
+    assert_eq!(bare_calls.len(), 1);
+    assert!(!bare_calls[0].0.contains("payerEmail"));
+    let bare_key = command_key("pos.payment.retry", &["pay1", "2", ""]);
+    assert_eq!(
+        header(&bare_calls[0].2, "idempotency-key"),
+        Some(bare_key.as_str())
+    );
+    let blank_rec = CmdRec::new(200, body);
+    let blank_port = cmd_http(blank_rec.clone());
+    run(blank_port.retry_payment("pay1", 2, Some("   "))).expect("retry with blank email");
+    assert!(!blank_rec.calls()[0].0.contains("payerEmail"));
+    assert_eq!(
+        header(&blank_rec.calls()[0].2, "idempotency-key"),
+        Some(bare_key.as_str())
+    );
+    let cancel_rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"pay1","version":3,"queued":true,"operation":"payment.cancel"},"context":{}}"#,
+    );
+    let cancel_port = cmd_http(cancel_rec.clone());
+    run(cancel_port.cancel_payment("pay1", 2)).expect("cancel payment");
+    let cancel_calls = cancel_rec.calls();
+    assert_eq!(cancel_calls.len(), 1);
+    assert_eq!(
+        cancel_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/payment.cancel"
+    );
+    assert!(cancel_calls[0].0.contains(r#""id":"pay1""#));
+    assert!(cancel_calls[0].0.contains(r#""expectedVersion":2"#));
+    assert!(!cancel_calls[0].0.contains("payerEmail"));
+    let cancel_key = command_key("pos.payment.cancel", &["pay1", "2"]);
+    assert_eq!(
+        header(&cancel_calls[0].2, "idempotency-key"),
+        Some(cancel_key.as_str())
+    );
+    let mismatch = cmd_http(CmdRec::new(
+        200,
+        r#"{"data":{"id":"pay2","version":3,"queued":true,"operation":"payment.retry"},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(mismatch.retry_payment("pay1", 2, None))
+            .expect_err("mismatched retry receipt must fail"),
+        PosError::Unavailable("payment receipt mismatch".to_owned())
+    );
+    assert_eq!(
+        run(mismatch.cancel_payment("pay1", 2))
+            .expect_err("mismatched cancel receipt must fail"),
+        PosError::Unavailable("payment receipt mismatch".to_owned())
+    );
+    let local_rec = CmdRec::new(200, "{}");
+    let local_port = cmd_http(local_rec.clone());
+    assert_eq!(
+        run(local_port.retry_payment("", 2, None)).expect_err("empty payment must fail"),
+        PosError::Invalid("Review the payment.".to_owned())
+    );
+    assert_eq!(
+        run(local_port.retry_payment("pay1", 0, None)).expect_err("zero version must fail"),
+        PosError::Invalid("Review the payment.".to_owned())
+    );
+    assert_eq!(
+        run(local_port.retry_payment("pay1", 2, Some("not-an-email")))
+            .expect_err("invalid email must fail"),
+        PosError::Invalid("Enter a valid payer email.".to_owned())
+    );
+    assert_eq!(
+        run(local_port.retry_payment("pay1", 2, Some("payer@example")))
+            .expect_err("dotless email domain must fail"),
+        PosError::Invalid("Enter a valid payer email.".to_owned())
+    );
+    assert_eq!(
+        run(local_port.cancel_payment("", 2)).expect_err("empty payment must fail"),
+        PosError::Invalid("Review the payment.".to_owned())
+    );
+    assert_eq!(
+        run(local_port.cancel_payment("pay1", 0)).expect_err("zero version must fail"),
+        PosError::Invalid("Review the payment.".to_owned())
+    );
+    assert!(local_rec.calls().is_empty());
+    let denied = cmd_http(CmdRec::new(
+        409,
+        r#"{"error":{"code":"POS_PAYMENT_STALE","message":"Payment changed; refresh and try again."}}"#,
+    ));
+    assert_eq!(
+        run(denied.cancel_payment("pay1", 2)).expect_err("stale cancel must fail"),
+        PosError::Conflict("Payment changed; refresh and try again.".to_owned())
+    );
+    let mock = Mock::sample();
+    assert_eq!(
+        run(mock.retry_payment("pay1", 2, None)).expect_err("default retry must fail"),
+        PosError::Unavailable(
+            "Retrying the payment is not available on this connection.".to_owned()
+        )
+    );
+    assert_eq!(
+        run(mock.cancel_payment("pay1", 2)).expect_err("default cancel must fail"),
+        PosError::Unavailable(
+            "Cancelling the payment is not available on this connection.".to_owned()
+        )
+    );
 }
 
 fn make_shift(state: &str, version: i64) -> Shift {
@@ -5295,4 +5678,405 @@ fn room_charge_status_text_supersedes_stale_reply_text() {
     assert_eq!(room_charge_done_text(None, None), None);
     assert_eq!(room_charge_held_text(None, None), None);
     assert_eq!(room_charge_sync_text(None, None), None);
+}
+
+#[test]
+fn http_stale_context_user_never_transmitted_with_missing_or_invalid_replacement() {
+    const STALE: &str = "stale-actor-1";
+    const MIXED: &str = "X-ERpx-Context-USER";
+    let page =
+        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null}},"context":{}}"#;
+    let receipt = r#"{"data":{"id":"k1","version":3,"state":"preparing"},"context":{}}"#;
+    let invalid: [Option<String>; 5] = [
+        None,
+        Some(String::new()),
+        Some("bad\nuser".to_owned()),
+        Some("usér".to_owned()),
+        Some("u".repeat(257)),
+    ];
+    for replacement in &invalid {
+        let rec = Rec::new(200, page);
+        let mut port = HttpPosPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                (MIXED.to_owned(), STALE.to_owned()),
+            ],
+            rec.clone(),
+        )
+        .with_context(ctx());
+        if let Some(user) = replacement {
+            port = port.with_context_user(user.clone());
+        }
+        run(port.list_sales(None)).expect("page");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(header(&calls[0].2, "x-erpx-context-user"), None);
+        assert_eq!(header_count(&calls[0].2, "x-erpx-context-user"), 0);
+        assert!(!calls[0].2.iter().any(|(_, value)| value.as_str() == STALE));
+        let cmd = CmdRec::new(200, receipt);
+        let mut cmd_port = HttpPosPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                (MIXED.to_owned(), STALE.to_owned()),
+            ],
+            cmd.clone(),
+        )
+        .with_context(ctx());
+        if let Some(user) = replacement {
+            cmd_port = cmd_port.with_context_user(user.clone());
+        }
+        run(cmd_port.transition_kitchen("k1", 2, "queued")).expect("transition");
+        let cmd_calls = cmd.calls();
+        assert_eq!(cmd_calls.len(), 1);
+        assert_eq!(header(&cmd_calls[0].2, "x-erpx-context-user"), None);
+        assert_eq!(header_count(&cmd_calls[0].2, "x-erpx-context-user"), 0);
+        assert!(!cmd_calls[0].2.iter().any(|(_, value)| value.as_str() == STALE));
+    }
+    let rec = Rec::new(200, page);
+    let port = HttpPosPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (MIXED.to_owned(), STALE.to_owned()),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("fresh-actor");
+    run(port.list_sales(None)).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header_count(&calls[0].2, "x-erpx-context-user"), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("fresh-actor"));
+    assert!(!calls[0].2.iter().any(|(_, value)| value.as_str() == STALE));
+    let cmd = CmdRec::new(200, receipt);
+    let cmd_port = HttpPosPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (MIXED.to_owned(), STALE.to_owned()),
+        ],
+        cmd.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("fresh-actor");
+    run(cmd_port.transition_kitchen("k1", 2, "queued")).expect("transition");
+    let cmd_calls = cmd.calls();
+    assert_eq!(cmd_calls.len(), 1);
+    assert_eq!(header_count(&cmd_calls[0].2, "x-erpx-context-user"), 1);
+    assert_eq!(header(&cmd_calls[0].2, "x-erpx-context-user"), Some("fresh-actor"));
+    assert!(!cmd_calls[0].2.iter().any(|(_, value)| value.as_str() == STALE));
+}
+
+#[test]
+fn http_sequential_user_switch_clears_actor_a_on_invalid_b() {
+    const A: &str = "actor-a";
+    const C: &str = "actor-c";
+    let page =
+        r#"{"data":{"sales":[],"salesPage":{"items":[],"nextCursor":null}},"context":{}}"#;
+    let receipt = r#"{"data":{"id":"k1","version":3,"state":"preparing"},"context":{}}"#;
+    let invalid = [
+        String::new(),
+        "bad\nuser".to_owned(),
+        "usér".to_owned(),
+        "u".repeat(257),
+    ];
+    for bad in &invalid {
+        let rec = Rec::new(200, page);
+        let port = HttpPosPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            rec.clone(),
+        )
+        .with_context(ctx())
+        .with_context_user(A);
+        run(port.list_sales(None)).expect("page");
+        let port = port.with_context_user(bad.clone());
+        run(port.list_sales(None)).expect("page");
+        let port = port.with_context_user(C);
+        run(port.list_sales(None)).expect("page");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some(A));
+        assert_eq!(header_count(&calls[0].2, "x-erpx-context-user"), 1);
+        assert_eq!(header(&calls[1].2, "x-erpx-context-user"), None);
+        assert_eq!(header_count(&calls[1].2, "x-erpx-context-user"), 0);
+        assert!(
+            !calls[1]
+                .2
+                .iter()
+                .any(|(_, value)| value.as_str() == A || value.as_str() == bad.as_str())
+        );
+        assert_eq!(header(&calls[2].2, "x-erpx-context-user"), Some(C));
+        assert_eq!(header_count(&calls[2].2, "x-erpx-context-user"), 1);
+        assert!(
+            !calls[2]
+                .2
+                .iter()
+                .any(|(_, value)| value.as_str() == A || value.as_str() == bad.as_str())
+        );
+        let cmd = CmdRec::new(200, receipt);
+        let port = HttpPosPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            cmd.clone(),
+        )
+        .with_context(ctx())
+        .with_context_user(A);
+        run(port.transition_kitchen("k1", 2, "queued")).expect("transition");
+        let port = port.with_context_user(bad.clone());
+        run(port.transition_kitchen("k1", 2, "queued")).expect("transition");
+        let port = port.with_context_user(C);
+        run(port.transition_kitchen("k1", 2, "queued")).expect("transition");
+        let calls = cmd.calls();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some(A));
+        assert_eq!(header_count(&calls[0].2, "x-erpx-context-user"), 1);
+        assert_eq!(header(&calls[1].2, "x-erpx-context-user"), None);
+        assert_eq!(header_count(&calls[1].2, "x-erpx-context-user"), 0);
+        assert!(
+            !calls[1]
+                .2
+                .iter()
+                .any(|(_, value)| value.as_str() == A || value.as_str() == bad.as_str())
+        );
+        assert_eq!(header(&calls[2].2, "x-erpx-context-user"), Some(C));
+        assert_eq!(header_count(&calls[2].2, "x-erpx-context-user"), 1);
+        assert!(
+            !calls[2]
+                .2
+                .iter()
+                .any(|(_, value)| value.as_str() == A || value.as_str() == bad.as_str())
+        );
+    }
+}
+
+#[test]
+fn ctx_scope_restores_record_and_separates_foreign_window() {
+    let first = Arc::new(Mock::sample());
+    let second = Arc::new(Mock::sample());
+    let first_ptr = Arc::as_ptr(&first) as *const () as usize;
+    let second_ptr = Arc::as_ptr(&second) as *const () as usize;
+    assert_ne!(first_ptr, second_ptr);
+    let restored = ctx_scope("acme", first_ptr, "s1");
+    assert_eq!(restored, ctx_scope("acme", first_ptr, "s1"));
+    assert_ne!(restored, ctx_scope("northstar", first_ptr, "s1"));
+    assert_ne!(restored, ctx_scope("acme", second_ptr, "s1"));
+    assert_ne!(restored, ctx_scope("acme", first_ptr, "s2"));
+    assert_eq!(
+        ctx_scope("", first_ptr, "s1"),
+        ctx_scope("", first_ptr, "s1")
+    );
+    assert_ne!(
+        ctx_scope("", first_ptr, "s1"),
+        ctx_scope("", first_ptr, "s2")
+    );
+}
+
+#[test]
+fn denied_shift_error_hides_linked_ticket_and_forces_refresh() {
+    for error in [PosError::Forbidden, PosError::Unauthorized] {
+        assert!(revoked(&error));
+        assert!(refresh_only(&error));
+        assert!(!ticket_shown(Some(&error)));
+    }
+    for error in [
+        PosError::Conflict("Reload this ticket.".to_owned()),
+        PosError::Unavailable("connection lost".to_owned()),
+    ] {
+        assert!(!revoked(&error));
+        assert!(ticket_shown(Some(&error)));
+    }
+    assert!(refresh_only(&PosError::Conflict(
+        "Reload this ticket.".to_owned()
+    )));
+    assert!(!refresh_only(&PosError::Unavailable(
+        "connection lost".to_owned()
+    )));
+    assert!(ticket_shown(None));
+}
+
+#[test]
+fn room_charge_ticket_ready_allows_held_version_one_ticket_only() {
+    let (mut held, _) = make_ticket("held", "draft", true, 1);
+    held.room_charge_enabled = true;
+    assert!(room_charge_ticket_ready(&held));
+    let (mut open, _) = make_ticket("open", "draft", true, 1);
+    open.room_charge_enabled = true;
+    assert!(room_charge_ticket_ready(&open));
+    for state in ["cancelled", "payment_pending"] {
+        let (mut ticket, _) = make_ticket(state, "draft", true, 1);
+        ticket.room_charge_enabled = true;
+        assert!(!room_charge_ticket_ready(&ticket), "{state}");
+    }
+}
+
+#[test]
+fn front_desk_record_journey_rejects_foreign_scope_and_stale_actor() {
+    assert!(front_desk_record_ok("pos_sale", "overview"));
+    let mock = Mock::sample();
+    let page = run(mock.list_sales(None)).expect("sale page");
+    let id = lookup_sale_id(&page, "S-1").expect("valid record resolves");
+    let record = run(mock.get_sale(&id)).expect("record read").expect("record renders");
+    assert_eq!(sale_rows(&page)[0].title, record.number);
+    for kind in ["pms_record", "pms_entry", "pms_hotel_sources", "pms_hotel_record"] {
+        assert!(!front_desk_record_ok(kind, "overview"), "{kind}");
+    }
+    assert!(!front_desk_record_ok("pos_sale", "details"));
+    let scoped = |company: &str, user: &str| -> Arc<dyn PosPort> {
+        Arc::new(
+            HttpPosPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+                Rec::new(200, "{}"),
+            )
+            .with_context(
+                Context::new(company, "asg1", 7, 3, Some("bkk".to_owned()), None)
+                    .expect("context"),
+            )
+            .with_context_user(user),
+        )
+    };
+    let current = port_scope("acme", &scoped("co1", "u1"), "s1");
+    assert_eq!(current, port_scope("acme", &scoped("co1", "u1"), "s1"));
+    assert_ne!(current, port_scope("acme", &scoped("co2", "u1"), "s1"));
+    assert_ne!(current, port_scope("acme", &scoped("co1", "u2"), "s1"));
+    assert_ne!(current, port_scope("northstar", &scoped("co1", "u1"), "s1"));
+}
+
+struct ReportProbe {
+    closes: Vec<DayClose>,
+    report: DayReport,
+    lists: Arc<Mutex<i64>>,
+    reports: Arc<Mutex<i64>>,
+}
+
+impl ReportProbe {
+    fn new() -> Self {
+        Self {
+            closes: vec![make_day_close("dc1", "bkk", "2026-12-17", "prepared", 1)],
+            report: make_day_report(false, false, false),
+            lists: Arc::new(Mutex::new(0)),
+            reports: Arc::new(Mutex::new(0)),
+        }
+    }
+
+    fn port(&self) -> Arc<dyn PosPort> {
+        Arc::new(Self {
+            closes: self.closes.clone(),
+            report: self.report.clone(),
+            lists: self.lists.clone(),
+            reports: self.reports.clone(),
+        })
+    }
+}
+
+impl PosPort for ReportProbe {
+    fn list_sales<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, SalePage> {
+        Box::pin(async move {
+            Ok(SalePage {
+                items: Vec::new(),
+                next_cursor: None,
+            })
+        })
+    }
+
+    fn get_sale<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Sale>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn list_shifts<'a>(&'a self) -> Fut<'a, ShiftPage> {
+        Box::pin(async move {
+            Ok(ShiftPage {
+                items: Vec::new(),
+                next_cursor: None,
+                registers: Vec::new(),
+                movements: Vec::new(),
+                can_sell: false,
+                can_approve: false,
+            })
+        })
+    }
+
+    fn get_shift<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Shift>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn list_day_closes<'a>(&'a self) -> Fut<'a, DayClosePage> {
+        *self.lists.lock().expect("lists lock") += 1;
+        let items = self.closes.clone();
+        Box::pin(async move {
+            Ok(DayClosePage {
+                items,
+                next_cursor: None,
+            })
+        })
+    }
+
+    fn get_day_report<'a>(
+        &'a self,
+        branch: &'a str,
+        date: &'a str,
+    ) -> Fut<'a, Option<DayReport>> {
+        *self.reports.lock().expect("reports lock") += 1;
+        let found = (self.report.branch_id == branch && self.report.business_date == date)
+            .then(|| self.report.clone());
+        Box::pin(async move { Ok(found) })
+    }
+}
+
+fn report_denied_root(port: Arc<dyn PosPort>) -> dioxus::prelude::Element {
+    DayReportRecord(port, "acme".to_owned(), "dc1".to_owned(), "details".to_owned())
+}
+
+fn report_overview_root(port: Arc<dyn PosPort>) -> dioxus::prelude::Element {
+    DayReportRecord(port, "acme".to_owned(), "dc1".to_owned(), "overview".to_owned())
+}
+
+fn front_desk_denied_root(port: Arc<dyn PosPort>) -> dioxus::prelude::Element {
+    FrontDeskRecord(
+        port,
+        "acme".to_owned(),
+        "pos_day_report".to_owned(),
+        "dc1".to_owned(),
+        "details".to_owned(),
+    )
+}
+
+fn drive_report(port: Arc<dyn PosPort>, root: fn(Arc<dyn PosPort>) -> dioxus::prelude::Element) {
+    let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(root, port);
+    let _ = dom.rebuild_to_vec();
+    for _ in 0..64 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        if mutations.edits.is_empty() {
+            break;
+        }
+    }
+}
+
+#[test]
+fn day_report_denied_section_makes_zero_port_calls() {
+    let probe = ReportProbe::new();
+    drive_report(probe.port(), report_denied_root);
+    assert_eq!(*probe.lists.lock().expect("lists lock"), 0);
+    assert_eq!(*probe.reports.lock().expect("reports lock"), 0);
+    let probe = ReportProbe::new();
+    drive_report(probe.port(), front_desk_denied_root);
+    assert_eq!(*probe.lists.lock().expect("lists lock"), 0);
+    assert_eq!(*probe.reports.lock().expect("reports lock"), 0);
+    let probe = ReportProbe::new();
+    drive_report(probe.port(), report_overview_root);
+    assert!(*probe.lists.lock().expect("lists lock") >= 1);
+    assert!(*probe.reports.lock().expect("reports lock") >= 1);
 }

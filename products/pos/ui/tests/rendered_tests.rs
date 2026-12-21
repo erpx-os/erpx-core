@@ -1,6 +1,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId, VirtualDom};
@@ -16,12 +17,12 @@ use dioxus::html::{
 };
 use dioxus::prelude::Element;
 use erpx_pos_product_ui::port::{
-    Fut, KitchenItem, KitchenPage, Line, OpsPage, Pay, PosError, PosPort, Register, Sale, SalePage,
-    Shift, ShiftPage, Ticket,
+    DayClose, DayClosePage, DayReport, DayTotals, Fut, KitchenItem, KitchenPage, Line, OpsPage,
+    Pay, PosError, PosPort, Register, Sale, SalePage, Shift, ShiftPage, Ticket,
 };
 use erpx_pos_product_ui::screens::{
-    CashTicket, DayCloseList, HistoryList, KitchenList, PosHome, PosReadiness, SaleList, SaleRecord,
-    ShiftList, ShiftRecord,
+    CashTicket, DayCloseList, DayReportRecord, HistoryList, KitchenList, PosHome, PosReadiness,
+    SaleList, SaleRecord, ShiftList, ShiftRecord,
 };
 
 const PERMISSION_TEXT: &str =
@@ -83,6 +84,24 @@ fn readiness(port: Arc<dyn PosPort>) -> Element {
     PosReadiness(port, "acme".to_owned())
 }
 
+fn report_rec(port: Arc<dyn PosPort>) -> Element {
+    DayReportRecord(
+        port,
+        "acme".to_owned(),
+        "dc1".to_owned(),
+        "overview".to_owned(),
+    )
+}
+
+fn report_bad(port: Arc<dyn PosPort>) -> Element {
+    DayReportRecord(
+        port,
+        "acme".to_owned(),
+        "dc1".to_owned(),
+        "details".to_owned(),
+    )
+}
+
 fn collect(texts: &mut Vec<String>, mutations: Mutations) {
     for edit in mutations.edits {
         match edit {
@@ -124,19 +143,56 @@ fn has_part(texts: &[String], needle: &str) -> bool {
     texts.concat().contains(needle)
 }
 
+struct Gate {
+    open: Mutex<bool>,
+    waker: Mutex<Option<std::task::Waker>>,
+}
+
+impl Gate {
+    fn new_closed() -> Arc<Self> {
+        Arc::new(Self {
+            open: Mutex::new(false),
+            waker: Mutex::new(None),
+        })
+    }
+
+    fn open(&self) {
+        *self.open.lock().expect("gate lock") = true;
+        let waker = self.waker.lock().expect("gate waker lock").take();
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    fn poll(&self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        *self.waker.lock().expect("gate waker lock") = Some(cx.waker().clone());
+        if *self.open.lock().expect("gate lock") {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    }
+}
+
 struct Fake {
     sales: Vec<Sale>,
     shifts: Vec<Shift>,
     registers: Vec<Register>,
     kitchen: Vec<KitchenItem>,
     ticket: Option<Ticket>,
+    closes: Option<Vec<DayClose>>,
+    report: Option<DayReport>,
+    report_fail: Arc<Mutex<Option<PosError>>>,
     can_sell: bool,
     can_approve: bool,
     can_kitchen: bool,
     fail: Option<PosError>,
+    shifts_fail: Arc<Mutex<Option<PosError>>>,
     create_log: Arc<Mutex<Vec<(String, i64, String, Option<String>, String)>>>,
     create_fail: Arc<Mutex<Vec<PosError>>>,
+    create_gate: Option<Arc<Gate>>,
     create_id: String,
+    stamp: String,
 }
 
 impl Fake {
@@ -193,10 +249,16 @@ impl Fake {
             can_approve: true,
             can_kitchen: true,
             fail: None,
+            shifts_fail: Arc::new(Mutex::new(None)),
             create_log: Arc::new(Mutex::new(Vec::new())),
             create_fail: Arc::new(Mutex::new(Vec::new())),
             create_id: "123e4567-e89b-42d3-a456-426614174000".to_owned(),
+            create_gate: None,
+            stamp: String::new(),
             ticket: Some(open_ticket()),
+            closes: Some(vec![day_close_rec()]),
+            report: Some(day_report()),
+            report_fail: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -214,10 +276,16 @@ impl Fake {
             can_approve: true,
             can_kitchen: true,
             fail: None,
+            shifts_fail: Arc::new(Mutex::new(None)),
             create_log: Arc::new(Mutex::new(Vec::new())),
             create_fail: Arc::new(Mutex::new(Vec::new())),
             create_id: "123e4567-e89b-42d3-a456-426614174000".to_owned(),
+            create_gate: None,
+            stamp: String::new(),
             ticket: Some(empty_ticket()),
+            closes: None,
+            report: None,
+            report_fail: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -249,6 +317,12 @@ impl Fake {
             fail: Some(PosError::NotFound),
             ..Self::full()
         }
+    }
+
+    fn report_forbidden() -> Self {
+        let fake = Self::full();
+        *fake.report_fail.lock().expect("report fail lock") = Some(PosError::Forbidden);
+        fake
     }
 
     fn completed() -> Self {
@@ -283,6 +357,8 @@ fn open_ticket() -> Ticket {
                 price_minor: 6_000,
                 discount_minor: 0,
                 subtotal_minor: 12_000,
+                note: String::new(),
+                modifiers: Vec::new(),
             },
             Line {
                 id: "l2".to_owned(),
@@ -293,6 +369,8 @@ fn open_ticket() -> Ticket {
                 price_minor: 345,
                 discount_minor: 0,
                 subtotal_minor: 345,
+                note: String::new(),
+                modifiers: Vec::new(),
             },
         ],
         payments: Vec::new(),
@@ -311,6 +389,7 @@ fn open_ticket() -> Ticket {
         version: 1,
         can_sell: true,
         can_approve: true,
+        room_charge_enabled: true,
         refunds: Vec::new(),
         refunds_known: true,
     }
@@ -335,7 +414,55 @@ fn completed_ticket() -> Ticket {
     ticket
 }
 
+fn day_close_rec() -> DayClose {
+    DayClose {
+        id: "dc1".to_owned(),
+        company_id: "co1".to_owned(),
+        branch_id: "bkk-old".to_owned(),
+        business_date: "2026-12-17".to_owned(),
+        currency: "THB".to_owned(),
+        state: "prepared".to_owned(),
+        prepared_by: "old-preparer".to_owned(),
+        confirmed_by: None,
+        version: 1,
+    }
+}
+
+fn day_report() -> DayReport {
+    DayReport {
+        company_id: "co1".to_owned(),
+        branch_id: "bkk-old".to_owned(),
+        business_date: "2026-12-17".to_owned(),
+        currency: "THB".to_owned(),
+        totals: DayTotals {
+            bills: 3,
+            gross_minor: 107_000,
+            discount_minor: 7_000,
+            sales_minor: 100_000,
+            tax_minor: 7_000,
+            refund_minor: 1_000,
+            refund_tax_minor: 70,
+            net_minor: 106_000,
+            net_tax_minor: 6_930,
+            cost_minor: 40_000,
+            waste_minor: 500,
+            cash_variance_minor: -250,
+            room_charge_minor: 0,
+            received: vec![("cash".to_owned(), 50_000)],
+            returned: Vec::new(),
+        },
+        blockers: Vec::new(),
+        digest: "old-report-digest".to_owned(),
+        can_prepare: true,
+        can_confirm: false,
+    }
+}
+
 impl PosPort for Fake {
+    fn scope_stamp(&self) -> String {
+        self.stamp.clone()
+    }
+
     fn list_sales<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, SalePage> {
         let page = SalePage {
             items: self.sales.clone(),
@@ -370,7 +497,12 @@ impl PosPort for Fake {
             can_sell: self.can_sell,
             can_approve: self.can_approve,
         };
-        let fail = self.fail.clone();
+        let fail = self
+            .shifts_fail
+            .lock()
+            .expect("shifts fail lock")
+            .clone()
+            .or_else(|| self.fail.clone());
         Box::pin(async move {
             match fail {
                 Some(error) => Err(error),
@@ -402,6 +534,55 @@ impl PosPort for Fake {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
+            }
+        })
+    }
+
+    fn list_day_closes<'a>(&'a self) -> Fut<'a, DayClosePage> {
+        let fail = self.fail.clone();
+        let closes = self.closes.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => match closes {
+                    Some(items) => Ok(DayClosePage {
+                        items,
+                        next_cursor: None,
+                    }),
+                    None => Err(PosError::Unavailable(
+                        "Day closes are unavailable in this port.".to_owned(),
+                    )),
+                },
+            }
+        })
+    }
+
+    fn get_day_report<'a>(
+        &'a self,
+        branch: &'a str,
+        date: &'a str,
+    ) -> Fut<'a, Option<DayReport>> {
+        let fail = self
+            .report_fail
+            .lock()
+            .expect("report fail lock")
+            .clone()
+            .or_else(|| self.fail.clone());
+        let configured = self.report.is_some();
+        let found = self
+            .report
+            .as_ref()
+            .filter(|report| report.branch_id == branch && report.business_date == date)
+            .cloned();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => match configured {
+                    true => Ok(found),
+                    false => Err(PosError::Unavailable(
+                        "Day report is unavailable in this port.".to_owned(),
+                    )),
+                },
             }
         })
     }
@@ -449,7 +630,11 @@ impl PosPort for Fake {
             }
         };
         let id = self.create_id.clone();
+        let gate = self.create_gate.clone();
         Box::pin(async move {
+            if let Some(gate) = gate {
+                std::future::poll_fn(|cx| gate.poll(cx)).await;
+            }
             match fail {
                 Some(error) => Err(error),
                 None => Ok(id),
@@ -680,6 +865,45 @@ fn ticket_renders_permission_state_when_forbidden() {
     assert!(has(&texts, "No permission"));
     assert!(has(&texts, PERMISSION_TEXT));
     assert!(!has(&texts, "Sale lines"));
+}
+
+#[test]
+fn ticket_forbidden_hides_sale_values_and_actions() {
+    let texts = render(Fake::forbidden().port(), ticket);
+    assert!(!has(&texts, "S-1"));
+    assert!(!has(&texts, "123.45 THB"));
+    assert!(!has(&texts, "Pad Thai"));
+    assert!(!has(&texts, "Add line"));
+    assert!(!has(&texts, "Checkout"));
+    assert!(!has_part(&texts, "Record cash payment"));
+    assert!(!has(&texts, "Hold sale"));
+    assert!(!has(&texts, "Complete sale"));
+    let texts = render(Fake::full().port(), ticket);
+    assert!(has(&texts, "Add line"));
+}
+
+#[test]
+fn ticket_room_charge_panel_shows_when_ready_and_suppresses_otherwise() {
+    let texts = render(Fake::full().port(), ticket);
+    assert!(has(&texts, "Charge a room"));
+    assert!(has(&texts, "Room charge"));
+    assert!(has(&texts, "Submit room charge"));
+    assert!(has(&texts, "Command identifier"));
+    let mut disabled = Fake::full();
+    disabled
+        .ticket
+        .as_mut()
+        .expect("ticket")
+        .room_charge_enabled = false;
+    let texts = render(disabled.port(), ticket);
+    assert!(!has(&texts, "Charge a room"));
+    assert!(!has(&texts, "Submit room charge"));
+    let texts = render(Fake::role_denied().port(), ticket);
+    assert!(!has(&texts, "Submit room charge"));
+    let texts = render(Fake::completed().port(), ticket);
+    assert!(!has(&texts, "Submit room charge"));
+    let texts = render(Fake::blank().port(), ticket);
+    assert!(!has(&texts, "Submit room charge"));
 }
 
 #[test]
@@ -1293,10 +1517,53 @@ fn install_converter() {
     ONCE.call_once(|| set_event_converter(Box::new(TestConverter)));
 }
 
+#[derive(Clone)]
+struct SwitchPort(Arc<dyn PosPort>);
+
+impl PartialEq for SwitchPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone)]
+struct SwitchProps {
+    first: SwitchPort,
+    second: SwitchPort,
+    gate: Arc<AtomicBool>,
+}
+
+impl PartialEq for SwitchProps {
+    fn eq(&self, other: &Self) -> bool {
+        self.first == other.first
+            && self.second == other.second
+            && Arc::ptr_eq(&self.gate, &other.gate)
+    }
+}
+
+fn sales_switch_root(props: SwitchProps) -> Element {
+    let port = if props.gate.load(Ordering::Relaxed) {
+        props.second.0.clone()
+    } else {
+        props.first.0.clone()
+    };
+    SaleList(port, "acme".to_owned())
+}
+
+fn report_switch_root(props: SwitchProps) -> Element {
+    let (port, slug) = if props.gate.load(Ordering::Relaxed) {
+        (props.second.0.clone(), "northstar")
+    } else {
+        (props.first.0.clone(), "acme")
+    };
+    DayReportRecord(port, slug.to_owned(), "dc1".to_owned(), String::new())
+}
+
 struct Live {
     dom: VirtualDom,
     tree: Tree,
     texts: Vec<String>,
+    gate: Option<Arc<AtomicBool>>,
 }
 
 impl Live {
@@ -1306,12 +1573,54 @@ impl Live {
             dom: VirtualDom::new_with_props(root, port),
             tree: Tree::new(),
             texts: Vec::new(),
+            gate: None,
         };
         let mutations = live.dom.rebuild_to_vec();
         live.collect(&mutations);
         live.tree.apply(mutations);
         live.settle();
         live
+    }
+
+    fn start_switch(first: Arc<dyn PosPort>, second: Arc<dyn PosPort>) -> Self {
+        Self::start_switch_with(first, second, sales_switch_root)
+    }
+
+    fn start_report_switch(first: Arc<dyn PosPort>, second: Arc<dyn PosPort>) -> Self {
+        Self::start_switch_with(first, second, report_switch_root)
+    }
+
+    fn start_switch_with(
+        first: Arc<dyn PosPort>,
+        second: Arc<dyn PosPort>,
+        root: fn(SwitchProps) -> Element,
+    ) -> Self {
+        install_converter();
+        let gate = Arc::new(AtomicBool::new(false));
+        let props = SwitchProps {
+            first: SwitchPort(first),
+            second: SwitchPort(second),
+            gate: gate.clone(),
+        };
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(root, props),
+            tree: Tree::new(),
+            texts: Vec::new(),
+            gate: Some(gate),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.collect(&mutations);
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn switch(&mut self) {
+        if let Some(gate) = &self.gate {
+            gate.store(true, Ordering::Relaxed);
+        }
+        self.dom.mark_all_dirty();
+        self.settle();
     }
 
     fn collect(&mut self, mutations: &Mutations) {
@@ -1456,6 +1765,42 @@ fn sales_create_lost_response_locks_then_retry_reuses_nonce() {
 }
 
 #[test]
+fn sales_row_ticket_clears_after_revoked_shifts_reload() {
+    let fake = Fake::full();
+    let log = fake.create_log.clone();
+    let shifts_fail = fake.shifts_fail.clone();
+    let mut live = Live::start(fake.port(), sales);
+    assert!(button_disabled(&live.tree, &["Create sale"]));
+    live.click_shift();
+    assert!(!button_disabled(&live.tree, &["Create sale"]));
+    live.click(&["Create sale"]);
+    let calls = log.lock().expect("create log lock").clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "sh1");
+    assert_eq!(calls[0].1, 1);
+    assert_eq!(calls[0].2, "retail");
+    assert_eq!(calls[0].3, None);
+    assert!(!calls[0].4.is_empty());
+    assert!(has(&live.texts, "Sale created."));
+    live.click(&["S-1", "123.45 THB"]);
+    let shown = live.tree.text_of(0);
+    assert!(shown.contains("Cashier ticket"));
+    assert!(shown.contains("Pad Thai"));
+    assert!(shown.contains("Sale lines"));
+    *shifts_fail.lock().expect("shifts fail lock") = Some(PosError::Forbidden);
+    live.click(&["Reload sales"]);
+    let shown = live.tree.text_of(0);
+    assert!(shown.contains("No permission"));
+    assert!(shown.contains(PERMISSION_TEXT));
+    assert!(shown.contains("S-1"));
+    assert!(!shown.contains("Cashier ticket"));
+    assert!(!shown.contains("Pad Thai"));
+    assert!(!shown.contains("Sale lines"));
+    let calls = log.lock().expect("create log lock").clone();
+    assert_eq!(calls.len(), 1);
+}
+
+#[test]
 fn day_close_renders_form_and_unavailable_closes() {
     let texts = render(Fake::blank().port(), day_close);
     assert!(has(&texts, "Day close"));
@@ -1527,4 +1872,198 @@ fn readiness_settings_failure_blocks_ready_and_surfaces_error() {
         "POS settings are unavailable in this port."
     ));
     assert!(!has(&texts, "Ready"));
+}
+
+#[test]
+fn sales_create_pending_and_uncertain_repeats_keep_single_intent() {
+    let gate = Gate::new_closed();
+    let mut fake = Fake::full();
+    fake.create_gate = Some(gate.clone());
+    let log = fake.create_log.clone();
+    fake.create_fail
+        .lock()
+        .expect("create fail lock")
+        .push(PosError::Unavailable("connection lost".to_owned()));
+    let mut live = Live::start(fake.port(), sales);
+    live.click_shift();
+    live.click(&["Create sale"]);
+    let calls = log.lock().expect("create log lock").clone();
+    assert_eq!(calls.len(), 1);
+    assert!(button_disabled(&live.tree, &["Create sale"]));
+    assert!(!live.tree.text_of(0).contains("Sale created."));
+    live.click(&["Create sale"]);
+    live.click_shift();
+    live.click(&["Create sale"]);
+    let calls = log.lock().expect("create log lock").clone();
+    assert!(calls.iter().all(|call| *call == calls[0]));
+    assert!(button_disabled(&live.tree, &["Create sale"]));
+    gate.open();
+    live.settle();
+    let calls = log.lock().expect("create log lock").clone();
+    assert!(calls.iter().all(|call| *call == calls[0]));
+    assert!(has_part(
+        &live.texts,
+        "The connection broke before an answer arrived."
+    ));
+    assert!(button_disabled(&live.tree, &["Create sale"]));
+    assert!(button_disabled(&live.tree, &["Dine in"]));
+    assert!(input_disabled(&live.tree, "Guests"));
+    live.click(&["Dine in"]);
+    live.click(&["Create sale"]);
+    let calls = log.lock().expect("create log lock").clone();
+    assert!(calls.iter().all(|call| *call == calls[0]));
+    live.click(&["S-1", "123.45 THB"]);
+    let shown = live.tree.text_of(0);
+    assert!(shown.contains("Cashier ticket"));
+    assert!(shown.contains("Pad Thai"));
+    let calls = log.lock().expect("create log lock").clone();
+    assert!(calls.iter().all(|call| *call == calls[0]));
+    live.click(&["Try again"]);
+    let calls = log.lock().expect("create log lock").clone();
+    assert!(calls.len() >= 2);
+    assert!(calls.iter().all(|call| *call == calls[0]));
+    assert!(has(&live.texts, "Sale created."));
+}
+
+#[test]
+fn sales_create_deferred_old_actor_never_presents_after_port_switch() {
+    let mut old = Fake::full();
+    old.sales[0].number = "S-OLD".to_owned();
+    old.shifts[0].id = "sh-old".to_owned();
+    old.shifts[0].register_name = "Old Counter".to_owned();
+    old.stamp = "acme\u{1f}u-old".to_owned();
+    let old_gate = Gate::new_closed();
+    old.create_gate = Some(old_gate.clone());
+    let old_log = old.create_log.clone();
+    let mut new = Fake::full();
+    new.sales[0].number = "S-NEW".to_owned();
+    new.shifts[0].id = "sh-new".to_owned();
+    new.shifts[0].register_name = "New Counter".to_owned();
+    new.stamp = "acme\u{1f}u-new".to_owned();
+    let new_log = new.create_log.clone();
+    let mut live = Live::start_switch(old.port(), new.port());
+    let shown = live.tree.text_of(0);
+    assert!(shown.contains("S-OLD"));
+    assert!(shown.contains("Old Counter"));
+    live.click(&["Old Counter", "2026-12-16"]);
+    assert!(!button_disabled(&live.tree, &["Create sale"]));
+    live.click(&["Create sale"]);
+    let old_calls = old_log.lock().expect("create log lock").clone();
+    assert_eq!(old_calls.len(), 1);
+    assert_eq!(old_calls[0].0, "sh-old");
+    assert!(button_disabled(&live.tree, &["Create sale"]));
+    assert!(!live.tree.text_of(0).contains("Sale created."));
+    live.switch();
+    let shown = live.tree.text_of(0);
+    assert!(shown.contains("S-NEW"));
+    assert!(shown.contains("New Counter"));
+    assert!(!shown.contains("S-OLD"));
+    assert!(!shown.contains("Old Counter"));
+    assert!(!shown.contains("Sale created."));
+    assert!(!shown.contains("The connection broke before an answer arrived."));
+    assert!(button_disabled(&live.tree, &["Create sale"]));
+    old_gate.open();
+    live.settle();
+    let shown = live.tree.text_of(0);
+    assert!(shown.contains("S-NEW"));
+    assert!(shown.contains("New Counter"));
+    assert!(!shown.contains("S-OLD"));
+    assert!(!shown.contains("Old Counter"));
+    assert!(!shown.contains("Sale created."));
+    assert!(!shown.contains("The connection broke before an answer arrived."));
+    assert_eq!(old_log.lock().expect("create log lock").len(), 1);
+    live.click(&["New Counter", "2026-12-16"]);
+    assert!(!button_disabled(&live.tree, &["Create sale"]));
+    live.click(&["Create sale"]);
+    let new_calls = new_log.lock().expect("create log lock").clone();
+    assert_eq!(new_calls.len(), 1);
+    assert_eq!(new_calls[0].0, "sh-new");
+    assert_eq!(new_calls[0].1, 1);
+    assert_eq!(new_calls[0].2, "retail");
+    assert_eq!(new_calls[0].3, None);
+    assert!(!new_calls[0].4.is_empty());
+    assert_ne!(new_calls[0].4, old_calls[0].4);
+    let shown = live.tree.text_of(0);
+    assert!(shown.contains("Sale created."));
+    assert!(shown.contains("S-NEW"));
+    assert!(!shown.contains("S-OLD"));
+    assert!(!shown.contains("Old Counter"));
+    assert!(!button_disabled(&live.tree, &["Create sale"]));
+    assert_eq!(old_log.lock().expect("create log lock").len(), 1);
+}
+
+#[test]
+fn report_detail_clears_after_holding_switch_denial() {
+    let mut old = Fake::full();
+    old.stamp = "acme\u{1f}u-old".to_owned();
+    let mut new = Fake::report_forbidden();
+    new.stamp = "northstar\u{1f}u-new".to_owned();
+    new.closes = Some(vec![DayClose {
+        branch_id: "bkk-new".to_owned(),
+        prepared_by: "new-preparer".to_owned(),
+        ..day_close_rec()
+    }]);
+    new.report = Some(DayReport {
+        branch_id: "bkk-new".to_owned(),
+        digest: "new-report-digest".to_owned(),
+        ..day_report()
+    });
+    let mut live = Live::start_report_switch(old.port(), new.port());
+    let shown = live.tree.text_of(0);
+    assert!(shown.contains("Point of sale · acme"));
+    assert!(shown.contains("POS report"));
+    assert!(shown.contains("bkk-old"));
+    assert!(shown.contains("old-preparer"));
+    assert!(shown.contains("1,070.00 THB"));
+    assert!(shown.contains("old-report-digest"));
+    assert!(!shown.contains("No permission"));
+    live.switch();
+    let shown = live.tree.text_of(0);
+    assert!(shown.contains("Point of sale · northstar"));
+    assert!(shown.contains("POS report"));
+    assert!(shown.contains("No permission"));
+    assert!(shown.contains(PERMISSION_TEXT));
+    assert!(!shown.contains("bkk-old"));
+    assert!(!shown.contains("old-preparer"));
+    assert!(!shown.contains("old-report-digest"));
+    assert!(!shown.contains("1,070.00 THB"));
+    assert!(!shown.contains("bkk-new"));
+    assert!(!shown.contains("new-preparer"));
+    assert!(!shown.contains("new-report-digest"));
+    assert!(!shown.contains("Report digest"));
+}
+
+#[test]
+fn report_wrong_scope_denied_without_prior_totals() {
+    let texts = render(Fake::full().port(), report_rec);
+    assert!(has(&texts, "POS report"));
+    assert!(has(&texts, "1,070.00 THB"));
+    assert!(has(&texts, "1,000.00 THB"));
+    assert!(has(&texts, "old-report-digest"));
+    let mut fake = Fake::full();
+    fake.report = Some(DayReport {
+        company_id: "co2".to_owned(),
+        ..day_report()
+    });
+    let texts = render(fake.port(), report_rec);
+    assert!(has(&texts, "POS report"));
+    assert!(has(&texts, MISSING_TEXT));
+    assert!(!has(&texts, "Report digest"));
+    assert!(!has(&texts, "old-report-digest"));
+    assert!(!has_part(&texts, "1,070.00 THB"));
+    assert!(!has_part(&texts, "1,000.00 THB"));
+}
+
+#[test]
+fn report_malformed_section_denied_without_prior_totals() {
+    let texts = render(Fake::full().port(), report_rec);
+    assert!(has(&texts, "1,070.00 THB"));
+    assert!(has(&texts, "1,000.00 THB"));
+    let texts = render(Fake::full().port(), report_bad);
+    assert!(has(&texts, "POS report section"));
+    assert!(has(&texts, MISSING_TEXT));
+    assert!(!has(&texts, "Report digest"));
+    assert!(!has(&texts, "old-report-digest"));
+    assert!(!has_part(&texts, "1,070.00 THB"));
+    assert!(!has_part(&texts, "1,000.00 THB"));
 }

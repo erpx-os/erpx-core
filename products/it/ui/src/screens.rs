@@ -73,6 +73,46 @@ pub fn view<'a, T>(value: Option<&'a Result<T, ItError>>) -> View<'a, T> {
     }
 }
 
+fn scope_key(port: &Arc<dyn ItPort>, slug: &str) -> String {
+    format!(
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        slug,
+        port.readiness_scope_stamp(),
+        port.approval_scope_stamp(),
+        port.notification_scope_stamp(),
+        port.executive_scope_stamp(),
+        port.usage_scope_stamp(),
+        port.directory_scope_stamp(),
+        port.resources_scope_stamp(),
+        port.settings_scope_stamp(),
+        Arc::as_ptr(port) as *const () as usize,
+    )
+}
+
+pub fn scoped<T, K: PartialEq>(
+    came: &K,
+    want: &K,
+    outcome: Result<T, ItError>,
+) -> Option<Result<T, ItError>> {
+    if came == want {
+        Some(outcome)
+    } else {
+        None
+    }
+}
+
+pub fn scoped_record<T: Clone, K: PartialEq>(
+    got: &Option<Option<(K, Result<Option<T>, ItError>)>>,
+    want: &Option<K>,
+) -> Option<Result<Option<T>, ItError>> {
+    match (got, want) {
+        (Some(Some((came, outcome))), Some(want)) => scoped(came, want, outcome.clone()),
+        (Some(None), Some(_)) => None,
+        (None, Some(_)) => None,
+        _ => None,
+    }
+}
+
 pub(crate) fn offline_text(error: &ItError) -> Option<String> {
     let message = match error {
         ItError::Unavailable(message) | ItError::Uncertain(message) => message,
@@ -128,6 +168,10 @@ pub fn write_uncertain(error: &ItError) -> bool {
 
 pub fn write_locked(error: &ItError) -> bool {
     write_uncertain(error) || matches!(error, ItError::Conflict(_))
+}
+
+pub fn revoke_blocked<T>(attempt: &Option<T>, failed: &Option<ItError>) -> bool {
+    attempt.is_some() || failed.as_ref().is_some_and(write_locked)
 }
 
 pub fn state_line(active: bool) -> &'static str {
@@ -427,11 +471,18 @@ pub enum Grant {
     Unknown,
 }
 
+fn grant_revoked(error: &ItError) -> bool {
+    matches!(
+        error,
+        ItError::Unauthorized | ItError::Denied(_) | ItError::NotFound
+    )
+}
+
 fn probe_grant<T>(value: Option<&Result<T, ItError>>) -> Grant {
     match value {
         None => Grant::Pending,
         Some(Ok(_)) => Grant::Granted,
-        Some(Err(ItError::Unauthorized | ItError::Denied(_) | ItError::NotFound)) => Grant::Denied,
+        Some(Err(error)) if grant_revoked(error) => Grant::Denied,
         Some(Err(_)) => Grant::Unknown,
     }
 }
@@ -625,19 +676,35 @@ pub fn open_sections(
         .collect()
 }
 
+fn restore_section(open: &[Section], current: Section) -> Option<Section> {
+    if open.contains(&current) {
+        Some(current)
+    } else {
+        open.first().copied()
+    }
+}
+
 fn step_in(list: &[Section], current: Section, forward: bool) -> Option<Section> {
     if list.is_empty() {
         return None;
     }
-    let at = list.iter().position(|item| *item == current).unwrap_or(0);
-    let next = if forward {
-        (at + 1) % list.len()
-    } else if at == 0 {
-        list.len() - 1
-    } else {
-        at - 1
-    };
-    Some(list[next])
+    match list.iter().position(|item| *item == current) {
+        Some(at) => {
+            let next = if forward {
+                (at + 1) % list.len()
+            } else if at == 0 {
+                list.len() - 1
+            } else {
+                at - 1
+            };
+            Some(list[next])
+        }
+        None => Some(if forward {
+            list[0]
+        } else {
+            list[list.len() - 1]
+        }),
+    }
 }
 
 pub fn entry_matches(entry: &Entry, query: &str) -> bool {
@@ -1107,10 +1174,9 @@ fn EntryDetailView(port: PortHandle, detail: EntryDetail) -> Element {
     let linked = use_resource(move || {
         let p = linked_port.clone();
         async move {
-            let want = open_linked.read().clone();
-            match want {
-                Some((_, id)) => p.get_entry(&id).await,
-                None => Ok(None),
+            match open_linked.read().clone() {
+                Some(scope) => Some((scope.clone(), p.get_entry(&scope.1).await)),
+                None => None,
             }
         }
     });
@@ -1126,12 +1192,13 @@ fn EntryDetailView(port: PortHandle, detail: EntryDetail) -> Element {
                 .find(|item| item.id == id)
                 .cloned()
         });
-    let open_link_id = open_linked
+    let open_link = open_linked
         .read()
         .clone()
-        .filter(|(who, _)| *who == owner)
-        .map(|(_, id)| id);
+        .filter(|(who, _)| *who == owner);
+    let open_link_id = open_link.as_ref().map(|(_, id)| id.clone());
     let got_linked = linked.read();
+    let linked_now = scoped_record(&*got_linked, &open_link);
     let retry_linked = Callback::new(move |_: ()| {
         let mut r = linked;
         r.restart();
@@ -1211,7 +1278,7 @@ fn EntryDetailView(port: PortHandle, detail: EntryDetail) -> Element {
                     }
                 }
                 if open_link_id.is_some() {
-                    match view((*got_linked).as_ref()) {
+                    match view(linked_now.as_ref()) {
                         View::Wait => rsx! { p { class: "it-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_linked),
                         View::Ready(Some(linked_detail)) if Some(&linked_detail.entry.id) == open_link_id.as_ref() => {
@@ -1323,18 +1390,28 @@ fn assignment_panel(
     let got_notice = notice.read().clone();
     let got_failed = failed.read().clone();
     let locked = got_failed.as_ref().is_some_and(write_locked);
+    let reason_hint_id = "it-revoke-reason-hint";
+    let reason_error_id = "it-revoke-reason-error";
+    let reason_describedby = if show_reason_error {
+        format!("{reason_hint_id} {reason_error_id}")
+    } else {
+        reason_hint_id.to_owned()
+    };
     rsx! {
         { assignment_detail(assignment) }
         div { class: "it-revoke",
             if can_revoke(assignment) {
-                label { class: "it-revoke-label",
+                label { class: "it-revoke-label", for: "it-revoke-reason",
                     "Revoke reason"
                     textarea {
+                        id: "it-revoke-reason",
                         class: "it-search-input",
                         rows: "3",
                         value: "{reason_text}",
                         placeholder: "Why is this access being removed?",
                         aria_label: "Revoke reason",
+                        aria_describedby: "{reason_describedby}",
+                        aria_invalid: if show_reason_error { "true" } else { "false" },
                         disabled: busy || locked,
                         oninput: move |evt| {
                             let mut r = reason;
@@ -1346,15 +1423,20 @@ fn assignment_panel(
                         },
                     }
                 }
-                p { class: "it-muted", "A reason of 3 to 1,000 characters is required. Revoking needs iam.manage access." }
+                p { id: "{reason_hint_id}", class: "it-muted", "A reason of 3 to 1,000 characters is required. Revoking needs iam.manage access." }
                 if show_reason_error {
-                    p { class: "it-error", role: "alert", "Use 3 to 1,000 characters, without control characters." }
+                    p { id: "{reason_error_id}", class: "it-error", role: "alert", "Use 3 to 1,000 characters, without control characters." }
                 }
                 div { class: "it-action-row",
                     button {
                         class: "it-btn",
                         disabled: busy || locked || !reason_ok,
                         onclick: move |_| {
+                            let attempt_now = attempt.read().clone();
+                            let failed_now = failed.read().clone();
+                            if revoke_blocked(&attempt_now, &failed_now) {
+                                return;
+                            }
                             let text = reason.read().trim().to_owned();
                             let key = revoke_key(&target, &text);
                             let mut a = attempt;
@@ -1422,17 +1504,27 @@ fn agent_revoke_panel(
     let got_notice = notice.read().clone();
     let got_failed = failed.read().clone();
     let locked = got_failed.as_ref().is_some_and(write_locked);
+    let reason_hint_id = "it-agent-revoke-reason-hint";
+    let reason_error_id = "it-agent-revoke-reason-error";
+    let reason_describedby = if show_reason_error {
+        format!("{reason_hint_id} {reason_error_id}")
+    } else {
+        reason_hint_id.to_owned()
+    };
     rsx! {
         div { class: "it-revoke",
             if can_revoke_agent(assign) {
-                label { class: "it-revoke-label",
+                label { class: "it-revoke-label", for: "it-agent-revoke-reason",
                     "Revoke reason"
                     textarea {
+                        id: "it-agent-revoke-reason",
                         class: "it-search-input",
                         rows: "3",
                         value: "{reason_text}",
                         placeholder: "Why is this agent assignment being revoked?",
                         aria_label: "Agent assignment revoke reason",
+                        aria_describedby: "{reason_describedby}",
+                        aria_invalid: if show_reason_error { "true" } else { "false" },
                         disabled: busy || locked,
                         oninput: move |evt| {
                             let mut r = reason;
@@ -1444,15 +1536,20 @@ fn agent_revoke_panel(
                         },
                     }
                 }
-                p { class: "it-muted", "A reason of 3 to 1,000 characters is required. Revoking needs ai.manage access." }
+                p { id: "{reason_hint_id}", class: "it-muted", "A reason of 3 to 1,000 characters is required. Revoking needs ai.manage access." }
                 if show_reason_error {
-                    p { class: "it-error", role: "alert", "Use 3 to 1,000 characters, without control characters." }
+                    p { id: "{reason_error_id}", class: "it-error", role: "alert", "Use 3 to 1,000 characters, without control characters." }
                 }
                 div { class: "it-action-row",
                     button {
                         class: "it-btn",
                         disabled: busy || locked || !reason_ok,
                         onclick: move |_| {
+                            let attempt_now = attempt.read().clone();
+                            let failed_now = failed.read().clone();
+                            if revoke_blocked(&attempt_now, &failed_now) {
+                                return;
+                            }
                             let text = reason.read().trim().to_owned();
                             let key = agent_revoke_key(&target, &text);
                             let mut a = attempt;
@@ -1528,10 +1625,13 @@ impl ApprovalPort for ApprovalBridge {
 
 #[allow(non_snake_case)]
 pub fn ApprovalSection(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let key = scope_key(&port, &holding_slug);
     let bridge: Arc<dyn ApprovalPort> = Arc::new(ApprovalBridge(port));
     rsx! {
-        section { class: "it-admin-section", aria_label: "Approval administration",
-            { ApprovalList(bridge, holding_slug) }
+        div { key: "{key}",
+            section { class: "it-admin-section", aria_label: "Approval administration",
+                { ApprovalList(bridge, holding_slug) }
+            }
         }
     }
 }
@@ -1594,10 +1694,13 @@ impl AiAdminPort for AiBridge {
 
 #[allow(non_snake_case)]
 pub fn AiAdminSection(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let key = scope_key(&port, &holding_slug);
     let bridge: Arc<dyn AiAdminPort> = Arc::new(AiBridge(port));
     rsx! {
-        section { class: "it-admin-section", aria_label: "AI providers",
-            { ai_admin(bridge, holding_slug) }
+        div { key: "{key}",
+            section { class: "it-admin-section", aria_label: "AI providers",
+                { ai_admin(bridge, holding_slug) }
+            }
         }
     }
 }
@@ -1625,10 +1728,13 @@ impl NotificationPort for NotificationBridge {
 
 #[allow(non_snake_case)]
 pub fn NotificationsSection(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let key = scope_key(&port, &holding_slug);
     let bridge: Arc<dyn NotificationPort> = Arc::new(NotificationBridge(port));
     rsx! {
-        section { class: "it-admin-section", aria_label: "Notification settings",
-            { Notifications(bridge, holding_slug) }
+        div { key: "{key}",
+            section { class: "it-admin-section", aria_label: "Notification settings",
+                { Notifications(bridge, holding_slug) }
+            }
         }
     }
 }
@@ -1713,10 +1819,13 @@ impl ExecutivePort for ExecutiveBridge {
 
 #[allow(non_snake_case)]
 pub fn ExecutiveSection(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let key = scope_key(&port, &holding_slug);
     let bridge: Arc<dyn ExecutivePort> = Arc::new(ExecutiveBridge(port));
     rsx! {
-        section { class: "it-admin-section", aria_label: "Executive reports",
-            { ExecutiveList(bridge, holding_slug) }
+        div { key: "{key}",
+            section { class: "it-admin-section", aria_label: "Executive reports",
+                { ExecutiveList(bridge, holding_slug) }
+            }
         }
     }
 }
@@ -1746,14 +1855,21 @@ impl ReadinessPort for ReadinessBridge {
     fn platform_health<'a>(&'a self) -> Fut<'a, PlatformHealth> {
         self.0.get_platform_health()
     }
+
+    fn scope_stamp(&self) -> String {
+        self.0.readiness_scope_stamp()
+    }
 }
 
 #[allow(non_snake_case)]
 pub fn ReadinessSection(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let key = scope_key(&port, &holding_slug);
     let bridge: Arc<dyn ReadinessPort> = Arc::new(ReadinessBridge(port));
     rsx! {
-        section { class: "it-admin-section", aria_label: "Business readiness",
-            { ReadinessSuite(bridge, holding_slug) }
+        div { key: "{key}",
+            section { class: "it-admin-section", aria_label: "Business readiness",
+                { ReadinessSuite(bridge, holding_slug) }
+            }
         }
     }
 }
@@ -1874,10 +1990,13 @@ impl DirectoryPort for DirectoryBridge {
 
 #[allow(non_snake_case)]
 pub fn DirectorySection(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let key = scope_key(&port, &holding_slug);
     let bridge: Arc<dyn DirectoryPort> = Arc::new(DirectoryBridge(port));
     rsx! {
-        section { class: "it-admin-section", aria_label: "Directory",
-            { DirectoryList(bridge, holding_slug) }
+        div { key: "{key}",
+            section { class: "it-admin-section", aria_label: "Directory",
+                { DirectoryList(bridge, holding_slug) }
+            }
         }
     }
 }
@@ -1914,10 +2033,13 @@ impl ResourcesPort for ResourcesBridge {
 
 #[allow(non_snake_case)]
 pub fn ResourcesSection(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let key = scope_key(&port, &holding_slug);
     let bridge: Arc<dyn ResourcesPort> = Arc::new(ResourcesBridge(port));
     rsx! {
-        section { class: "it-admin-section", aria_label: "Resources",
-            { ResourcesList(bridge, holding_slug) }
+        div { key: "{key}",
+            section { class: "it-admin-section", aria_label: "Resources",
+                { ResourcesList(bridge, holding_slug) }
+            }
         }
     }
 }
@@ -1945,35 +2067,56 @@ impl SettingsPort for SettingsBridge {
 
 #[allow(non_snake_case)]
 pub fn SettingsSection(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let key = scope_key(&port, &holding_slug);
     let bridge: Arc<dyn SettingsPort> = Arc::new(SettingsBridge(port));
     rsx! {
-        section { class: "it-admin-section", aria_label: "Access settings",
-            { SettingsList(bridge, holding_slug) }
+        div { key: "{key}",
+            section { class: "it-admin-section", aria_label: "Access settings",
+                { SettingsList(bridge, holding_slug) }
+            }
         }
     }
 }
 
 #[allow(non_snake_case)]
 pub fn UsageSection(port: Arc<dyn ItPort>, holding_slug: String, month: String) -> Element {
+    let key = format!("{}\u{1f}{}", scope_key(&port, &holding_slug), month);
     let bridge: Arc<dyn UsagePort> = Arc::new(UsageBridge(port));
     rsx! {
-        section { class: "it-admin-section", aria_label: "Usage and cost details",
-            { UsageList(bridge, holding_slug, month) }
+        div { key: "{key}",
+            section { class: "it-admin-section", aria_label: "Usage and cost details",
+                { UsageList(bridge, holding_slug, month) }
+            }
         }
     }
 }
 
 #[allow(non_snake_case)]
 pub fn PlatformUsageSection(port: Arc<dyn ItPort>, month: String) -> Element {
+    let key = format!("{}\u{1f}{}", scope_key(&port, ""), month);
     let bridge: Arc<dyn UsagePort> = Arc::new(UsageBridge(port));
     rsx! {
-        section { class: "it-admin-section", aria_label: "Customer usage",
-            { PlatformUsageList(bridge, month) }
+        div { key: "{key}",
+            section { class: "it-admin-section", aria_label: "Customer usage",
+                { PlatformUsageList(bridge, month) }
+            }
         }
     }
 }
 
 pub fn it_home(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let key = scope_key(&port, &holding_slug);
+    rsx! {
+        div { key: "{key}",
+            HomeBody { port: PortHandle(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+#[component]
+fn HomeBody(port: PortHandle, holding_slug: String) -> Element {
+    let port = port.0;
     let first = port.clone();
     let entries = use_resource(move || {
         let p = first.clone();
@@ -2566,6 +2709,18 @@ fn not_found(title: &str) -> Element {
 
 #[allow(non_snake_case)]
 pub fn EntryList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let key = scope_key(&port, &holding_slug);
+    rsx! {
+        div { key: "{key}",
+            EntryListBody { port: PortHandle(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+#[component]
+fn EntryListBody(port: PortHandle, holding_slug: String) -> Element {
+    let port = port.0;
     let first = port.clone();
     let mut wanted = use_signal(|| 1usize);
     let list: Resource<Result<EntryPage, ItError>> = use_resource(move || {
@@ -2608,10 +2763,9 @@ pub fn EntryList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
     let record = use_resource(move || {
         let p = second.clone();
         async move {
-            let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_entry(&id).await,
-                None => Ok(None),
+            match picked.read().clone() {
+                Some(id) => Some((id.clone(), p.get_entry(&id).await)),
+                None => None,
             }
         }
     });
@@ -2653,6 +2807,7 @@ pub fn EntryList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         picked.read().clone()
     };
     let got_record = record.read();
+    let record_now = scoped_record(&*got_record, &want);
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -2751,7 +2906,7 @@ pub fn EntryList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
             if let Some(id) = &want {
                 section { class: "it-card", aria_label: "Access entry record",
                     h2 { class: "it-h2", "Entry {id}" }
-                    match view((*got_record).as_ref()) {
+                    match view(record_now.as_ref()) {
                         View::Wait => rsx! { p { class: "it-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) => {
@@ -2771,6 +2926,18 @@ pub fn EntryList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn EntryRecord(port: Arc<dyn ItPort>, holding_slug: String, id: String) -> Element {
+    let key = format!("{}\u{1f}{}", scope_key(&port, &holding_slug), id);
+    rsx! {
+        div { key: "{key}",
+            EntryRecordBody { port: PortHandle(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+#[component]
+fn EntryRecordBody(port: PortHandle, holding_slug: String, id: String) -> Element {
+    let port = port.0;
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -2813,6 +2980,18 @@ pub fn EntryRecord(port: Arc<dyn ItPort>, holding_slug: String, id: String) -> E
 
 #[allow(non_snake_case)]
 pub fn AssignmentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let key = scope_key(&port, &holding_slug);
+    rsx! {
+        div { key: "{key}",
+            AssignmentListBody { port: PortHandle(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+#[component]
+fn AssignmentListBody(port: PortHandle, holding_slug: String) -> Element {
+    let port = port.0;
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -2823,10 +3002,9 @@ pub fn AssignmentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
     let record = use_resource(move || {
         let p = second.clone();
         async move {
-            let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_assignment(&id).await,
-                None => Ok(None),
+            match picked.read().clone() {
+                Some(id) => Some((id.clone(), p.get_assignment(&id).await)),
+                None => None,
             }
         }
     });
@@ -2891,6 +3069,7 @@ pub fn AssignmentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
     let waiting = (*got).is_none();
     let want = picked.read().clone();
     let got_record = record.read();
+    let record_now = scoped_record(&*got_record, &want);
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -2959,7 +3138,7 @@ pub fn AssignmentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
             if let Some(id) = &want {
                 section { class: "it-card", aria_label: "Assignment record",
                     h2 { class: "it-h2", "Assignment {id}" }
-                    match view((*got_record).as_ref()) {
+                    match view(record_now.as_ref()) {
                         View::Wait => rsx! { p { class: "it-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(assignment)) => {
@@ -2978,16 +3157,34 @@ pub fn AssignmentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn AssignmentRecord(port: Arc<dyn ItPort>, holding_slug: String, id: String) -> Element {
+    let key = format!("{}\u{1f}{}", scope_key(&port, &holding_slug), id);
+    rsx! {
+        div { key: "{key}",
+            AssignmentRecordBody { port: PortHandle(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+#[component]
+fn AssignmentRecordBody(port: PortHandle, holding_slug: String, id: String) -> Element {
+    let port = port.0;
+    let stamp_now = format!("{}\u{1f}{}", scope_key(&port, &holding_slug), id);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
         async move {
+            let stamp = live_stamp.read().clone();
             if want.is_empty() {
-                Ok(None)
+                Some((stamp, Ok(None)))
             } else {
-                p.get_assignment(&want).await
+                Some((stamp, p.get_assignment(&want).await))
             }
         }
     });
@@ -2999,10 +3196,11 @@ pub fn AssignmentRecord(port: Arc<dyn ItPort>, holding_slug: String, id: String)
     let trans = use_resource(move || {
         let p = second.clone();
         async move {
+            let stamp = live_stamp.read().clone();
             let a = attempt.read().clone();
             match a {
                 Some(a) => Some((
-                    a.key.clone(),
+                    (stamp, a.key.clone()),
                     p.revoke_assignment(&a.assignment, &a.reason, &a.key).await,
                 )),
                 None => None,
@@ -3014,11 +3212,12 @@ pub fn AssignmentRecord(port: Arc<dyn ItPort>, holding_slug: String, id: String)
         let Some(current) = current else {
             return;
         };
+        let stamp = live_stamp.read().clone();
         let outcome = (*trans.read()).clone();
-        let Some(Some((came_key, result))) = outcome else {
+        let Some(Some(((came_stamp, came_key), result))) = outcome else {
             return;
         };
-        if came_key != current.key {
+        if came_stamp != stamp || came_key != current.key {
             return;
         }
         let mut a = attempt;
@@ -3039,6 +3238,7 @@ pub fn AssignmentRecord(port: Arc<dyn ItPort>, holding_slug: String, id: String)
         }
     });
     let got = record.read();
+    let record_now = scoped_record(&*got, &Some(stamp_now.clone()));
     let busy = (*attempt.read()).is_some();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -3057,7 +3257,7 @@ pub fn AssignmentRecord(port: Arc<dyn ItPort>, holding_slug: String, id: String)
             style { "{CSS}" }
             {head("Assignment", &holding_slug)}
             section { class: "it-card", aria_label: "Assignment record",
-                match view((*got).as_ref()) {
+                match view(record_now.as_ref()) {
                     View::Wait => rsx! { p { class: "it-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(assignment)) => {
@@ -3075,6 +3275,18 @@ pub fn AssignmentRecord(port: Arc<dyn ItPort>, holding_slug: String, id: String)
 
 #[allow(non_snake_case)]
 pub fn AgentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let key = scope_key(&port, &holding_slug);
+    rsx! {
+        div { key: "{key}",
+            AgentListBody { port: PortHandle(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+#[component]
+fn AgentListBody(port: PortHandle, holding_slug: String) -> Element {
+    let port = port.0;
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -3087,11 +3299,10 @@ pub fn AgentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
     let record = use_resource(move || {
         let p = second.clone();
         async move {
-            let want = picked.read().clone();
             let k = *kind.read();
-            match want {
-                Some(id) => p.get_agent_record(k, &id).await,
-                None => Ok(None),
+            match picked.read().clone() {
+                Some(id) => Some(((k, id.clone()), p.get_agent_record(k, &id).await)),
+                None => None,
             }
         }
     });
@@ -3173,6 +3384,8 @@ pub fn AgentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         .unwrap_or_default();
     let want = picked.read().clone();
     let got_record = record.read();
+    let want_key = want.as_ref().map(|id| (kind_now, id.clone()));
+    let record_now = scoped_record(&*got_record, &want_key);
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -3301,7 +3514,7 @@ pub fn AgentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
             if let Some(id) = &want {
                 section { class: "it-card", aria_label: "Agent record",
                     h2 { class: "it-h2", "{kind_now.label()} {id}" }
-                    match view((*got_record).as_ref()) {
+                    match view(record_now.as_ref()) {
                         View::Wait => rsx! { p { class: "it-muted", "Loading\u{2026}" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) => {
@@ -3330,6 +3543,23 @@ pub fn AgentRecord(
     kind: String,
     id: String,
 ) -> Element {
+    let key = format!("{}\u{1f}{}\u{1f}{}", scope_key(&port, &holding_slug), kind, id);
+    rsx! {
+        div { key: "{key}",
+            AgentRecordBody { port: PortHandle(port), holding_slug: holding_slug, kind: kind, id: id }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+#[component]
+fn AgentRecordBody(
+    port: PortHandle,
+    holding_slug: String,
+    kind: String,
+    id: String,
+) -> Element {
+    let port = port.0;
     let parsed = AgentKind::parse(&kind).filter(|_| crate::port::agent_id_ok(&id));
     let first = port.clone();
     let want_kind = parsed;
@@ -3449,6 +3679,10 @@ pub struct HeldApply {
     pub key: String,
 }
 
+pub fn apply_blocked(attempt: &Option<HeldApply>, failed: &Option<ItError>) -> bool {
+    attempt.is_some() || failed.is_some()
+}
+
 fn toggle_in(list: &mut Vec<String>, id: &str) {
     if list.iter().any(|item| item == id) {
         list.retain(|item| item != id);
@@ -3494,6 +3728,11 @@ fn review_box(
                         class: "it-btn",
                         disabled: apply_busy || got_apply_failed.is_some(),
                         onclick: move |_| {
+                            let attempt_now = attempt.read().clone();
+                            let failed_now = apply_failed.read().clone();
+                            if apply_blocked(&attempt_now, &failed_now) {
+                                return;
+                            }
                             let Some(current) = stage.read().clone() else {
                                 return;
                             };
@@ -4398,6 +4637,18 @@ fn grant_setup_panel(
 
 #[allow(non_snake_case)]
 pub fn AccessSetup(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let key = scope_key(&port, &holding_slug);
+    rsx! {
+        div { key: "{key}",
+            AccessSetupBody { port: PortHandle(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+#[component]
+fn AccessSetupBody(port: PortHandle, holding_slug: String) -> Element {
+    let port = port.0;
     let first = port.clone();
     let snapshot_r = use_resource(move || {
         let p = first.clone();
@@ -4463,8 +4714,13 @@ pub fn AccessSetup(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                 s.set(Some(preview));
             }
             Err(error) => {
+                let revoked = grant_revoked(&error);
                 let mut f = r_preview_failed;
                 f.set(Some(error));
+                if revoked {
+                    let mut snap = snapshot_r;
+                    snap.restart();
+                }
             }
         }
     });
@@ -4507,8 +4763,13 @@ pub fn AccessSetup(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                 snap.restart();
             }
             Err(error) => {
+                let revoked = grant_revoked(&error);
                 let mut f = r_apply_failed;
                 f.set(Some(error));
+                if revoked {
+                    let mut snap = snapshot_r;
+                    snap.restart();
+                }
             }
         }
     });
@@ -4574,8 +4835,13 @@ pub fn AccessSetup(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                 s.set(Some(preview));
             }
             Err(error) => {
+                let revoked = grant_revoked(&error);
                 let mut f = g_preview_failed;
                 f.set(Some(error));
+                if revoked {
+                    let mut snap = snapshot_r;
+                    snap.restart();
+                }
             }
         }
     });
@@ -4625,8 +4891,13 @@ pub fn AccessSetup(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                 snap.restart();
             }
             Err(error) => {
+                let revoked = grant_revoked(&error);
                 let mut f = g_apply_failed;
                 f.set(Some(error));
+                if revoked {
+                    let mut snap = snapshot_r;
+                    snap.restart();
+                }
             }
         }
     });
@@ -4692,8 +4963,13 @@ pub fn AccessSetup(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                 s.set(Some(preview));
             }
             Err(error) => {
+                let revoked = grant_revoked(&error);
                 let mut f = i_preview_failed;
                 f.set(Some(error));
+                if revoked {
+                    let mut snap = snapshot_r;
+                    snap.restart();
+                }
             }
         }
     });
@@ -4745,8 +5021,13 @@ pub fn AccessSetup(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                 snap.restart();
             }
             Err(error) => {
+                let revoked = grant_revoked(&error);
                 let mut f = i_apply_failed;
                 f.set(Some(error));
+                if revoked {
+                    let mut snap = snapshot_r;
+                    snap.restart();
+                }
             }
         }
     });
@@ -4811,8 +5092,13 @@ pub fn AccessSetup(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                 st.set(Some(preview));
             }
             Err(error) => {
+                let revoked = grant_revoked(&error);
                 let mut f = e_preview_failed;
                 f.set(Some(error));
+                if revoked {
+                    let mut snap = snapshot_r;
+                    snap.restart();
+                }
             }
         }
     });
@@ -4857,8 +5143,13 @@ pub fn AccessSetup(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                 snap.restart();
             }
             Err(error) => {
+                let revoked = grant_revoked(&error);
                 let mut f = e_apply_failed;
                 f.set(Some(error));
+                if revoked {
+                    let mut snap = snapshot_r;
+                    snap.restart();
+                }
             }
         }
     });
@@ -4921,8 +5212,13 @@ pub fn AccessSetup(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                 s.set(Some(preview));
             }
             Err(error) => {
+                let revoked = grant_revoked(&error);
                 let mut f = a_preview_failed;
                 f.set(Some(error));
+                if revoked {
+                    let mut snap = snapshot_r;
+                    snap.restart();
+                }
             }
         }
     });
@@ -4963,8 +5259,13 @@ pub fn AccessSetup(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                 snap.restart();
             }
             Err(error) => {
+                let revoked = grant_revoked(&error);
                 let mut f = a_apply_failed;
                 f.set(Some(error));
+                if revoked {
+                    let mut snap = snapshot_r;
+                    snap.restart();
+                }
             }
         }
     });
@@ -5041,6 +5342,18 @@ pub fn AccessSetup(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let key = scope_key(&port, &holding_slug);
+    rsx! {
+        div { key: "{key}",
+            SuiteBody { port: PortHandle(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+#[component]
+fn SuiteBody(port: PortHandle, holding_slug: String) -> Element {
+    let port = port.0;
     let ent_port = port.clone();
     let ent_probe = use_resource(move || {
         let p = ent_port.clone();
@@ -5151,10 +5464,10 @@ pub fn ItSuite(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
             usage: usage_outcome.as_ref(),
         });
         let cur = *section.read();
-        if !list.contains(&cur) {
-            if let Some(first) = list.first() {
+        if let Some(restored) = restore_section(&list, cur) {
+            if restored != cur {
                 let mut next = section;
-                next.set(*first);
+                next.set(restored);
             }
         }
     });
@@ -5494,6 +5807,124 @@ mod suite_tests {
             sync: "Local record".to_owned(),
             access_status: "granted".to_owned(),
         }
+    }
+
+    struct StampPort(&'static str);
+
+    impl ItPort for StampPort {
+        fn list_entries<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, EntryPage> {
+            Box::pin(async {
+                Ok(EntryPage {
+                    items: Vec::new(),
+                    total: 0,
+                    next_cursor: None,
+                })
+            })
+        }
+
+        fn get_entry<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<EntryDetail>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> Fut<'a, AssignmentPage> {
+            Box::pin(async {
+                Ok(AssignmentPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn get_assignment<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Assignment>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn directory_scope_stamp(&self) -> String {
+            self.0.to_owned()
+        }
+    }
+
+    #[test]
+    fn scope_key_changes_with_slug_stamp_and_port_instance() {
+        let first: Arc<dyn ItPort> = Arc::new(StampPort("co-1"));
+        let same_stamp: Arc<dyn ItPort> = Arc::new(StampPort("co-1"));
+        let other_company: Arc<dyn ItPort> = Arc::new(StampPort("co-2"));
+        let base = scope_key(&first, "acme");
+        assert_eq!(scope_key(&first, "acme"), base);
+        assert_ne!(scope_key(&first, "northstar"), base);
+        assert_ne!(scope_key(&other_company, "acme"), base);
+        assert_ne!(scope_key(&same_stamp, "acme"), base);
+    }
+
+    #[test]
+    fn scoped_rejects_stale_data_and_error() {
+        let prior = "prior".to_owned();
+        let current = "current".to_owned();
+        assert!(matches!(scoped(&prior, &current, Ok(1)), None));
+        assert!(matches!(
+            scoped::<i32, String>(&prior, &current, Err(ItError::NotFound)),
+            None
+        ));
+        assert!(matches!(scoped(&current, &current, Ok(1)), Some(Ok(1))));
+        assert!(matches!(
+            scoped::<i32, String>(&current, &current, Err(ItError::NotFound)),
+            Some(Err(ItError::NotFound))
+        ));
+        let came = (AgentKind::Version, "same".to_owned());
+        let want = (AgentKind::Pool, "same".to_owned());
+        assert!(matches!(scoped(&came, &want, Ok(1)), None));
+    }
+
+    #[test]
+    fn scoped_record_distinguishes_pending_unselected_and_stale() {
+        let prior = "prior".to_owned();
+        let current = "current".to_owned();
+        let want = Some(current.clone());
+        assert!(matches!(scoped_record::<i32, String>(&None, &want), None));
+        assert!(matches!(
+            scoped_record::<i32, String>(&Some(None), &want),
+            None
+        ));
+        assert!(matches!(
+            scoped_record(&Some(Some((current.clone(), Ok(Some(1))))), &want),
+            Some(Ok(Some(1)))
+        ));
+        assert!(matches!(
+            scoped_record::<i32, String>(&Some(Some((current.clone(), Ok(None)))), &want),
+            Some(Ok(None))
+        ));
+        assert!(matches!(
+            scoped_record::<i32, String>(
+                &Some(Some((current.clone(), Err(ItError::NotFound)))),
+                &want
+            ),
+            Some(Err(ItError::NotFound))
+        ));
+        assert!(matches!(
+            scoped_record(&Some(Some((prior.clone(), Ok(Some(1))))), &want),
+            None
+        ));
+        assert!(matches!(
+            scoped_record::<i32, String>(
+                &Some(Some((prior.clone(), Err(ItError::NotFound)))),
+                &want
+            ),
+            None
+        ));
+        assert!(matches!(
+            scoped_record(&Some(Some((current.clone(), Ok(Some(1))))), &None),
+            None
+        ));
+        let came = (AgentKind::Version, "same".to_owned());
+        let kind_want = Some((AgentKind::Pool, "same".to_owned()));
+        assert!(matches!(
+            scoped_record(&Some(Some((came, Ok(Some(1))))), &kind_want),
+            None
+        ));
+        let came = (AgentKind::Pool, "same".to_owned());
+        assert!(matches!(
+            scoped_record(&Some(Some((came, Ok(Some(1))))), &kind_want),
+            Some(Ok(Some(1)))
+        ));
     }
 
     #[test]
@@ -5966,6 +6397,31 @@ mod suite_tests {
         );
     }
 
+    #[test]
+    fn access_setup_revoked_errors_deny_and_match_reload_set() {
+        assert!(grant_revoked(&ItError::Unauthorized));
+        assert!(grant_revoked(&ItError::Denied("revoked".to_owned())));
+        assert!(grant_revoked(&ItError::NotFound));
+        assert!(!grant_revoked(&ItError::Unavailable("down".to_owned())));
+        assert!(!grant_revoked(&ItError::Invalid("bad".to_owned())));
+        assert!(!grant_revoked(&ItError::Conflict("stale".to_owned())));
+        assert!(!grant_revoked(&ItError::Uncertain("lost".to_owned())));
+        for error in [
+            ItError::Unauthorized,
+            ItError::Denied("revoked".to_owned()),
+            ItError::NotFound,
+        ] {
+            let denied: Result<AccessSnapshot, ItError> = Err(error);
+            assert_eq!(
+                section_grant(Section::AccessSetup, None, None, None, Some(&denied)),
+                Grant::Denied
+            );
+            assert!(
+                !open_sections(None, None, None, Some(&denied)).contains(&Section::AccessSetup)
+            );
+        }
+    }
+
     fn empty_agents() -> Result<AgentPage, ItError> {
         Ok(AgentPage {
             catalog: Vec::new(),
@@ -6154,6 +6610,23 @@ mod suite_tests {
     }
 
     #[test]
+    fn restore_section_falls_back_when_selection_revoked() {
+        let open = vec![
+            Section::Entries,
+            Section::Assignments,
+            Section::Usage,
+        ];
+        assert_eq!(
+            restore_section(&open, Section::Assignments),
+            Some(Section::Assignments)
+        );
+        assert_eq!(restore_section(&open, Section::Home), Some(Section::Entries));
+        assert_eq!(restore_section(&[], Section::Home), None);
+        assert_eq!(step_in(&open, Section::Home, true), Some(Section::Entries));
+        assert_eq!(step_in(&open, Section::Home, false), Some(Section::Usage));
+    }
+
+    #[test]
     fn denied_tiles_stay_closed_and_unknown_sections_retry_without_mounting() {
         assert!(!tile_open(Grant::Denied));
         assert!(tile_open(Grant::Pending));
@@ -6219,5 +6692,45 @@ mod suite_tests {
             section_grant(Section::Home, None, Some(&asg), None, None),
             Grant::Pending
         );
+    }
+
+    #[test]
+    fn apply_blocked_while_attempt_pending_or_failed_present() {
+        let held = HeldApply {
+            token: "preview-token".to_owned(),
+            key: "it-access-0123456789abcdef0123456789abcdef".to_owned(),
+        };
+        assert!(apply_blocked(&Some(held), &None));
+        assert!(apply_blocked(
+            &None,
+            &Some(ItError::Invalid("bad change".to_owned()))
+        ));
+        assert!(apply_blocked(
+            &None,
+            &Some(ItError::Uncertain("lost".to_owned()))
+        ));
+        assert!(!apply_blocked(&None, &None));
+    }
+
+    #[test]
+    fn revoke_blocked_while_pending_or_write_locked() {
+        assert!(revoke_blocked(&Some("attempt".to_owned()), &None));
+        assert!(revoke_blocked(
+            &None::<String>,
+            &Some(ItError::Uncertain("lost".to_owned()))
+        ));
+        assert!(revoke_blocked(
+            &None::<String>,
+            &Some(ItError::Unavailable("offline".to_owned()))
+        ));
+        assert!(revoke_blocked(
+            &None::<String>,
+            &Some(ItError::Conflict("stale".to_owned()))
+        ));
+        assert!(!revoke_blocked(
+            &None::<String>,
+            &Some(ItError::Invalid("bad reason".to_owned()))
+        ));
+        assert!(!revoke_blocked(&None::<String>, &None));
     }
 }

@@ -5,7 +5,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
-use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::{Context, ContextIdentity, Transport, TransportResponse};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -732,6 +732,134 @@ pub struct Workspace {
     pub application_new_work: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DirectoryMode {
+    Oidc,
+    Ldaps,
+}
+
+impl DirectoryMode {
+    pub fn wire(self) -> &'static str {
+        match self {
+            DirectoryMode::Oidc => "oidc",
+            DirectoryMode::Ldaps => "ldaps",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoginDirectory {
+    pub id: String,
+    pub name: String,
+    pub mode: DirectoryMode,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoginEntry {
+    pub next: String,
+    pub session_expired: bool,
+    pub directory: Option<LoginDirectory>,
+    pub show_registration: bool,
+}
+
+pub fn login_entry(
+    next: Option<&str>,
+    connection: Option<&str>,
+    reason: Option<&str>,
+    show_registration: bool,
+    row: Option<&Value>,
+) -> LoginEntry {
+    LoginEntry {
+        next: login_next(next).unwrap_or_else(|| "/".to_owned()),
+        session_expired: reason == Some("sign_in"),
+        directory: login_connection_id(connection)
+            .and_then(|want| row.and_then(|row| login_directory_of(row, want))),
+        show_registration,
+    }
+}
+
+fn login_directory_of(row: &Value, want: &str) -> Option<LoginDirectory> {
+    if req_text(row, "id").as_deref() != Some(want)
+        || req_text(row, "status").as_deref() != Some("active")
+    {
+        return None;
+    }
+    let name = req_text(row, "name")?;
+    if name.chars().count() > 200
+        || name.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}')
+    {
+        return None;
+    }
+    let mode = match row.get("config")?.get("mode")?.as_str()? {
+        "oidc" => DirectoryMode::Oidc,
+        "ldaps" => DirectoryMode::Ldaps,
+        _ => return None,
+    };
+    Some(LoginDirectory {
+        id: want.to_owned(),
+        name,
+        mode,
+    })
+}
+
+fn login_connection_id(value: Option<&str>) -> Option<&str> {
+    let value = value?;
+    let ok = value.len() == 36 && value.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
+    ok.then_some(value)
+}
+
+fn login_next(value: Option<&str>) -> Option<String> {
+    let value = value?;
+    if value.encode_utf16().count() > 2000 || value.chars().any(|c| c <= ' ') {
+        return None;
+    }
+    if !value.starts_with("/holdings/") && !value.starts_with("/platform/") {
+        return None;
+    }
+    let path = value.split(['?', '#']).next().unwrap_or(value);
+    if path.contains('\\') || !login_path_ok(path) {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
+fn login_path_ok(path: &str) -> bool {
+    let Some(rest) = path
+        .strip_prefix("/holdings/")
+        .or_else(|| path.strip_prefix("/platform/"))
+    else {
+        return false;
+    };
+    if rest.is_empty() || rest.starts_with('/') {
+        return false;
+    }
+    if path.split('/').any(|segment| {
+        let lower = segment.to_ascii_lowercase();
+        matches!(lower.as_str(), "." | ".." | "%2e" | "%2e%2e" | ".%2e" | "%2e.")
+    }) {
+        return false;
+    }
+    let bytes = path.as_bytes();
+    let mut index = 0;
+    while index + 2 < bytes.len() {
+        if bytes[index] == b'%' {
+            let lower = path[index + 1..index + 3].to_ascii_lowercase();
+            if lower.bytes().all(|b| b.is_ascii_hexdigit())
+                && (lower == "2f"
+                    || lower == "5c"
+                    || lower.starts_with('0')
+                    || lower.starts_with('1'))
+            {
+                return false;
+            }
+            index += 3;
+        } else {
+            index += 1;
+        }
+    }
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecruitError {
     Unauthorized,
@@ -1033,6 +1161,9 @@ pub trait RecruitPort: Send + Sync {
     fn document_href(&self, _link_id: &str, _preview: bool) -> Option<String> {
         None
     }
+    fn scope_stamp(&self) -> String {
+        String::new()
+    }
     #[allow(clippy::too_many_arguments)]
     fn add_candidate_document<'a>(
         &'a self,
@@ -1093,13 +1224,20 @@ pub trait RecruitPort: Send + Sync {
     }
 }
 
-const CTX_HEADERS: [&str; 6] = [
-    "x-erpx-context-company",
-    "x-erpx-context-assignment",
-    "x-erpx-context-revision",
-    "x-erpx-context-assignment-version",
-    "x-erpx-workspace-branch",
-    "x-erpx-workspace-department",
+const STALE_HEADERS: [&str; 13] = [
+    "x-erpx-context-branch",
+    "x-erpx-context-department",
+    "x-erpx-context-branch-id",
+    "x-erpx-context-department-id",
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
+    "x-erpx-context-role",
+    "x-erpx-context-roles",
+    "x-erpx-context-permissions",
+    "x-erpx-context-actor",
+    "x-erpx-talent-documents",
+    "x-erpx-talent-write",
 ];
 
 pub struct HttpRecruitPort<T: Transport> {
@@ -1142,6 +1280,8 @@ impl<T: Transport> HttpRecruitPort<T> {
             && user_id.chars().all(|ch| (' '..='~').contains(&ch))
         {
             self.context_user = Some(user_id);
+        } else {
+            self.context_user = None;
         }
         self
     }
@@ -1152,42 +1292,40 @@ impl<T: Transport> HttpRecruitPort<T> {
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
-        if let Some(context) = &self.context {
-            out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
-            out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((CTX_HEADERS[2].to_owned(), context.revision().to_string()));
-            out.push((
-                CTX_HEADERS[3].to_owned(),
-                context.assignment_version().to_string(),
-            ));
-            if let Some(branch) = context.branch() {
-                out.push((CTX_HEADERS[4].to_owned(), branch.to_owned()));
-            }
-            if let Some(department) = context.department() {
-                out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
-            }
-        }
-        if let Some(user_id) = &self.context_user {
-            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
-            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
-        }
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
-        }
+        let mut out = erpx_client::legal_wire::scoped_headers(
+            &self.headers,
+            self.context.as_ref(),
+            self.context_user.as_deref(),
+        );
+        out.retain(|(name, _)| {
+            !STALE_HEADERS
+                .iter()
+                .any(|seen| seen.eq_ignore_ascii_case(name))
+                && (self.context_user.is_some()
+                    || !name.eq_ignore_ascii_case("x-erpx-context-user"))
+        });
         out
+    }
+
+    fn require_hire_context(&self) -> Result<(), RecruitError> {
+        match &self.context {
+            Some(_) => Ok(()),
+            None => Err(RecruitError::Invalid(
+                "Company context is required for hire handoffs.".into(),
+            )),
+        }
+    }
+
+    fn check_company_scope(&self, seen: &str) -> Result<(), RecruitError> {
+        match &self.context {
+            Some(context) if context.company() == seen => Ok(()),
+            Some(_) => Err(RecruitError::Unavailable(
+                "hire handoff company mismatch".into(),
+            )),
+            None => Err(RecruitError::Invalid(
+                "Company context is required for hire handoffs.".into(),
+            )),
+        }
     }
 
     fn url(&self, suffix: &str) -> String {
@@ -1292,6 +1430,23 @@ impl<T: Transport> HttpRecruitPort<T> {
     fn get_files(&self, suffix: &str) -> Result<TransportResponse, RecruitError> {
         let url = self.files_url(suffix);
         self.send_url(&url).map_err(Fetch::into_error)
+    }
+
+    fn get_files_opt(
+        &self,
+        suffix: &str,
+        not_found_codes: &[&str],
+    ) -> Result<Option<TransportResponse>, RecruitError> {
+        let url = self.files_url(suffix);
+        match self.send_url(&url) {
+            Ok(reply) => Ok(Some(reply)),
+            Err(Fetch::Http {
+                status: 404,
+                code: Some(code),
+                ..
+            }) if not_found_codes.contains(&code.as_str()) => Ok(None),
+            Err(error) => Err(error.into_error()),
+        }
     }
 
     fn post_files(
@@ -1509,10 +1664,15 @@ impl<T: Transport> HttpRecruitPort<T> {
         let reservation = self.reserve_document_file(&set_id, file, &reserve_key)?;
         self.upload_document_bytes(&reservation, file)?;
         let page = self.list_documents(target_type, target_id, purpose, expected_version)?;
-        let appeared = page
-            .items
-            .iter()
-            .any(|set| set.links.iter().any(|link| link.id == reservation.attachment_link_id));
+        let appeared = page.items.iter().any(|set| {
+            set.id == set_id
+                && set.links.iter().any(|link| {
+                    link.id == reservation.attachment_link_id
+                        && link.filename == file.name.trim()
+                        && link.media_type == file.media_type
+                        && link.bytes == Some(file.bytes.len() as i64)
+                })
+        });
         if !appeared {
             return Err(RecruitError::Unavailable(
                 "The uploaded document did not appear after saving. Refresh the documents."
@@ -1545,6 +1705,12 @@ impl<T: Transport> HttpRecruitPort<T> {
             .ok_or_else(|| {
                 RecruitError::Unavailable("The document set is no longer available.".into())
             })?;
+        let bound = set.state == "bound"
+            && !set.links.is_empty()
+            && set.links.iter().all(|link| link.ready());
+        if bound {
+            return Ok(page);
+        }
         if set.state != "draft"
             || set.links.is_empty()
             || !set.links.iter().all(|link| {
@@ -2428,6 +2594,7 @@ fn hire_handoff_detail_of(data: &Value, id: &str) -> Result<HireHandoffDetail, R
     let detail_id = req_text(&row, "id").ok_or_else(malformed)?;
     if detail_id != id
         || status != "open"
+        || !matches!(candidate_status.as_str(), "active" | "withdrawn" | "erased")
         || (!erased && offer_status != "accepted")
         || (!erased && source_offer_version != offer_version)
         || (!erased && !email.contains('@'))
@@ -3840,11 +4007,7 @@ fn application_create_receipt_of(
 }
 
 fn data_of(body: &str) -> Result<Value, RecruitError> {
-    let root: Value =
-        serde_json::from_str(body).map_err(|error| RecruitError::Unavailable(error.to_string()))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| RecruitError::Unavailable("missing data envelope".into()))
+    erpx_client::wire::data_envelope(body).map_err(RecruitError::Unavailable)
 }
 
 fn rows_of<'a>(data: &'a Value, key: &str, label: &str) -> Result<&'a Vec<Value>, RecruitError> {
@@ -3854,6 +4017,19 @@ fn rows_of<'a>(data: &'a Value, key: &str, label: &str) -> Result<&'a Vec<Value>
 }
 
 impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
+    fn scope_stamp(&self) -> String {
+        let base = if self.context.is_none() && self.context_user.is_none() {
+            self.slug.clone()
+        } else {
+            format!(
+                "{}\u{1f}{}",
+                self.slug,
+                ContextIdentity::stamp_with_user(&self.context, self.context_user.as_deref())
+            )
+        };
+        ContextIdentity::stamp_with_selector(&base, &self.send_headers())
+    }
+
     fn list_requisitions<'a>(&'a self) -> Fut<'a, RequisitionPage> {
         Box::pin(async move {
             let reply = self.get("/requisitions")?;
@@ -4240,6 +4416,7 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
 
     fn list_hire_handoffs<'a>(&'a self) -> Fut<'a, Vec<HireHandoffQueueRow>> {
         Box::pin(async move {
+            self.require_hire_context()?;
             let reply = self.get("/hire-handoffs")?;
             let data = data_of(&reply.body)?;
             let rows = rows_of(&data, "handoffs", "hire handoff")?;
@@ -4254,26 +4431,37 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
 
     fn get_hire_handoff<'a>(&'a self, id: &'a str) -> Fut<'a, Option<HireHandoffDetail>> {
         Box::pin(async move {
-            check_id(id, "hire handoff id is required")?;
+            if !hire_id_ok(id) {
+                return Err(RecruitError::Invalid(
+                    "hire handoff id is required".into(),
+                ));
+            }
+            self.require_hire_context()?;
             let suffix = format!("/hire-handoffs/{}", escape(id));
             let Some(reply) = self.get_opt(&suffix, &["HIRE_HANDOFF_NOT_FOUND"])? else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(Some(hire_handoff_detail_of(&data, id)?))
+            let detail = hire_handoff_detail_of(&data, id)?;
+            self.check_company_scope(&detail.company_id)?;
+            Ok(Some(detail))
         })
     }
 
     fn get_hire_workspace<'a>(&'a self, id: &'a str) -> Fut<'a, Option<HireWorkspace>> {
         Box::pin(async move {
             check_id(id, "hire handoff id is required")?;
+            self.require_hire_context()?;
             let suffix = format!("/people/hire-handoffs/{}/pay-groups", escape(id.trim()));
-            let reply = self.get_files(&suffix)?;
+            let Some(reply) = self.get_files_opt(&suffix, &["HIRE_HANDOFF_NOT_FOUND"])? else {
+                return Ok(None);
+            };
             let data = data_of(&reply.body)?;
-            hire_workspace_of(&data, id.trim()).ok_or_else(|| {
+            let workspace = hire_workspace_of(&data, id.trim()).ok_or_else(|| {
                 RecruitError::Unavailable("malformed hire handoff workspace".into())
-            })
-            .map(Some)
+            })?;
+            self.check_company_scope(&workspace.company_id)?;
+            Ok(Some(workspace))
         })
     }
 
@@ -4283,6 +4471,7 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
         key: &'a str,
     ) -> Fut<'a, HirePayGroupCreated> {
         Box::pin(async move {
+            self.require_hire_context()?;
             if !valid_command_key(key) {
                 return Err(RecruitError::Invalid(
                     "Use a valid Idempotency-Key for this action.".into(),
@@ -4309,6 +4498,7 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
         key: &'a str,
     ) -> Fut<'a, HireConsumed> {
         Box::pin(async move {
+            self.require_hire_context()?;
             if !valid_command_key(key) {
                 return Err(RecruitError::Invalid(
                     "Use a valid Idempotency-Key for this action.".into(),
@@ -4516,8 +4706,9 @@ mod tests {
         workspace_of, document_context_of, document_page_of, upload_file_ok, upload_media_type,
         UploadFile, HireConsume, HirePayGroupCreate, HttpRecruitPort, RecruitPort,
         hire_workspace_of, hire_consumed_of, hire_pay_group_created_of, BytesTransport,
+        DirectoryMode, LoginDirectory, login_entry,
     };
-    use erpx_client::{Transport, TransportResponse};
+    use erpx_client::{Context, Transport, TransportResponse};
     use std::future::Future;
     use std::sync::{Arc, Mutex};
     use std::task::{Context as TaskContext, Poll, Waker};
@@ -4597,6 +4788,385 @@ mod tests {
         ) -> Result<TransportResponse, String> {
             Err("patch is not used".to_owned())
         }
+    }
+
+    #[test]
+    fn http_scope_stamp_tracks_actor_company_branch_assignment() {
+        let ctx = |company: &str, branch: Option<&str>, revision: u64| {
+            Context::new(
+                company,
+                "asg1",
+                revision,
+                3,
+                branch.map(str::to_owned),
+                None,
+            )
+            .expect("context")
+        };
+        let build = |context: Context, user: Option<&str>| {
+            let port = HttpRecruitPort::new(
+                "https://example.test",
+                "acme",
+                Vec::new(),
+                Rec::new(200, "{}"),
+            )
+            .with_context(context);
+            match user {
+                Some(user) => port.with_context_user(user),
+                None => port,
+            }
+        };
+        let plain =
+            HttpRecruitPort::new("https://example.test", "acme", Vec::new(), Rec::new(200, "{}"));
+        assert_eq!(plain.scope_stamp(), "4:acme|0|");
+        let first = build(ctx("co1", Some("bkk"), 7), Some("u-1"));
+        assert_eq!(first.scope_stamp(), build(ctx("co1", Some("bkk"), 7), Some("u-1")).scope_stamp());
+        assert_ne!(first.scope_stamp(), build(ctx("co2", Some("bkk"), 7), Some("u-1")).scope_stamp());
+        assert_ne!(first.scope_stamp(), build(ctx("co1", Some("cnx"), 7), Some("u-1")).scope_stamp());
+        assert_ne!(first.scope_stamp(), build(ctx("co1", Some("bkk"), 8), Some("u-1")).scope_stamp());
+        assert_ne!(first.scope_stamp(), build(ctx("co1", Some("bkk"), 7), Some("u-2")).scope_stamp());
+        assert_ne!(first.scope_stamp(), build(ctx("co1", Some("bkk"), 7), None).scope_stamp());
+        assert_ne!(first.scope_stamp(), plain.scope_stamp());
+    }
+
+    #[test]
+    fn plain_requested_company_changes_scope_stamp() {
+        fn plain(selector: Option<&str>) -> HttpRecruitPort<Rec> {
+            let mut headers =
+                vec![("authorization".to_owned(), "Bearer secret-token".to_owned())];
+            if let Some(value) = selector {
+                headers.push(("x-erpx-requested-company".to_owned(), value.to_owned()));
+            }
+            HttpRecruitPort::new("https://example.test", "acme", headers, Rec::new(200, "{}"))
+        }
+        let missing = plain(None).scope_stamp();
+        let first = plain(Some("co-a")).scope_stamp();
+        let second = plain(Some("co-b")).scope_stamp();
+        assert_eq!(missing, "4:acme|0|");
+        assert_eq!(first, "4:acme|1|4:co-a;");
+        assert_ne!(missing, first);
+        assert_ne!(first, second);
+        assert_ne!(missing, plain(Some("")).scope_stamp());
+        fn multi(values: &[&str]) -> String {
+            let mut headers =
+                vec![("authorization".to_owned(), "Bearer [REDACTED]".to_owned())];
+            for value in values {
+                headers.push(("x-erpx-requested-company".to_owned(), (*value).to_owned()));
+            }
+            HttpRecruitPort::new("https://example.test", "acme", headers, Rec::new(200, "{}"))
+                .scope_stamp()
+        }
+        assert_eq!(multi(&[]), missing);
+        assert_ne!(multi(&[]), multi(&[""]));
+        assert_ne!(multi(&["ab", "c"]), multi(&["a", "bc"]));
+        assert_ne!(multi(&["a;1:b"]), multi(&["a", "b"]));
+        assert_ne!(multi(&["a|1:b;"]), multi(&["a"]));
+        let colliding_base = HttpRecruitPort::new(
+            "https://example.test",
+            "x|1|1:a",
+            vec![("authorization".to_owned(), "Bearer [REDACTED]".to_owned())],
+            Rec::new(200, "{}"),
+        )
+        .scope_stamp();
+        let colliding_selector = {
+            let mut headers =
+                vec![("authorization".to_owned(), "Bearer [REDACTED]".to_owned())];
+            headers.push(("x-erpx-requested-company".to_owned(), "a".to_owned()));
+            HttpRecruitPort::new("https://example.test", "x", headers, Rec::new(200, "{}"))
+                .scope_stamp()
+        };
+        assert_eq!(colliding_base, "7:x|1|1:a|0|");
+        assert_eq!(colliding_selector, "1:x|1|1:a;");
+        assert_ne!(colliding_base, colliding_selector);
+        assert!(!first.contains("secret-token"));
+        let sent: Vec<String> = plain(Some("co-a"))
+            .send_headers()
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-requested-company"))
+            .map(|(_, value)| value.clone())
+            .collect();
+        assert_eq!(sent, ["co-a"]);
+    }
+
+    #[test]
+    fn stale_window_identity_never_overrides_current_scope() {
+        let stale: Vec<(String, String)> = [
+            ("host", "acme.jesadakorn.com"),
+            ("authorization", "Bearer current"),
+            ("x-custom", "kept"),
+            ("x-erpx-context-company", "stale-company"),
+            ("x-erpx-context-assignment", "stale-assignment"),
+            ("x-erpx-context-revision", "99"),
+            ("x-erpx-context-assignment-version", "99"),
+            ("x-erpx-workspace-branch", "stale-branch"),
+            ("x-erpx-workspace-department", "stale-department"),
+            ("X-ERPX-CONTEXT-USER", "stale-user"),
+            ("x-erpx-context-user", "stale-user-2"),
+            ("x-erpx-context-branch", "stale-branch"),
+            ("x-erpx-context-department", "stale-department"),
+            ("x-erpx-context-branch-id", "stale-branch-id"),
+            ("x-erpx-context-department-id", "stale-department-id"),
+            ("x-erpx-context-role", "stale-role"),
+            ("x-erpx-context-roles", "stale-roles"),
+            ("x-erpx-context-module", "stale-module"),
+            ("x-erpx-context-destination", "stale-destination"),
+            ("x-erpx-context-proof", "stale-proof"),
+            ("x-erpx-context-permissions", "stale-permissions"),
+            ("x-erpx-context-actor", "stale-actor"),
+            ("x-erpx-talent-documents", "1"),
+            ("x-erpx-talent-write", "1"),
+        ]
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+        let values = |headers: &[(String, String)], name: &str| -> Vec<String> {
+            headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+                .collect()
+        };
+        let absent = [
+            "x-erpx-context-branch",
+            "x-erpx-context-department",
+            "x-erpx-context-branch-id",
+            "x-erpx-context-department-id",
+            "x-erpx-context-role",
+            "x-erpx-context-roles",
+            "x-erpx-context-module",
+            "x-erpx-context-destination",
+            "x-erpx-context-proof",
+            "x-erpx-context-permissions",
+            "x-erpx-context-actor",
+            "x-erpx-talent-documents",
+            "x-erpx-talent-write",
+        ];
+        let current = HttpRecruitPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale.clone(),
+            Rec::new(200, "{}"),
+        )
+        .with_context(
+            Context::new(
+                "company-1",
+                "assign-1",
+                7,
+                3,
+                Some("main".to_owned()),
+                Some("talent".to_owned()),
+            )
+            .expect("test context"),
+        )
+        .with_context_user("u-1");
+        let headers = current.send_headers();
+        assert_eq!(values(&headers, "x-erpx-context-company"), ["company-1"]);
+        assert_eq!(values(&headers, "x-erpx-context-assignment"), ["assign-1"]);
+        assert_eq!(values(&headers, "x-erpx-context-revision"), ["7"]);
+        assert_eq!(
+            values(&headers, "x-erpx-context-assignment-version"),
+            ["3"]
+        );
+        assert_eq!(values(&headers, "x-erpx-workspace-branch"), ["main"]);
+        assert_eq!(values(&headers, "x-erpx-workspace-department"), ["talent"]);
+        assert_eq!(values(&headers, "x-erpx-context-user"), ["u-1"]);
+        for name in absent {
+            assert!(values(&headers, name).is_empty(), "{name}");
+        }
+        assert_eq!(values(&headers, "host"), ["acme.jesadakorn.com"]);
+        assert_eq!(values(&headers, "authorization"), ["Bearer current"]);
+        assert_eq!(values(&headers, "x-custom"), ["kept"]);
+        let unscoped = HttpRecruitPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale,
+            Rec::new(200, "{}"),
+        )
+        .with_context_user("");
+        let headers = unscoped.send_headers();
+        for name in [
+            "x-erpx-context-company",
+            "x-erpx-context-assignment",
+            "x-erpx-context-revision",
+            "x-erpx-context-assignment-version",
+            "x-erpx-workspace-branch",
+            "x-erpx-workspace-department",
+            "x-erpx-context-user",
+        ] {
+            assert!(values(&headers, name).is_empty(), "{name}");
+        }
+        for name in absent {
+            assert!(values(&headers, name).is_empty(), "{name}");
+        }
+        assert_eq!(values(&headers, "host"), ["acme.jesadakorn.com"]);
+        assert_eq!(values(&headers, "authorization"), ["Bearer current"]);
+        assert_eq!(values(&headers, "x-custom"), ["kept"]);
+    }
+
+    #[test]
+    fn rejected_second_context_user_clears_prior_actor() {
+        let headers = vec![
+            ("authorization".to_owned(), "Bearer current".to_owned()),
+            ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ("X-ERPX-CONTEXT-USER".to_owned(), "stale-user-2".to_owned()),
+        ];
+        let values = |seen: &[(String, String)], name: &str| -> Vec<String> {
+            seen.iter()
+                .filter(|(header, _)| header.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+                .collect()
+        };
+        let long = "x".repeat(257);
+        for rejected in ["", "bad\nuser", long.as_str()] {
+            let port = HttpRecruitPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                headers.clone(),
+                Rec::new(200, "{}"),
+            )
+            .with_context(
+                Context::new(
+                    "company-1",
+                    "assign-1",
+                    7,
+                    3,
+                    Some("main".to_owned()),
+                    Some("talent".to_owned()),
+                )
+                .expect("test context"),
+            )
+            .with_context_user("u-1");
+            let before = port.scope_stamp();
+            let port = port.with_context_user(rejected);
+            assert_ne!(before, port.scope_stamp(), "{rejected:?}");
+            let seen = port.send_headers();
+            assert!(values(&seen, "x-erpx-context-user").is_empty(), "{rejected:?}");
+            assert_eq!(values(&seen, "authorization"), ["Bearer current"]);
+            assert_eq!(values(&seen, "x-erpx-context-company"), ["company-1"]);
+            let cleared = port.scope_stamp();
+            let port = port.with_context_user(rejected);
+            assert_eq!(cleared, port.scope_stamp());
+        }
+        let port = HttpRecruitPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            headers.clone(),
+            Rec::new(200, "{}"),
+        )
+        .with_context_user("u-1")
+        .with_context(
+            Context::new(
+                "company-1",
+                "assign-1",
+                7,
+                3,
+                Some("main".to_owned()),
+                Some("talent".to_owned()),
+            )
+            .expect("test context"),
+        )
+        .with_document_transport(Arc::new(PutRec::new(200, "{}")));
+        let seen = port.send_headers();
+        assert_eq!(values(&seen, "x-erpx-context-user"), ["u-1"]);
+        assert_eq!(values(&seen, "x-erpx-context-company"), ["company-1"]);
+        let port = HttpRecruitPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            headers,
+            Rec::new(200, "{}"),
+        )
+        .with_context_user("u-1")
+        .with_context_user("u-2");
+        assert_eq!(values(&port.send_headers(), "x-erpx-context-user"), ["u-2"]);
+    }
+
+    #[test]
+    fn http_stale_context_record_never_reaches_wire() {
+        let transport = Rec::new(200, "{}");
+        let port = HttpRecruitPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                (
+                    "authorization".to_owned(),
+                    "Bearer current".to_owned(),
+                ),
+                (
+                    "x-erpx-context-record".to_owned(),
+                    "stale-1".to_owned(),
+                ),
+                (
+                    "X-ERPX-CONTEXT-RECORD".to_owned(),
+                    "stale-2".to_owned(),
+                ),
+                (
+                    "X-ErPx-Context-Record".to_owned(),
+                    "stale-3".to_owned(),
+                ),
+                (
+                    "x-erpx-context-record-extra".to_owned(),
+                    "keep-1".to_owned(),
+                ),
+                (
+                    "x-erpx-context-records".to_owned(),
+                    "keep-2".to_owned(),
+                ),
+            ],
+            transport.clone(),
+        )
+        .with_context(
+            Context::new(
+                "company-1",
+                "assign-1",
+                7,
+                3,
+                Some("main".to_owned()),
+                Some("talent".to_owned()),
+            )
+            .expect("test context"),
+        )
+        .with_context_user("u-1");
+        let values = |headers: &[(String, String)], name: &str| -> Vec<String> {
+            headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+                .collect()
+        };
+        port.get("/requisitions").expect("get");
+        port.post("/requisitions", "{}", "recruit-key-1")
+            .expect("post");
+        let calls = transport.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(calls[1].0, "POST {}");
+        for call in &calls {
+            let headers = &call.2;
+            assert!(
+                values(headers, "x-erpx-context-record").is_empty(),
+                "{}",
+                call.0
+            );
+            assert_eq!(
+                values(headers, "x-erpx-context-record-extra"),
+                ["keep-1"]
+            );
+            assert_eq!(values(headers, "x-erpx-context-records"), ["keep-2"]);
+            assert_eq!(
+                values(headers, "x-erpx-context-company"),
+                ["company-1"]
+            );
+            assert_eq!(values(headers, "x-erpx-context-user"), ["u-1"]);
+            assert_eq!(values(headers, "authorization"), ["Bearer current"]);
+        }
+        assert_eq!(
+            values(&calls[1].2, "content-type"),
+            ["application/json"]
+        );
+        assert_eq!(
+            values(&calls[1].2, "idempotency-key"),
+            ["recruit-key-1"]
+        );
     }
 
     #[test]
@@ -5891,7 +6461,7 @@ mod tests {
             "department_id": null, "offer_id": "offer1", "offer_version": 4,
             "offer_status": "accepted", "source_offer_version": 4,
             "application_id": "app1", "candidate_id": "cand1",
-            "candidate_version": 3, "candidate_status": "accepted",
+            "candidate_version": 3, "candidate_status": "active",
             "retention_until": "2028-03-01", "legal_name": "Jane Doe",
             "email": "jane.doe@example.com", "phone": null,
             "consent_evidence": "consent-form-1",
@@ -5915,6 +6485,20 @@ mod tests {
             hire_handoff_detail_of(&wrong_id, "hire1"),
             Err(RecruitError::Unavailable(_))
         ));
+        let mut bad_status = data.clone();
+        bad_status["handoff"]["candidate_status"] = json!("accepted");
+        assert!(matches!(
+            hire_handoff_detail_of(&bad_status, "hire1"),
+            Err(RecruitError::Unavailable(_))
+        ));
+        let mut withdrawn = data.clone();
+        withdrawn["handoff"]["candidate_status"] = json!("withdrawn");
+        assert_eq!(
+            hire_handoff_detail_of(&withdrawn, "hire1")
+                .expect("withdrawn detail")
+                .candidate_status,
+            "withdrawn"
+        );
         let mut unaccepted = data.clone();
         unaccepted["handoff"]["offer_status"] = json!("approved");
         assert!(matches!(
@@ -6255,7 +6839,7 @@ mod tests {
     #[test]
     fn http_hire_workspace_and_commands_use_people_routes_and_keys() {
         let workspace_rec = Rec::new(200, &json!({"data": hire_workspace_body()}).to_string());
-        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), workspace_rec.clone());
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), workspace_rec.clone()).with_context(hire_ctx());
         let found = run(port.get_hire_workspace("hand-1"))
             .expect("workspace read")
             .expect("some workspace");
@@ -6265,7 +6849,7 @@ mod tests {
         assert!(calls[0].1.ends_with("/api/v1/holdings/acme/people/hire-handoffs/hand-1/pay-groups"));
 
         let pay_rec = Rec::new(200, r#"{"data":{"id":"pg-1","handoffId":"hand-1","status":"active","currency":"THB"}}"#);
-        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), pay_rec.clone());
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), pay_rec.clone()).with_context(hire_ctx());
         let created = run(port.create_hire_pay_group(&hire_pay_group_req(), "rec-hire-pay-group-abc123"))
             .expect("pay group create");
         assert_eq!(created.id, "pg-1");
@@ -6285,7 +6869,7 @@ mod tests {
         assert!(matches!(err, RecruitError::Invalid(_)));
 
         let consume_rec = Rec::new(200, r#"{"data":{"id":"hire-consumption-k1","handoffId":"hand-1","personId":"person-1","engagementId":"eng-1","compensationId":"comp-1","status":"consumed","version":1,"reconciled":true}}"#);
-        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), consume_rec.clone());
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), consume_rec.clone()).with_context(hire_ctx());
         let consumed = run(port.consume_hire_handoff(&hire_consume_req(), "rec-hire-consume-abc123"))
             .expect("consume");
         assert_eq!(consumed.engagement_id, "eng-1");
@@ -6301,6 +6885,268 @@ mod tests {
         let err = run(port.consume_hire_handoff(&bad, "rec-hire-consume-abc123"))
             .expect_err("short evidence rejected before transport");
         assert!(matches!(err, RecruitError::Invalid(_)));
+    }
+
+    fn hire_ctx() -> Context {
+        Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context")
+    }
+
+    fn hire_detail_body() -> Value {
+        json!({"handoff": {
+            "id": "hire1", "company_id": "co1", "branch_id": "br1",
+            "department_id": null, "offer_id": "offer1", "offer_version": 4,
+            "offer_status": "accepted", "source_offer_version": 4,
+            "application_id": "app1", "candidate_id": "cand1",
+            "candidate_version": 3, "candidate_status": "active",
+            "retention_until": "2028-03-01", "legal_name": "Jane Doe",
+            "email": "jane.doe@example.com", "phone": null,
+            "consent_evidence": "consent-form-1",
+            "accepted_evidence": "signed-offer-1", "currency": "THB",
+            "base_amount_minor": 6500000, "start_date": "2027-03-01",
+            "job_title": "Engineer", "status": "open", "created_at": 42
+        }})
+    }
+
+    #[test]
+    fn http_hire_detail_fails_closed_on_scope_mismatch_and_denial() {
+        let mut foreign = hire_detail_body();
+        foreign["handoff"]["company_id"] = json!("co2");
+        let port = HttpRecruitPort::new(
+            "https://example.test",
+            "acme",
+            Vec::new(),
+            Rec::new(200, &json!({"data": foreign}).to_string()),
+        )
+        .with_context(hire_ctx());
+        assert_eq!(
+            run(port.get_hire_handoff("hire1")).expect_err("foreign company detail must fail"),
+            RecruitError::Unavailable("hire handoff company mismatch".to_owned())
+        );
+        let port = HttpRecruitPort::new(
+            "https://example.test",
+            "acme",
+            Vec::new(),
+            Rec::new(200, &json!({"data": hire_detail_body()}).to_string()),
+        )
+        .with_context(hire_ctx());
+        let detail = run(port.get_hire_handoff("hire1"))
+            .expect("scoped detail read")
+            .expect("detail present");
+        assert_eq!(detail.company_id, "co1");
+        let mut wrong_id = hire_detail_body();
+        wrong_id["handoff"]["id"] = json!("hire2");
+        let port = HttpRecruitPort::new(
+            "https://example.test",
+            "acme",
+            Vec::new(),
+            Rec::new(200, &json!({"data": wrong_id}).to_string()),
+        )
+        .with_context(hire_ctx());
+        let err = run(port.get_hire_handoff("hire1")).expect_err("mismatched detail must fail");
+        assert!(matches!(err, RecruitError::Unavailable(_)), "{err:?}");
+        let port = HttpRecruitPort::new(
+            "https://example.test",
+            "acme",
+            Vec::new(),
+            Rec::new(403, r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#),
+        )
+        .with_context(hire_ctx());
+        assert_eq!(
+            run(port.get_hire_handoff("hire1")).expect_err("denied detail must fail"),
+            RecruitError::Forbidden
+        );
+        let rec = Rec::new(
+            200,
+            &json!({"data": hire_detail_body()}).to_string(),
+        );
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), rec.clone())
+            .with_context(hire_ctx());
+        for bad_id in ["", " hire1 ", "hire\n1"] {
+            assert_eq!(
+                run(port.get_hire_handoff(bad_id)).expect_err("invalid handoff id must fail"),
+                RecruitError::Invalid("hire handoff id is required".to_owned()),
+                "{bad_id:?}"
+            );
+        }
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_hire_workspace_fails_closed_on_company_mismatch() {
+        let mut foreign = hire_workspace_body();
+        foreign["companyId"] = json!("co2");
+        let port = HttpRecruitPort::new(
+            "https://example.test",
+            "acme",
+            Vec::new(),
+            Rec::new(200, &json!({"data": foreign}).to_string()),
+        )
+        .with_context(hire_ctx());
+        assert_eq!(
+            run(port.get_hire_workspace("hand-1"))
+                .expect_err("foreign company workspace must fail"),
+            RecruitError::Unavailable("hire handoff company mismatch".to_owned())
+        );
+        let port = HttpRecruitPort::new(
+            "https://example.test",
+            "acme",
+            Vec::new(),
+            Rec::new(200, &json!({"data": hire_workspace_body()}).to_string()),
+        )
+        .with_context(hire_ctx());
+        let found = run(port.get_hire_workspace("hand-1"))
+            .expect("scoped workspace read")
+            .expect("workspace present");
+        assert_eq!(found.company_id, "co1");
+    }
+
+    #[test]
+    fn http_hire_workspace_hides_stale_handoff_and_keeps_denial() {
+        let port = HttpRecruitPort::new(
+            "https://example.test",
+            "acme",
+            Vec::new(),
+            Rec::new(
+                404,
+                r#"{"error":{"code":"HIRE_HANDOFF_NOT_FOUND","message":"Accepted hire handoff not found."}}"#,
+            ),
+        )
+        .with_context(hire_ctx());
+        assert_eq!(
+            run(port.get_hire_workspace("hand-1")).expect("stale workspace read hides"),
+            None
+        );
+        let port = HttpRecruitPort::new(
+            "https://example.test",
+            "acme",
+            Vec::new(),
+            Rec::new(404, r#"{"error":{"code":"OTHER_NOT_FOUND","message":"missing"}}"#),
+        )
+        .with_context(hire_ctx());
+        assert_eq!(
+            run(port.get_hire_workspace("hand-1")).expect_err("foreign 404 code must fail"),
+            RecruitError::NotFound
+        );
+        let port = HttpRecruitPort::new(
+            "https://example.test",
+            "acme",
+            Vec::new(),
+            Rec::new(403, r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#),
+        )
+        .with_context(hire_ctx());
+        assert_eq!(
+            run(port.get_hire_workspace("hand-1")).expect_err("denied workspace must fail"),
+            RecruitError::Forbidden
+        );
+    }
+
+    #[test]
+    fn http_hire_paths_fail_closed_without_context_and_legacy_reads_stay_open() {
+        let want = RecruitError::Invalid(
+            "Company context is required for hire handoffs.".to_owned(),
+        );
+        let rec = Rec::new(
+            200,
+            &json!({"data": hire_detail_body()}).to_string(),
+        );
+        let port =
+            HttpRecruitPort::new("https://example.test", "acme", Vec::new(), rec.clone());
+        assert_eq!(
+            run(port.get_hire_handoff("hire1"))
+                .expect_err("context-free hire detail must fail"),
+            want
+        );
+        assert!(rec.calls().is_empty());
+        let rec = Rec::new(
+            200,
+            &json!({"data": hire_workspace_body()}).to_string(),
+        );
+        let port =
+            HttpRecruitPort::new("https://example.test", "acme", Vec::new(), rec.clone());
+        assert_eq!(
+            run(port.get_hire_workspace("hand-1"))
+                .expect_err("context-free hire workspace must fail"),
+            want
+        );
+        assert!(rec.calls().is_empty());
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"pg-1","handoffId":"hand-1","status":"active","currency":"THB"}}"#,
+        );
+        let port =
+            HttpRecruitPort::new("https://example.test", "acme", Vec::new(), rec.clone());
+        assert_eq!(
+            run(port.create_hire_pay_group(
+                &hire_pay_group_req(),
+                "rec-hire-pay-group-abc123",
+            ))
+            .expect_err("context-free pay group create must fail"),
+            want
+        );
+        assert!(rec.calls().is_empty());
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"hire-consumption-k1","handoffId":"hand-1","personId":"person-1","engagementId":"eng-1","compensationId":"comp-1","status":"consumed","version":1,"reconciled":true}}"#,
+        );
+        let port =
+            HttpRecruitPort::new("https://example.test", "acme", Vec::new(), rec.clone());
+        assert_eq!(
+            run(port.consume_hire_handoff(
+                &hire_consume_req(),
+                "rec-hire-consume-abc123",
+            ))
+            .expect_err("context-free hire consume must fail"),
+            want
+        );
+        assert!(rec.calls().is_empty());
+        let rec = Rec::new(200, r#"{"data":{"requisitions":[]}}"#);
+        let port =
+            HttpRecruitPort::new("https://example.test", "acme", Vec::new(), rec.clone());
+        let page = run(port.list_requisitions()).expect("legacy requisition read");
+        assert!(page.items.is_empty());
+        assert_eq!(rec.calls().len(), 1);
+    }
+
+    #[test]
+    fn http_hire_queue_read_fails_closed_without_context_and_sends_once_with_it() {
+        let want = RecruitError::Invalid(
+            "Company context is required for hire handoffs.".to_owned(),
+        );
+        let rec = Rec::new(200, r#"{"data":{"handoffs":[]}}"#);
+        let port =
+            HttpRecruitPort::new("https://example.test", "acme", Vec::new(), rec.clone());
+        assert_eq!(
+            run(port.list_hire_handoffs()).expect_err("context-free hire queue must fail"),
+            want
+        );
+        assert!(rec.calls().is_empty());
+        let body = json!({"data": {"handoffs": [{
+            "id": "hire1", "offer_id": "offer1", "application_id": "app1",
+            "candidate_id": "cand1", "candidate_version": 3, "offer_version": 4,
+            "currency": "THB", "base_amount_minor": 6500000,
+            "start_date": "2027-03-01", "job_title": "Engineer",
+            "legal_name": "Jane Doe", "candidate_status": "accepted",
+            "consumed": false, "created_at": 5
+        }]}});
+        let rec = Rec::new(200, &body.to_string());
+        let port =
+            HttpRecruitPort::new("https://example.test", "acme", Vec::new(), rec.clone())
+                .with_context(hire_ctx());
+        let rows = run(port.list_hire_handoffs()).expect("hire queue with context");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "hire1");
+        assert!(!rows[0].consumed);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0].1.ends_with("/talent/hire-handoffs"));
+        let companies: Vec<&str> = calls[0]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-company"))
+            .map(|(_, value)| value.as_str())
+            .collect();
+        assert_eq!(companies, ["co1"]);
     }
 
     #[derive(Clone)]
@@ -6556,6 +7402,51 @@ mod tests {
     }
 
     #[test]
+    fn http_bind_candidate_documents_replays_bound_set_without_posting() {
+        let bound = doc_set_json("bound", "bound", "available");
+        let script = Script::new(vec![(200, bound.as_str())]);
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), script.clone());
+        let page = run(port.bind_candidate_documents(
+            "set1",
+            "cand1",
+            "cv",
+            3,
+            "rec-document-bind-0123456789abcdef0123456789",
+        ))
+        .expect("bound bind replay");
+        assert_eq!(page.items[0].state, "bound");
+        assert!(page.items[0].links[0].ready());
+        assert_eq!(script.calls().len(), 1);
+    }
+
+    #[test]
+    fn http_add_candidate_document_refuses_link_outside_reserved_set() {
+        let created = json!({"data": {"id": "set1", "state": "draft", "targetType": "talent_candidate", "targetId": "cand1", "componentKind": "record", "purposeKey": "cv", "expectedTargetVersion": 3}}).to_string();
+        let reserved = json!({"data": {"uploadIntentId": "intent1", "attachmentLinkId": "link1", "uploadUrl": "/api/v1/holdings/acme/uploads/intent1/content", "expiresAt": 99}}).to_string();
+        let uploaded = json!({"data": {"uploadIntentId": "intent1", "attachmentLinkId": "link1", "sourceId": "src1", "state": "scan_pending", "status": "scan_pending"}}).to_string();
+        let after = json!({"data": [{"id": "other1", "state": "draft", "targetType": "talent_candidate", "targetId": "cand1", "componentKind": "record", "purposeKey": "cv", "expectedTargetVersion": 3, "requiredCount": 0, "links": [{"id": "link1", "filename": "cv.pdf", "mediaType": "application/pdf", "bytes": 3, "sourceState": "available", "linkState": "draft", "previewAvailable": true, "createdAt": 1, "expiresAt": 2}]}]}).to_string();
+        let script = Script::new(vec![
+            (200, r#"{"data":[]}"#),
+            (200, created.as_str()),
+            (200, reserved.as_str()),
+            (200, after.as_str()),
+        ]);
+        let put = PutRec::new(200, &uploaded);
+        let port = HttpRecruitPort::new("https://example.test", "acme", Vec::new(), script.clone())
+            .with_document_transport(Arc::new(put.clone()));
+        let err = run(port.add_candidate_document(
+            &doc_file(),
+            "cand1",
+            "cv",
+            3,
+            "rec-document-add-0123456789abcdef0123456789abcdef",
+        ))
+        .expect_err("link outside reserved set refused");
+        assert!(matches!(err, RecruitError::Unavailable(_)));
+        assert_eq!(put.calls().len(), 1);
+    }
+
+    #[test]
     fn http_document_writes_fail_closed_before_transport() {
         let key = "rec-document-add-0123456789abcdef0123456789abcdef";
         let quiet = Script::new(vec![]);
@@ -6610,5 +7501,157 @@ mod tests {
         .expect_err("foreign upload url rejected");
         assert!(matches!(err, RecruitError::Unavailable(_)));
         assert!(put.calls().is_empty());
+    }
+
+    const LOGIN_CONNECTION: &str = "123e4567-e89b-12d3-a456-426614174000";
+
+    fn login_row(id: &str, status: &str, mode: &str) -> Value {
+        json!({
+            "id": id,
+            "company_id": "company-1",
+            "name": "Acme Directory",
+            "provider": "active_directory",
+            "config": {"mode": mode, "secretProfile": "p1", "authority": "ad.acme.test"},
+            "status": status,
+            "version": 3,
+            "tested_version": 2,
+            "last_sync_at": 1700000000000i64,
+            "health": "healthy",
+            "last_error": null,
+            "created_by": "actor-1",
+            "created_at": 1690000000000i64,
+        })
+    }
+
+    #[test]
+    fn login_entry_shows_local_form_when_directory_lookup_fails() {
+        let entry = login_entry(
+            Some("/holdings/acme/people-organization/talent"),
+            Some(LOGIN_CONNECTION),
+            None,
+            true,
+            None,
+        );
+        assert_eq!(entry.next, "/holdings/acme/people-organization/talent");
+        assert_eq!(entry.directory, None);
+        assert!(!entry.session_expired);
+        assert!(entry.show_registration);
+    }
+
+    #[test]
+    fn login_entry_accepts_only_active_matching_directory() {
+        let row = login_row(LOGIN_CONNECTION, "active", "oidc");
+        let entry = login_entry(None, Some(LOGIN_CONNECTION), None, false, Some(&row));
+        assert_eq!(
+            entry.directory,
+            Some(LoginDirectory {
+                id: LOGIN_CONNECTION.to_owned(),
+                name: "Acme Directory".to_owned(),
+                mode: DirectoryMode::Oidc,
+            })
+        );
+        let ldaps = login_row(LOGIN_CONNECTION, "active", "ldaps");
+        assert_eq!(
+            login_entry(None, Some(LOGIN_CONNECTION), None, false, Some(&ldaps))
+                .directory
+                .map(|seen| seen.mode),
+            Some(DirectoryMode::Ldaps)
+        );
+
+        let other = login_row("223e4567-e89b-12d3-a456-426614174000", "active", "oidc");
+        assert_eq!(
+            login_entry(None, Some(LOGIN_CONNECTION), None, false, Some(&other)).directory,
+            None
+        );
+        let inactive = login_row(LOGIN_CONNECTION, "disabled", "oidc");
+        assert_eq!(
+            login_entry(None, Some(LOGIN_CONNECTION), None, false, Some(&inactive)).directory,
+            None
+        );
+        let bad_mode = login_row(LOGIN_CONNECTION, "active", "saml");
+        assert_eq!(
+            login_entry(None, Some(LOGIN_CONNECTION), None, false, Some(&bad_mode)).directory,
+            None
+        );
+        let upper_row = login_row(LOGIN_CONNECTION, "active", "oidc");
+        assert_eq!(
+            login_entry(
+                None,
+                Some(&LOGIN_CONNECTION.to_ascii_uppercase()),
+                None,
+                false,
+                Some(&upper_row),
+            )
+            .directory,
+            None
+        );
+    }
+
+    #[test]
+    fn login_entry_rejects_malformed_connection_without_directory() {
+        let row = login_row(LOGIN_CONNECTION, "active", "oidc");
+        for connection in [
+            None,
+            Some(""),
+            Some("not-a-uuid"),
+            Some("123e4567-e89b-12d3-a456-42661417400"),
+            Some("123e4567-e89b-12d3-a456-42661417400g"),
+            Some("123e4567-e89b-12d3-a456-426614174000\n"),
+        ] {
+            assert_eq!(
+                login_entry(None, connection, None, false, Some(&row)).directory,
+                None,
+                "{connection:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn login_entry_scopes_next_to_holding_and_platform_pages() {
+        for next in [
+            "/holdings/acme/people-organization/talent?tab=open#top",
+            "/holdings/acme/work?next=%2f",
+            "/platform/erpx-management/home",
+        ] {
+            assert_eq!(
+                login_entry(Some(next), None, None, false, None).next,
+                next,
+                "{next}"
+            );
+        }
+        for next in [
+            None,
+            Some(""),
+            Some("/"),
+            Some("/login?next=%2Fholdings%2Facme"),
+            Some("https://evil.test/holdings/acme"),
+            Some("//evil.test/holdings/acme"),
+            Some("/holdings"),
+            Some("/holdings/"),
+            Some("/holdings//talent"),
+            Some("/holdings/acme%2ftalent"),
+            Some("/holdings/acme%5ctalent"),
+            Some("/holdings/acme%00talent"),
+            Some("/holdings/acme/../platform/home"),
+            Some("/holdings/%2e%2e/platform/home"),
+            Some("/holdings\\acme/talent"),
+            Some("/holdings/acme/my work"),
+        ] {
+            assert_eq!(
+                login_entry(next, None, None, false, None).next,
+                "/",
+                "{next:?}"
+            );
+        }
+        let long = format!("/holdings/{}", "a".repeat(2000));
+        assert_eq!(login_entry(Some(&long), None, None, false, None).next, "/");
+    }
+
+    #[test]
+    fn login_entry_expires_notice_only_for_sign_in_reason() {
+        assert!(login_entry(None, None, Some("sign_in"), false, None).session_expired);
+        assert!(!login_entry(None, None, Some("sso_expired"), false, None).session_expired);
+        assert!(!login_entry(None, None, Some("Sign_In"), false, None).session_expired);
+        assert!(!login_entry(None, None, None, false, None).session_expired);
     }
 }

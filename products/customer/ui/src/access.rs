@@ -5,7 +5,8 @@ use serde_json::Value;
 
 use crate::port::{CustomerError, CustomerPort, stale_org_error};
 use crate::screens::{
-    View, entropy_error, error_line, fail_block, mint_key, org_changed, retryable, view,
+    View, entropy_error, error_line, fail_block, mint_key, org_changed, retryable, scoped_stamp,
+    view,
 };
 
 pub const ACCESS_ACTIONS: [&str; 3] = ["approve", "reject", "revoke"];
@@ -1441,18 +1442,17 @@ fn access_body(
     holding_slug: Option<String>,
     only_customer: Option<String>,
 ) -> Element {
-    let load_port = port.clone();
-    let load = use_resource(move || {
-        let p = load_port.clone();
-        async move {
-            let org = p.active_organization();
-            let outcome = p.list_access().await;
-            if org_changed(&org, &p.active_organization()) {
-                Err(stale_org_error())
-            } else {
-                outcome
-            }
-        }
+    let scope = use_signal(|| (port.clone(), scoped_stamp(&port)));
+    let load = use_resource(move || async move {
+        let (p, stamp) = scope.read().clone();
+        let org = p.active_organization();
+        let outcome = p.list_access().await;
+        let outcome = if org_changed(&org, &p.active_organization()) {
+            Err(stale_org_error())
+        } else {
+            outcome
+        };
+        (stamp, outcome)
     });
     let mut picked = use_signal(|| None::<String>);
     let mut request_intent = use_signal(|| None::<AccessRequestIntent>);
@@ -1481,6 +1481,24 @@ fn access_body(
     });
     let got = load.read();
     let got_request = request_submit.read();
+    {
+        let current_stamp = scoped_stamp(&port);
+        let seen_scope = scope.read().clone();
+        if !Arc::ptr_eq(&seen_scope.0, &port) || seen_scope.1 != current_stamp {
+            let mut next_scope = scope;
+            *next_scope.write() = (port.clone(), current_stamp);
+            let mut next_picked = picked;
+            next_picked.set(None);
+            let mut next_request_intent = request_intent;
+            next_request_intent.set(None);
+            let mut next_request_local = request_local;
+            next_request_local.set(None);
+        }
+    }
+    let fresh_load = match (*got).as_ref() {
+        Some((seen_stamp, outcome)) if *seen_stamp == scoped_stamp(&port) => Some(outcome),
+        _ => None,
+    };
     let retry_load = Callback::new(move |_: ()| {
         let mut r = load;
         r.restart();
@@ -1498,7 +1516,7 @@ fn access_body(
         let mut s = request_submit;
         s.restart();
     });
-    match view((*got).as_ref()) {
+    match view(fresh_load) {
         View::Wait => rsx! {
             div { class: "cus-notes",
                 p { class: "cus-muted", "Loading access reviews…" }
@@ -2595,7 +2613,7 @@ mod tests {
             reason: "Customer asked for portal sign-in".to_owned(),
         };
         assert!(matches!(
-            run(port.issue_invitation(&invite, KEY)),
+            run(port.issue_invitation(&invite, "access-test-key-0002")),
             Err(CustomerError::Unauthorized)
         ));
         assert_eq!(rec.calls().len(), 3);

@@ -1,15 +1,22 @@
-use std::sync::Arc;
+use std::any::Any;
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
 
-use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId};
 use dioxus::prelude::*;
 use erpx_assets_product_ui::port::{
     AccountOption, Asset, AssetDetailView, AssetEvent, AssetWorkspaceView, AssetsError, AssetsPort,
     ChartOption, Consumption, DimensionOption, DimensionValueOption, FinanceOption, FinancialAsset,
     FinancialDepreciation, FinancialDetail, FinancialDetailView, FinancialDisposal, FinancialEvent,
     FinancialLink, FinancialPage, FinancialPrerequisites, Fut, LinkedFinance, MaintenanceReference,
-    NodeOption, Occurrence, PeriodOption, PersonOption, Plan, PlanDetailView, PlanEvent, PlanPage,
-    RateOption, SpareLotOption, SpareStockOption, Work, WorkAssetOption, WorkDetail,
-    WorkDetailView, WorkEvent, WorkPage, WorkWorkspaceView,
+    NodeOption, Occurrence, PeriodOption, PersonOption, PlaceOutcome, PlaceRequest, Plan,
+    PlanDetailView, PlanEvent, PlanPage, RateOption, SpareLotOption, SpareStockOption, Work,
+    WorkAssetOption, WorkDetail, WorkDetailView, WorkEvent, WorkPage, WorkWorkspaceView,
 };
 use erpx_assets_product_ui::screens::{
     AssetList, AssetRecord, AssetsHome, AssetsStandalone, FinancialList, FinancialRecord, PlanList,
@@ -70,6 +77,25 @@ fn financial_record_root(props: RootProps) -> Element {
 
 fn standalone_root(props: RootProps) -> Element {
     AssetsStandalone(props.port.0, props.holding_slug)
+}
+
+#[derive(Clone)]
+struct RecordSwitchProps {
+    port: Port,
+    slot: Arc<Mutex<Option<Signal<Port>>>>,
+}
+
+impl PartialEq for RecordSwitchProps {
+    fn eq(&self, other: &Self) -> bool {
+        self.port == other.port
+    }
+}
+
+fn record_switch_root(props: RecordSwitchProps) -> Element {
+    let current = use_signal(|| props.port.clone());
+    *props.slot.lock().expect("record switch lock") = Some(current);
+    let current_port = current.read().clone();
+    AssetRecord(current_port.0, "acme".to_owned(), "ast1".to_owned())
 }
 
 #[derive(Default)]
@@ -548,6 +574,7 @@ fn sample_financial_detail() -> FinancialDetailView {
             can_prepare_disposal: true,
         },
         context_key: Some("ctx-acme".to_owned()),
+        can_register_physical: true,
         disposals: vec![FinancialDisposal {
             id: "d1".to_owned(),
             asset_id: "fa1".to_owned(),
@@ -597,6 +624,53 @@ fn sample_financial_detail() -> FinancialDetailView {
     }
 }
 
+fn marked_detail(code: &str, name: &str) -> AssetDetailView {
+    let mut detail = sample_asset_detail();
+    detail.asset.code = code.to_owned();
+    detail.asset.name = name.to_owned();
+    detail
+}
+
+struct DetailGate {
+    result: Mutex<Option<Result<Option<AssetDetailView>, AssetsError>>>,
+    waker: Mutex<Option<Waker>>,
+}
+
+impl DetailGate {
+    fn shut() -> Self {
+        Self {
+            result: Mutex::new(None),
+            waker: Mutex::new(None),
+        }
+    }
+
+    fn release(&self, value: Result<Option<AssetDetailView>, AssetsError>) {
+        *self.result.lock().expect("gate lock") = Some(value);
+        if let Some(wake) = self.waker.lock().expect("gate lock").take() {
+            wake.wake();
+        }
+    }
+}
+
+struct DetailWait {
+    gate: Arc<DetailGate>,
+}
+
+impl Future for DetailWait {
+    type Output = Result<Option<AssetDetailView>, AssetsError>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if let Some(value) = self.gate.result.lock().expect("gate lock").take() {
+            return Poll::Ready(value);
+        }
+        *self.gate.waker.lock().expect("gate lock") = Some(cx.waker().clone());
+        if let Some(value) = self.gate.result.lock().expect("gate lock").take() {
+            return Poll::Ready(value);
+        }
+        Poll::Pending
+    }
+}
+
 #[derive(Clone)]
 struct Fake {
     assets: Vec<Asset>,
@@ -610,6 +684,13 @@ struct Fake {
     workspace: Option<AssetWorkspaceView>,
     work_workspace: Option<WorkWorkspaceView>,
     financial_page: Option<FinancialPage>,
+    place_calls: Arc<AtomicUsize>,
+    place_pending: bool,
+    stamp: String,
+    detail_gate: Option<Arc<DetailGate>>,
+    detail_calls: Arc<AtomicUsize>,
+    financial_denied: Option<String>,
+    financial_calls: Arc<AtomicUsize>,
 }
 
 impl Fake {
@@ -626,6 +707,13 @@ impl Fake {
             workspace: Some(sample_workspace()),
             work_workspace: Some(sample_work_workspace()),
             financial_page: Some(sample_financial_page()),
+            place_calls: Arc::new(AtomicUsize::new(0)),
+            place_pending: false,
+            stamp: String::new(),
+            detail_gate: None,
+            detail_calls: Arc::new(AtomicUsize::new(0)),
+            financial_denied: None,
+            financial_calls: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -651,6 +739,10 @@ impl Fake {
 }
 
 impl AssetsPort for Fake {
+    fn scope_stamp(&self) -> String {
+        self.stamp.clone()
+    }
+
     fn list_assets<'a>(&'a self) -> Fut<'a, erpx_assets_product_ui::port::AssetPage> {
         let page = erpx_assets_product_ui::port::AssetPage {
             items: self.assets.clone(),
@@ -676,6 +768,11 @@ impl AssetsPort for Fake {
     }
 
     fn get_asset_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<AssetDetailView>> {
+        self.detail_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(gate) = &self.detail_gate {
+            let gate = gate.clone();
+            return Box::pin(async move { DetailWait { gate }.await });
+        }
         let found = self
             .asset_detail
             .as_ref()
@@ -688,6 +785,21 @@ impl AssetsPort for Fake {
                 None => Ok(found),
             }
         })
+    }
+
+    fn place_asset<'a>(&'a self, _id: &'a str, _request: &'a PlaceRequest) -> Fut<'a, PlaceOutcome> {
+        self.place_calls.fetch_add(1, Ordering::SeqCst);
+        if self.place_pending {
+            Box::pin(async move {
+                std::future::pending::<Result<PlaceOutcome, AssetsError>>().await
+            })
+        } else {
+            Box::pin(async move {
+                Err(AssetsError::Unavailable(
+                    "Custody assignment is unavailable in this view.".to_owned(),
+                ))
+            })
+        }
     }
 
     fn get_workspace<'a>(&'a self) -> Fut<'a, AssetWorkspaceView> {
@@ -806,6 +918,8 @@ impl AssetsPort for Fake {
     }
 
     fn get_financial_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<FinancialDetailView>> {
+        self.financial_calls.fetch_add(1, Ordering::SeqCst);
+        let denied = self.financial_denied.as_deref() == Some(id);
         let found = self
             .financial_detail
             .as_ref()
@@ -813,6 +927,9 @@ impl AssetsPort for Fake {
             .cloned();
         let fail = self.fail.clone();
         Box::pin(async move {
+            if denied {
+                return Err(AssetsError::Forbidden);
+            }
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
@@ -883,9 +1000,21 @@ fn asset_record_renders_detail_and_custody() {
 #[test]
 fn asset_record_missing_shows_not_found() {
     let rendered = render(asset_record_root, props(Fake::sample(), "gone"));
-    assert_has(&rendered, "Asset not found");
+    assert_has(
+        &rendered,
+        "This record is unavailable in your current work scope.",
+    );
     assert_has(&rendered, "It may belong to another workspace");
+    assert_lacks(&rendered, "Asset not found");
     assert_lacks(&rendered, "machinery");
+    assert_lacks(&rendered, "Pump");
+    assert_lacks(&rendered, "AST-1");
+    assert_lacks(&rendered, "1,864.00 THB");
+    assert_lacks(&rendered, "Bangkok bay 1");
+    assert_lacks(&rendered, "End of life");
+    assert_lacks(&rendered, "FA-1");
+    assert_lacks(&rendered, "Record assignment");
+    assert_lacks(&rendered, "Send retirement request");
 }
 
 #[test]
@@ -1003,7 +1132,10 @@ fn work_record_renders_detail_history_and_spares() {
 #[test]
 fn work_record_missing_shows_not_found() {
     let rendered = render(work_record_root, props(Fake::sample(), "gone"));
-    assert_has(&rendered, "Work not found");
+    assert_has(
+        &rendered,
+        "This record is unavailable in your current work scope.",
+    );
     assert_lacks(&rendered, "Spare parts issued");
     assert_lacks(&rendered, "Fix pump");
 }
@@ -1046,7 +1178,10 @@ fn plan_record_renders_detail_history_and_generated_work() {
 #[test]
 fn plan_record_missing_shows_not_found() {
     let rendered = render(plan_record_root, props(Fake::sample(), "gone"));
-    assert_has(&rendered, "Preventive plan not found");
+    assert_has(
+        &rendered,
+        "This record is unavailable in your current work scope.",
+    );
     assert_lacks(&rendered, "Weekly inspection");
     assert_lacks(&rendered, "Generated work");
 }
@@ -1092,7 +1227,7 @@ fn financial_record_renders_detail() {
     assert_has(&rendered, "50.00");
     assert_has(&rendered, "Depreciation history");
     assert_has(&rendered, "2026-01 · j1");
-    assert_has(&rendered, "Physical register");
+    assert_has(&rendered, "Linked physical records");
     assert_has(&rendered, "AST-1 · Pump");
     assert_has(&rendered, "History");
     assert_has(&rendered, "created");
@@ -1101,7 +1236,10 @@ fn financial_record_renders_detail() {
 #[test]
 fn financial_record_missing_shows_not_found() {
     let rendered = render(financial_record_root, props(Fake::sample(), "gone"));
-    assert_has(&rendered, "Financial asset not found");
+    assert_has(
+        &rendered,
+        "This record is unavailable in your current work scope.",
+    );
     assert_lacks(&rendered, "Useful life");
     assert_lacks(&rendered, "Pump financial");
 }
@@ -1208,4 +1346,1005 @@ fn asset_list_denied_has_no_load_next_page() {
     );
     assert_has(&rendered, "permission to view assets");
     assert_lacks(&rendered, "Load next page");
+}
+
+#[test]
+fn asset_record_denied_role_hides_protected_actions() {
+    let mut fake = Fake::sample();
+    if let Some(view) = &mut fake.asset_detail {
+        view.can_create = false;
+        view.can_review = false;
+        view.can_link_finance = false;
+    }
+    let rendered = render(asset_record_root, props(fake, "ast1"));
+    assert_has(&rendered, "permission to assign custody in this workspace");
+    assert_has(&rendered, "permission to record condition in this workspace");
+    assert_has(&rendered, "permission to request retirement in this workspace");
+    assert_has(
+        &rendered,
+        "permission to link a Finance asset in this workspace",
+    );
+    assert_lacks(&rendered, "Record assignment");
+    assert_lacks(&rendered, "Placing this asset records");
+    assert_lacks(&rendered, "Send retirement request");
+    assert_lacks(&rendered, "Requesting retirement starts review");
+    assert_lacks(&rendered, "Recording condition updates");
+    assert_lacks(&rendered, "Linking records a recognized Finance asset");
+}
+
+#[test]
+fn asset_record_forbidden_hides_sensitive_detail() {
+    let rendered = render(
+        asset_record_root,
+        props(Fake::failing(AssetsError::Forbidden), "ast1"),
+    );
+    assert_has(
+        &rendered,
+        "This record is unavailable in your current work scope.",
+    );
+    assert_lacks(&rendered, "1,864.00 THB");
+    assert_lacks(&rendered, "Bangkok bay 1");
+    assert_lacks(&rendered, "End of life");
+    assert_lacks(&rendered, "FA-1");
+    assert_lacks(&rendered, "Record assignment");
+    assert_lacks(&rendered, "Send retirement request");
+}
+
+#[test]
+fn asset_record_authorized_renders_protected_actions() {
+    let rendered = render(asset_record_root, props(Fake::sample(), "ast1"));
+    assert_has(&rendered, "Record assignment");
+    assert_has(
+        &rendered,
+        "Placing this asset records the custodian and placement.",
+    );
+    assert_has(&rendered, "Send retirement request");
+    assert_has(&rendered, "Requesting retirement starts review of this asset.");
+    assert_has(
+        &rendered,
+        "Recording condition updates this asset's condition",
+    );
+}
+
+#[test]
+fn financial_record_authorized_shows_open_register_record_link() {
+    let rendered = render(financial_record_root, props(Fake::sample(), "fa1"));
+    assert_has(&rendered, "Linked physical records");
+    assert_has(&rendered, "AST-1 · Pump · in_service");
+    assert_has(&rendered, "v4");
+    assert_has(&rendered, "Open register record");
+    assert_has(
+        &rendered,
+        "/holdings/acme/services/assets/register/lnk1",
+    );
+    assert_lacks(
+        &rendered,
+        "No physical asset is linked in this workspace.",
+    );
+    assert_lacks(
+        &rendered,
+        "Register and select this recognized asset with original register authority",
+    );
+}
+
+#[test]
+fn financial_record_forbidden_hides_linked_register_record() {
+    let rendered = render(
+        financial_record_root,
+        props(Fake::failing(AssetsError::Forbidden), "fa1"),
+    );
+    assert_has(
+        &rendered,
+        "This record is unavailable in your current work scope.",
+    );
+    assert_lacks(&rendered, "Linked physical records");
+    assert_lacks(&rendered, "AST-1 · Pump");
+    assert_lacks(&rendered, "Open register record");
+    assert_lacks(
+        &rendered,
+        "/holdings/acme/services/assets/register/lnk1",
+    );
+    assert_lacks(&rendered, "Pump financial");
+}
+
+#[test]
+fn financial_record_standalone_prompt_shown_when_register_authorized_unlinked() {
+    let mut fake = Fake::sample();
+    if let Some(view) = &mut fake.financial_detail {
+        view.can_register_physical = true;
+        view.detail.status = "in_service".to_owned();
+        view.physical_links.clear();
+    }
+    let rendered = render(financial_record_root, props(fake, "fa1"));
+    assert_has(&rendered, "Pump financial");
+    assert_has(
+        &rendered,
+        "No physical asset is linked in this workspace.",
+    );
+    assert_has(
+        &rendered,
+        "Register and select this recognized asset with original register authority",
+    );
+    assert_has(&rendered, "/holdings/acme/services/assets/register");
+    assert_lacks(&rendered, "Open register record");
+}
+
+#[test]
+fn financial_record_standalone_prompt_hidden_when_register_denied() {
+    let mut fake = Fake::sample();
+    if let Some(view) = &mut fake.financial_detail {
+        view.can_register_physical = false;
+        view.detail.status = "in_service".to_owned();
+        view.physical_links.clear();
+    }
+    let rendered = render(financial_record_root, props(fake, "fa1"));
+    assert_has(&rendered, "Pump financial");
+    assert_has(
+        &rendered,
+        "No physical asset is linked in this workspace.",
+    );
+    assert_lacks(
+        &rendered,
+        "Register and select this recognized asset with original register authority",
+    );
+    assert_lacks(&rendered, "/holdings/acme/services/assets/register");
+}
+
+struct FormText {
+    value: String,
+}
+
+impl dioxus::html::HasFileData for FormText {
+    fn files(&self) -> Vec<dioxus::html::FileData> {
+        Vec::new()
+    }
+}
+
+impl dioxus::html::HasFormData for FormText {
+    fn value(&self) -> String {
+        self.value.clone()
+    }
+
+    fn valid(&self) -> bool {
+        true
+    }
+
+    fn values(&self) -> Vec<(String, dioxus::html::FormValue)> {
+        vec![(
+            "value".to_owned(),
+            dioxus::html::FormValue::Text(self.value.clone()),
+        )]
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct Click;
+
+impl dioxus::html::InteractionLocation for Click {
+    fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
+        dioxus::html::geometry::ClientPoint::new(0.0, 0.0)
+    }
+
+    fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
+        dioxus::html::geometry::ScreenPoint::new(0.0, 0.0)
+    }
+
+    fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
+        dioxus::html::geometry::PagePoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::InteractionElementOffset for Click {
+    fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
+        dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::ModifiersInteraction for Click {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        dioxus::html::Modifiers::empty()
+    }
+}
+
+impl dioxus::html::PointerInteraction for Click {
+    fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
+        None
+    }
+
+    fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
+        dioxus::html::input_data::MouseButtonSet::empty()
+    }
+}
+
+impl dioxus::html::HasMouseData for Click {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct KeyData {
+    key: dioxus::html::Key,
+    code: dioxus::html::Code,
+    shift: bool,
+}
+
+impl dioxus::html::ModifiersInteraction for KeyData {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        if self.shift {
+            dioxus::html::Modifiers::SHIFT
+        } else {
+            dioxus::html::Modifiers::empty()
+        }
+    }
+}
+
+impl dioxus::html::HasKeyboardData for KeyData {
+    fn key(&self) -> dioxus::html::Key {
+        self.key.clone()
+    }
+
+    fn code(&self) -> dioxus::html::Code {
+        self.code
+    }
+
+    fn location(&self) -> dioxus::html::Location {
+        dioxus::html::Location::Standard
+    }
+
+    fn is_auto_repeating(&self) -> bool {
+        false
+    }
+
+    fn is_composing(&self) -> bool {
+        false
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct TestConverter;
+
+impl dioxus::html::HtmlEventConverter for TestConverter {
+    fn convert_animation_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::AnimationData { panic!("unsupported") }
+    fn convert_before_input_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::BeforeInputData { panic!("unsupported") }
+    fn convert_cancel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData { panic!("unsupported") }
+    fn convert_clipboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ClipboardData { panic!("unsupported") }
+    fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
+    fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
+    fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
+    fn convert_form_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData {
+        let data = e.downcast::<FormText>().expect("form text events carry text");
+        dioxus::html::FormData::new(FormText {
+            value: data.value.clone(),
+        })
+    }
+    fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
+    fn convert_keyboard_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData {
+        let data = e.downcast::<KeyData>().expect("key events carry key data");
+        dioxus::html::KeyboardData::new(KeyData {
+            key: data.key.clone(),
+            code: data.code,
+            shift: data.shift,
+        })
+    }
+    fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
+    fn convert_mounted_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData { panic!("unsupported") }
+    fn convert_mouse_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
+        let _ = e.downcast::<Click>().expect("click events carry click data");
+        dioxus::html::MouseData::new(Click)
+    }
+    fn convert_pointer_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData { panic!("unsupported") }
+    fn convert_resize_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData { panic!("unsupported") }
+    fn convert_scroll_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData { panic!("unsupported") }
+    fn convert_selection_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::SelectionData { panic!("unsupported") }
+    fn convert_toggle_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData { panic!("unsupported") }
+    fn convert_touch_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData { panic!("unsupported") }
+    fn convert_transition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TransitionData { panic!("unsupported") }
+    fn convert_visible_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::VisibleData { panic!("unsupported") }
+    fn convert_wheel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData { panic!("unsupported") }
+}
+
+fn install_converter() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| dioxus::html::set_event_converter(Box::new(TestConverter)));
+}
+
+struct TreeEl {
+    tag: String,
+    text: String,
+    attrs: Vec<(String, String)>,
+    kids: Vec<usize>,
+    parent: Option<usize>,
+}
+
+struct Tree {
+    els: Vec<TreeEl>,
+    by_id: HashMap<usize, usize>,
+    stack: Vec<usize>,
+}
+
+impl Tree {
+    fn new() -> Self {
+        Self {
+            els: vec![TreeEl {
+                tag: String::new(),
+                text: String::new(),
+                attrs: Vec::new(),
+                kids: Vec::new(),
+                parent: None,
+            }],
+            by_id: HashMap::from([(0, 0)]),
+            stack: Vec::new(),
+        }
+    }
+
+    fn top(&self) -> usize {
+        *self.stack.last().expect("mutation stack")
+    }
+
+    fn detach(&mut self, idx: usize) {
+        if let Some(parent) = self.els[idx].parent.take() {
+            self.els[parent].kids.retain(|kid| *kid != idx);
+        }
+    }
+
+    fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+        for (offset, item) in items.iter().enumerate() {
+            self.detach(*item);
+            self.els[*item].parent = Some(parent);
+            self.els[parent].kids.insert(at + offset, *item);
+        }
+    }
+
+    fn clone_sub(&mut self, idx: usize) -> usize {
+        let src = &self.els[idx];
+        let copy = TreeEl {
+            tag: src.tag.clone(),
+            text: src.text.clone(),
+            attrs: src.attrs.clone(),
+            kids: Vec::new(),
+            parent: None,
+        };
+        let at = self.els.len();
+        self.els.push(copy);
+        let kids = self.els[idx].kids.clone();
+        for kid in kids {
+            let kid_copy = self.clone_sub(kid);
+            self.els[kid_copy].parent = Some(at);
+            self.els[at].kids.push(kid_copy);
+        }
+        at
+    }
+
+    fn apply(&mut self, mutations: Mutations) {
+        for edit in mutations.edits {
+            match edit {
+                Mutation::PushId { id } => {
+                    let node = self.by_id[&id.raw()];
+                    self.stack.push(node);
+                }
+                Mutation::SetId { id } => {
+                    let node = self.top();
+                    self.by_id.insert(id.raw(), node);
+                }
+                Mutation::Child { index } => {
+                    let parent = self.top();
+                    let kid = self.els[parent].kids[index];
+                    *self.stack.last_mut().expect("mutation stack") = kid;
+                }
+                Mutation::Pop => {
+                    self.stack.pop();
+                }
+                Mutation::CreateElement { tag, .. } => {
+                    let at = self.els.len();
+                    self.els.push(TreeEl {
+                        tag,
+                        text: String::new(),
+                        attrs: Vec::new(),
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::CreateText { value } => {
+                    let at = self.els.len();
+                    self.els.push(TreeEl {
+                        tag: String::new(),
+                        text: value,
+                        attrs: Vec::new(),
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::Clone => {
+                    let node = self.top();
+                    let copy = self.clone_sub(node);
+                    *self.stack.last_mut().expect("mutation stack") = copy;
+                }
+                Mutation::AppendChildren { m } => {
+                    let parent_at = self.stack.len() - m - 1;
+                    let parent = self.stack[parent_at];
+                    let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                    let at = self.els[parent].kids.len();
+                    self.insert(parent, at, &items);
+                }
+                Mutation::ReplaceWith { m } => {
+                    let target_at = self.stack.len() - m - 1;
+                    let target = self.stack[target_at];
+                    let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                    self.stack.pop();
+                    if let Some(parent) = self.els[target].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == target)
+                            .expect("replace target");
+                        self.detach(target);
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertAfter { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor")
+                            + 1;
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertBefore { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor");
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::SetAttribute { name, value, .. } => {
+                    let node = self.top();
+                    let text = match value {
+                        AttributeValue::Text(found) => Some(found),
+                        AttributeValue::Int(found) => Some(found.to_string()),
+                        AttributeValue::Float(found) => Some(found.to_string()),
+                        AttributeValue::Bool(found) => Some(found.to_string()),
+                        AttributeValue::None | AttributeValue::Any(_) | AttributeValue::Listener(_) => None,
+                    };
+                    self.els[node].attrs.retain(|(key, _)| *key != name);
+                    if let Some(text) = text {
+                        self.els[node].attrs.push((name, text));
+                    }
+                }
+                Mutation::SetText { value } => {
+                    let node = self.top();
+                    self.els[node].text = value;
+                }
+                Mutation::NewEventListener { .. } | Mutation::RemoveEventListener { .. } => {}
+                Mutation::Remove => {
+                    if let Some(node) = self.stack.pop() {
+                        self.detach(node);
+                    }
+                }
+            }
+        }
+    }
+
+    fn live(&self) -> Vec<usize> {
+        fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+            out.push(idx);
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, 0, &mut out);
+        out
+    }
+
+    fn id_of(&self, node: usize) -> ElementId {
+        self.by_id
+            .iter()
+            .find(|(_, found)| **found == node)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+            .expect("element id")
+    }
+
+    fn field_id(&self, html_id: &str) -> ElementId {
+        let node = self
+            .live()
+            .into_iter()
+            .find(|idx| {
+                self.els[*idx]
+                    .attrs
+                    .iter()
+                    .any(|(key, value)| key == "id" && value == html_id)
+            })
+            .expect("field element");
+        self.id_of(node)
+    }
+
+    fn text_of(&self, idx: usize) -> String {
+        let mut text = self.els[idx].text.clone();
+        for kid in self.els[idx].kids.clone() {
+            text.push_str(&self.text_of(kid));
+        }
+        text
+    }
+
+    fn buttons(&self, label: &str) -> Vec<usize> {
+        self.live()
+            .into_iter()
+            .filter(|idx| {
+                self.els[*idx].tag == "button" && self.text_of(*idx).trim() == label
+            })
+            .collect()
+    }
+
+    fn button_id(&self, label: &str) -> ElementId {
+        let node = *self.buttons(label).first().expect("button element");
+        self.id_of(node)
+    }
+
+    fn panel(&self, label: &str) -> usize {
+        self.live()
+            .into_iter()
+            .find(|idx| {
+                self.els[*idx].attrs.iter().any(|(key, value)| {
+                    (key == "aria-label" || key == "aria_label") && value == label
+                })
+            })
+            .expect("panel element")
+    }
+
+    fn panel_scope(&self, label: &str) -> Vec<usize> {
+        fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+            out.push(idx);
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, self.panel(label), &mut out);
+        out
+    }
+
+    fn panel_text(&self, label: &str) -> String {
+        self.text_of(self.panel(label))
+    }
+
+    fn panel_buttons(&self, panel: &str, label: &str) -> Vec<usize> {
+        self.panel_scope(panel)
+            .into_iter()
+            .filter(|idx| {
+                self.els[*idx].tag == "button" && self.text_of(*idx).trim() == label
+            })
+            .collect()
+    }
+
+    fn panel_button_count(&self, panel: &str, label: &str) -> usize {
+        self.panel_buttons(panel, label).len()
+    }
+
+    fn panel_button_disabled(&self, panel: &str, label: &str) -> bool {
+        let node = *self
+            .panel_buttons(panel, label)
+            .first()
+            .expect("panel button");
+        self.els[node]
+            .attrs
+            .iter()
+            .any(|(key, value)| key == "disabled" && value == "true")
+    }
+}
+
+struct Live {
+    dom: VirtualDom,
+    tree: Tree,
+    slot: Option<Arc<Mutex<Option<Signal<Port>>>>>,
+    seen: Vec<String>,
+}
+
+impl Live {
+    fn start(fake: Fake) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(asset_record_root, props(fake, "ast1")),
+            tree: Tree::new(),
+            slot: None,
+            seen: Vec::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        let mut scratch = Rendered::default();
+        collect(&mut scratch, &mutations);
+        live.seen.extend(scratch.texts);
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn start_record_switch(fake: Fake) -> Self {
+        install_converter();
+        let slot: Arc<Mutex<Option<Signal<Port>>>> = Arc::new(Mutex::new(None));
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(
+                record_switch_root,
+                RecordSwitchProps {
+                    port: Port(Arc::new(fake)),
+                    slot: slot.clone(),
+                },
+            ),
+            tree: Tree::new(),
+            slot: Some(slot),
+            seen: Vec::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        let mut scratch = Rendered::default();
+        collect(&mut scratch, &mutations);
+        live.seen.extend(scratch.texts);
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn start_financial_list(fake: Fake) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(financial_list_root, props(fake, "")),
+            tree: Tree::new(),
+            slot: None,
+            seen: Vec::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        let mut scratch = Rendered::default();
+        collect(&mut scratch, &mutations);
+        live.seen.extend(scratch.texts);
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn switch_to(&mut self, fake: Fake) {
+        let slot = self.slot.clone().expect("record switch slot");
+        self.dom.in_runtime(move || {
+            let mut signal = slot
+                .lock()
+                .expect("record switch lock")
+                .expect("record switch signal");
+            signal.set(Port(Arc::new(fake)));
+        });
+        self.settle();
+    }
+
+    fn showing(&self, needle: &str) -> bool {
+        self.tree.text_of(0).contains(needle)
+    }
+
+    fn seen_since(&self, from: usize, needle: &str) -> bool {
+        self.seen[from..].iter().any(|text| text.contains(needle))
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..48 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            let mut scratch = Rendered::default();
+            collect(&mut scratch, &mutations);
+            self.seen.extend(scratch.texts);
+            self.tree.apply(mutations);
+            if done {
+                break;
+            }
+        }
+    }
+
+    fn send(&mut self, name: &str, data: Box<dyn Any>, id: ElementId) {
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(data)) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, name, event, id);
+        self.settle();
+    }
+
+    fn fill(&mut self) {
+        let placement = self.tree.field_id("ast-placement");
+        self.send(
+            "input",
+            Box::new(FormText {
+                value: "Bay 2".to_owned(),
+            }),
+            placement,
+        );
+        let custodian = self.tree.field_id("ast-custodian");
+        self.send(
+            "change",
+            Box::new(FormText {
+                value: "u1".to_owned(),
+            }),
+            custodian,
+        );
+        let reason = self.tree.field_id("ast-reason");
+        self.send(
+            "input",
+            Box::new(FormText {
+                value: "Receiving pump".to_owned(),
+            }),
+            reason,
+        );
+    }
+
+    fn click_button(&mut self, label: &str) {
+        let id = self.tree.button_id(label);
+        self.send("click", Box::new(Click), id);
+    }
+
+    fn click_row(&mut self, needle: &str) {
+        let node = self
+            .tree
+            .live()
+            .into_iter()
+            .find(|idx| {
+                self.tree.els[*idx].tag == "button" && self.tree.text_of(*idx).contains(needle)
+            })
+            .expect("row button");
+        let id = self.tree.id_of(node);
+        self.send("click", Box::new(Click), id);
+    }
+
+    fn click_button_if_enabled(&mut self, panel: &str, label: &str) -> bool {
+        if self.tree.panel_button_disabled(panel, label) {
+            return false;
+        }
+        self.click_button(label);
+        true
+    }
+
+    fn enter_on_button(&mut self, label: &str) {
+        let id = self.tree.button_id(label);
+        self.send(
+            "keydown",
+            Box::new(KeyData {
+                key: dioxus::html::Key::Named(dioxus::html::NamedKey::Enter),
+                code: dioxus::html::Code::Enter,
+                shift: false,
+            }),
+            id,
+        );
+    }
+
+    fn enter_on_field(&mut self, html_id: &str) {
+        let id = self.tree.field_id(html_id);
+        self.send(
+            "keydown",
+            Box::new(KeyData {
+                key: dioxus::html::Key::Named(dioxus::html::NamedKey::Enter),
+                code: dioxus::html::Code::Enter,
+                shift: false,
+            }),
+            id,
+        );
+    }
+}
+
+#[test]
+fn asset_record_assign_custody_pending_blocks_second_submission_and_keyboard() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut fake = Fake::sample();
+    fake.place_calls = calls.clone();
+    fake.place_pending = true;
+    let mut live = Live::start(fake);
+    live.fill();
+    live.click_button("Record assignment");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(live
+        .tree
+        .panel_button_disabled("Assign custody", "Recording…"));
+    live.click_button("Recording…");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    live.enter_on_button("Recording…");
+    live.enter_on_field("ast-placement");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(live
+        .tree
+        .panel_button_disabled("Assign custody", "Recording…"));
+}
+
+#[test]
+fn asset_record_assign_custody_unknown_outcome_disables_submit_without_retry() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut fake = Fake::sample();
+    fake.place_calls = calls.clone();
+    let mut live = Live::start(fake);
+    live.fill();
+    live.click_button("Record assignment");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(live
+        .tree
+        .panel_text("Assign custody")
+        .contains("Custody assignment is unavailable in this view."));
+    assert_eq!(
+        live.tree.panel_button_count("Assign custody", "Try again"),
+        0
+    );
+    assert_eq!(
+        live.tree
+            .panel_button_count("Assign custody", "Refresh record"),
+        1
+    );
+    assert!(live
+        .tree
+        .panel_button_disabled("Assign custody", "Record assignment"));
+    live.enter_on_button("Record assignment");
+    live.enter_on_field("ast-reason");
+    assert!(!live.click_button_if_enabled("Assign custody", "Record assignment"));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+struct StaleSwitch {
+    live: Live,
+    gate: Arc<DetailGate>,
+    seen_at: usize,
+    old_detail: Arc<AtomicUsize>,
+    new_detail: Arc<AtomicUsize>,
+    old_place: Arc<AtomicUsize>,
+    new_place: Arc<AtomicUsize>,
+}
+
+fn stale_switch() -> StaleSwitch {
+    let gate = Arc::new(DetailGate::shut());
+    let old_detail = Arc::new(AtomicUsize::new(0));
+    let old_place = Arc::new(AtomicUsize::new(0));
+    let new_detail = Arc::new(AtomicUsize::new(0));
+    let new_place = Arc::new(AtomicUsize::new(0));
+    let mut old = Fake::sample();
+    old.stamp = "co1|u-1".to_owned();
+    old.detail_gate = Some(gate.clone());
+    old.detail_calls = old_detail.clone();
+    old.place_calls = old_place.clone();
+    let mut live = Live::start_record_switch(old);
+    assert!(live.showing("Loading…"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("AST-OLD"));
+    assert!(!live.showing("AST-NEW"));
+    assert_eq!(old_detail.load(Ordering::SeqCst), 1);
+    let seen_at = live.seen.len();
+    let mut new = Fake::sample();
+    new.stamp = "co1|u-2".to_owned();
+    new.asset_detail = Some(marked_detail("AST-NEW", "NewScopePump"));
+    new.detail_calls = new_detail.clone();
+    new.place_calls = new_place.clone();
+    live.switch_to(new);
+    assert!(live.showing("AST-NEW"), "{}", live.tree.text_of(0));
+    assert!(live.showing("NewScopePump"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("AST-OLD"), "{}", live.tree.text_of(0));
+    assert_eq!(old_detail.load(Ordering::SeqCst), 1);
+    assert_eq!(new_detail.load(Ordering::SeqCst), 1);
+    StaleSwitch {
+        live,
+        gate,
+        seen_at,
+        old_detail,
+        new_detail,
+        old_place,
+        new_place,
+    }
+}
+
+impl StaleSwitch {
+    fn assert_absent(&self, needle: &str) {
+        assert!(
+            !self.live.showing(needle),
+            "{}",
+            self.live.tree.text_of(0)
+        );
+        assert!(
+            !self.live.seen_since(self.seen_at, needle),
+            "{needle:?} presented after switch"
+        );
+    }
+
+    fn act_on_new_scope(&mut self) {
+        self.live.fill();
+        self.live.click_button("Record assignment");
+        assert_eq!(self.new_place.load(Ordering::SeqCst), 1);
+        assert_eq!(self.old_place.load(Ordering::SeqCst), 0);
+        assert_eq!(self.old_detail.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
+fn asset_record_stale_session_success_after_actor_switch_never_presented() {
+    let mut stale = stale_switch();
+    stale
+        .gate
+        .release(Ok(Some(marked_detail("AST-OLD", "OldScopePump"))));
+    stale.live.settle();
+    stale.assert_absent("AST-OLD");
+    stale.assert_absent("OldScopePump");
+    assert!(stale.live.showing("AST-NEW"), "{}", stale.live.tree.text_of(0));
+    assert_eq!(stale.old_detail.load(Ordering::SeqCst), 1);
+    assert_eq!(stale.new_detail.load(Ordering::SeqCst), 1);
+    stale.act_on_new_scope();
+}
+
+#[test]
+fn asset_record_stale_session_error_after_actor_switch_never_presented() {
+    let mut stale = stale_switch();
+    stale.gate.release(Err(AssetsError::Unavailable(
+        "OLD-SESSION-ERROR".to_owned(),
+    )));
+    stale.live.settle();
+    stale.assert_absent("OLD-SESSION-ERROR");
+    assert!(stale.live.showing("AST-NEW"), "{}", stale.live.tree.text_of(0));
+    assert_eq!(stale.old_detail.load(Ordering::SeqCst), 1);
+    assert_eq!(stale.new_detail.load(Ordering::SeqCst), 1);
+    stale.act_on_new_scope();
+}
+
+#[test]
+fn financial_list_rejection_after_previous_selection_clears_stale_detail() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut fake = Fake::sample();
+    fake.financial_denied = Some("fa2".to_owned());
+    fake.financial_calls = calls.clone();
+    if let Some(page) = &mut fake.financial_page {
+        page.items.push(FinancialAsset {
+            id: "fa2".to_owned(),
+            asset_number: "FA-902".to_owned(),
+            name: "Drill financial".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            currency: "THB".to_owned(),
+            cost_minor: 5_000,
+            book_value_minor: 4_000,
+        });
+    }
+    let mut live = Live::start_financial_list(fake);
+    assert!(live.showing("FA-901 · Pump financial"));
+    assert!(live.showing("FA-902 · Drill financial"));
+    assert!(!live.showing("60 months"));
+    live.click_row("FA-901 · Pump financial");
+    assert!(live.showing("60 months"), "{}", live.tree.text_of(0));
+    assert!(live.showing("1,864.00 THB"), "{}", live.tree.text_of(0));
+    assert!(live.showing("Linked physical records"));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let seen_at = live.seen.len();
+    live.click_row("FA-902 · Drill financial");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(
+        live.showing("This record is unavailable in your current work scope."),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(live.showing("FA-901 · Pump financial"));
+    assert!(live.showing("FA-902 · Drill financial"));
+    assert!(!live.showing("60 months"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("1,864.00 THB"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("100.00 THB"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("2026-01-15"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Disposals"), "{}", live.tree.text_of(0));
+    assert!(!live.showing("Depreciation history"));
+    assert!(!live.showing("Linked physical records"));
+    assert!(!live.seen_since(seen_at, "60 months"));
+    assert!(!live.seen_since(seen_at, "1,864.00 THB"));
 }

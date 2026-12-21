@@ -2,6 +2,9 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
+use dioxus::dioxus_vdom::{Mutation, Mutations};
+use dioxus::prelude::*;
+
 use erpx_admin_product_ui::port::{
     AUTOMATION_CROSS_COMPANY_MANAGE, AUTOMATION_MANAGE_MODULE, Access, AccountInvitation,
     AdminError, AdminPort, Agent, AgentAction, AgentChange,
@@ -9,7 +12,8 @@ use erpx_admin_product_ui::port::{
     BillingCostDraft,
     BillingEnrollment, BillingInvoice, BillingJob, BillingPeriod, BillingPlan, BillingWorkspace,
     BrandActive, BrandCategory, BrandDraft, BrandEvent, BrandIdentity, BrandLock, BrandMedia,
-    BrandVersion, BrandWorkspace, EvidenceWorkspace, Fut, GovernanceWorkspace, HttpAdminPort,
+    BrandVersion, BrandWorkspace, EvidenceWorkspace, ExecutiveUsage, Fut,
+    GovernanceWorkspace, HttpAdminPort,
     IamAssignment, IamChange, IamReviewDecision, IamReviewDraft, IamReviewReceipt, IamRole,
     IamRoleDraft, IamRoleSaveReceipt, IamUserAction, IamUserChange, IamWorkspace, Invocation,
     InviteDraft, InviteReceipt, InvitationReceipt, KINDS, Pool, PoolAction,
@@ -21,7 +25,8 @@ use erpx_admin_product_ui::port::{
     TechnologyOperation, TechnologyWorkspace, VersionAction, VersionChange,
 };
 use erpx_admin_product_ui::screens::{
-    agent_action_key, agent_action_note, agent_create_key, agent_create_ready, agent_row,
+    AssignmentRecordSection, agent_action_key, agent_action_note, agent_create_key,
+    agent_create_ready, agent_row,
     assignment_action_key, assignment_action_note, billing_complete_key, billing_complete_note,
     billing_cost_note, billing_cost_row, billing_delete_key, billing_invoice_row, billing_money,
     billing_period_ready, billing_period_row, billing_reason_ready, billing_record_key,
@@ -29,7 +34,8 @@ use erpx_admin_product_ui::screens::{
     brand_draft_row, brand_event_row, brand_identity_ready, brand_lock_key, brand_lock_note,
     brand_lock_row, brand_media_row, brand_publish_key, brand_publish_note, brand_reason_ready,
     brand_rollback_key, brand_rollback_note, brand_save_key, brand_save_note, brand_version_row,
-    error_line, governance_rows, iam_assignment_row, iam_reason_ready, iam_revoke_key,
+    error_line, evidence_detail, governance_rows, iam_assignment_row, iam_reason_ready,
+    iam_revoke_key,
     iam_revoke_note, iam_review_key, iam_review_line, iam_review_note, iam_review_ready,
     iam_role_list, iam_role_row, iam_role_save_draft, iam_role_save_key, iam_role_save_line,
     iam_role_save_note, iam_role_save_ready, iam_rows, iam_user_change_line,
@@ -43,7 +49,8 @@ use erpx_admin_product_ui::screens::{
     pool_create_key, pool_create_note, pool_create_ready, pool_members, pool_row, replay_held,
     readiness_review_key, readiness_review_note, readiness_revoke_key, readiness_revoke_note,
     readiness_submit_key, readiness_submit_note,
-    retryable, session_action_key, session_action_note, session_reason_ready, session_row,
+    retryable, section_detail, session_action_key, session_action_note, session_reason_ready,
+    session_row,
     tech_apply_key, tech_application_row, tech_draft, tech_draft_ready, tech_employee_row,
     tech_id_list, tech_operation_row, tech_preview_key, tech_provision_note, tech_reason_ready,
     tech_retry_key, tech_retry_note, tech_workspace_rows, version_action_key,
@@ -385,6 +392,40 @@ fn http_session_id_mismatch_and_inconsistent_rows_are_unavailable() {
 }
 
 #[test]
+fn http_evidence_record_rejects_foreign_company_response() {
+    let mismatch =
+        AdminError::Unavailable("company mismatch in Agent evidence response".into());
+    let foreign_invocation =
+        INVOCATION_BODY.replace(r#""company_id":"co1""#, r#""company_id":"co2""#);
+    assert_ne!(foreign_invocation, INVOCATION_BODY);
+    let rec = Rec::new(200, &foreign_invocation);
+    let port = http(rec.clone()).with_context(ctx());
+    assert_eq!(
+        run(port.get_invocation("ai-1")).expect_err("foreign invocation must fail"),
+        mismatch
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/agents/evidence/invocation/ai-1"
+    );
+    let foreign_session = SESSION_BODY.replace(r#""company_id":"co1""#, r#""company_id":"co2""#);
+    assert_ne!(foreign_session, SESSION_BODY);
+    let port = http(Rec::new(200, &foreign_session)).with_context(ctx());
+    assert_eq!(
+        run(port.get_session("s-1")).expect_err("foreign session must fail"),
+        mismatch
+    );
+    let port = http(Rec::new(200, INVOCATION_BODY)).with_context(ctx());
+    assert_eq!(
+        run(port.get_record(RecordKind::AgentInvocation, "ai-1")).expect("local invocation"),
+        Some(RecordDetail::Invocation(sample_invocation()))
+    );
+}
+
+#[test]
 fn http_transport_and_denied_are_errors_not_none() {
     let rec = Rec::down("connection refused");
     let port = http(rec.clone());
@@ -568,7 +609,242 @@ fn http_context_user_stamp_reaches_invocation_get_and_session_post_once() {
     .with_context_user("");
     let _ = run(port.get_invocation("ai-1")).expect("invocation read");
     let calls = rec.calls();
-    assert_eq!(user_headers(&calls[0].2), vec!["stale-user"]);
+    assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+}
+
+#[test]
+fn http_stale_mixed_case_context_user_never_transmitted_without_valid_replacement() {
+    fn user_headers(headers: &[(String, String)]) -> Vec<&str> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    fn captured() -> Vec<(String, String)> {
+        vec![
+            ("X-ErPx-CoNtExT-UsEr".to_owned(), "stale-user".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ]
+    }
+    let rec = Rec::new(200, INVOCATION_BODY);
+    let port = HttpAdminPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        captured(),
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("bad\u{0001}user");
+    let _ = run(port.get_invocation("ai-1")).expect("invocation read");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+    let rec = Rec::new(200, SESSION_BODY);
+    let port = HttpAdminPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        captured(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let _ = run(port.get_session("s-1")).expect("session read");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+    let rec = Rec::posting(200, CHANGE_BODY);
+    let port = HttpAdminPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        captured(),
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("");
+    let _ = run(port.change_session(
+        "s-1",
+        SessionAction::Hold,
+        3,
+        "legal review",
+        "session-key-1",
+    ))
+    .expect("session change");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+    const EXEC_BODY: &str = r#"{"companyId":"co1","month":"2026-06","generationJobs":9}"#;
+    let rec = Rec::new(200, EXEC_BODY);
+    let port = HttpAdminPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        captured(),
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("bad\u{0001}user");
+    let _ = run(port.get_executive_usage("2026-06")).expect("usage read");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+    let rec = Rec::new(200, INVOCATION_BODY);
+    let port = HttpAdminPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        captured(),
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u-1");
+    let _ = run(port.get_invocation("ai-1")).expect("invocation read");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(user_headers(&calls[0].2), vec!["u-1"]);
+}
+
+#[test]
+fn http_context_user_sequential_invalid_replacement_clears_prior_actor() {
+    fn vals<'a>(headers: &'a [(String, String)]) -> Vec<&'a str> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    fn base(rec: Rec) -> HttpAdminPort<Rec> {
+        HttpAdminPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("X-ErPx-CoNtExT-UsEr".to_owned(), "actor-stale".to_owned())],
+            rec,
+        )
+        .with_context(ctx())
+    }
+    let rec = Rec::new(200, INVOCATION_BODY);
+    let port = base(rec.clone())
+        .with_context_user("actor-a")
+        .with_context_user("bad\u{0001}user");
+    let _ = run(port.get_invocation("ai-1")).expect("invocation read");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(vals(&calls[0].2), Vec::<&str>::new());
+    let rec = Rec::posting(200, CHANGE_BODY);
+    let port = base(rec.clone())
+        .with_context_user("actor-a")
+        .with_context_user("bad\u{0001}user");
+    let _ = run(port.change_session(
+        "s-1",
+        SessionAction::Hold,
+        3,
+        "legal review",
+        "session-key-1",
+    ))
+    .expect("session change");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(vals(&calls[0].2), Vec::<&str>::new());
+    let rec = Rec::new(200, INVOCATION_BODY);
+    let port = base(rec.clone())
+        .with_context_user("actor-a")
+        .with_context_user("bad\u{0001}user")
+        .with_context_user("actor-c");
+    let _ = run(port.get_invocation("ai-1")).expect("invocation read");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(vals(&calls[0].2), vec!["actor-c"]);
+}
+
+#[test]
+fn http_executive_usage_propagates_selected_window_and_rejects_cross_company() {
+    fn header_values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+        headers
+            .iter()
+            .filter(|(seen, _)| seen == name)
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    const BODY: &str = r#"{"companyId":"co1","month":"2026-06","generationJobs":9}"#;
+    let rec = Rec::new(200, BODY);
+    let port = HttpAdminPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("x-erpx-workspace-branch".to_owned(), "stale".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u-1");
+    assert_eq!(
+        run(port.get_executive_usage("2026-06")).expect("usage read"),
+        ExecutiveUsage {
+            company_id: "co1".into(),
+            month: "2026-06".into(),
+            generation_jobs: 9,
+        }
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/platform/usage/executive?month=2026-06"
+    );
+    assert_eq!(
+        header_values(&calls[0].2, "x-erpx-context-company"),
+        vec!["co1"]
+    );
+    assert_eq!(
+        header_values(&calls[0].2, "x-erpx-workspace-branch"),
+        vec!["bkk"]
+    );
+    assert_eq!(
+        header_values(&calls[0].2, "x-erpx-context-assignment"),
+        vec!["asg1"]
+    );
+    assert_eq!(header_values(&calls[0].2, "x-erpx-context-user"), vec!["u-1"]);
+    let foreign = BODY.replace(r#""companyId":"co1""#, r#""companyId":"co2""#);
+    assert_ne!(foreign, BODY);
+    let port = http(Rec::new(200, &foreign)).with_context(ctx());
+    assert_eq!(
+        run(port.get_executive_usage("2026-06"))
+            .expect_err("cross-company usage must fail"),
+        AdminError::Unavailable("executive usage company mismatch".into())
+    );
+    let wrong_month = BODY.replace(r#""month":"2026-06""#, r#""month":"2026-05""#);
+    assert_ne!(wrong_month, BODY);
+    let port = http(Rec::new(200, &wrong_month)).with_context(ctx());
+    assert_eq!(
+        run(port.get_executive_usage("2026-06"))
+            .expect_err("wrong month window must fail"),
+        AdminError::Unavailable("executive usage month mismatch".into())
+    );
+    let port = http(Rec::new(403, DENIED_BODY)).with_context(ctx());
+    assert_eq!(
+        run(port.get_executive_usage("2026-06")).expect_err("denied usage must fail"),
+        AdminError::Forbidden
+    );
+    let rec = Rec::new(200, BODY);
+    let port = http(rec.clone()).with_context(ctx());
+    for bad in ["", "2026-13", "2026-1", "0000-01"] {
+        assert_eq!(
+            run(port.get_executive_usage(bad)).expect_err("invalid month window must fail"),
+            AdminError::Invalid("Use a UTC month as YYYY-MM.".into())
+        );
+    }
+    assert!(rec.calls().is_empty());
+    let rec = Rec::new(200, BODY);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_executive_usage("2026-06"))
+            .expect_err("missing company window must fail"),
+        AdminError::Invalid("Company context is required for executive usage.".into())
+    );
+    assert!(rec.calls().is_empty());
+    assert_eq!(
+        run(Mock.get_executive_usage("2026-06")).expect_err("mock usage must fail closed"),
+        AdminError::Unavailable("executive usage is not available in this workspace.".into())
+    );
 }
 
 #[test]
@@ -5349,7 +5625,7 @@ fn http_get_technology_workspace_reads_applications_and_operations() {
 #[test]
 fn http_technology_workspace_empty_lists_are_ready() {
     let body = r#"{"data":{"applications":[],"operations":[]},"context":{"permissions":["iam.read"],"role":"viewer"}}"#;
-    let port = http(Rec::new(200, body));
+    let port = http(Rec::new(200, body)).with_context(ctx());
     let got = run(port.get_technology_workspace()).expect("empty technology workspace");
     assert!(got.applications.is_empty());
     assert!(got.operations.is_empty());
@@ -5383,7 +5659,7 @@ fn http_technology_workspace_rejects_bad_shapes_without_fabricating_rows() {
         ),
     ];
     for (text, want) in cases {
-        let port = http(Rec::new(200, &text));
+        let port = http(Rec::new(200, &text)).with_context(ctx());
         assert_eq!(
             run(port.get_technology_workspace()).expect_err("bad technology workspace must fail"),
             want
@@ -5399,7 +5675,7 @@ fn http_technology_workspace_rejects_bad_shapes_without_fabricating_rows() {
         TECH_OPERATION_DONE_ROW,
         TECH_OPERATION_ROW,
     );
-    let port = http(Rec::new(200, &dup));
+    let port = http(Rec::new(200, &dup)).with_context(ctx());
     assert_eq!(
         run(port.get_technology_workspace()).expect_err("duplicate operations must fail"),
         AdminError::Unavailable("malformed technology workspace".into())
@@ -5407,13 +5683,73 @@ fn http_technology_workspace_rejects_bad_shapes_without_fabricating_rows() {
 }
 
 #[test]
+fn http_technology_workspace_rejects_mixed_company_and_renders_stale_application_inactive() {
+    let stale = TECH_APPLICATION_ROW
+        .replace(r#""id":"app-1""#, r#""id":"app-2""#)
+        .replace(r#""person_id":"person-1""#, r#""person_id":"person-2""#)
+        .replace(r#""package_revision":2"#, r#""package_revision":3"#)
+        .replace(r#""source_kind":"position""#, r#""source_kind":"supplemental""#)
+        .replace(r#""ended_at":null"#, r#""ended_at":1731000000000"#)
+        .replace(r#""active":true"#, r#""active":false"#);
+    assert_ne!(stale, TECH_APPLICATION_ROW);
+    let body = tech_workspace_body();
+    let foreign_stale = stale.replace(r#""company_id":"co1""#, r#""company_id":"co2""#);
+    assert_ne!(foreign_stale, stale);
+    let mixed_apps = format!("{TECH_APPLICATION_ROW},{foreign_stale}");
+    let mixed = body.replace(TECH_APPLICATION_ROW, &mixed_apps);
+    assert_ne!(mixed, body);
+    let port = http(Rec::new(200, &mixed)).with_context(ctx());
+    assert_eq!(
+        run(port.get_technology_workspace())
+            .expect_err("mixed technology companies must fail"),
+        AdminError::Unavailable("company mismatch in technology workspace".into())
+    );
+    let valid_apps = format!("{TECH_APPLICATION_ROW},{stale}");
+    let valid = body.replace(TECH_APPLICATION_ROW, &valid_apps);
+    assert_ne!(valid, body);
+    let port = http(Rec::new(200, &valid)).with_context(ctx());
+    let got = run(port.get_technology_workspace()).expect("technology workspace read");
+    assert_eq!(
+        got,
+        TechnologyWorkspace {
+            applications: vec![
+                sample_technology_application(),
+                TechnologyApplication {
+                    id: "app-2".into(),
+                    company_id: "co1".into(),
+                    person_id: "person-2".into(),
+                    engagement_id: "eng-1".into(),
+                    position_id: Some("pos-1".into()),
+                    package_id: "pkg-standard".into(),
+                    package_revision: 3,
+                    source_kind: "supplemental".into(),
+                    valid_from: 1730000000000,
+                    valid_until: 1733000000000,
+                    ended_at: Some(1731000000000),
+                    created_at: 1730000000000,
+                    active: false,
+                },
+            ],
+            operations: vec![sample_technology_operation(), sample_technology_done()],
+        }
+    );
+    let (applications, _) = tech_workspace_rows(&got);
+    assert_eq!(applications.len(), 2);
+    assert_eq!(applications[1].id, "app-2");
+    assert_eq!(
+        applications[1].sub,
+        "inactive · supplemental · rev 3 · person-2"
+    );
+}
+
+#[test]
 fn http_technology_workspace_errors_are_not_an_empty_workspace() {
-    let port = http(Rec::new(403, DENIED_BODY));
+    let port = http(Rec::new(403, DENIED_BODY)).with_context(ctx());
     assert_eq!(
         run(port.get_technology_workspace()).expect_err("forbidden technology must fail"),
         AdminError::Forbidden
     );
-    let port = http(Rec::down("connection refused"));
+    let port = http(Rec::down("connection refused")).with_context(ctx());
     assert_eq!(
         run(port.get_technology_workspace()).expect_err("down technology must fail"),
         AdminError::Unavailable("connection refused".into())
@@ -7718,4 +8054,128 @@ fn invitation_helpers_gate_by_owner_manage_and_state() {
         status: "queued".into(),
     };
     assert_eq!(invitation_change_line(&change), "Invitation invite-1 queued.");
+}
+
+#[test]
+fn record_link_kind_identity_survives_parse_and_section_detail() {
+    for kind in KINDS {
+        let parsed = RecordKind::parse(kind.as_str()).expect("kind link segment must parse");
+        assert_eq!(parsed, kind);
+        let detail = section_detail(Some(parsed), Some("rec-1".to_owned()));
+        assert_eq!(detail, Some((kind, "rec-1".to_owned())));
+        assert_eq!(
+            evidence_detail(parsed, "rec-1").is_some(),
+            kind.evidence_kind().is_some()
+        );
+        if kind.evidence_kind().is_some() {
+            assert_eq!(evidence_detail(parsed, "rec-1"), detail);
+        }
+    }
+}
+
+#[test]
+fn record_link_foreign_and_incomplete_links_fail_closed() {
+    for raw in [
+        "",
+        "agent",
+        "agent_catalog",
+        "invocation",
+        "session",
+        "AgentSession",
+        "AGENT_SESSION",
+        "agent_session ",
+        " agent_session",
+        "agent-session",
+        "agent_session/extra",
+        "bogus",
+    ] {
+        assert_eq!(RecordKind::parse(raw), None, "{raw}");
+    }
+    assert_eq!(section_detail(Some(RecordKind::AgentSession), None), None);
+    assert_eq!(section_detail(None, Some("s-1".to_owned())), None);
+    assert_eq!(section_detail(None, None), None);
+    assert_eq!(
+        section_detail(Some(RecordKind::AgentSession), Some(String::new())),
+        None
+    );
+    assert_eq!(
+        section_detail(Some(RecordKind::AgentSession), Some("  ".to_owned())),
+        None
+    );
+}
+
+#[derive(Clone)]
+struct SectionPort(Arc<dyn AdminPort>);
+
+impl PartialEq for SectionPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct SectionProps {
+    port: SectionPort,
+    holding_slug: String,
+    id: String,
+    section: String,
+}
+
+fn assignment_section_root(props: SectionProps) -> Element {
+    AssignmentRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn collect_texts(mutations: &Mutations, texts: &mut Vec<String>) {
+    for edit in &mutations.edits {
+        match edit {
+            Mutation::CreateText { value } | Mutation::SetText { value } => {
+                texts.push(value.clone());
+            }
+            _ => {}
+        }
+    }
+}
+
+fn section_texts(port: Arc<dyn AdminPort>, section: &str) -> Vec<String> {
+    let mut dom = VirtualDom::new_with_props(
+        assignment_section_root,
+        SectionProps {
+            port: SectionPort(port),
+            holding_slug: "acme".to_owned(),
+            id: "asg-1".to_owned(),
+            section: section.to_owned(),
+        },
+    );
+    let mut texts = Vec::new();
+    collect_texts(&dom.rebuild_to_vec(), &mut texts);
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect_texts(&mutations, &mut texts);
+        if done {
+            break;
+        }
+    }
+    texts
+}
+
+#[test]
+fn assignment_record_section_invalid_denies_before_fetching() {
+    for section in ["history", "documents", "tasks", "Overview", " overview", "overview "] {
+        let rec = Rec::new(200, "{}");
+        let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+        let texts = section_texts(port, section);
+        assert!(
+            texts.iter().any(|text| text.contains("Agent assignment not found")),
+            "{section}: {texts:?}"
+        );
+        assert!(rec.calls().is_empty(), "{section}");
+    }
+    for section in ["", "overview"] {
+        let rec = Rec::down("connection refused");
+        let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
+        let _ = section_texts(port, section);
+        assert!(!rec.calls().is_empty(), "{section}");
+    }
 }

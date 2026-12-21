@@ -2,7 +2,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use erpx_client::wire::{error_message, escape};
+use erpx_client::wire::{data_envelope, error_message, escape, public_headers};
 use erpx_client::{Transport, TransportResponse};
 use serde_json::Value;
 
@@ -1132,7 +1132,7 @@ pub trait AccountPort: Send + Sync {
     }
 }
 
-const CTX_HEADERS: [&str; 9] = [
+const CTX_HEADERS: [&str; 17] = [
     "x-erpx-context-company",
     "x-erpx-context-assignment",
     "x-erpx-context-revision",
@@ -1142,6 +1142,14 @@ const CTX_HEADERS: [&str; 9] = [
     "x-erpx-context-user",
     "x-erpx-context-holding",
     "x-erpx-context-branch",
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
+    "x-erpx-requested-company",
+    "x-erpx-context-role",
+    "x-erpx-context-roles",
+    "x-erpx-context-department",
+    "x-erpx-context-permissions",
 ];
 
 pub struct HttpAccountPort<T: Transport> {
@@ -1174,23 +1182,12 @@ impl<T: Transport> HttpAccountPort<T> {
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
-        }
-        out
+        let mut blocked = CTX_HEADERS.to_vec();
+        blocked.extend(["idempotency-key", "content-type"]);
+        public_headers(&self.headers, &blocked)
+            .into_iter()
+            .filter(|(name, _)| !name.to_ascii_lowercase().starts_with("x-erpx-context-"))
+            .collect()
     }
 
     fn url(&self, suffix: &str) -> String {
@@ -1656,9 +1653,13 @@ impl<T: Transport> HttpAccountPort<T> {
             &body.to_string(),
         )?;
         let root = root_of(&reply.body)?;
-        signed_user_of(&root).ok_or_else(|| {
-            AccountError::Unavailable("malformed email verification in Account response".into())
-        })
+        signed_user_of(&root)
+            .filter(|user| user.email_verified)
+            .ok_or_else(|| {
+                AccountError::Unavailable(
+                    "malformed email verification in Account response".into(),
+                )
+            })
     }
 
     fn cmd_extra(&self, key: &str) -> Vec<(String, String)> {
@@ -1829,9 +1830,27 @@ impl<T: Transport> HttpAccountPort<T> {
         };
         let reply = self.get(&suffix)?;
         let data = data_of(&reply.body)?;
-        switcher_of(&data).ok_or_else(|| {
+        let parsed = switcher_of(&data).ok_or_else(|| {
             AccountError::Unavailable("malformed role context in Account response".into())
-        })
+        })?;
+        let malformed = || {
+            AccountError::Unavailable("malformed role context in Account response".into())
+        };
+        if let Some(selected) = &parsed.workspace {
+            if !parsed
+                .workspaces
+                .iter()
+                .any(|choice| choice.key == selected.key)
+            {
+                return Err(malformed());
+            }
+            if workspace.is_some_and(|key| key != selected.key) {
+                return Err(malformed());
+            }
+        } else if !parsed.roles.is_empty() {
+            return Err(malformed());
+        }
+        Ok(parsed)
     }
 
     fn fetch_select_role(&self, input: &RoleSelection) -> Result<RoleSelected, AccountError> {
@@ -1855,7 +1874,7 @@ impl<T: Transport> HttpAccountPort<T> {
         let slug = self
             .holding
             .as_deref()
-            .filter(|slug| valid_slug(slug))
+            .filter(|slug| erpx_client::slug(slug))
             .ok_or_else(|| AccountError::Invalid("Open a workspace to view your access.".into()))?;
         let suffix = format!("/api/v1/holdings/{}/iam/my-access", escape(slug));
         let reply = self.get(&suffix)?;
@@ -1883,7 +1902,7 @@ impl<T: Transport> HttpAccountPort<T> {
         let slug = self
             .holding
             .as_deref()
-            .filter(|slug| valid_slug(slug))
+            .filter(|slug| erpx_client::slug(slug))
             .ok_or_else(invalid)?;
         if !valid_assignment_id(&scope.holding_id)
             || !valid_assignment_id(&scope.company_id)
@@ -1922,7 +1941,7 @@ impl<T: Transport> HttpAccountPort<T> {
     fn holding_slug(&self) -> Result<String, AccountError> {
         self.holding
             .as_deref()
-            .filter(|slug| valid_slug(slug))
+            .filter(|slug| erpx_client::slug(slug))
             .map(str::to_owned)
             .ok_or_else(|| AccountError::Invalid("Open a workspace to continue.".into()))
     }
@@ -2069,7 +2088,7 @@ impl<T: Transport> HttpAccountPort<T> {
     fn time_slug(&self) -> Result<String, AccountError> {
         self.holding
             .as_deref()
-            .filter(|slug| valid_slug(slug))
+            .filter(|slug| erpx_client::slug(slug))
             .map(str::to_owned)
             .ok_or_else(|| {
                 AccountError::Invalid("Open a workspace to read your time settings.".into())
@@ -2200,14 +2219,6 @@ fn checked_token(token: &str) -> Result<(), AccountError> {
         ));
     }
     Ok(())
-}
-
-fn valid_slug(slug: &str) -> bool {
-    !slug.is_empty()
-        && slug.chars().count() <= 128
-        && slug.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
-        })
 }
 
 fn valid_assignment_id(value: &str) -> bool {
@@ -3025,7 +3036,7 @@ fn revoked_of(data: &Value) -> Option<Revoked> {
 }
 
 fn text_of(row: &Value, key: &str) -> Option<String> {
-    row.get(key)?.as_str().map(str::to_owned)
+    erpx_client::wire::text_of(row, key).map(str::to_owned)
 }
 
 fn non_empty_of(row: &Value, key: &str) -> Option<String> {
@@ -3927,31 +3938,69 @@ fn switcher_of(data: &Value) -> Option<SwitcherContext> {
     })
 }
 
-fn decision_of(row: &Value) -> Option<Decision> {
+fn decision_of(row: &Value, assignment_id: &str) -> Option<Decision> {
+    let permission = non_empty_of(row, "permission")?;
+    if !valid_assignment_id(&permission) {
+        return None;
+    }
+    let result = non_empty_of(row, "result")?;
+    if !matches!(
+        result.as_str(),
+        "allowed" | "denied" | "conditional" | "unavailable"
+    ) {
+        return None;
+    }
+    if non_empty_of(row, "assignmentId").as_deref() != Some(assignment_id) {
+        return None;
+    }
     Some(Decision {
-        permission: non_empty_of(row, "permission")?,
-        result: non_empty_of(row, "result")?,
+        permission,
+        result,
         reasons: strings_of(row, "reasons")?,
         conditions: strings_of(row, "conditions")?,
     })
 }
 
 fn assignment_of(row: &Value) -> Option<Assignment> {
+    let id = non_empty_of(row, "id")?;
+    if !valid_assignment_id(&id) {
+        return None;
+    }
     let rows = row.get("decisions")?.as_array()?;
     let mut decisions = Vec::with_capacity(rows.len());
     for decision in rows {
-        decisions.push(decision_of(decision)?);
+        decisions.push(decision_of(decision, &id)?);
+    }
+    for (index, decision) in decisions.iter().enumerate() {
+        if decisions[..index]
+            .iter()
+            .any(|seen| seen.permission == decision.permission)
+        {
+            return None;
+        }
     }
     let holding_id = match row.get("holdingId") {
         None => None,
         Some(_) => opt_non_empty_of(row, "holdingId")?,
     };
+    if holding_id
+        .as_deref()
+        .is_some_and(|value| !valid_assignment_id(value))
+    {
+        return None;
+    }
     let company_id = match row.get("companyId") {
         None => None,
         Some(_) => opt_non_empty_of(row, "companyId")?,
     };
+    if company_id
+        .as_deref()
+        .is_some_and(|value| !valid_assignment_id(value))
+    {
+        return None;
+    }
     Some(Assignment {
-        id: non_empty_of(row, "id")?,
+        id,
         company: non_empty_of(row, "company")?,
         role: non_empty_of(row, "role")?,
         scope: non_empty_of(row, "scope")?,
@@ -3995,11 +4044,7 @@ fn root_of(body: &str) -> Result<Value, AccountError> {
 }
 
 fn data_of(body: &str) -> Result<Value, AccountError> {
-    let root: Value =
-        serde_json::from_str(body).map_err(|error| AccountError::Unavailable(error.to_string()))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| AccountError::Unavailable("missing data envelope".into()))
+    data_envelope(body).map_err(AccountError::Unavailable)
 }
 
 impl<T: Transport + Send + Sync> AccountPort for HttpAccountPort<T> {
@@ -4384,6 +4429,158 @@ mod tests {
             Some("application/json")
         );
         assert_eq!(header(&calls[0].headers, "x-erpx-context-company"), None);
+    }
+
+    #[test]
+    fn stale_identity_headers_never_reach_wire_on_get_or_post() {
+        let stale_names = [
+            "x-erpx-context-company",
+            "x-erpx-context-assignment",
+            "x-erpx-context-revision",
+            "x-erpx-context-assignment-version",
+            "x-erpx-workspace-branch",
+            "x-erpx-workspace-department",
+            "x-erpx-context-department",
+            "x-erpx-context-branch",
+            "x-erpx-context-holding",
+            "x-erpx-context-user",
+            "x-erpx-context-module",
+            "x-erpx-context-destination",
+            "x-erpx-context-proof",
+            "x-erpx-requested-company",
+            "x-erpx-context-role",
+            "x-erpx-context-roles",
+            "x-erpx-context-permissions",
+            "x-erpx-context-record",
+            "x-erpx-context-branch-id",
+            "x-erpx-context-department-id",
+            "x-erpx-context-session",
+            "x-erpx-context-actor",
+        ];
+        let base_headers = || {
+            let mut headers = vec![
+                ("cookie".to_owned(), "session=abc".to_owned()),
+                ("authorization".to_owned(), "Bearer keep".to_owned()),
+                ("x-custom".to_owned(), "keep".to_owned()),
+                ("X-ERPX-CONTEXT-ROLE".to_owned(), "stale-role".to_owned()),
+                ("X-ERPX-CONTEXT-ACTOR".to_owned(), "stale-actor".to_owned()),
+                (
+                    "X-ERPX-CONTEXT-RECORD".to_owned(),
+                    "stale-record-major".to_owned(),
+                ),
+                (
+                    "X-ErPx-CoNtExT-ReCoRd".to_owned(),
+                    "stale-record-mixed".to_owned(),
+                ),
+            ];
+            headers.extend(
+                stale_names
+                    .iter()
+                    .map(|name| (name.to_string(), "stale".to_owned())),
+            );
+            headers
+        };
+        let assert_clean = |headers: &[(String, String)]| {
+            for name in stale_names {
+                assert_eq!(
+                    headers
+                        .iter()
+                        .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                        .count(),
+                    0,
+                    "{name}"
+                );
+            }
+            assert_eq!(header(headers, "cookie"), Some("session=abc"));
+            assert_eq!(header(headers, "authorization"), Some("Bearer keep"));
+            assert_eq!(header(headers, "x-custom"), Some("keep"));
+            assert_eq!(header(headers, "accept"), Some("application/json"));
+        };
+        let get_rec = Rec::new(
+            200,
+            r#"{"data":{"name":"Ada","email":"ada@example.test","preferences":{"language":"en","appearance":"dark","version":1}}}"#,
+        );
+        let get_port =
+            HttpAccountPort::new("https://account.example.test", base_headers(), get_rec.clone());
+        assert!(run(get_port.get_profile()).is_ok());
+        let get_calls = get_rec.calls();
+        assert_eq!(get_calls.len(), 1);
+        assert_clean(&get_calls[0].headers);
+        let post_rec = Rec::new(200, "{\"status\":true}");
+        let post_port =
+            HttpAccountPort::new("https://account.example.test", base_headers(), post_rec.clone());
+        assert_eq!(
+            run(post_port.request_password_reset(&PasswordResetRequest {
+                email: "ada@example.test".to_owned(),
+                key: key(),
+            })),
+            Ok(())
+        );
+        let post_calls = post_rec.calls();
+        assert_eq!(post_calls.len(), 1);
+        assert_clean(&post_calls[0].headers);
+        assert_eq!(
+            post_calls[0]
+                .headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            post_calls[0]
+                .headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn stale_idempotency_key_never_reaches_wire_on_retry() {
+        let rec = Rec::new(200, "{\"status\":true}");
+        let p = HttpAccountPort::new(
+            "https://account.example.test",
+            vec![
+                ("cookie".to_owned(), "session=abc".to_owned()),
+                ("idempotency-key".to_owned(), "stale-key-0001".to_owned()),
+                ("Idempotency-Key".to_owned(), "stale-key-0002".to_owned()),
+                ("content-type".to_owned(), "text/plain".to_owned()),
+            ],
+            rec.clone(),
+        );
+        let input = PasswordResetRequest {
+            email: "ada@example.test".to_owned(),
+            key: key(),
+        };
+        assert_eq!(run(p.request_password_reset(&input)), Ok(()));
+        assert_eq!(run(p.request_password_reset(&input)), Ok(()));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        let keys: Vec<Vec<&str>> = calls
+            .iter()
+            .map(|call| {
+                call.headers
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+                    .map(|(_, value)| value.as_str())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(keys, vec![vec![key().as_str()], vec![key().as_str()]]);
+        for call in &calls {
+            let types: Vec<&str> = call
+                .headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+                .map(|(_, value)| value.as_str())
+                .collect();
+            assert_eq!(types, ["application/json"]);
+            assert_eq!(header(&call.headers, "cookie"), Some("session=abc"));
+        }
+        assert_eq!(calls[0].body, calls[1].body);
+        assert_eq!(calls[0].url, calls[1].url);
     }
 
     #[test]
@@ -5945,6 +6142,20 @@ mod tests {
     }
 
     #[test]
+    fn verify_token_rejects_unverified_user_response() {
+        let unverified = port(Rec::new(
+            200,
+            "{\"user\":{\"id\":\"user-1\",\"name\":\"Ada Lovelace\",\"email\":\"ada@example.test\",\"emailVerified\":false,\"image\":null}}",
+        ));
+        assert_eq!(
+            run(unverified.verify_email_token(&verify_token_input())),
+            Err(AccountError::Unavailable(
+                "malformed email verification in Account response".to_owned()
+            ))
+        );
+    }
+
+    #[test]
     fn verify_token_same_key_reused_verbatim_on_retry() {
         let rec = Rec::new(200, signed_user_body());
         let p = port(rec.clone());
@@ -6956,5 +7167,114 @@ mod tests {
             Err(AccountError::Invalid(_))
         ));
         assert_eq!(rec.calls().len(), 0);
+    }
+
+    #[test]
+    fn switcher_pins_requested_workspace_and_rejects_roles_without_workspace() {
+        fn workspace_row(key: &str) -> String {
+            format!(
+                r#"{{"key":"{key}","label":"{key}","kind":"work","holding":"Acme","company":"Acme Co","workspace":"Acme Co","branch":null,"scope":{{}},"productId":"sales","companyId":"co-1","target":"/holdings/acme/sales"}}"#
+            )
+        }
+        let role = r#"{"id":"role-1","label":"Operator","version":2,"selected":false}"#;
+        let pinned = format!(
+            r#"{{"data":{{"user":{{"id":"user-1","name":"Nia","email":"nia@example.test"}},"workspaces":[{0},{1}],"workspace":{2},"roles":[{3}],"revision":3,"provider":null}}}}"#,
+            workspace_row("key-a"),
+            workspace_row("key-b"),
+            workspace_row("key-b"),
+            role
+        );
+        let pinned_port = port(Rec::new(200, &pinned));
+        let accepted = run(pinned_port.get_switcher_context(Some("key-b")))
+            .expect("matching workspace");
+        assert_eq!(accepted.workspace.expect("selected").key, "key-b");
+        assert!(matches!(
+            run(pinned_port.get_switcher_context(Some("key-a"))),
+            Err(AccountError::Unavailable(_))
+        ));
+        let stale = format!(
+            r#"{{"data":{{"user":{{"id":"user-1","name":"Nia","email":"nia@example.test"}},"workspaces":[{0}],"workspace":null,"roles":[],"revision":0,"provider":null}}}}"#,
+            workspace_row("key-a")
+        );
+        let stale_port = port(Rec::new(200, &stale));
+        let cleared = run(stale_port.get_switcher_context(Some("key-gone")))
+            .expect("stale workspace clears");
+        assert!(cleared.workspace.is_none());
+        let orphan_roles = format!(
+            r#"{{"data":{{"user":{{"id":"user-1","name":"Nia","email":"nia@example.test"}},"workspaces":[{0}],"workspace":null,"roles":[{1}],"revision":3,"provider":null}}}}"#,
+            workspace_row("key-a"),
+            role
+        );
+        let orphan_port = port(Rec::new(200, &orphan_roles));
+        assert!(matches!(
+            run(orphan_port.get_switcher_context(Some("key-a"))),
+            Err(AccountError::Unavailable(_))
+        ));
+        let unlisted = format!(
+            r#"{{"data":{{"user":{{"id":"user-1","name":"Nia","email":"nia@example.test"}},"workspaces":[{0}],"workspace":{1},"roles":[{2}],"revision":3,"provider":null}}}}"#,
+            workspace_row("key-a"),
+            workspace_row("key-b"),
+            role
+        );
+        let unlisted_port = port(Rec::new(200, &unlisted));
+        assert!(matches!(
+            run(unlisted_port.get_switcher_context(Some("key-b"))),
+            Err(AccountError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn my_access_rejects_unbound_duplicate_and_misscoped_decisions() {
+        let decision = r#"{"result":"allowed","permission":"finance.read","role":"finance","revision":3,"assignmentId":"assignment-1","scope":"company","reasons":["Granted."],"conditions":[]}"#;
+        let body = |id: &str, holding: &str, decisions: &str| {
+            format!(
+                r#"{{"data":{{"assignments":[{{"id":"{id}","company":"Acme","role":"Finance","scope":"Company","expiresAt":1800000000000,"active":true,"identity":"local","holdingId":"{holding}","companyId":"company-1","decisions":[{decisions}]}}],"context":{{"userId":"user-1"}}}}}}"#
+            )
+        };
+        let holding_port = |rec: Rec| {
+            HttpAccountPort::with_holding(
+                "https://account.example.test",
+                vec![("cookie".to_owned(), "session=abc".to_owned())],
+                rec,
+                "acme",
+            )
+        };
+        let ok_rec = Rec::new(200, &body("assignment-1", "holding-1", decision));
+        let ok = run(holding_port(ok_rec.clone()).list_assignments());
+        assert_eq!(ok.is_ok(), true);
+        let ok = ok.expect("bound decisions");
+        assert_eq!(ok.len(), 1);
+        assert_eq!(ok[0].decisions.len(), 1);
+        assert_eq!(ok[0].decisions[0].permission, "finance.read");
+        assert_eq!(ok[0].holding_id.as_deref(), Some("holding-1"));
+        assert!(ok_rec.calls()[0]
+            .url
+            .ends_with("/api/v1/holdings/acme/iam/my-access"));
+        let unbound = decision.replace("assignment-1", "assignment-9");
+        let missing = decision.replace(r#""assignmentId":"assignment-1","#, "");
+        let granted = decision.replace(r#""result":"allowed""#, r#""result":"granted""#);
+        let cases = [
+            body("assignment-1", "holding-1", &unbound),
+            body("assignment-1", "holding-1", &missing),
+            body(
+                "assignment-1",
+                "holding-1",
+                &format!("{decision},{decision}"),
+            ),
+            body("assignment-1", "holding-1", &granted),
+            body("assignment-1", "holding 1", decision),
+            body("assignment/1", "holding-1", decision),
+        ];
+        for case in &cases {
+            let rec = Rec::new(200, case);
+            assert_eq!(
+                run(holding_port(rec.clone()).list_assignments()),
+                Err(AccountError::Unavailable(
+                    "malformed assignments in Account response".to_owned()
+                )),
+                "{case}"
+            );
+            assert_eq!(rec.calls().len(), 1, "{case}");
+        }
     }
 }

@@ -70,6 +70,14 @@ pub fn retryable(error: &CustomerError) -> bool {
     )
 }
 
+pub fn access_revoked(error: Option<&CustomerError>) -> bool {
+    matches!(error, Some(CustomerError::Unauthorized))
+}
+
+fn revoked_epoch(revoked: bool) -> &'static str {
+    if revoked { "revoked" } else { "live" }
+}
+
 fn join_bits(parts: &[&str]) -> String {
     parts
         .iter()
@@ -226,6 +234,10 @@ pub fn mint_key(tag: &str) -> Option<String> {
     (8..=180).contains(&key.len()).then_some(key)
 }
 
+pub fn submit_open<T>(intent: Option<&T>) -> bool {
+    intent.is_none()
+}
+
 pub fn entropy_error() -> CustomerError {
     CustomerError::Unavailable(
         "Secure request key is unavailable. Reload the page, then try again.".to_owned(),
@@ -294,6 +306,10 @@ pub fn org_changed(before: &Option<String>, now: &Option<String>) -> bool {
     before != now
 }
 
+pub(crate) fn scoped_stamp(port: &Arc<dyn CustomerPort>) -> String {
+    format!("{:p}|{}", Arc::as_ptr(port) as *const (), port.scope_stamp())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AckIntent {
     pub doc: Doc,
@@ -310,21 +326,35 @@ pub enum AckView {
     Failed(CustomerError),
 }
 
+fn same_doc(a: &Doc, b: &Doc) -> bool {
+    a.id == b.id && a.binding_version == b.binding_version
+}
+
 pub fn ack_view_for(
     doc: &Doc,
     intent: Option<&AckIntent>,
     result: Option<&Result<Option<AckOutcome>, CustomerError>>,
 ) -> AckView {
     if let Some(intent) = intent {
-        if intent.doc.id == doc.id {
+        if intent.doc.id != doc.id {
+            return AckView::Hidden;
+        }
+        if same_doc(&intent.doc, doc) {
             return match result {
                 None => AckView::Sending,
-                Some(Ok(Some(outcome))) => AckView::Recorded(outcome.clone()),
+                Some(Ok(Some(outcome))) => {
+                    if outcome.action == ACK_ACTION && outcome.binding_id == doc.id {
+                        AckView::Recorded(outcome.clone())
+                    } else {
+                        AckView::Failed(CustomerError::Unavailable(
+                            "invalid acknowledgement".to_owned(),
+                        ))
+                    }
+                }
                 Some(Ok(None)) => AckView::Sending,
                 Some(Err(error)) => AckView::Failed(error.clone()),
             };
         }
-        return AckView::Hidden;
     }
     if doc.actions.iter().any(|action| action == ACK_ACTION) {
         return AckView::AlreadyRecorded;
@@ -384,7 +414,10 @@ pub fn support_view_for(
     result: Option<&Result<Option<AckOutcome>, CustomerError>>,
 ) -> SupportView {
     if let Some(intent) = intent {
-        if intent.doc.id == doc.id {
+        if intent.doc.id != doc.id {
+            return SupportView::Hidden;
+        }
+        if same_doc(&intent.doc, doc) {
             return match result {
                 None => SupportView::Sending,
                 Some(Ok(Some(outcome))) => {
@@ -400,7 +433,6 @@ pub fn support_view_for(
                 Some(Err(error)) => SupportView::Failed(error.clone()),
             };
         }
-        return SupportView::Hidden;
     }
     if doc.actions.iter().any(|action| action == SUPPORT_ACTION) {
         return SupportView::AlreadyRecorded;
@@ -990,11 +1022,13 @@ fn support_section(
                     rows: "3",
                     value: "{note}",
                     placeholder: "Describe what you need help with",
+                    aria_invalid: if support_note_error(note).is_some() && !note.trim().is_empty() { "true" } else { "false" },
+                    aria_describedby: if support_note_error(note).is_some() && !note.trim().is_empty() { "cus-support-note-error" } else { "" },
                     oninput: move |event| on_note.call(event.value()),
                 }
                 if let Some(message) = support_note_error(note) {
                     if !note.trim().is_empty() {
-                        p { class: "cus-error", role: "alert", "{message}" }
+                        p { id: "cus-support-note-error", class: "cus-error", role: "alert", "{message}" }
                     }
                 }
                 {evidence_block(doc, evidence, selected_sets, on_load_evidence, on_toggle_set)}
@@ -1012,6 +1046,7 @@ fn support_section(
         SupportView::Sending => rsx! {
             div { class: "cus-ack",
                 p { class: "cus-muted", role: "status", "Sending support request…" }
+                label { class: "cus-support-label", r#for: "cus-support-note", "Support note" }
                 textarea {
                     id: "cus-support-note",
                     class: "cus-input",
@@ -1046,6 +1081,7 @@ fn support_section(
         },
         SupportView::Failed(error) => rsx! {
             div { class: "cus-ack",
+                label { class: "cus-support-label", r#for: "cus-support-note", "Support note" }
                 textarea {
                     id: "cus-support-note",
                     class: "cus-input",
@@ -1148,40 +1184,52 @@ fn doc_detail(
 }
 
 fn org_switcher(port: Arc<dyn CustomerPort>, on_switched: Callback<()>) -> Element {
-    let first = port.clone();
-    let orgs = use_resource(move || {
-        let p = first.clone();
-        async move {
-            let org = p.active_organization();
-            let outcome = p.list_organizations().await;
-            if org_changed(&org, &p.active_organization()) {
-                Err(stale_org_error())
-            } else {
-                outcome
-            }
-        }
+    let scope = use_signal(|| (port.clone(), scoped_stamp(&port)));
+    let orgs = use_resource(move || async move {
+        let (p, stamp) = scope.read().clone();
+        let org = p.active_organization();
+        let outcome = p.list_organizations().await;
+        let outcome = if org_changed(&org, &p.active_organization()) {
+            Err(stale_org_error())
+        } else {
+            outcome
+        };
+        (stamp, outcome)
     });
     let mut intent = use_signal(|| None::<OrgIntent>);
     let mut local_error = use_signal(|| None::<CustomerError>);
     let mut pending = use_signal(|| None::<String>);
-    let third = port.clone();
     let notify = on_switched.clone();
     let orgs_again = orgs;
     let mut pending_again = pending;
+    let mut intent_again = intent;
     let submit = use_resource(move || {
-        let p = third.clone();
         let notify = notify.clone();
+        let scope_now = scope;
         async move {
             match intent.read().clone() {
                 Some(want) => {
+                    let (p, stamp) = scope_now.read().clone();
                     let outcome = p.switch_organization(&want.org_id, &want.key).await;
+                    let live = scope_now.read().clone();
+                    let stale = stamp != live.1 || !Arc::ptr_eq(&live.0, &p);
                     let current = intent.read().clone() == Some(want.clone());
-                    if current && outcome.is_ok() {
+                    let landed = outcome.is_ok()
+                        && p.active_organization().as_deref() == Some(want.org_id.as_str());
+                    if stale && current {
+                        intent_again.set(None);
+                        pending_again.set(None);
+                        Ok(None)
+                    } else if current && landed {
                         pending_again.set(None);
                         let mut r = orgs_again;
                         r.restart();
                         notify.call(());
                         outcome.map(Some)
+                    } else if current && outcome.is_ok() {
+                        intent_again.set(None);
+                        pending_again.set(None);
+                        Ok(None)
                     } else if current {
                         outcome.map(Some)
                     } else {
@@ -1193,6 +1241,9 @@ fn org_switcher(port: Arc<dyn CustomerPort>, on_switched: Callback<()>) -> Eleme
         }
     });
     let pick_org = Callback::new(move |org_id: String| {
+        if !submit_open(intent.read().as_ref()) {
+            return;
+        }
         pending.set(Some(org_id.clone()));
         match mint_key("org") {
             Some(key) => {
@@ -1228,10 +1279,44 @@ fn org_switcher(port: Arc<dyn CustomerPort>, on_switched: Callback<()>) -> Eleme
         let mut r = orgs;
         r.restart();
     });
+    {
+        let current_stamp = scoped_stamp(&port);
+        let seen_scope = scope.read().clone();
+        if !Arc::ptr_eq(&seen_scope.0, &port) || seen_scope.1 != current_stamp {
+            let mut next_scope = scope;
+            *next_scope.write() = (port.clone(), current_stamp);
+            let active_now = port.active_organization();
+            let target = intent.read().clone();
+            if target
+                .as_ref()
+                .is_some_and(|want| active_now.as_deref() != Some(want.org_id.as_str()))
+            {
+                let mut next_intent = intent;
+                next_intent.set(None);
+                let mut next_pending = pending;
+                next_pending.set(None);
+                let mut next_local = local_error;
+                next_local.set(None);
+            } else if target.is_none() {
+                if pending.read().is_some() {
+                    let mut next_pending = pending;
+                    next_pending.set(None);
+                }
+                if local_error.read().is_some() {
+                    let mut next_local = local_error;
+                    next_local.set(None);
+                }
+            }
+        }
+    }
     let got = orgs.read();
+    let fresh_orgs = match (*got).as_ref() {
+        Some((seen_stamp, outcome)) if *seen_stamp == scoped_stamp(&port) => Some(outcome),
+        _ => None,
+    };
     let got_submit = submit.read();
     let view_now = org_view_for(
-        (*got).as_ref(),
+        fresh_orgs,
         intent.read().as_ref(),
         local_error.read().as_ref(),
         (*got_submit).as_ref(),
@@ -1393,44 +1478,60 @@ pub fn CustomerHomeWithPorts(
 }
 
 fn home_body(port: Arc<dyn CustomerPort>, ports: HomePorts, holding_slug: String) -> Element {
-    let legal = ports.legal.clone().or_else(|| port.legal_port());
-    let tickets = ports.tickets.clone().or_else(|| port.ticket_port());
-    let booking = ports.booking.clone().or_else(|| port.booking_port());
-    let forms = ports.forms.clone().or_else(|| port.form_port());
+    let mut cache = use_signal(|| None::<RoutePorts>);
+    let stamp = scoped_stamp(&port);
+    let tickets_key = match &ports.tickets {
+        Some(tickets) => format!("x{}", tickets.scope_stamp()),
+        None => "fallback".to_owned(),
+    };
+    let cached = cache.read().clone();
+    let resolved = match cached {
+        Some(hit) if hit.stamp == stamp && hit.tickets_key == tickets_key => hit,
+        _ => {
+            let fresh = RoutePorts {
+                stamp: stamp.clone(),
+                tickets_key: tickets_key.clone(),
+                legal: ports.legal.clone().or_else(|| port.legal_port()),
+                tickets: ports.tickets.clone().or_else(|| port.ticket_port()),
+                booking: ports.booking.clone().or_else(|| port.booking_port()),
+                forms: ports.forms.clone().or_else(|| port.form_port()),
+                enroll: ports.portal_enroll.clone().or_else(|| port.portal_enroll_port()),
+            };
+            cache.set(Some(fresh.clone()));
+            fresh
+        }
+    };
+    let legal = resolved.legal.clone();
+    let tickets = resolved.tickets.clone();
+    let booking = resolved.booking.clone();
+    let forms = resolved.forms.clone();
     let form_config = ports.form_config.clone();
-    let stamp = port.scope_stamp();
-    let first = port.clone();
-    let customers = use_resource(move || {
-        let p = first.clone();
-        async move {
-            let org = p.active_organization();
-            let outcome = p.list_customers(None).await;
-            let outcome = if org_changed(&org, &p.active_organization()) {
-                Err(stale_org_error())
-            } else {
-                outcome
-            };
-            (org, outcome)
-        }
+    let scope = use_signal(|| (port.clone(), scoped_stamp(&port)));
+    let customers = use_resource(move || async move {
+        let (p, stamp) = scope.read().clone();
+        let org = p.active_organization();
+        let outcome = p.list_customers(None).await;
+        let outcome = if org_changed(&org, &p.active_organization()) {
+            Err(stale_org_error())
+        } else {
+            outcome
+        };
+        (stamp, outcome)
     });
-    let second = port.clone();
-    let docs = use_resource(move || {
-        let p = second.clone();
-        async move {
-            let org = p.active_organization();
-            let outcome = p.list_docs().await;
-            let outcome = if org_changed(&org, &p.active_organization()) {
-                Err(stale_org_error())
-            } else {
-                outcome
-            };
-            (org, outcome)
-        }
+    let docs = use_resource(move || async move {
+        let (p, stamp) = scope.read().clone();
+        let org = p.active_organization();
+        let outcome = p.list_docs().await;
+        let outcome = if org_changed(&org, &p.active_organization()) {
+            Err(stale_org_error())
+        } else {
+            outcome
+        };
+        (stamp, outcome)
     });
-    let current_org = port.active_organization();
     let got_customers = customers.read();
     let fresh_customers = match (*got_customers).as_ref() {
-        Some((seen_org, outcome)) if *seen_org == current_org => Some(outcome),
+        Some((seen_stamp, outcome)) if *seen_stamp == scoped_stamp(&port) => Some(outcome),
         _ => None,
     };
     let (cus_value, cus_caption) =
@@ -1439,12 +1540,23 @@ fn home_body(port: Arc<dyn CustomerPort>, ports: HomePorts, holding_slug: String
         });
     let got_docs = docs.read();
     let fresh_docs = match (*got_docs).as_ref() {
-        Some((seen_org, outcome)) if *seen_org == current_org => Some(outcome),
+        Some((seen_stamp, outcome)) if *seen_stamp == scoped_stamp(&port) => Some(outcome),
         _ => None,
     };
+    {
+        let current_stamp = scoped_stamp(&port);
+        let seen_scope = scope.read().clone();
+        if !Arc::ptr_eq(&seen_scope.0, &port) || seen_scope.1 != current_stamp {
+            let mut next_scope = scope;
+            *next_scope.write() = (port.clone(), current_stamp);
+        }
+    }
     let (doc_value, doc_caption) = tile(view(fresh_docs), |page: &DocPage| {
         (page.items.len(), false)
     });
+    let home_revoked = access_revoked(fresh_customers.and_then(|outcome| outcome.as_ref().err()))
+        || access_revoked(fresh_docs.and_then(|outcome| outcome.as_ref().err()));
+    let epoch = revoked_epoch(home_revoked);
     let reset_org = Callback::new(move |_: ()| {
         let mut c = customers;
         c.restart();
@@ -1499,7 +1611,7 @@ fn home_body(port: Arc<dyn CustomerPort>, ports: HomePorts, holding_slug: String
             section { id: "customer-legal", class: "cus-legal cus-home-section", aria_label: "Legal portal",
                 h2 { class: "cus-h2", "Legal portal" }
                 if let Some(legal) = legal.clone() {
-                    div { key: "legal-{stamp}",
+                    div { key: "legal-{stamp}-{epoch}",
                         { LegalPortalHome(legal, holding_slug.clone()) }
                     }
                 } else {
@@ -1509,7 +1621,7 @@ fn home_body(port: Arc<dyn CustomerPort>, ports: HomePorts, holding_slug: String
             section { id: "customer-support-tickets", class: "cus-home-section", aria_label: "Support tickets",
                 h2 { class: "cus-h2", "Support tickets" }
                 if let Some(tickets) = tickets.clone() {
-                    div { key: "tickets-{stamp}",
+                    div { key: "tickets-{stamp}-{epoch}",
                         { TicketList(tickets, holding_slug.clone()) }
                     }
                 } else {
@@ -1538,25 +1650,25 @@ fn home_body(port: Arc<dyn CustomerPort>, ports: HomePorts, holding_slug: String
             }
             section { id: "customer-activity", class: "cus-home-section", aria_label: "Recent customer activity",
                 h2 { class: "cus-h2", "Recent customer activity" }
-                div { key: "activity-{stamp}",
+                div { key: "activity-{stamp}-{epoch}",
                     { CustomerActivity(port.clone(), holding_slug.clone()) }
                 }
             }
             section { id: "customer-duplicates", class: "cus-home-section", aria_label: "Duplicate reviews",
                 h2 { class: "cus-h2", "Duplicate reviews" }
-                div { key: "duplicates-{stamp}",
+                div { key: "duplicates-{stamp}-{epoch}",
                     { CustomerDuplicates(port.clone(), holding_slug.clone()) }
                 }
             }
             section { id: "customer-identity", class: "cus-home-section", aria_label: "Identity changes",
                 h2 { class: "cus-h2", "Identity changes" }
-                div { key: "identity-{stamp}",
+                div { key: "identity-{stamp}-{epoch}",
                     { CustomerIdentity(port.clone(), holding_slug.clone()) }
                 }
             }
             section { id: "customer-access", class: "cus-home-section", aria_label: "Portal access",
                 h2 { class: "cus-h2", "Portal access" }
-                div { key: "access-{stamp}",
+                div { key: "access-{stamp}-{epoch}",
                     { CustomerAccess(port.clone(), holding_slug.clone()) }
                 }
             }
@@ -1577,6 +1689,17 @@ pub fn CustomerRouteUnavailable() -> Element {
     }
 }
 
+#[derive(Clone)]
+struct RoutePorts {
+    stamp: String,
+    tickets_key: String,
+    legal: Option<Arc<dyn LegalPortalPort>>,
+    tickets: Option<Arc<dyn TicketPort>>,
+    booking: Option<Arc<dyn BookingPort>>,
+    forms: Option<Arc<dyn PublicFormPort>>,
+    enroll: Option<Arc<dyn PortalEnrollPort>>,
+}
+
 #[allow(non_snake_case)]
 pub fn CustomerPublicRoute(
     port: Arc<dyn CustomerPort>,
@@ -1584,16 +1707,38 @@ pub fn CustomerPublicRoute(
     holding_slug: String,
     route: PublicRoute,
 ) -> Element {
+    let mut cache = use_signal(|| None::<RoutePorts>);
+    let stamp = scoped_stamp(&port);
+    let tickets_key = match &ports.tickets {
+        Some(tickets) => format!("x{}", tickets.scope_stamp()),
+        None => "fallback".to_owned(),
+    };
+    let cached = cache.read().clone();
+    let resolved = match cached {
+        Some(hit) if hit.stamp == stamp && hit.tickets_key == tickets_key => hit,
+        _ => {
+            let fresh = RoutePorts {
+                stamp: stamp.clone(),
+                tickets_key: tickets_key.clone(),
+                legal: ports.legal.clone().or_else(|| port.legal_port()),
+                tickets: ports.tickets.clone().or_else(|| port.ticket_port()),
+                booking: ports.booking.clone().or_else(|| port.booking_port()),
+                forms: ports.forms.clone().or_else(|| port.form_port()),
+                enroll: ports.portal_enroll.clone().or_else(|| port.portal_enroll_port()),
+            };
+            cache.set(Some(fresh.clone()));
+            fresh
+        }
+    };
     if !route.scoped_to(&holding_slug) {
         return CustomerRouteUnavailable();
     }
-    let stamp = port.scope_stamp();
     match &route {
         PublicRoute::PublicForm {
             holding_slug: slug,
             form_id,
         } => {
-            let forms = ports.forms.clone().or_else(|| port.form_port());
+            let forms = resolved.forms.clone();
             let config = ports
                 .form_config
                 .clone()
@@ -1615,28 +1760,30 @@ pub fn CustomerPublicRoute(
             }
         }
         PublicRoute::BookingCatalog { holding_slug: slug } => {
-            booking_route(&port, &ports, slug, None, None, &stamp)
+            booking_route(resolved.booking.clone(), slug, None, None, &stamp)
         }
         PublicRoute::BookingProperty {
             holding_slug: slug,
             property_id,
             attempt,
         } => booking_route(
-            &port,
-            &ports,
+            resolved.booking.clone(),
             slug,
             Some(property_id.clone()),
             attempt.as_ref().map(|token| token.as_str().to_owned()),
             &stamp,
         ),
         PublicRoute::BookingManage { holding_slug: slug } => {
-            booking_route(&port, &ports, slug, None, None, &stamp)
+            booking_route(resolved.booking.clone(), slug, None, None, &stamp)
         }
         PublicRoute::TicketList {
             holding_slug: slug,
             binding_id,
         } => {
-            let tickets = ports.tickets.clone().or_else(|| port.ticket_port());
+            let tickets = resolved.tickets.clone();
+            let tickets_scope = tickets
+                .as_ref()
+                .map_or_else(String::new, |tickets| tickets.scope_stamp());
             let binding_key = binding_id.as_deref().unwrap_or("-");
             match tickets {
                 Some(tickets) => rsx! {
@@ -1645,7 +1792,7 @@ pub fn CustomerPublicRoute(
                         {head("Support tickets", slug)}
                         section { class: "cus-home-section", aria_label: "Support tickets",
                             h2 { class: "cus-h2", "Support tickets" }
-                            div { key: "tickets-{stamp}-{binding_key}",
+                            div { key: "tickets-{stamp}-{tickets_scope}-{binding_key}",
                                 if let Some(binding) = binding_id {
                                     { TicketRecord(tickets, slug.clone(), binding.clone()) }
                                 } else {
@@ -1655,20 +1802,14 @@ pub fn CustomerPublicRoute(
                         }
                     }
                 },
-                None => rsx! {
-                    div { class: "cus-root",
-                        style { "{CSS}" }
-                        {head("Support tickets", slug)}
-                        p { class: "cus-note", "Support tickets open here after you sign in for this workspace." }
-                    }
-                },
+                None => CustomerRouteUnavailable(),
             }
         }
         PublicRoute::LegalPortal {
             holding_slug: slug,
             share_id,
         } => {
-            let legal = ports.legal.clone().or_else(|| port.legal_port());
+            let legal = resolved.legal.clone();
             match legal {
                 Some(legal) => {
                     let share_key = share_id.as_deref().unwrap_or("-");
@@ -1689,7 +1830,7 @@ pub fn CustomerPublicRoute(
             }
         }
         PublicRoute::PortalEnroll { token } => {
-            let enroll = ports.portal_enroll.clone().or_else(|| port.portal_enroll_port());
+            let enroll = resolved.enroll.clone();
             match enroll {
                 Some(enroll) => {
                     let token = token.as_ref().map_or_else(String::new, |t| t.as_str().to_owned());
@@ -1699,7 +1840,9 @@ pub fn CustomerPublicRoute(
                             {head("Customer portal enrolment", &holding_slug)}
                             section { class: "cus-home-section", aria_label: "Customer portal enrolment",
                                 h2 { class: "cus-h2", "Customer portal enrolment" }
-                                { PortalEnrollForm(enroll, token) }
+                                div { key: "portal-enroll-{stamp}-{token}",
+                                    { PortalEnrollForm(enroll, token) }
+                                }
                             }
                         }
                     }
@@ -1718,7 +1861,9 @@ pub fn CustomerPublicRoute(
                             {head("Legal portal enrolment", &holding_slug)}
                             section { class: "cus-home-section", aria_label: "Legal portal enrolment",
                                 h2 { class: "cus-h2", "Legal portal enrolment" }
-                                { LegalEnrollForm(legal, token) }
+                                div { key: "legal-enroll-{stamp}-{token}",
+                                    { LegalEnrollForm(legal, token) }
+                                }
                             }
                         }
                     }
@@ -1737,7 +1882,7 @@ pub fn CustomerPublicRoute(
             holding_slug: slug,
             ..
         } => {
-            let legal = ports.legal.clone().or_else(|| port.legal_port());
+            let legal = resolved.legal.clone();
             let share = route.legal_share().map(str::to_owned);
             let share_key = share.as_deref().unwrap_or("-");
             match legal {
@@ -1760,14 +1905,14 @@ pub fn CustomerPublicRoute(
 }
 
 fn booking_route(
-    port: &Arc<dyn CustomerPort>,
-    ports: &HomePorts,
+    booking: Option<Arc<dyn BookingPort>>,
     slug: &str,
     property_id: Option<String>,
     attempt: Option<String>,
     stamp: &str,
 ) -> Element {
-    let booking = ports.booking.clone().or_else(|| port.booking_port());
+    let property_key = property_id.as_deref().unwrap_or("-");
+    let attempt_key = attempt.as_deref().unwrap_or("-");
     match booking {
         Some(booking) => rsx! {
             div { class: "cus-root",
@@ -1775,7 +1920,7 @@ fn booking_route(
                 {head("Book a stay", slug)}
                 section { id: "customer-booking", class: "cus-home-section", aria_label: "Hotel booking",
                     h2 { class: "cus-h2", "Book a stay" }
-                    div { key: "booking-{stamp}",
+                    div { key: "booking-{stamp}-{property_key}-{attempt_key}",
                         if let Some(attempt) = attempt {
                             { BookingPaymentRecord(booking, slug.to_owned(), attempt, property_id) }
                         } else {
@@ -1785,13 +1930,7 @@ fn booking_route(
                 }
             }
         },
-        None => rsx! {
-            div { class: "cus-root",
-                style { "{CSS}" }
-                {head("Book a stay", slug)}
-                p { class: "cus-note", "Online booking opens on the hotel site for this workspace; no sign-in is needed there." }
-            }
-        },
+        None => CustomerRouteUnavailable(),
     }
 }
 
@@ -1806,11 +1945,11 @@ fn not_found(title: &str) -> Element {
 
 #[allow(non_snake_case)]
 pub fn CustomerList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
-    let first = port.clone();
+    let scope = use_signal(|| (port.clone(), scoped_stamp(&port)));
     let mut dir_pages = use_signal(|| 1u32);
     let list = use_resource(move || {
-        let p = first.clone();
         async move {
+            let (p, stamp) = scope.read().clone();
             let want = *dir_pages.read();
             let org = p.active_organization();
             let mut merged: Vec<Customer> = Vec::new();
@@ -1843,7 +1982,7 @@ pub fn CustomerList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Elemen
                 }
             }
             (
-                org,
+                stamp,
                 match failed {
                     Some(error) => Err(error),
                     None => Ok(CustomerLoad {
@@ -1860,14 +1999,13 @@ pub fn CustomerList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Elemen
     let mut picked = use_signal(|| None::<String>);
     let mut tl_pages = use_signal(|| 1u32);
     let mut tl_source = use_signal(|| None::<String>);
-    let second = port.clone();
     let record = use_resource(move || {
-        let p = second.clone();
         async move {
+            let (p, stamp) = scope.read().clone();
             let want_id = picked.read().clone();
             match want_id {
                 None => (
-                    p.active_organization(),
+                    stamp.clone(),
                     None,
                     Ok(TimelineLoad {
                         detail: None,
@@ -1924,7 +2062,7 @@ pub fn CustomerList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Elemen
                         }
                     }
                     (
-                        org,
+                        stamp,
                         Some(id.clone()),
                         match failed {
                             Some(error) => Err(error),
@@ -1939,12 +2077,11 @@ pub fn CustomerList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Elemen
         }
     });
     let got = list.read();
-    let current_org = port.active_organization();
     let fresh_list = match (*got).as_ref() {
-        Some((seen_org, outcome)) if *seen_org == current_org => Some(outcome),
+        Some((seen_stamp, outcome)) if *seen_stamp == scoped_stamp(&port) => Some(outcome),
         _ => None,
     };
-    let (rows, list_error, dir_more_error, dir_next) = match view(fresh_list) {
+    let (mut rows, list_error, dir_more_error, mut dir_next) = match view(fresh_list) {
         View::Ready(load) => (
             customer_rows(&load.page),
             None,
@@ -1955,12 +2092,50 @@ pub fn CustomerList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Elemen
         View::Wait => (Vec::new(), None, None, None),
     };
     let waiting = fresh_list.is_none();
+    {
+        let current_stamp = scoped_stamp(&port);
+        let seen_scope = scope.read().clone();
+        if !Arc::ptr_eq(&seen_scope.0, &port) || seen_scope.1 != current_stamp {
+            let mut next_scope = scope;
+            *next_scope.write() = (port.clone(), current_stamp);
+            let mut next_picked = picked;
+            next_picked.set(None);
+            let mut next_dir_pages = dir_pages;
+            next_dir_pages.set(1);
+            let mut next_tl_pages = tl_pages;
+            next_tl_pages.set(1);
+            let mut next_tl_source = tl_source;
+            next_tl_source.set(None);
+        }
+    }
+    let list_revoked =
+        access_revoked(list_error.as_ref()) || access_revoked(dir_more_error.as_ref());
+    if list_revoked {
+        if picked.read().is_some() {
+            let mut next_picked = picked;
+            next_picked.set(None);
+        }
+        if *dir_pages.read() != 1 {
+            let mut next_dir_pages = dir_pages;
+            next_dir_pages.set(1);
+        }
+        if *tl_pages.read() != 1 {
+            let mut next_tl_pages = tl_pages;
+            next_tl_pages.set(1);
+        }
+        if tl_source.read().is_some() {
+            let mut next_tl_source = tl_source;
+            next_tl_source.set(None);
+        }
+        rows.clear();
+        dir_next = None;
+    }
     let want = picked.read().clone();
     let current_source = tl_source.read().clone();
     let got_record = record.read();
     let fresh_record = match (*got_record).as_ref() {
-        Some((seen_org, seen_id, outcome))
-            if *seen_org == current_org && seen_id == &want =>
+        Some((seen_stamp, seen_id, outcome))
+            if *seen_stamp == scoped_stamp(&port) && seen_id == &want =>
         {
             Some(outcome)
         }
@@ -2012,7 +2187,7 @@ pub fn CustomerList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Elemen
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
                 }
-                if !waiting && list_error.is_none() && rows.is_empty() {
+                if !waiting && list_error.is_none() && rows.is_empty() && !list_revoked {
                     div { class: "cus-empty",
                         p { class: "cus-empty-title", "No customers yet" }
                         p { class: "cus-muted", "New customers will appear here as soon as they arrive." }
@@ -2070,18 +2245,18 @@ pub fn CustomerRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
-    let first = port.clone();
+    let scope = use_signal(|| (port.clone(), scoped_stamp(&port)));
     let want = id.clone();
     let mut tl_pages = use_signal(|| 1u32);
     let mut tl_source = use_signal(|| None::<String>);
     let record = use_resource(move || {
-        let p = first.clone();
         let want = want.clone();
         async move {
+            let (p, stamp) = scope.read().clone();
             let org = p.active_organization();
             if want.is_empty() {
                 (
-                    org,
+                    stamp.clone(),
                     want.clone(),
                     Ok(TimelineLoad {
                         detail: None,
@@ -2137,7 +2312,7 @@ pub fn CustomerRecord(
                     }
                 }
                 (
-                    org,
+                    stamp,
                     want.clone(),
                     match failed {
                         Some(error) => Err(error),
@@ -2151,9 +2326,21 @@ pub fn CustomerRecord(
         }
     });
     let got = record.read();
+    {
+        let current_stamp = scoped_stamp(&port);
+        let seen_scope = scope.read().clone();
+        if !Arc::ptr_eq(&seen_scope.0, &port) || seen_scope.1 != current_stamp {
+            let mut next_scope = scope;
+            *next_scope.write() = (port.clone(), current_stamp);
+            let mut next_tl_pages = tl_pages;
+            next_tl_pages.set(1);
+            let mut next_tl_source = tl_source;
+            next_tl_source.set(None);
+        }
+    }
     let fresh_record = match (*got).as_ref() {
-        Some((seen_org, seen_id, outcome))
-            if *seen_org == port.active_organization() && *seen_id == id =>
+        Some((seen_stamp, seen_id, outcome))
+            if *seen_stamp == scoped_stamp(&port) && *seen_id == id =>
         {
             Some(outcome)
         }
@@ -2179,7 +2366,11 @@ pub fn CustomerRecord(
         let mut r = record;
         r.restart();
     });
-    let stamp = port.scope_stamp();
+    let stamp = scoped_stamp(&port);
+    let epoch = revoked_epoch(matches!(
+        fresh_record,
+        Some(Err(CustomerError::Unauthorized))
+    ));
     rsx! {
         div { class: "cus-root",
             style { "{CSS}" }
@@ -2194,25 +2385,25 @@ pub fn CustomerRecord(
             }
             section { class: "cus-card", aria_label: "Contact notes",
                 h2 { class: "cus-h2", "Contact notes" }
-                div { key: "notes-{id}-{stamp}",
+                div { key: "notes-{id}-{stamp}-{epoch}",
                     { CustomerNotes(port.clone(), id.clone()) }
                 }
             }
             section { class: "cus-card", aria_label: "Identity changes",
                 h2 { class: "cus-h2", "Identity changes" }
-                div { key: "identity-{id}-{stamp}",
+                div { key: "identity-{id}-{stamp}-{epoch}",
                     { CustomerIdentityFor(port.clone(), id.clone()) }
                 }
             }
             section { class: "cus-card", aria_label: "Portal access",
                 h2 { class: "cus-h2", "Portal access" }
-                div { key: "access-{id}-{stamp}",
+                div { key: "access-{id}-{stamp}-{epoch}",
                     { CustomerAccessFor(port.clone(), id.clone()) }
                 }
             }
             section { class: "cus-card", aria_label: "Duplicate reviews",
                 h2 { class: "cus-h2", "Duplicate reviews" }
-                div { key: "duplicates-{id}-{stamp}",
+                div { key: "duplicates-{id}-{stamp}-{epoch}",
                     { CustomerDuplicatesFor(port.clone(), id.clone()) }
                 }
             }
@@ -2222,39 +2413,34 @@ pub fn CustomerRecord(
 
 #[allow(non_snake_case)]
 pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
-    let first = port.clone();
-    let list = use_resource(move || {
-        let p = first.clone();
-        async move {
-            let org = p.active_organization();
-            let outcome = p.list_docs().await;
-            let outcome = if org_changed(&org, &p.active_organization()) {
-                Err(stale_org_error())
-            } else {
-                outcome
-            };
-            (org, outcome)
-        }
+    let scope = use_signal(|| (port.clone(), scoped_stamp(&port)));
+    let list = use_resource(move || async move {
+        let (p, stamp) = scope.read().clone();
+        let org = p.active_organization();
+        let outcome = p.list_docs().await;
+        let outcome = if org_changed(&org, &p.active_organization()) {
+            Err(stale_org_error())
+        } else {
+            outcome
+        };
+        (stamp, outcome)
     });
     let mut picked = use_signal(|| None::<String>);
-    let second = port.clone();
-    let record = use_resource(move || {
-        let p = second.clone();
-        async move {
-            let want = picked.read().clone();
-            match want {
-                Some(id) => {
-                    let org = p.active_organization();
-                    let outcome = p.get_doc(&id).await;
-                    let outcome = if org_changed(&org, &p.active_organization()) {
-                        Err(stale_org_error())
-                    } else {
-                        outcome
-                    };
-                    (org, Some(id), outcome)
-                }
-                None => (p.active_organization(), None, Ok(None)),
+    let record = use_resource(move || async move {
+        let (p, stamp) = scope.read().clone();
+        let want = picked.read().clone();
+        match want {
+            Some(id) => {
+                let org = p.active_organization();
+                let outcome = p.get_doc(&id).await;
+                let outcome = if org_changed(&org, &p.active_organization()) {
+                    Err(stale_org_error())
+                } else {
+                    outcome
+                };
+                (stamp, Some(id), outcome)
             }
+            None => (stamp, None, Ok(None)),
         }
     });
     let mut ack_intent = use_signal(|| None::<AckIntent>);
@@ -2264,117 +2450,117 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
     let mut support_note = use_signal(String::new);
     let mut evidence_intent = use_signal(|| None::<EvidenceIntent>);
     let mut support_sets = use_signal(Vec::<String>::new);
-    let evidence_port = port.clone();
-    let evidence_list = use_resource(move || {
-        let p = evidence_port.clone();
-        async move {
-            match evidence_intent.read().clone() {
-                Some(intent) => {
-                    let org = p.active_organization();
-                    let outcome = p.list_support_evidence(&intent.doc).await.map(Some);
-                    if org_changed(&org, &p.active_organization()) {
-                        Err(stale_org_error())
-                    } else {
-                        outcome
-                    }
+    let evidence_list = use_resource(move || async move {
+        let (p, stamp) = scope.read().clone();
+        match evidence_intent.read().clone() {
+            Some(intent) => {
+                let org = p.active_organization();
+                let outcome = p.list_support_evidence(&intent.doc).await.map(Some);
+                let live = scope.read().clone();
+                if org_changed(&org, &p.active_organization())
+                    || stamp != scoped_stamp(&p)
+                    || !Arc::ptr_eq(&live.0, &p)
+                {
+                    Err(stale_org_error())
+                } else {
+                    outcome
                 }
-                None => Ok(None),
             }
+            None => Ok(None),
         }
     });
-    let support_port = port.clone();
-    let support_submit = use_resource(move || {
-        let p = support_port.clone();
-        async move {
-            match support_intent.read().clone() {
-                Some(intent) => {
-                    let org = p.active_organization();
-                    let outcome = p
-                        .request_support_evidence(&intent.doc, &intent.note, &intent.sets, &intent.key)
-                        .await
-                        .map(Some);
-                    if org_changed(&org, &p.active_organization()) {
-                        Err(stale_org_error())
-                    } else {
-                        outcome
-                    }
+    let support_submit = use_resource(move || async move {
+        let (p, stamp) = scope.read().clone();
+        match support_intent.read().clone() {
+            Some(intent) => {
+                let org = p.active_organization();
+                let outcome = p
+                    .request_support_evidence(&intent.doc, &intent.note, &intent.sets, &intent.key)
+                    .await
+                    .map(Some);
+                let live = scope.read().clone();
+                if org_changed(&org, &p.active_organization())
+                    || stamp != scoped_stamp(&p)
+                    || !Arc::ptr_eq(&live.0, &p)
+                {
+                    Err(stale_org_error())
+                } else {
+                    outcome
                 }
-                None => Ok(None),
             }
+            None => Ok(None),
         }
     });
-    let third = port.clone();
-    let ack_submit = use_resource(move || {
-        let p = third.clone();
-        async move {
-            match ack_intent.read().clone() {
-                Some(intent) => {
-                    let org = p.active_organization();
-                    let outcome = p
-                        .acknowledge_delivery(&intent.doc, &intent.key)
-                        .await
-                        .map(Some);
-                    if org_changed(&org, &p.active_organization()) {
-                        Err(stale_org_error())
-                    } else {
-                        outcome
-                    }
+    let ack_submit = use_resource(move || async move {
+        let (p, stamp) = scope.read().clone();
+        match ack_intent.read().clone() {
+            Some(intent) => {
+                let org = p.active_organization();
+                let outcome = p
+                    .acknowledge_delivery(&intent.doc, &intent.key)
+                    .await
+                    .map(Some);
+                let live = scope.read().clone();
+                if org_changed(&org, &p.active_organization())
+                    || stamp != scoped_stamp(&p)
+                    || !Arc::ptr_eq(&live.0, &p)
+                {
+                    Err(stale_org_error())
+                } else {
+                    outcome
                 }
-                None => Ok(None),
             }
+            None => Ok(None),
         }
     });
     let mut quick_intent = use_signal(|| None::<QuickIntent>);
     let mut quick_local = use_signal(|| None::<CustomerError>);
     let mut quick_selected = use_signal(|| None::<Vec<String>>);
-    let quick_port = port.clone();
-    let quick_list = use_resource(move || {
-        let p = quick_port.clone();
-        async move {
-            let org = p.active_organization();
-            let outcome = p.list_quick_access().await;
-            let outcome = if org_changed(&org, &p.active_organization()) {
-                Err(stale_org_error())
-            } else {
-                outcome
-            };
-            (org, outcome)
-        }
+    let quick_list = use_resource(move || async move {
+        let (p, stamp) = scope.read().clone();
+        let org = p.active_organization();
+        let outcome = p.list_quick_access().await;
+        let outcome = if org_changed(&org, &p.active_organization()) {
+            Err(stale_org_error())
+        } else {
+            outcome
+        };
+        (stamp, outcome)
     });
-    let quick_save_port = port.clone();
     let quick_list_again = quick_list;
     let mut quick_selected_again = quick_selected;
-    let quick_submit = use_resource(move || {
-        let p = quick_save_port.clone();
-        async move {
-            match quick_intent.read().clone() {
-                Some(intent) => {
-                    let org = p.active_organization();
-                    let raw = p
-                        .save_quick_access(&intent.pins, intent.expected_version, &intent.key)
-                        .await;
-                    let current = quick_intent.read().clone() == Some(intent.clone());
-                    if current && raw.is_ok() {
-                        quick_selected_again.set(None);
-                        let mut r = quick_list_again;
-                        r.restart();
-                    }
-                    if org_changed(&org, &p.active_organization()) {
-                        Err(stale_org_error())
-                    } else if current {
-                        raw.map(Some)
-                    } else {
-                        Ok(None)
-                    }
+    let quick_submit = use_resource(move || async move {
+        let (p, stamp) = scope.read().clone();
+        match quick_intent.read().clone() {
+            Some(intent) => {
+                let org = p.active_organization();
+                let raw = p
+                    .save_quick_access(&intent.pins, intent.expected_version, &intent.key)
+                    .await;
+                let current = quick_intent.read().clone() == Some(intent.clone());
+                let live = scope.read().clone();
+                let stale = org_changed(&org, &p.active_organization())
+                    || stamp != scoped_stamp(&p)
+                    || !Arc::ptr_eq(&live.0, &p);
+                if current && raw.is_ok() && !stale {
+                    quick_selected_again.set(None);
+                    let mut r = quick_list_again;
+                    r.restart();
                 }
-                None => Ok(None),
+                if stale {
+                    Err(stale_org_error())
+                } else if current {
+                    raw.map(Some)
+                } else {
+                    Ok(None)
+                }
             }
+            None => Ok(None),
         }
     });
     let got = list.read();
-    let current_org = port.active_organization();
     let fresh_list = match (*got).as_ref() {
-        Some((seen_org, outcome)) if *seen_org == current_org => Some(outcome),
+        Some((seen_stamp, outcome)) if *seen_stamp == scoped_stamp(&port) => Some(outcome),
         _ => None,
     };
     let (rows, list_error, doc_items) = match view(fresh_list) {
@@ -2383,11 +2569,89 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
         View::Wait => (Vec::new(), None, Vec::new()),
     };
     let waiting = fresh_list.is_none();
+    {
+        let current_stamp = scoped_stamp(&port);
+        let seen_scope = scope.read().clone();
+        if !Arc::ptr_eq(&seen_scope.0, &port) || seen_scope.1 != current_stamp {
+            let mut next_scope = scope;
+            *next_scope.write() = (port.clone(), current_stamp);
+            let mut next_picked = picked;
+            next_picked.set(None);
+            let mut next_ack_intent = ack_intent;
+            next_ack_intent.set(None);
+            let mut next_ack_local = ack_local;
+            next_ack_local.set(None);
+            let mut next_support_intent = support_intent;
+            next_support_intent.set(None);
+            let mut next_support_local = support_local;
+            next_support_local.set(None);
+            let mut next_support_note = support_note;
+            next_support_note.set(String::new());
+            let mut next_support_sets = support_sets;
+            next_support_sets.set(Vec::new());
+            let mut next_evidence_intent = evidence_intent;
+            next_evidence_intent.set(None);
+            let mut next_quick_intent = quick_intent;
+            next_quick_intent.set(None);
+            let mut next_quick_local = quick_local;
+            next_quick_local.set(None);
+            let mut next_quick_selected = quick_selected;
+            next_quick_selected.set(None);
+        }
+    }
+    let list_revoked = access_revoked(list_error.as_ref());
+    let unauthorized = CustomerError::Unauthorized;
+    if list_revoked {
+        if picked.read().is_some() {
+            let mut next_picked = picked;
+            next_picked.set(None);
+        }
+        if ack_intent.read().is_some() {
+            let mut next_ack_intent = ack_intent;
+            next_ack_intent.set(None);
+        }
+        if ack_local.read().is_some() {
+            let mut next_ack_local = ack_local;
+            next_ack_local.set(None);
+        }
+        if support_intent.read().is_some() {
+            let mut next_support_intent = support_intent;
+            next_support_intent.set(None);
+        }
+        if support_local.read().is_some() {
+            let mut next_support_local = support_local;
+            next_support_local.set(None);
+        }
+        if !support_note.read().is_empty() {
+            let mut next_support_note = support_note;
+            next_support_note.set(String::new());
+        }
+        if !support_sets.read().is_empty() {
+            let mut next_support_sets = support_sets;
+            next_support_sets.set(Vec::new());
+        }
+        if evidence_intent.read().is_some() {
+            let mut next_evidence_intent = evidence_intent;
+            next_evidence_intent.set(None);
+        }
+        if quick_intent.read().is_some() {
+            let mut next_quick_intent = quick_intent;
+            next_quick_intent.set(None);
+        }
+        if quick_local.read().is_some() {
+            let mut next_quick_local = quick_local;
+            next_quick_local.set(None);
+        }
+        if quick_selected.read().is_some() {
+            let mut next_quick_selected = quick_selected;
+            next_quick_selected.set(None);
+        }
+    }
     let want = picked.read().clone();
     let got_record = record.read();
     let fresh_record = match (*got_record).as_ref() {
-        Some((seen_org, seen_id, outcome))
-            if *seen_org == current_org && seen_id == &want =>
+        Some((seen_stamp, seen_id, outcome))
+            if *seen_stamp == scoped_stamp(&port) && seen_id == &want =>
         {
             Some(outcome)
         }
@@ -2416,11 +2680,14 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
     });
     let save_org_port = port.clone();
     let save_quick_now = Callback::new(move |_: ()| {
+        if !submit_open(quick_intent.read().as_ref()) {
+            return;
+        }
         let loaded = {
             let got_list = quick_list.read();
             match (*got_list).as_ref() {
-                Some((seen_org, Ok(loaded)))
-                    if *seen_org == save_org_port.active_organization() =>
+                Some((seen_stamp, Ok(loaded)))
+                    if *seen_stamp == scoped_stamp(&save_org_port) =>
                 {
                     loaded.clone()
                 }
@@ -2455,11 +2722,21 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
     });
     let toggle_org_port = port.clone();
     let toggle_quick = Callback::new(move |pin_id: String| {
+        if matches!(
+            quick_view_for(
+                quick_intent.read().as_ref(),
+                quick_local.read().as_ref(),
+                (*quick_submit.read()).as_ref(),
+            ),
+            QuickView::Sending
+        ) {
+            return;
+        }
         let loaded = {
             let got_list = quick_list.read();
             match (*got_list).as_ref() {
-                Some((seen_org, Ok(loaded)))
-                    if *seen_org == toggle_org_port.active_organization() =>
+                Some((seen_stamp, Ok(loaded)))
+                    if *seen_stamp == scoped_stamp(&toggle_org_port) =>
                 {
                     loaded.clone()
                 }
@@ -2536,7 +2813,7 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
     let got_evidence = evidence_list.read();
     let quick_got = quick_list.read();
     let fresh_quick = match (*quick_got).as_ref() {
-        Some((seen_org, outcome)) if *seen_org == current_org => Some(outcome),
+        Some((seen_stamp, outcome)) if *seen_stamp == scoped_stamp(&port) => Some(outcome),
         _ => None,
     };
     let quick_got_submit = quick_submit.read();
@@ -2592,7 +2869,11 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
             }
             section { class: "cus-card", aria_label: "Quick access",
                 h2 { class: "cus-h2", "Quick access" }
-                match view(fresh_quick) {
+                match (if list_revoked {
+                    View::Fail(&unauthorized)
+                } else {
+                    view(fresh_quick)
+                }) {
                     View::Wait => rsx! { p { class: "cus-muted", "Loading quick access…" } },
                     View::Fail(error) => fail_block(error, retry_quick_list),
                     View::Ready(loaded) => {
@@ -2661,6 +2942,9 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
                         View::Ready(Some(doc)) => {
                             let ack_doc = doc.clone();
                             let on_ack = Callback::new(move |_: ()| {
+                                if !submit_open(ack_intent.read().as_ref()) {
+                                    return;
+                                }
                                 match acknowledge_key() {
                                     Some(key) => {
                                         ack_local.set(None);
@@ -2712,6 +2996,9 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
                                 support_sets.set(toggle_set(&current, &id));
                             });
                             let on_support = Callback::new(move |_: ()| {
+                                if !submit_open(support_intent.read().as_ref()) {
+                                    return;
+                                }
                                 let text = support_note.read().clone();
                                 match support_note_error(&text) {
                                     Some(message) => support_local.set(Some(CustomerError::Invalid(message))),
@@ -2757,6 +3044,29 @@ pub fn DocList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Element {
                                     }
                                 }
                             });
+                            if ack_intent
+                                .read()
+                                .as_ref()
+                                .is_some_and(|intent| !same_doc(&intent.doc, doc))
+                            {
+                                ack_intent.set(None);
+                            }
+                            if support_intent
+                                .read()
+                                .as_ref()
+                                .is_some_and(|intent| !same_doc(&intent.doc, doc))
+                            {
+                                support_intent.set(None);
+                                support_sets.set(Vec::new());
+                            }
+                            if evidence_intent
+                                .read()
+                                .as_ref()
+                                .is_some_and(|intent| !same_doc(&intent.doc, doc))
+                            {
+                                evidence_intent.set(None);
+                                support_sets.set(Vec::new());
+                            }
                             let support_intent_now = support_intent.read().clone();
                             let support_view_now = if support_intent_now.is_none() {
                                 match support_local.read().as_ref() {
@@ -2805,15 +3115,15 @@ pub fn DocRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
-    let first = port.clone();
+    let scope = use_signal(|| (port.clone(), scoped_stamp(&port)));
     let want = id.clone();
     let record = use_resource(move || {
-        let p = first.clone();
         let want = want.clone();
         async move {
+            let (p, stamp) = scope.read().clone();
             let org = p.active_organization();
             if want.is_empty() {
-                (org, want.clone(), Ok(None))
+                (stamp, want.clone(), Ok(None))
             } else {
                 let outcome = p.get_doc(&want).await;
                 let outcome = if org_changed(&org, &p.active_organization()) {
@@ -2821,7 +3131,7 @@ pub fn DocRecord(
                 } else {
                     outcome
                 };
-                (org, want.clone(), outcome)
+                (stamp, want.clone(), outcome)
             }
         }
     });
@@ -2832,75 +3142,130 @@ pub fn DocRecord(
     let mut support_note = use_signal(String::new);
     let mut evidence_intent = use_signal(|| None::<EvidenceIntent>);
     let mut support_sets = use_signal(Vec::<String>::new);
-    let evidence_port = port.clone();
-    let evidence_list = use_resource(move || {
-        let p = evidence_port.clone();
-        async move {
-            match evidence_intent.read().clone() {
-                Some(intent) => {
-                    let org = p.active_organization();
-                    let outcome = p.list_support_evidence(&intent.doc).await.map(Some);
-                    if org_changed(&org, &p.active_organization()) {
-                        Err(stale_org_error())
-                    } else {
-                        outcome
-                    }
+    let evidence_list = use_resource(move || async move {
+        let (p, stamp) = scope.read().clone();
+        match evidence_intent.read().clone() {
+            Some(intent) => {
+                let org = p.active_organization();
+                let outcome = p.list_support_evidence(&intent.doc).await.map(Some);
+                let live = scope.read().clone();
+                if org_changed(&org, &p.active_organization())
+                    || stamp != scoped_stamp(&p)
+                    || !Arc::ptr_eq(&live.0, &p)
+                {
+                    Err(stale_org_error())
+                } else {
+                    outcome
                 }
-                None => Ok(None),
             }
+            None => Ok(None),
         }
     });
-    let support_port = port.clone();
-    let support_submit = use_resource(move || {
-        let p = support_port.clone();
-        async move {
-            match support_intent.read().clone() {
-                Some(intent) => {
-                    let org = p.active_organization();
-                    let outcome = p
-                        .request_support_evidence(&intent.doc, &intent.note, &intent.sets, &intent.key)
-                        .await
-                        .map(Some);
-                    if org_changed(&org, &p.active_organization()) {
-                        Err(stale_org_error())
-                    } else {
-                        outcome
-                    }
+    let support_submit = use_resource(move || async move {
+        let (p, stamp) = scope.read().clone();
+        match support_intent.read().clone() {
+            Some(intent) => {
+                let org = p.active_organization();
+                let outcome = p
+                    .request_support_evidence(&intent.doc, &intent.note, &intent.sets, &intent.key)
+                    .await
+                    .map(Some);
+                let live = scope.read().clone();
+                if org_changed(&org, &p.active_organization())
+                    || stamp != scoped_stamp(&p)
+                    || !Arc::ptr_eq(&live.0, &p)
+                {
+                    Err(stale_org_error())
+                } else {
+                    outcome
                 }
-                None => Ok(None),
             }
+            None => Ok(None),
         }
     });
-    let second = port.clone();
-    let ack_submit = use_resource(move || {
-        let p = second.clone();
-        async move {
-            match ack_intent.read().clone() {
-                Some(intent) => {
-                    let org = p.active_organization();
-                    let outcome = p
-                        .acknowledge_delivery(&intent.doc, &intent.key)
-                        .await
-                        .map(Some);
-                    if org_changed(&org, &p.active_organization()) {
-                        Err(stale_org_error())
-                    } else {
-                        outcome
-                    }
+    let ack_submit = use_resource(move || async move {
+        let (p, stamp) = scope.read().clone();
+        match ack_intent.read().clone() {
+            Some(intent) => {
+                let org = p.active_organization();
+                let outcome = p
+                    .acknowledge_delivery(&intent.doc, &intent.key)
+                    .await
+                    .map(Some);
+                let live = scope.read().clone();
+                if org_changed(&org, &p.active_organization())
+                    || stamp != scoped_stamp(&p)
+                    || !Arc::ptr_eq(&live.0, &p)
+                {
+                    Err(stale_org_error())
+                } else {
+                    outcome
                 }
-                None => Ok(None),
             }
+            None => Ok(None),
         }
     });
     let got = record.read();
+    {
+        let current_stamp = scoped_stamp(&port);
+        let seen_scope = scope.read().clone();
+        if !Arc::ptr_eq(&seen_scope.0, &port) || seen_scope.1 != current_stamp {
+            let mut next_scope = scope;
+            *next_scope.write() = (port.clone(), current_stamp);
+            let mut next_ack_intent = ack_intent;
+            next_ack_intent.set(None);
+            let mut next_ack_local = ack_local;
+            next_ack_local.set(None);
+            let mut next_support_intent = support_intent;
+            next_support_intent.set(None);
+            let mut next_support_local = support_local;
+            next_support_local.set(None);
+            let mut next_support_note = support_note;
+            next_support_note.set(String::new());
+            let mut next_support_sets = support_sets;
+            next_support_sets.set(Vec::new());
+            let mut next_evidence_intent = evidence_intent;
+            next_evidence_intent.set(None);
+        }
+    }
     let fresh_record = match (*got).as_ref() {
-        Some((seen_org, seen_id, outcome))
-            if *seen_org == port.active_organization() && *seen_id == id =>
+        Some((seen_stamp, seen_id, outcome))
+            if *seen_stamp == scoped_stamp(&port) && *seen_id == id =>
         {
             Some(outcome)
         }
         _ => None,
     };
+    if access_revoked(fresh_record.and_then(|outcome| outcome.as_ref().err())) {
+        if ack_intent.read().is_some() {
+            let mut next_ack_intent = ack_intent;
+            next_ack_intent.set(None);
+        }
+        if ack_local.read().is_some() {
+            let mut next_ack_local = ack_local;
+            next_ack_local.set(None);
+        }
+        if support_intent.read().is_some() {
+            let mut next_support_intent = support_intent;
+            next_support_intent.set(None);
+        }
+        if support_local.read().is_some() {
+            let mut next_support_local = support_local;
+            next_support_local.set(None);
+        }
+        if !support_note.read().is_empty() {
+            let mut next_support_note = support_note;
+            next_support_note.set(String::new());
+        }
+        if !support_sets.read().is_empty() {
+            let mut next_support_sets = support_sets;
+            next_support_sets.set(Vec::new());
+        }
+        if evidence_intent.read().is_some() {
+            let mut next_evidence_intent = evidence_intent;
+            next_evidence_intent.set(None);
+        }
+    }
     let got_ack = ack_submit.read();
     let got_support = support_submit.read();
     let got_evidence = evidence_list.read();
@@ -2954,6 +3319,9 @@ pub fn DocRecord(
                     View::Ready(Some(doc)) => {
                             let ack_doc = doc.clone();
                             let on_ack = Callback::new(move |_: ()| {
+                                if !submit_open(ack_intent.read().as_ref()) {
+                                    return;
+                                }
                                 match acknowledge_key() {
                                     Some(key) => {
                                         ack_local.set(None);
@@ -3005,6 +3373,9 @@ pub fn DocRecord(
                                 support_sets.set(toggle_set(&current, &id));
                             });
                             let on_support = Callback::new(move |_: ()| {
+                                if !submit_open(support_intent.read().as_ref()) {
+                                    return;
+                                }
                                 let text = support_note.read().clone();
                                 match support_note_error(&text) {
                                     Some(message) => support_local.set(Some(CustomerError::Invalid(message))),
@@ -3050,6 +3421,29 @@ pub fn DocRecord(
                                     }
                                 }
                             });
+                            if ack_intent
+                                .read()
+                                .as_ref()
+                                .is_some_and(|intent| !same_doc(&intent.doc, doc))
+                            {
+                                ack_intent.set(None);
+                            }
+                            if support_intent
+                                .read()
+                                .as_ref()
+                                .is_some_and(|intent| !same_doc(&intent.doc, doc))
+                            {
+                                support_intent.set(None);
+                                support_sets.set(Vec::new());
+                            }
+                            if evidence_intent
+                                .read()
+                                .as_ref()
+                                .is_some_and(|intent| !same_doc(&intent.doc, doc))
+                            {
+                                evidence_intent.set(None);
+                                support_sets.set(Vec::new());
+                            }
                             let support_intent_now = support_intent.read().clone();
                             let support_view_now = if support_intent_now.is_none() {
                                 match support_local.read().as_ref() {
@@ -3490,6 +3884,10 @@ mod tests {
     }
 
     impl TicketPort for RecTickets {
+        fn scope_stamp(&self) -> String {
+            self.subject.clone()
+        }
+
         fn list_tickets<'a>(&'a self) -> TicketFut<'a, TicketProjection> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let subject = self.subject.clone();
@@ -4010,5 +4408,961 @@ mod tests {
         let texts = ticket_texts(route);
         assert!(has(&texts, "Delivery question"), "{texts:?}");
         assert!(!has(&texts, "We replaced the damaged part."), "{texts:?}");
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct BareRouteProps {
+        port: PortWrap,
+        route: PublicRoute,
+    }
+
+    fn bare_route_root(props: BareRouteProps) -> Element {
+        CustomerPublicRoute(
+            props.port.0,
+            HomePorts::none(),
+            "acme".to_owned(),
+            props.route,
+        )
+    }
+
+    fn bare_route_texts(route: PublicRoute) -> Vec<String> {
+        let mut dom = VirtualDom::new_with_props(
+            bare_route_root,
+            BareRouteProps {
+                port: PortWrap(Arc::new(StubCustomer)),
+                route,
+            },
+        );
+        let mut texts = Vec::new();
+        collect(&mut texts, &dom.rebuild_to_vec());
+        texts.extend(settle(&mut dom));
+        texts
+    }
+
+    #[test]
+    fn ticket_route_without_port_denies_link() {
+        let texts = bare_route_texts(PublicRoute::ticket_list("acme").unwrap());
+        assert!(
+            has(&texts, "This link is not available for this workspace."),
+            "{texts:?}"
+        );
+        assert!(
+            !has(&texts, "Support tickets open here after you sign in"),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn booking_route_without_port_denies_link() {
+        let texts = bare_route_texts(PublicRoute::booking_catalog("acme").unwrap());
+        assert!(
+            has(&texts, "This link is not available for this workspace."),
+            "{texts:?}"
+        );
+        assert!(
+            !has(&texts, "Online booking opens on the hotel site"),
+            "{texts:?}"
+        );
+    }
+
+    fn swap_ticket_route_root(props: SwapRootProps) -> Element {
+        let current = use_signal(|| props.initial.clone());
+        {
+            let mut slot = props.cell.0.lock().unwrap();
+            if slot.is_none() {
+                *slot = Some(current);
+            }
+        }
+        let pair = current.read().clone();
+        CustomerPublicRoute(
+            pair.port.0,
+            HomePorts::none().with_tickets(pair.tickets.0),
+            "acme".to_owned(),
+            PublicRoute::ticket_list("acme").unwrap(),
+        )
+    }
+
+    #[test]
+    fn ticket_route_hides_previous_port_data_while_replacement_loads() {
+        let calls_a = Arc::new(AtomicUsize::new(0));
+        let calls_b = Arc::new(AtomicUsize::new(0));
+        let gate_b = Arc::new(Gate::default());
+        let tickets_a: Arc<dyn TicketPort> = Arc::new(RecTickets {
+            subject: "Alpha org ticket".to_owned(),
+            summary: "Alpha org summary".to_owned(),
+            calls: calls_a.clone(),
+            gate: None,
+        });
+        let tickets_b: Arc<dyn TicketPort> = Arc::new(RecTickets {
+            subject: "Beta org ticket".to_owned(),
+            summary: "Beta org summary".to_owned(),
+            calls: calls_b.clone(),
+            gate: Some(gate_b.clone()),
+        });
+        let main: Arc<dyn CustomerPort> = Arc::new(StampCustomer("stamp-a"));
+        let pair_a = SwapPair {
+            port: PortWrap(main.clone()),
+            tickets: TicketWrap(tickets_a),
+        };
+        let pair_b = SwapPair {
+            port: PortWrap(main.clone()),
+            tickets: TicketWrap(tickets_b),
+        };
+        let cell = SwapCell(Arc::new(std::sync::Mutex::new(None)));
+        let mut dom = VirtualDom::new_with_props(
+            swap_ticket_route_root,
+            SwapRootProps {
+                initial: pair_a,
+                cell: cell.clone(),
+            },
+        );
+        let mut first = Vec::new();
+        collect(&mut first, &dom.rebuild_to_vec());
+        first.extend(settle(&mut dom));
+        assert!(has(&first, "Alpha org ticket"), "{first:?}");
+        {
+            let mut signal = cell.0.lock().unwrap().expect("swap signal");
+            signal.set(pair_b);
+        }
+        let mut saw_loading = false;
+        for _ in 0..6 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let mut batch = Vec::new();
+            collect(&mut batch, &mutations);
+            assert!(!has(&batch, "Alpha org ticket"), "{batch:?}");
+            assert!(!has(&batch, "Beta org ticket"), "{batch:?}");
+            saw_loading = saw_loading || has(&batch, "Loading");
+        }
+        assert!(saw_loading);
+        assert!(calls_b.load(Ordering::SeqCst) >= 1);
+        gate_b.release();
+        let released = settle(&mut dom);
+        assert!(has(&released, "Beta org ticket"), "{released:?}");
+        assert!(!has(&released, "Alpha org ticket"), "{released:?}");
+    }
+
+    #[test]
+    fn ticket_route_ignores_late_read_from_previous_port() {
+        let calls_a = Arc::new(AtomicUsize::new(0));
+        let calls_b = Arc::new(AtomicUsize::new(0));
+        let gate_a = Arc::new(Gate::default());
+        let tickets_a: Arc<dyn TicketPort> = Arc::new(RecTickets {
+            subject: "Alpha org ticket".to_owned(),
+            summary: "Alpha org summary".to_owned(),
+            calls: calls_a.clone(),
+            gate: Some(gate_a.clone()),
+        });
+        let tickets_b: Arc<dyn TicketPort> = Arc::new(RecTickets {
+            subject: "Beta org ticket".to_owned(),
+            summary: "Beta org summary".to_owned(),
+            calls: calls_b.clone(),
+            gate: None,
+        });
+        let main: Arc<dyn CustomerPort> = Arc::new(StampCustomer("stamp-a"));
+        let pair_a = SwapPair {
+            port: PortWrap(main.clone()),
+            tickets: TicketWrap(tickets_a),
+        };
+        let pair_b = SwapPair {
+            port: PortWrap(main.clone()),
+            tickets: TicketWrap(tickets_b),
+        };
+        let cell = SwapCell(Arc::new(std::sync::Mutex::new(None)));
+        let mut dom = VirtualDom::new_with_props(
+            swap_ticket_route_root,
+            SwapRootProps {
+                initial: pair_a,
+                cell: cell.clone(),
+            },
+        );
+        let mut first = Vec::new();
+        collect(&mut first, &dom.rebuild_to_vec());
+        first.extend(settle(&mut dom));
+        assert!(calls_a.load(Ordering::SeqCst) >= 1);
+        assert!(!has(&first, "Alpha org ticket"), "{first:?}");
+        {
+            let mut signal = cell.0.lock().unwrap().expect("swap signal");
+            signal.set(pair_b);
+        }
+        let second = settle(&mut dom);
+        assert!(has(&second, "Beta org ticket"), "{second:?}");
+        gate_a.release();
+        let late = settle(&mut dom);
+        assert!(!has(&late, "Alpha org ticket"), "{late:?}");
+        assert!(!has(&late, "Alpha org summary"), "{late:?}");
+    }
+
+    struct FreshTickets {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl TicketPort for FreshTickets {
+        fn list_tickets<'a>(&'a self) -> TicketFut<'a, TicketProjection> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(TicketProjection {
+                    schema_available: true,
+                    context_key: "ctx".to_owned(),
+                    items: vec![Ticket {
+                        id: "bind-1".to_owned(),
+                        ticket_id: "T-100".to_owned(),
+                        subject: "Fresh org ticket".to_owned(),
+                        summary: "Fresh org summary".to_owned(),
+                        customer_name: "Ada Lovelace".to_owned(),
+                        version: 1,
+                        expires_at: 1800000000000,
+                        response: None,
+                        acknowledged_at: None,
+                        shared_files: Vec::new(),
+                    }],
+                })
+            })
+        }
+
+        fn acknowledge<'a>(
+            &'a self,
+            _ticket: &'a Ticket,
+            _note: &'a str,
+            _key: &'a str,
+        ) -> TicketFut<'a, TicketAck> {
+            Box::pin(async move { Err(CustomerError::Unavailable("unused".to_owned())) })
+        }
+    }
+
+    struct FreshCustomer {
+        calls: Arc<AtomicUsize>,
+        gets: Arc<AtomicUsize>,
+    }
+
+    impl CustomerPort for FreshCustomer {
+        fn list_customers<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, CustomerPage> {
+            Box::pin(async move {
+                Ok(CustomerPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                })
+            })
+        }
+
+        fn get_customer<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TimelinePage>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_customer_page<'a>(
+            &'a self,
+            _id: &'a str,
+            _cursor: Option<&'a str>,
+        ) -> Fut<'a, Option<TimelineDetail>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_docs<'a>(&'a self) -> Fut<'a, DocPage> {
+            Box::pin(async move { Ok(DocPage { items: Vec::new() }) })
+        }
+
+        fn get_doc<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn scope_stamp(&self) -> String {
+            "fresh-main".to_owned()
+        }
+
+        fn ticket_port(&self) -> Option<Arc<dyn TicketPort>> {
+            self.gets.fetch_add(1, Ordering::SeqCst);
+            Some(Arc::new(FreshTickets {
+                calls: self.calls.clone(),
+            }))
+        }
+    }
+
+    #[derive(Clone)]
+    struct FreshCell(Arc<std::sync::Mutex<Option<Signal<u64>>>>);
+
+    impl PartialEq for FreshCell {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct FreshRootProps {
+        port: PortWrap,
+        cell: FreshCell,
+    }
+
+    fn fresh_ticket_route_root(props: FreshRootProps) -> Element {
+        let tick = use_signal(|| 0u64);
+        {
+            let mut slot = props.cell.0.lock().unwrap();
+            if slot.is_none() {
+                *slot = Some(tick);
+            }
+        }
+        let _now = tick.read();
+        CustomerPublicRoute(
+            props.port.0.clone(),
+            HomePorts::none(),
+            "acme".to_owned(),
+            PublicRoute::ticket_list("acme").unwrap(),
+        )
+    }
+
+    #[test]
+    fn ticket_route_fresh_wrapper_port_fetches_once() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let gets = Arc::new(AtomicUsize::new(0));
+        let main: Arc<dyn CustomerPort> = Arc::new(FreshCustomer {
+            calls: calls.clone(),
+            gets: gets.clone(),
+        });
+        let cell = FreshCell(Arc::new(std::sync::Mutex::new(None)));
+        let mut dom = VirtualDom::new_with_props(
+            fresh_ticket_route_root,
+            FreshRootProps {
+                port: PortWrap(main),
+                cell: cell.clone(),
+            },
+        );
+        let mut first = Vec::new();
+        collect(&mut first, &dom.rebuild_to_vec());
+        first.extend(settle(&mut dom));
+        assert!(has(&first, "Fresh org ticket"), "{first:?}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(gets.load(Ordering::SeqCst), 1);
+        for _ in 0..3 {
+            {
+                let mut tick = cell.0.lock().unwrap().expect("tick signal");
+                let next = *tick.read() + 1;
+                tick.set(next);
+            }
+            settle(&mut dom);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(gets.load(Ordering::SeqCst), 1);
+    }
+
+    struct OrgCustomer {
+        stamp: &'static str,
+        name: &'static str,
+        timeline: &'static str,
+    }
+
+    impl CustomerPort for OrgCustomer {
+        fn list_customers<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, CustomerPage> {
+            let name = self.name.to_owned();
+            Box::pin(async move {
+                Ok(CustomerPage {
+                    items: vec![Customer {
+                        id: "c1".to_owned(),
+                        name,
+                        code: "C-1".to_owned(),
+                    }],
+                    next_cursor: None,
+                })
+            })
+        }
+
+        fn get_customer<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TimelinePage>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_customer_page<'a>(
+            &'a self,
+            _id: &'a str,
+            _cursor: Option<&'a str>,
+        ) -> Fut<'a, Option<TimelineDetail>> {
+            let name = self.name.to_owned();
+            let title = self.timeline.to_owned();
+            Box::pin(async move {
+                Ok(Some(TimelineDetail {
+                    customer: Customer {
+                        id: "c1".to_owned(),
+                        name,
+                        code: "C-1".to_owned(),
+                    },
+                    items: vec![TimelineItem {
+                        id: "t1".to_owned(),
+                        source_id: "s1".to_owned(),
+                        source_type: "order".to_owned(),
+                        title,
+                        status: "open".to_owned(),
+                        version: 1,
+                        at: 1,
+                        href: "/crm/x".to_owned(),
+                    }],
+                    has_more: false,
+                    coverage: Vec::new(),
+                    limitations: String::new(),
+                    next_cursor: None,
+                }))
+            })
+        }
+
+        fn list_docs<'a>(&'a self) -> Fut<'a, DocPage> {
+            Box::pin(async move { Ok(DocPage { items: Vec::new() }) })
+        }
+
+        fn get_doc<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn active_organization(&self) -> Option<String> {
+            Some("co-1".to_owned())
+        }
+
+        fn scope_stamp(&self) -> String {
+            self.stamp.to_owned()
+        }
+    }
+
+    #[derive(Clone)]
+    struct ListSwapCell(Arc<std::sync::Mutex<Option<Signal<PortWrap>>>>);
+
+    impl PartialEq for ListSwapCell {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct ListSwapProps {
+        initial: PortWrap,
+        cell: ListSwapCell,
+        record: bool,
+    }
+
+    fn swap_list_root(props: ListSwapProps) -> Element {
+        let current = use_signal(|| props.initial.clone());
+        {
+            let mut slot = props.cell.0.lock().unwrap();
+            if slot.is_none() {
+                *slot = Some(current);
+            }
+        }
+        let pair = current.read().clone();
+        if props.record {
+            CustomerRecord(pair.0, "acme".to_owned(), "c1".to_owned())
+        } else {
+            CustomerList(pair.0, "acme".to_owned())
+        }
+    }
+
+    fn org_pair() -> (Arc<dyn CustomerPort>, Arc<dyn CustomerPort>, ListSwapCell) {
+        let port_a: Arc<dyn CustomerPort> = Arc::new(OrgCustomer {
+            stamp: "stamp-a",
+            name: "Alpha Holding Customer",
+            timeline: "Alpha holding timeline",
+        });
+        let port_b: Arc<dyn CustomerPort> = Arc::new(OrgCustomer {
+            stamp: "stamp-b",
+            name: "Beta Holding Customer",
+            timeline: "Beta holding timeline",
+        });
+        (port_a, port_b, ListSwapCell(Arc::new(std::sync::Mutex::new(None))))
+    }
+
+    #[test]
+    fn customer_list_shows_only_current_port_customers_after_swap() {
+        let (port_a, port_b, cell) = org_pair();
+        let mut dom = VirtualDom::new_with_props(
+            swap_list_root,
+            ListSwapProps {
+                initial: PortWrap(port_a),
+                cell: cell.clone(),
+                record: false,
+            },
+        );
+        let mut first = Vec::new();
+        collect(&mut first, &dom.rebuild_to_vec());
+        first.extend(settle(&mut dom));
+        assert!(has(&first, "Alpha Holding Customer"), "{first:?}");
+        {
+            let mut signal = cell.0.lock().unwrap().expect("swap signal");
+            signal.set(PortWrap(port_b));
+        }
+        let second = settle(&mut dom);
+        assert!(has(&second, "Beta Holding Customer"), "{second:?}");
+        assert!(!has(&second, "Alpha Holding Customer"), "{second:?}");
+    }
+
+    #[test]
+    fn customer_record_shows_only_current_port_timeline_after_swap() {
+        let (port_a, port_b, cell) = org_pair();
+        let mut dom = VirtualDom::new_with_props(
+            swap_list_root,
+            ListSwapProps {
+                initial: PortWrap(port_a),
+                cell: cell.clone(),
+                record: true,
+            },
+        );
+        let mut first = Vec::new();
+        collect(&mut first, &dom.rebuild_to_vec());
+        first.extend(settle(&mut dom));
+        assert!(has(&first, "Alpha holding timeline"), "{first:?}");
+        {
+            let mut signal = cell.0.lock().unwrap().expect("swap signal");
+            signal.set(PortWrap(port_b));
+        }
+        let second = settle(&mut dom);
+        assert!(has(&second, "Beta holding timeline"), "{second:?}");
+        assert!(!has(&second, "Alpha holding timeline"), "{second:?}");
+        assert!(!has(&second, "Alpha Holding Customer"), "{second:?}");
+    }
+
+    struct GateCustomer {
+        name: &'static str,
+        gate: Option<Arc<Gate>>,
+        fail: bool,
+    }
+
+    impl CustomerPort for GateCustomer {
+        fn list_customers<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, CustomerPage> {
+            let name = self.name.to_owned();
+            let gate = self.gate.clone();
+            let fail = self.fail;
+            Box::pin(async move {
+                if let Some(gate) = gate {
+                    GateFut { gate }.await;
+                }
+                if fail {
+                    return Err(CustomerError::Unavailable(
+                        "Alpha stale error".to_owned(),
+                    ));
+                }
+                Ok(CustomerPage {
+                    items: vec![Customer {
+                        id: "c1".to_owned(),
+                        name,
+                        code: "C-1".to_owned(),
+                    }],
+                    next_cursor: None,
+                })
+            })
+        }
+
+        fn get_customer<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TimelinePage>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_customer_page<'a>(
+            &'a self,
+            _id: &'a str,
+            _cursor: Option<&'a str>,
+        ) -> Fut<'a, Option<TimelineDetail>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_docs<'a>(&'a self) -> Fut<'a, DocPage> {
+            Box::pin(async move { Ok(DocPage { items: Vec::new() }) })
+        }
+
+        fn get_doc<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn active_organization(&self) -> Option<String> {
+            Some("co-1".to_owned())
+        }
+
+        fn scope_stamp(&self) -> String {
+            "same-scope".to_owned()
+        }
+    }
+
+    fn same_stamp_swap_texts(fail: bool) -> Vec<String> {
+        let gate = Arc::new(Gate::default());
+        let port_a: Arc<dyn CustomerPort> = Arc::new(GateCustomer {
+            name: "Alpha Holding Customer",
+            gate: Some(gate.clone()),
+            fail,
+        });
+        let port_b: Arc<dyn CustomerPort> = Arc::new(GateCustomer {
+            name: "Beta Holding Customer",
+            gate: None,
+            fail: false,
+        });
+        let cell = ListSwapCell(Arc::new(std::sync::Mutex::new(None)));
+        let mut dom = VirtualDom::new_with_props(
+            swap_list_root,
+            ListSwapProps {
+                initial: PortWrap(port_a),
+                cell: cell.clone(),
+                record: false,
+            },
+        );
+        let mut first = Vec::new();
+        collect(&mut first, &dom.rebuild_to_vec());
+        first.extend(settle(&mut dom));
+        assert!(!has(&first, "Alpha Holding Customer"), "{first:?}");
+        {
+            let mut signal = cell.0.lock().unwrap().expect("swap signal");
+            signal.set(PortWrap(port_b));
+        }
+        let mut texts = settle(&mut dom);
+        assert!(has(&texts, "Beta Holding Customer"), "{texts:?}");
+        gate.release();
+        texts.extend(settle(&mut dom));
+        texts
+    }
+
+    #[test]
+    fn customer_list_rejects_in_flight_result_after_same_stamp_swap() {
+        let texts = same_stamp_swap_texts(false);
+        assert!(has(&texts, "Beta Holding Customer"), "{texts:?}");
+        assert!(!has(&texts, "Alpha Holding Customer"), "{texts:?}");
+    }
+
+    #[test]
+    fn customer_list_rejects_in_flight_error_after_same_stamp_swap() {
+        let texts = same_stamp_swap_texts(true);
+        assert!(has(&texts, "Beta Holding Customer"), "{texts:?}");
+        assert!(!has(&texts, "Alpha stale error"), "{texts:?}");
+    }
+
+    struct DocCustomer {
+        stamp: &'static str,
+        doc_number: &'static str,
+        doc_count: usize,
+        customer_count: usize,
+    }
+
+    impl DocCustomer {
+        fn doc(&self, index: usize) -> Doc {
+            Doc {
+                id: format!("d{index}"),
+                number: if index == 0 {
+                    self.doc_number.to_owned()
+                } else {
+                    format!("{}-{index}", self.doc_number)
+                },
+                kind: "invoice".to_owned(),
+                state: "open".to_owned(),
+                due_date: String::new(),
+                currency: "USD".to_owned(),
+                shared_files: 0,
+                binding_version: 0,
+                order_id: String::new(),
+                actions: Vec::new(),
+            }
+        }
+    }
+
+    impl CustomerPort for DocCustomer {
+        fn list_customers<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, CustomerPage> {
+            Box::pin(async move {
+                Ok(CustomerPage {
+                    items: (0..self.customer_count)
+                        .map(|index| Customer {
+                            id: format!("c{index}"),
+                            name: "Customer".to_owned(),
+                            code: "C-1".to_owned(),
+                        })
+                        .collect(),
+                    next_cursor: None,
+                })
+            })
+        }
+
+        fn get_customer<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TimelinePage>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_customer_page<'a>(
+            &'a self,
+            _id: &'a str,
+            _cursor: Option<&'a str>,
+        ) -> Fut<'a, Option<TimelineDetail>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_docs<'a>(&'a self) -> Fut<'a, DocPage> {
+            Box::pin(async move {
+                Ok(DocPage {
+                    items: (0..self.doc_count).map(|index| self.doc(index)).collect(),
+                })
+            })
+        }
+
+        fn get_doc<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Doc>> {
+            Box::pin(async move {
+                Ok((id == "d0").then(|| self.doc(0)))
+            })
+        }
+
+        fn active_organization(&self) -> Option<String> {
+            Some("co-1".to_owned())
+        }
+
+        fn scope_stamp(&self) -> String {
+            self.stamp.to_owned()
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct DocSwapProps {
+        initial: PortWrap,
+        cell: ListSwapCell,
+        record: bool,
+        home: bool,
+    }
+
+    fn swap_doc_root(props: DocSwapProps) -> Element {
+        let current = use_signal(|| props.initial.clone());
+        {
+            let mut slot = props.cell.0.lock().unwrap();
+            if slot.is_none() {
+                *slot = Some(current);
+            }
+        }
+        let pair = current.read().clone();
+        if props.home {
+            CustomerHome(pair.0, "acme".to_owned())
+        } else if props.record {
+            DocRecord(pair.0, "acme".to_owned(), "d0".to_owned())
+        } else {
+            DocList(pair.0, "acme".to_owned())
+        }
+    }
+
+    fn doc_pair() -> (Arc<dyn CustomerPort>, Arc<dyn CustomerPort>, ListSwapCell) {
+        let port_a: Arc<dyn CustomerPort> = Arc::new(DocCustomer {
+            stamp: "stamp-a",
+            doc_number: "ALPHA-DOC",
+            doc_count: 17,
+            customer_count: 17,
+        });
+        let port_b: Arc<dyn CustomerPort> = Arc::new(DocCustomer {
+            stamp: "stamp-b",
+            doc_number: "BETA-DOC",
+            doc_count: 29,
+            customer_count: 29,
+        });
+        (port_a, port_b, ListSwapCell(Arc::new(std::sync::Mutex::new(None))))
+    }
+
+    #[test]
+    fn doc_list_shows_only_current_port_docs_after_swap() {
+        let (port_a, port_b, cell) = doc_pair();
+        let mut dom = VirtualDom::new_with_props(
+            swap_doc_root,
+            DocSwapProps {
+                initial: PortWrap(port_a),
+                cell: cell.clone(),
+                record: false,
+                home: false,
+            },
+        );
+        let mut first = Vec::new();
+        collect(&mut first, &dom.rebuild_to_vec());
+        first.extend(settle(&mut dom));
+        assert!(has(&first, "ALPHA-DOC"), "{first:?}");
+        {
+            let mut signal = cell.0.lock().unwrap().expect("swap signal");
+            signal.set(PortWrap(port_b));
+        }
+        let second = settle(&mut dom);
+        assert!(has(&second, "BETA-DOC"), "{second:?}");
+        assert!(!has(&second, "ALPHA-DOC"), "{second:?}");
+    }
+
+    #[test]
+    fn doc_record_shows_only_current_port_doc_after_swap() {
+        let (port_a, port_b, cell) = doc_pair();
+        let mut dom = VirtualDom::new_with_props(
+            swap_doc_root,
+            DocSwapProps {
+                initial: PortWrap(port_a),
+                cell: cell.clone(),
+                record: true,
+                home: false,
+            },
+        );
+        let mut first = Vec::new();
+        collect(&mut first, &dom.rebuild_to_vec());
+        first.extend(settle(&mut dom));
+        assert!(has(&first, "ALPHA-DOC"), "{first:?}");
+        {
+            let mut signal = cell.0.lock().unwrap().expect("swap signal");
+            signal.set(PortWrap(port_b));
+        }
+        let second = settle(&mut dom);
+        assert!(has(&second, "BETA-DOC"), "{second:?}");
+        assert!(!has(&second, "ALPHA-DOC"), "{second:?}");
+    }
+
+    #[test]
+    fn home_tiles_show_only_current_port_counts_after_swap() {
+        let (port_a, port_b, cell) = doc_pair();
+        let mut dom = VirtualDom::new_with_props(
+            swap_doc_root,
+            DocSwapProps {
+                initial: PortWrap(port_a),
+                cell: cell.clone(),
+                record: false,
+                home: true,
+            },
+        );
+        let mut first = Vec::new();
+        collect(&mut first, &dom.rebuild_to_vec());
+        first.extend(settle(&mut dom));
+        assert!(has(&first, "17"), "{first:?}");
+        assert!(!has(&first, "29"), "{first:?}");
+        {
+            let mut signal = cell.0.lock().unwrap().expect("swap signal");
+            signal.set(PortWrap(port_b));
+        }
+        let second = settle(&mut dom);
+        assert!(has(&second, "29"), "{second:?}");
+        assert!(!has(&second, "17"), "{second:?}");
+    }
+
+    #[test]
+    fn pending_intent_blocks_duplicate_submit() {
+        let doc = Doc {
+            id: "d1".to_owned(),
+            number: "INV-1".to_owned(),
+            kind: "invoice".to_owned(),
+            state: "confirmed".to_owned(),
+            due_date: String::new(),
+            currency: "USD".to_owned(),
+            shared_files: 0,
+            binding_version: 1,
+            order_id: String::new(),
+            actions: Vec::new(),
+        };
+        let org = OrgIntent {
+            org_id: "co2".to_owned(),
+            key: "org-test".to_owned(),
+        };
+        let ack = AckIntent {
+            doc: doc.clone(),
+            key: "ack-test".to_owned(),
+        };
+        let support = SupportIntent {
+            doc: doc.clone(),
+            note: "help".to_owned(),
+            sets: Vec::new(),
+            key: "sup-test".to_owned(),
+        };
+        let quick = QuickIntent {
+            pins: vec!["order:d1".to_owned()],
+            expected_version: 1,
+            key: "pin-test".to_owned(),
+        };
+        assert!(submit_open(None::<&OrgIntent>));
+        assert!(submit_open(None::<&AckIntent>));
+        assert!(submit_open(None::<&SupportIntent>));
+        assert!(submit_open(None::<&QuickIntent>));
+        assert!(!submit_open(Some(&org)));
+        assert!(!submit_open(Some(&ack)));
+        assert!(!submit_open(Some(&support)));
+        assert!(!submit_open(Some(&quick)));
+        assert_eq!(ack_view_for(&doc, Some(&ack), None), AckView::Sending);
+        assert_eq!(
+            support_view_for(&doc, Some(&support), None),
+            SupportView::Sending
+        );
+        assert_eq!(
+            quick_view_for(Some(&quick), None, None),
+            QuickView::Sending
+        );
+        assert_eq!(
+            quick_view_for(
+                Some(&quick),
+                None,
+                Some(&Err(CustomerError::Unavailable("down".to_owned())))
+            ),
+            QuickView::Failed(CustomerError::Unavailable("down".to_owned()))
+        );
+    }
+
+    #[test]
+    fn stale_doc_version_resets_ack_and_support_views() {
+        let doc = Doc {
+            id: "d1".to_owned(),
+            number: "INV-1".to_owned(),
+            kind: "invoice".to_owned(),
+            state: "confirmed".to_owned(),
+            due_date: String::new(),
+            currency: "USD".to_owned(),
+            shared_files: 0,
+            binding_version: 2,
+            order_id: String::new(),
+            actions: Vec::new(),
+        };
+        let mut stale_doc = doc.clone();
+        stale_doc.binding_version = 1;
+        let ack = AckIntent {
+            doc: stale_doc.clone(),
+            key: "ack-test".to_owned(),
+        };
+        let outcome = AckOutcome {
+            id: "ack-1".to_owned(),
+            binding_id: "d1".to_owned(),
+            order_id: String::new(),
+            action: ACK_ACTION.to_owned(),
+            status: "recorded".to_owned(),
+            created_at: 1,
+        };
+        assert_eq!(ack_view_for(&doc, Some(&ack), None), AckView::Ready);
+        assert_eq!(
+            ack_view_for(&doc, Some(&ack), Some(&Ok(Some(outcome.clone())))),
+            AckView::Ready
+        );
+        let fresh_ack = AckIntent {
+            doc: doc.clone(),
+            key: "ack-test".to_owned(),
+        };
+        let mut wrong = outcome;
+        wrong.binding_id = "d9".to_owned();
+        assert_eq!(
+            ack_view_for(&doc, Some(&fresh_ack), Some(&Ok(Some(wrong)))),
+            AckView::Failed(CustomerError::Unavailable(
+                "invalid acknowledgement".to_owned()
+            ))
+        );
+        let support = SupportIntent {
+            doc: stale_doc,
+            note: "help".to_owned(),
+            sets: Vec::new(),
+            key: "sup-test".to_owned(),
+        };
+        assert_eq!(
+            support_view_for(&doc, Some(&support), None),
+            SupportView::Ready
+        );
+        let mut recorded = doc.clone();
+        recorded.actions = vec![ACK_ACTION.to_owned(), SUPPORT_ACTION.to_owned()];
+        assert_eq!(
+            ack_view_for(&recorded, Some(&ack), None),
+            AckView::AlreadyRecorded
+        );
+        assert_eq!(
+            support_view_for(&recorded, Some(&support), None),
+            SupportView::AlreadyRecorded
+        );
+    }
+
+    #[test]
+    fn access_revoked_only_for_unauthorized() {
+        assert!(access_revoked(Some(&CustomerError::Unauthorized)));
+        assert!(!access_revoked(Some(&CustomerError::Unavailable(
+            "down".to_owned()
+        ))));
+        assert!(!access_revoked(Some(&CustomerError::Conflict(
+            "busy".to_owned()
+        ))));
+        assert!(!access_revoked(Some(&CustomerError::NotFound)));
+        assert!(!access_revoked(None));
+    }
+
+    #[test]
+    fn revoked_epoch_marks_only_revoked_scope() {
+        assert_eq!(revoked_epoch(true), "revoked");
+        assert_eq!(revoked_epoch(false), "live");
+        assert_ne!(revoked_epoch(true), revoked_epoch(false));
     }
 }

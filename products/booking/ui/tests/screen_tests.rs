@@ -11,9 +11,11 @@ use erpx_booking_product_ui::port::{
     valid_checkout_url, valid_origin,
 };
 use erpx_booking_product_ui::screens::{
-    Pick, Sel, View, add_sel, auto_poll, can_cancel_all, check_edit_bounds, child_ages_of,
-    content_line, doc_date, drop_sel, edit_of, entry_row, error_line, find_hotel, guest_of,
-    history_row, hotel_line, hotel_rows, manage_href, media_href, money, nights_total, offer_row,
+    Pick, Sel, View, access_key, add_sel, auto_poll, can_cancel_all, check_edit_bounds,
+    child_ages_of, clear_on_reject, content_line, directory_manage_href, doc_date, drop_sel,
+    edit_of, entry_row, error_line, find_hotel, guest_brand_href, guest_manage_href, guest_of,
+    guest_slug, hash_token, hash_without_token, history_row, hotel_line, hotel_rows, manage_href,
+    manage_token, media_href, money, nights_total, offer_row,
     pay_note, pay_title, pending_attempt, pick_hotel, pin_ok, policy_line, polls, purchase_label,
     proposal_expired, recover_of, refund_label, retryable, room_content_of, room_of, room_row,
     search_of,
@@ -21,6 +23,8 @@ use erpx_booking_product_ui::screens::{
 };
 use erpx_client::{Transport, TransportResponse};
 use serde_json::{Value, json};
+
+const KEY: &str = "01234567-89ab-4def-a123-456789abcdef";
 
 fn run<T>(future: impl Future<Output = T>) -> T {
     let mut future = Box::pin(future);
@@ -120,15 +124,45 @@ impl Transport for Rec {
     }
 }
 
+const BLOCKED_CONTEXT: [&str; 23] = [
+    "x-erpx-context-company",
+    "x-erpx-context-assignment",
+    "x-erpx-context-revision",
+    "x-erpx-context-assignment-version",
+    "x-erpx-workspace-branch",
+    "x-erpx-workspace-department",
+    "x-erpx-context-branch",
+    "x-erpx-context-department",
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
+    "x-erpx-context-role",
+    "x-erpx-context-roles",
+    "x-erpx-requested-company",
+    "x-erpx-context-user",
+    "x-erpx-context-permissions",
+    "x-erpx-context-branch-id",
+    "x-erpx-context-department-id",
+    "x-erpx-context-actor",
+    "x-erpx-context-holding",
+    "x-erpx-context-session",
+    "x-erpx-context-expires-at",
+    "x-erpx-context-record",
+];
+
 fn stale_headers() -> Vec<(String, String)> {
-    vec![
-        ("cookie".to_owned(), "session=abc".to_owned()),
-        ("authorization".to_owned(), "Bearer stale".to_owned()),
-        ("origin".to_owned(), "https://evil.example".to_owned()),
-        ("content-type".to_owned(), "text/plain".to_owned()),
-        ("x-erpx-context-company".to_owned(), "co-1".to_owned()),
-        ("x-custom".to_owned(), "keep".to_owned()),
-    ]
+    let mut headers: Vec<(String, String)> = BLOCKED_CONTEXT
+        .iter()
+        .map(|name| ((*name).to_owned(), "stale".to_owned()))
+        .collect();
+    headers.push(("X-ErPx-CoNtExT-ReCoRd".to_owned(), "stale-record".to_owned()));
+    headers.push(("cookie".to_owned(), "session=abc".to_owned()));
+    headers.push(("authorization".to_owned(), "Bearer stale".to_owned()));
+    headers.push(("origin".to_owned(), "https://evil.example".to_owned()));
+    headers.push(("content-type".to_owned(), "text/plain".to_owned()));
+    headers.push(("idempotency-key".to_owned(), "stale-key".to_owned()));
+    headers.push(("x-custom".to_owned(), "keep".to_owned()));
+    headers
 }
 
 fn port(rec: Rec) -> HttpBookingPort<Rec> {
@@ -151,7 +185,9 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
 
 fn assert_public_headers(headers: &[(String, String)]) {
     assert_eq!(header(headers, "cookie"), None);
-    assert_eq!(header(headers, "x-erpx-context-company"), None);
+    for name in BLOCKED_CONTEXT {
+        assert_eq!(header(headers, name), None, "{name}");
+    }
     assert_eq!(header(headers, "x-custom"), Some("keep"));
     assert_eq!(header(headers, "accept"), Some("application/json"));
 }
@@ -900,6 +936,61 @@ fn http_constructor_rejects_bad_inputs_before_transport() {
     assert!(rec.calls().is_empty());
 }
 
+#[test]
+fn http_directory_windows_scope_paths_and_strip_stale_context() {
+    let rec = Rec::new(
+        200,
+        &data_body(json!([hotel_json("hotel-1"), hotel_json("hotel-2")])),
+    );
+    let found = run(
+        port(rec.clone())
+            .with_directory_slugs(vec!["globex".to_owned(), "acme".to_owned()])
+            .directory(),
+    )
+    .expect("directory read");
+    assert_eq!(found.len(), 4);
+    assert_eq!(found[0].slug, "acme");
+    assert_eq!(found[0].id, "hotel-1");
+    assert_eq!(found[3].slug, "globex");
+    assert_eq!(found[3].id, "hotel-2");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "https://acme.example/api/public/booking/globex/catalog"
+    );
+    assert_eq!(
+        calls[1].1,
+        "https://acme.example/api/public/booking/acme/catalog"
+    );
+    for call in &calls {
+        assert_eq!(call.0, "GET");
+        assert_public_headers(&call.2);
+        assert_eq!(header(&call.2, "authorization"), None);
+        assert_eq!(header(&call.2, "origin"), None);
+    }
+}
+
+#[test]
+fn http_directory_invalid_window_makes_zero_requests() {
+    for slugs in [
+        vec![""],
+        vec!["has space"],
+        vec!["acme", "has space"],
+        vec!["acme", ""],
+    ] {
+        let rec = Rec::new(200, &data_body(json!([hotel_json("hotel-1")])));
+        let p = port(rec.clone()).with_directory_slugs(
+            slugs.iter().map(|slug| (*slug).to_owned()).collect(),
+        );
+        assert!(matches!(
+            run(p.directory()),
+            Err(BookingError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+    }
+}
+
 fn sample_hotel(id: &str) -> Hotel {
     Hotel {
         id: id.to_owned(),
@@ -1533,6 +1624,93 @@ fn http_quote_mismatch_and_empty_token_are_unavailable() {
 }
 
 #[test]
+fn http_quote_denies_mismatched_lines_and_strips_stale_context() {
+    let mut extra = quote_json("hotel-1");
+    let line = extra["lines"][0].clone();
+    extra["lines"].as_array_mut().expect("lines").push(line);
+    let mut shifted = quote_json("hotel-1");
+    shifted["lines"][0]["rateId"] = json!("saver");
+    let seq = Seq::new(vec![
+        (
+            200,
+            data_body(json!({"token": "quote-1.sig", "quote": extra})),
+        ),
+        (
+            200,
+            data_body(json!({"token": "quote-1.sig", "quote": shifted})),
+        ),
+        (
+            200,
+            data_body(json!({"token": "quote-1.sig", "quote": quote_json("hotel-1")})),
+        ),
+    ]);
+    let blocked = [
+        "cookie",
+        "x-erpx-context-company",
+        "x-erpx-context-branch",
+        "x-erpx-context-department",
+        "x-erpx-context-module",
+        "x-erpx-context-destination",
+        "x-erpx-context-proof",
+        "x-erpx-context-role",
+        "x-erpx-context-roles",
+        "x-erpx-requested-company",
+        "x-erpx-context-user",
+        "x-erpx-context-permissions",
+        "x-erpx-context-branch-id",
+        "x-erpx-context-department-id",
+        "x-erpx-context-actor",
+        "x-erpx-context-holding",
+        "x-erpx-context-session",
+        "x-erpx-context-expires-at",
+        "x-erpx-context-assignment",
+        "x-erpx-context-revision",
+        "x-erpx-context-assignment-version",
+        "x-erpx-workspace-branch",
+        "x-erpx-workspace-department",
+        "x-erpx-context-record",
+    ];
+    let mut stale: Vec<(String, String)> = blocked
+        .iter()
+        .map(|name| ((*name).to_owned(), "stale".to_owned()))
+        .collect();
+    stale.push(("authorization".to_owned(), "Bearer stale".to_owned()));
+    stale.push(("X-ErPx-CoNtExT-ReCoRd".to_owned(), "stale-record".to_owned()));
+    stale.push(("x-custom".to_owned(), "keep".to_owned()));
+    let p = HttpBookingPort::new(
+        "https://acme.example",
+        "acme",
+        "https://acme.example",
+        stale,
+        seq.clone(),
+    )
+    .expect("port");
+    let bad = BookingError::Unavailable("invalid booking response".to_owned());
+    assert_eq!(run(p.quote("hotel-1", &[room_choice()])), Err(bad.clone()));
+    assert_eq!(run(p.quote("hotel-1", &[room_choice()])), Err(bad));
+    let grant = run(p.quote("hotel-1", &[room_choice()])).expect("matching quote");
+    assert_eq!(grant.quote.lines.len(), 1);
+    assert_eq!(grant.quote.lines[0].rate_id, "flex");
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 3);
+    for call in &calls {
+        assert_eq!(call.0, "POST");
+        assert!(call.1.ends_with("/quote"));
+        for name in blocked {
+            assert_eq!(header(&call.2, name), None, "{name}");
+        }
+        assert_eq!(header(&call.2, "authorization"), None);
+        assert_eq!(header(&call.2, "x-custom"), Some("keep"));
+        assert_eq!(header(&call.2, "accept"), Some("application/json"));
+        assert_eq!(header(&call.2, "origin"), Some("https://acme.example"));
+        assert_eq!(
+            header(&call.2, "content-type"),
+            Some("application/json")
+        );
+    }
+}
+
+#[test]
 fn http_quote_validation_stays_local() {
     let rec = Rec::new(200, &data_body(json!({})));
     let p = port(rec.clone());
@@ -1726,7 +1904,7 @@ fn http_reserve_receipt_rejections_are_unavailable() {
         mutate(&mut data);
         let rec = Rec::new(200, &data_body(data));
         assert_eq!(
-            run(port(rec).reserve(&reserve_in(), "res-key-1")),
+            run(port(rec).reserve(&reserve_in(), KEY)),
             Err(BookingError::Unavailable(
                 "invalid booking response".to_owned()
             ))
@@ -1785,7 +1963,7 @@ fn http_reserve_trims_notes_in_payload() {
     let rec = Rec::new(200, &data_body(receipt_json()));
     let mut input = reserve_in();
     input.notes = "  Late arrival  ".to_owned();
-    run(port(rec.clone()).reserve(&input, "res-key-1")).expect("reserve");
+    run(port(rec.clone()).reserve(&input, KEY)).expect("reserve");
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
@@ -1821,8 +1999,8 @@ fn http_payment_non_stripe_checkout_is_unavailable() {
 #[test]
 fn reserve_key_rules() {
     let key = reserve_key("0123456789abcdef0123456789abcdef").expect("key");
-    assert!(key.starts_with("erpx-v1-"));
-    assert_eq!(key.len(), 72);
+    assert_eq!(key, KEY);
+    assert_eq!(key.len(), 36);
     assert_eq!(
         reserve_key("0123456789abcdef0123456789abcdef"),
         Some(key.clone())
@@ -2148,7 +2326,7 @@ fn http_change_response_rejections_are_unavailable() {
             ChangeKind::Change,
             "prop-1.sig",
             2,
-            "key-1",
+            KEY,
             "res-1",
             "BKG-1"
         )),
@@ -2169,7 +2347,7 @@ fn http_change_response_rejections_are_unavailable() {
             ChangeKind::Change,
             "prop-1.sig",
             2,
-            "key-1",
+            KEY,
             "res-1",
             "BKG-1"
         )),
@@ -2632,7 +2810,16 @@ fn selection_rejects_invalid_room_and_labels() {
 
 #[test]
 fn http_quote_multi_room_payload_then_reserve() {
-    let quote_body = data_body(json!({"token": "quote-7.sig", "quote": quote_json("hotel-1")}));
+    let mut quote = quote_json("hotel-1");
+    let mut second_line = quote["lines"][0].clone();
+    second_line["typeId"] = json!("suite");
+    second_line["rateId"] = json!("saver");
+    second_line["quantity"] = json!(2);
+    quote["lines"]
+        .as_array_mut()
+        .expect("lines")
+        .push(second_line);
+    let quote_body = data_body(json!({"token": "quote-7.sig", "quote": quote}));
     let seq = Seq::new(vec![(200, quote_body), (200, data_body(receipt_json()))]);
     let p = HttpBookingPort::new(
         "https://acme.example",
@@ -2657,6 +2844,10 @@ fn http_quote_multi_room_payload_then_reserve() {
         },
     ]);
     let grant = run(p.quote("hotel-1", &rooms)).expect("quote");
+    assert_eq!(grant.quote.lines.len(), 2);
+    assert_eq!(grant.quote.lines[1].type_id, "suite");
+    assert_eq!(grant.quote.lines[1].rate_id, "saver");
+    assert_eq!(grant.quote.lines[1].quantity, 2);
     let key = uuid_key("0123456789abcdef0123456789abcdef").expect("key");
     let mut input = reserve_in();
     input.quote_token = grant.token.clone();
@@ -3463,7 +3654,7 @@ fn http_409_maps_to_conflict_and_400_422_stay_invalid() {
         &err_body("PMS_VERSION_CONFLICT", "Booking changed since this proposal"),
     );
     assert_eq!(
-        run(port(conflict).reserve(&reserve_in(), "res-key-1")),
+        run(port(conflict).reserve(&reserve_in(), KEY)),
         Err(BookingError::Conflict(
             "Booking changed since this proposal".to_owned()
         ))
@@ -3478,7 +3669,7 @@ fn http_409_maps_to_conflict_and_400_422_stay_invalid() {
             ChangeKind::Change,
             "prop-1.sig",
             2,
-            "key-1",
+            KEY,
             "res-1",
             "BKG-1"
         )),
@@ -3501,7 +3692,7 @@ fn http_409_maps_to_conflict_and_400_422_stay_invalid() {
     for status in [400, 422] {
         let invalid = Rec::new(status, &err_body("PMS_BAD_REQUEST", "Check the request"));
         assert_eq!(
-            run(port(invalid).reserve(&reserve_in(), "res-key-1")),
+            run(port(invalid).reserve(&reserve_in(), KEY)),
             Err(BookingError::Invalid("Check the request".to_owned()))
         );
     }
@@ -3575,7 +3766,7 @@ fn http_payment_and_manage_reject_unknown_states_and_amounts() {
     receipt_bad_refund["refundState"] = json!("");
     let rec = Rec::new(200, &data_body(receipt_bad_refund));
     assert_eq!(
-        run(port(rec).reserve(&reserve_in(), "res-key-1")),
+        run(port(rec).reserve(&reserve_in(), KEY)),
         Err(bad_response)
     );
 }
@@ -3620,7 +3811,7 @@ fn http_change_receipt_requires_paired_attempt_and_known_state() {
                 ChangeKind::Change,
                 "prop-1.sig",
                 2,
-                "key-1",
+                KEY,
                 "res-1",
                 "BKG-1"
             )),
@@ -3635,4 +3826,174 @@ fn proposal_expired_rules_hold() {
     assert!(proposal_expired(99, 100));
     assert!(!proposal_expired(101, 100));
     assert!(!proposal_expired(100, 0));
+}
+
+#[test]
+fn guest_manage_link_identity_matches_canonical_tenant_path() {
+    for slug in ["acme", "globex"] {
+        let href = guest_manage_href(slug).expect("tenant manage href");
+        assert_eq!(href, format!("/book/{slug}/manage"));
+        assert_eq!(href, directory_manage_href(slug));
+        assert_eq!(href, format!("{}/manage", guest_brand_href(slug)));
+        assert_eq!(guest_manage_href(slug).expect("repeat href"), href);
+        assert_eq!(guest_slug(slug), Some(slug.to_owned()));
+        let parts: Vec<&str> = href.split('/').collect();
+        assert_eq!(parts, ["", "book", slug, "manage"]);
+    }
+    assert_ne!(
+        guest_manage_href("acme").expect("acme href"),
+        guest_manage_href("globex").expect("globex href")
+    );
+    assert_eq!(guest_slug(""), None);
+    assert_eq!(guest_manage_href(""), None);
+    assert_eq!(guest_brand_href(""), "/");
+    assert_eq!(guest_brand_href("acme"), "/book/acme");
+    assert_eq!(guest_brand_href("globex"), "/book/globex");
+}
+
+#[test]
+fn guest_manage_link_never_carries_private_token_or_host() {
+    let token = "mgmt-1.sig";
+    let private = manage_href("acme", token);
+    assert!(private.contains(token));
+    for slug in ["acme", "globex"] {
+        let href = guest_manage_href(slug).expect("tenant manage href");
+        assert!(href.starts_with("/book/"));
+        assert!(!href.starts_with("//"));
+        assert!(!href.contains("://"));
+        assert!(!href.contains('#'));
+        assert!(!href.contains('?'));
+        assert!(!href.contains(token));
+        assert!(!href.contains("token"));
+        assert!(!href.contains("attempt"));
+        assert_ne!(href, private);
+        assert_ne!(href, manage_href(slug, token));
+    }
+    assert!(!guest_manage_href("globex")
+        .expect("globex href")
+        .contains("acme"));
+    assert_eq!(guest_manage_href(""), None);
+}
+
+#[test]
+fn guest_manage_link_escapes_hostile_slug_to_one_tenant_segment() {
+    for slug in [".", ".."] {
+        assert_eq!(guest_slug(slug), None, "{slug}");
+        assert_eq!(guest_manage_href(slug), None, "{slug}");
+        assert_eq!(guest_brand_href(slug), "/", "{slug}");
+    }
+    assert_eq!(
+        guest_manage_href("a b").expect("spaced slug href"),
+        "/book/a%20b/manage"
+    );
+    assert_eq!(
+        guest_manage_href("a/b").expect("slashed slug href"),
+        "/book/a%2Fb/manage"
+    );
+    for slug in ["a#token=leak", "a?attempt=leak", "//evil.example", "a\\b"] {
+        let href = guest_manage_href(slug).expect("hostile slug href");
+        assert!(href.starts_with("/book/"), "{slug} -> {href}");
+        assert!(!href.starts_with("//"), "{slug} -> {href}");
+        assert!(!href.contains("://"), "{slug} -> {href}");
+        assert!(!href.contains('#'), "{slug} -> {href}");
+        assert!(!href.contains('?'), "{slug} -> {href}");
+        assert!(!href.contains("#token"), "{slug} -> {href}");
+        assert!(!href.contains("?attempt"), "{slug} -> {href}");
+        assert!(!href.contains('\\'), "{slug} -> {href}");
+        let parts: Vec<&str> = href.split('/').collect();
+        assert_eq!(parts.len(), 4, "{slug} -> {href}");
+        assert_eq!(parts[0], "");
+        assert_eq!(parts[1], "book");
+        assert_eq!(parts[3], "manage");
+        assert_ne!(parts[2], "..");
+        assert_ne!(parts[2], ".");
+    }
+}
+
+#[test]
+fn expired_manage_link_token_clears_and_never_resurrects() {
+    let expired = "mgmt-expired.sig";
+    let hash = format!("#token={expired}&from=pay");
+    assert_eq!(hash_token(&hash), Some(expired.to_owned()));
+    assert_eq!(
+        manage_token("", Some(&hash), None),
+        Some(expired.to_owned())
+    );
+    let bad = clear_on_reject(&BookingError::Unauthorized, Some(expired))
+        .expect("expired token is cleared");
+    assert_eq!(bad, expired);
+    assert!(error_line(&BookingError::Unauthorized).contains("no longer valid"));
+    let stripped = hash_without_token(&hash);
+    assert_eq!(stripped, "from=pay");
+    assert_eq!(hash_token(&format!("#{stripped}")), None);
+    let mut stored = Some(expired.to_owned());
+    if stored.as_deref() == Some(bad.as_str()) {
+        stored = None;
+    }
+    assert_eq!(
+        manage_token("", Some(&format!("#{stripped}")), stored.as_deref()),
+        None
+    );
+    assert_eq!(manage_token("", None, None), None);
+}
+
+#[test]
+fn manage_fragment_rejects_duplicate_empty_and_encoded_name_tokens() {
+    assert_eq!(hash_token("#token=a&token=b"), None);
+    assert_eq!(hash_token("#token="), None);
+    assert_eq!(hash_token("#from=pay"), None);
+    assert_eq!(hash_token("#TOKEN=mgmt-1.sig"), None);
+    assert_eq!(
+        hash_token("#%74oken=mgmt-1.sig"),
+        Some("mgmt-1.sig".to_owned())
+    );
+    assert_eq!(
+        manage_token("", Some("#token=a&token=b"), Some("stored-1")),
+        Some("stored-1".to_owned())
+    );
+    assert_eq!(hash_without_token("#token=a&token=b&from=pay"), "from=pay");
+    assert_eq!(hash_without_token("#token=mgmt-1.sig"), "");
+}
+
+#[test]
+fn wrong_host_guest_link_borrows_no_token_from_other_tenant() {
+    let token = "mgmt-acme.sig";
+    assert_eq!(access_key("acme"), "booking-access:acme");
+    assert_eq!(access_key("globex"), "booking-access:globex");
+    assert_ne!(access_key("acme"), access_key("globex"));
+    let mut storage: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    storage.insert(access_key("acme"), token.to_owned());
+    let globex_stored = storage.get(&access_key("globex")).map(String::as_str);
+    assert_eq!(globex_stored, None);
+    assert_eq!(manage_token("", None, globex_stored), None);
+    assert_eq!(manage_token("", Some("#from=pay"), globex_stored), None);
+    let guest = guest_manage_href("globex").expect("guest manage href");
+    assert_eq!(guest, "/book/globex/manage");
+    assert!(!guest.contains("acme"));
+    assert!(!guest.contains(token));
+    assert!(!guest.contains('#'));
+    let private = manage_href("acme", token);
+    let fragment = private.split_once('#').expect("private fragment").1;
+    assert_eq!(
+        hash_token(&format!("#{fragment}")),
+        Some(token.to_owned())
+    );
+    assert_eq!(hash_without_token(&format!("#{fragment}")), "");
+}
+
+#[test]
+fn transient_manage_errors_keep_the_stored_token() {
+    for error in [
+        BookingError::Unavailable("down".to_owned()),
+        BookingError::Conflict("stale".to_owned()),
+        BookingError::Invalid("bad".to_owned()),
+        BookingError::NotFound,
+    ] {
+        assert_eq!(clear_on_reject(&error, Some("mgmt-1")), None, "{error:?}");
+    }
+    assert_eq!(clear_on_reject(&BookingError::Unauthorized, None), None);
+    assert_eq!(
+        manage_token("", None, Some("mgmt-1")),
+        Some("mgmt-1".to_owned())
+    );
 }

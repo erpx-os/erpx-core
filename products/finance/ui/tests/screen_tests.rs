@@ -7,13 +7,15 @@ use erpx_finance_product_ui::port::{
     Access, ApprovedRefund, BankPage, BankTransaction, BookAccount, BookAdjustment,
     BookAdjustmentLineInput, BookAdjustmentPage, BookAdjustmentPrepareInput, BookChart,
     BookMapping, BookPeriod, BookRule, BookRuleMappingInput, BookRulePrepareInput, BookWorkspace,
-    CreatedJournal, DecidedBookAdjustment, DecidedBookRule, DecidedDueDraft, DecidedPayment,
+    CreatedExpense, CreatedJournal, DecidedBookAdjustment, DecidedBookRule, DecidedDueDraft,
+    DecidedPayment,
     DimensionDefinition, DimensionValue, DueDraft, DueDraftPage, DueDraftScheduleInput,
-    EditedJournal, FinanceError, FinancePort, Fut, HttpFinancePort, Invoice, InvoiceDetail,
+    EditedJournal, ExpenseCreateInput, FinanceError, FinancePort, Fut, HttpFinancePort, Invoice,
+    InvoiceDetail,
     InvoicePage, Journal, JournalDetail, JournalDraftInput, JournalLine, JournalLineDraft,
     JournalPage, Payment, PaymentCandidate, PaymentDetail, PaymentPage, PeriodRef, PostedJournal,
     PreparedBookAdjustment, PreparedBookRule, Reconciled, Refund, RefundDetail, RefundPage,
-    ReversedBookAdjustment, ReversedJournal, ScheduledDueDraft, Voided,
+    ReversedBookAdjustment, ReversedJournal, ScheduledDueDraft, TodayAttention, Voided,
 };
 use erpx_finance_product_ui::screens::{
     FinanceTab, LineForm, adjustment_decide_note, adjustment_decision_notice,
@@ -24,22 +26,22 @@ use erpx_finance_product_ui::screens::{
     book_write_note, build_adjustment_decision, build_adjustment_prepare, build_adjustment_reverse,
     build_approve, build_book_decision, build_book_prepare, build_due_decision, build_due_schedule,
     build_journal_draft, build_pay_decision, build_post, build_reconcile, build_reverse,
-    can_approve_payment, can_approve_refund, can_correct, can_decide_adjustment, can_decide_book,
+    can_approve_payment, can_approve_refund, can_correct, can_create_expense, can_decide_adjustment, can_decide_book,
     can_decide_due, can_post, can_reconcile, can_reconcile_txn, can_release_payment, can_reverse,
     can_reverse_adjustment, can_void, candidate_block, candidate_signed_minor,
     confirm_adjustment_decision, confirm_adjustment_prepare, confirm_adjustment_reverse,
     confirm_approve, confirm_book_decision, confirm_book_prepare, confirm_correction,
     confirm_create, confirm_due_decision, confirm_due_schedule, confirm_pay_decision, confirm_post,
     confirm_reconcile, confirm_reverse, correct_note, correction_receipt_line, create_perm_note,
-    created_notice, due_decide_note, due_decision_notice, due_kind_label, due_row, due_rows,
-    due_schedule_notice, due_summary, due_write_note, edit_basis, error_line, finance_tab,
-    form_totals, invoice_rows, journal_rows, line_account_label, line_desc, mapping_count,
+    created_notice, ctx_scope, due_decide_note, due_decision_notice, due_kind_label, due_row, due_rows,
+    due_schedule_notice, due_summary, due_write_note, edit_basis, error_line, expense_new_denied_note, finance_tab,
+    form_totals, fresh, invoice_rows, journal_rows, line_account_label, line_desc, load_expense_access, mapping_count,
     mappings_for, merge_invoices, merge_journals, money, pay_approve_basis, pay_approve_note,
     pay_decision_notice, pay_release_basis, pay_release_note, payment_row, payment_rows,
     period_date_block, post_basis, post_note, post_notice, post_period_block, reconcile_notice,
-    reconcile_perm_note,
+    reconcile_perm_note, record_section,
     refund_row, refund_rows, retryable, reverse_basis, reverse_note, reverse_notice, review_line,
-    txn_note, void_note, void_notice,
+    TodayFilter, TodayOpen, today_open, today_tab, txn_note, void_note, void_notice,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -421,6 +423,92 @@ fn http_list_invoices_request_shape() {
 }
 
 #[test]
+fn http_mixed_case_stale_actor_never_leaks_and_valid_user_stamps_once() {
+    fn actors(headers: &[(String, String)]) -> Vec<&str> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    fn stale_port(rec: Rec) -> HttpFinancePort<Rec> {
+        HttpFinancePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("X-ErPx-CoNtExT-UsEr".to_owned(), "stale-user".to_owned()),
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ],
+            rec,
+        )
+        .with_context(ctx())
+    }
+    let page =
+        r#"{"data":{"items":[],"nextCursor":null,"previousCursor":null,"hasMore":false},"context":{}}"#;
+    for replacement in [None, Some(""), Some("bad\nuser")] {
+        let rec = Rec::new(200, page);
+        let mut port = stale_port(rec.clone());
+        if let Some(user) = replacement {
+            port = port.with_context_user(user);
+        }
+        run(port.list_invoices(None)).expect("page");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            actors(&calls[0].2).is_empty(),
+            "replacement {:?} leaked a context user",
+            replacement
+        );
+    }
+    for second in ["", "bad\nuser"] {
+        let rec = Rec::new(200, page);
+        let port = stale_port(rec.clone())
+            .with_context_user("u-1")
+            .with_context_user(second);
+        run(port.list_invoices(None)).expect("page");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            actors(&calls[0].2).is_empty(),
+            "replacement {:?} kept a stale context user",
+            second
+        );
+    }
+    let rec = Rec::new(200, page);
+    let port = stale_port(rec.clone()).with_context_user("u-1");
+    run(port.list_invoices(None)).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(actors(&calls[0].2), vec!["u-1"]);
+    for (user, want) in [("", None), ("u-1", Some("u-1"))] {
+        let rec = PostRec::new(
+            200,
+            r#"{"data":{"id":"inv1","status":"voided","version":4},"context":{}}"#,
+        );
+        let port = HttpFinancePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("X-ErPx-CoNtExT-UsEr".to_owned(), "stale-user".to_owned()),
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ],
+            rec.clone(),
+        )
+        .with_context(ctx())
+        .with_context_user(user);
+        let key = erpx_finance_product_ui::port::command_key("inv1", 3);
+        run(port.void_invoice("inv1", 3, &key)).expect("voided");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.starts_with("POST "));
+        match want {
+            None => assert!(actors(&calls[0].2).is_empty()),
+            Some(user) => assert_eq!(actors(&calls[0].2), vec![user]),
+        }
+    }
+}
+
+#[test]
 fn http_list_invoices_parse_page() {
     let rec = Rec::new(
         200,
@@ -459,6 +547,52 @@ fn http_list_journals_parse_page() {
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/finance/journals"
     );
+}
+
+#[test]
+fn http_cash_forecast_rejects_wrong_scope_reply() {
+    fn body(chart_id: &str, as_of: &str) -> String {
+        let mut text = String::from(r#"{"data":{"chartId":""#);
+        text.push_str(chart_id);
+        text.push_str(r#"","asOf":""#);
+        text.push_str(as_of);
+        text.push_str(
+            r#"","currency":"THB","opening":"500.00","basis":"Due dates and recorded amounts.","months":[{"month":"2026-02","movement":"1070.00","closing":"1570.00","invoiceIds":["inv-1"]}]},"context":{"permissions":["finance.read"]}}"#,
+        );
+        text
+    }
+    let denied = FinanceError::Unavailable("malformed cash forecast".to_owned());
+    let rec = Rec::new(200, &body("chart-2", "2026-02-10"));
+    let port = http(rec.clone());
+    let err = run(port.get_cash_forecast("chart-1", Some("2026-02-10")))
+        .expect_err("wrong chart scope must be denied");
+    assert_eq!(err, denied);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert!(
+        calls[0]
+            .1
+            .ends_with("/finance/cash-forecast?chartId=chart-1&asOf=2026-02-10"),
+        "{}",
+        calls[0].1
+    );
+    let port = http(Rec::new(200, &body("chart-1", "2026-02-11")));
+    let err = run(port.get_cash_forecast("chart-1", Some("2026-02-10")))
+        .expect_err("wrong as-of scope must be denied");
+    assert_eq!(err, denied);
+    let port = http(Rec::new(200, &body("chart-1", "2026-02-10")));
+    let forecast =
+        run(port.get_cash_forecast("chart-1", Some("2026-02-10"))).expect("matching scope");
+    assert_eq!(forecast.chart_id, "chart-1");
+    assert_eq!(forecast.as_of, "2026-02-10");
+    assert_eq!(forecast.opening, "500.00");
+    assert_eq!(forecast.months.len(), 1);
+    assert_eq!(forecast.months[0].invoice_ids, vec!["inv-1".to_owned()]);
+    assert!(forecast.access.read);
+    let port = http(Rec::new(200, &body("chart-1", "2026-02-11")));
+    let forecast = run(port.get_cash_forecast("chart-1", None)).expect("unrequested as-of");
+    assert_eq!(forecast.as_of, "2026-02-11");
 }
 
 #[test]
@@ -1446,20 +1580,20 @@ fn http_void_invoice_denied_and_rejections_stay_local() {
 
 #[test]
 fn http_create_journal_posts_exact_shape() {
-    let rec = PostRec::new(
-        201,
-        r#"{"data":{"id":"journal-1","number":"J-1","status":"draft","version":1,"debit":"100.00","credit":"100.00","fxRateMicros":1000000,"baseCurrency":"THB"},"context":{}}"#,
-    );
-    let port = http_post(rec.clone());
     let key =
         erpx_finance_product_ui::port::create_key("0123456789abcdef0123456789abcdef").expect("key");
+    let body = format!(
+        r#"{{"data":{{"id":"journal-{key}","number":"J-{key}","status":"draft","version":1,"debit":"100.00","credit":"100.00","fxRateMicros":1000000,"baseCurrency":"THB"}},"context":{{}}}}"#
+    );
+    let rec = PostRec::new(201, &body);
+    let port = http_post(rec.clone());
     let created = run(port.create_journal(&draft_input(), "THB", &key)).expect("created");
-    assert_eq!(created.id, "journal-1");
+    assert_eq!(created.id, format!("journal-{key}"));
     assert_eq!(created.status, "draft");
     assert_eq!(created.debit_minor, 10_000);
     assert_eq!(
         created_notice(&created, "THB"),
-        "Journal J-1 created — server confirms status draft (version 1), total 100.00 THB · book currency THB."
+        format!("Journal J-{key} created — server confirms status draft (version 1), total 100.00 THB · book currency THB.")
     );
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
@@ -5044,4 +5178,358 @@ fn adjustment_prepare_build_gates_notice_and_confirm() {
     let mut wrong_hash = after.clone();
     wrong_hash.items[3].source_hash = "hash-x".to_owned();
     assert!(confirm_adjustment_prepare(&prepared, &draft, &wrong_hash).is_err());
+}
+
+#[test]
+fn http_switching_window_context_replaces_company_branch_and_access() {
+    let empty = r#"{"data":{"items":[],"nextCursor":null,"previousCursor":null,"hasMore":false},"context":{"role":"viewer","permissions":["finance.read"]}}"#;
+    let accountant = r#"{"data":{"items":[],"nextCursor":null,"previousCursor":null,"hasMore":false},"context":{"role":"accountant","permissions":["finance.read","finance.write"]}}"#;
+    let seq = Seq::new(vec![(200, empty), (200, accountant)]);
+    let port = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+            ("x-erpx-workspace-branch".to_owned(), "stale-branch".to_owned()),
+            ("x-erpx-workspace-department".to_owned(), "stale-dept".to_owned()),
+        ],
+        seq.clone(),
+    )
+    .with_context(ctx());
+    let rec_b = Rec::new(
+        200,
+        r#"{"data":{"items":[],"nextCursor":null,"previousCursor":null,"hasMore":false},"context":{}}"#,
+    );
+    let port_b = HttpFinancePort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        vec![("x-erpx-context-company".to_owned(), "stale".to_owned())],
+        rec_b.clone(),
+    )
+    .with_context(
+        Context::new("co2", "asg9", 11, 5, None, Some("ops".to_owned())).expect("window b"),
+    );
+    let first = run(port.list_invoices(None)).expect("window a page");
+    assert_eq!(first.access.role.as_deref(), Some("viewer"));
+    assert!(!first.access.can_write());
+    assert!(
+        run(port_b.list_invoices(None))
+            .expect("window b page")
+            .items
+            .is_empty()
+    );
+    port.set_context(Some(
+        Context::new(
+            "co3",
+            "asg3",
+            13,
+            2,
+            Some("hkt".to_owned()),
+            Some("fin".to_owned()),
+        )
+        .expect("window c"),
+    ));
+    assert_eq!(run(port.access()), Ok(Access::none()));
+    let second = run(port.list_invoices(None)).expect("switched window page");
+    assert_eq!(second.access.role.as_deref(), Some("accountant"));
+    assert!(second.access.can_write());
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    let url = "http://127.0.0.1:4100/api/v1/holdings/acme/finance/invoices";
+    assert_eq!(calls[0].1, url);
+    assert_eq!(calls[1].1, url);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-assignment"), Some("asg1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-revision"), Some("7"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+    assert_eq!(
+        calls[0]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-company"))
+            .count(),
+        1
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-context-company"), Some("co3"));
+    assert_eq!(header(&calls[1].2, "x-erpx-context-assignment"), Some("asg3"));
+    assert_eq!(header(&calls[1].2, "x-erpx-context-revision"), Some("13"));
+    assert_eq!(
+        header(&calls[1].2, "x-erpx-context-assignment-version"),
+        Some("2")
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-workspace-branch"), Some("hkt"));
+    assert_eq!(header(&calls[1].2, "x-erpx-workspace-department"), Some("fin"));
+    assert_eq!(
+        calls[1]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-company"))
+            .count(),
+        1
+    );
+    let calls_b = rec_b.calls();
+    assert_eq!(calls_b.len(), 1);
+    assert_eq!(
+        calls_b[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/finance/invoices"
+    );
+    assert_eq!(header(&calls_b[0].2, "x-erpx-context-company"), Some("co2"));
+    assert_eq!(header(&calls_b[0].2, "x-erpx-workspace-branch"), None);
+    assert_eq!(header(&calls_b[0].2, "x-erpx-workspace-department"), Some("ops"));
+}
+
+#[test]
+fn launcher_section_tabs_restore_from_url_ids() {
+    for (tab, id, label) in [
+        (FinanceTab::Invoices, "invoices", "Invoices"),
+        (FinanceTab::Journals, "journals", "Journals"),
+        (FinanceTab::Bank, "bank", "Bank reconciliation"),
+        (FinanceTab::Payments, "payments", "Payments"),
+    ] {
+        assert_eq!(tab.id(), id);
+        assert_eq!(tab.label(), label);
+        assert_eq!(finance_tab(id), Some(tab));
+    }
+}
+
+#[test]
+fn finance_tab_denies_foreign_alias_and_malformed_ids() {
+    for id in [
+        "accounting",
+        "close",
+        "expenses",
+        "INVOICES",
+        " invoices",
+        "finance/invoices",
+    ] {
+        assert_eq!(finance_tab(id), None, "{id}");
+    }
+    let mut seen = std::collections::HashSet::new();
+    for tab in FinanceTab::ALL {
+        assert!(seen.insert(tab.id()), "duplicate finance tab id {}", tab.id());
+    }
+}
+
+#[test]
+fn journal_deep_link_rejects_mixed_scope_and_stale_selection() {
+    for section in [None, Some(""), Some("overview")] {
+        assert_eq!(record_section(section), Some("overview"));
+    }
+    for section in [
+        Some("lines"),
+        Some("corrections"),
+        Some("Overview"),
+        Some(" overview"),
+        Some("journals/j1"),
+    ] {
+        assert_eq!(record_section(section), None, "{section:?}");
+    }
+    let current = ctx_scope("acme", 111, "j1");
+    let came: Option<(String, Result<Option<JournalDetail>, FinanceError>)> =
+        Some((current.clone(), Ok(Some(journal_detail("posted")))));
+    let kept = fresh(&came, &current).expect("current scope");
+    assert_eq!(
+        kept.as_ref()
+            .expect("current record result")
+            .as_ref()
+            .expect("current record")
+            .journal
+            .id,
+        "j1"
+    );
+    for stale in [
+        ctx_scope("northstar", 111, "j1"),
+        ctx_scope("acme", 222, "j1"),
+        ctx_scope("northstar", 222, "j1"),
+        ctx_scope("acme", 111, "j2"),
+        "j1".to_owned(),
+        String::new(),
+        format!("{current} "),
+    ] {
+        assert!(fresh(&came, &stale).is_none(), "{stale:?}");
+    }
+    let denied: Option<(String, Result<Option<JournalDetail>, FinanceError>)> =
+        Some((current.clone(), Err(FinanceError::Unauthorized)));
+    assert_eq!(
+        fresh(&denied, &current),
+        Some(&Err(FinanceError::Unauthorized))
+    );
+    let missing: Option<(String, Result<Option<JournalDetail>, FinanceError>)> =
+        Some((current.clone(), Ok(None)));
+    assert_eq!(fresh(&missing, &current), Some(&Ok(None)));
+    let absent: Option<(String, Result<Option<JournalDetail>, FinanceError>)> = None;
+    assert!(fresh(&absent, &current).is_none());
+}
+
+#[test]
+fn expense_new_link_rejects_foreign_scope_and_opens_valid_create() {
+    let item = |href: &str| TodayAttention {
+        id: "x".to_owned(),
+        label: "x".to_owned(),
+        description: String::new(),
+        count: 1,
+        amount_minor: None,
+        currency: None,
+        amounts: Vec::new(),
+        href: href.to_owned(),
+        tone: "urgent".to_owned(),
+    };
+    let create = Some(TodayOpen {
+        tab: FinanceTab::Invoices,
+        filter: TodayFilter::All,
+        create: true,
+    });
+    assert_eq!(today_open(&item("finance/invoices?new=1")), create);
+    assert_eq!(
+        today_open(&item("/finance/invoices?new=1&kind=receivable")),
+        create
+    );
+    assert_eq!(
+        today_tab(&item("finance/invoices?new=1")),
+        Some(FinanceTab::Invoices)
+    );
+    assert_eq!(finance_tab("new-journal"), Some(FinanceTab::NewJournal));
+    assert_eq!(FinanceTab::NewJournal.id(), "new-journal");
+    assert_eq!(FinanceTab::NewJournal.label(), "New journal");
+    for href in [
+        "finance/documents/expenses/new",
+        "finance/documents/expenses/new?new=1",
+        "finance/expenses/new",
+        "expenses/new",
+        "holdings/acme/finance/documents/expenses/new",
+        "/holdings/northstar/finance/invoices?new=1",
+        "northstar/finance/invoices?new=1",
+        "FINANCE/invoices?new=1",
+        "finance/invoices?new=1&return=expenses",
+        "finance/invoices?new=1&new=1",
+        "finance/documents/expenses/new#top",
+    ] {
+        assert_eq!(today_open(&item(href)), None, "{href}");
+        assert_eq!(today_tab(&item(href)), None, "{href}");
+    }
+}
+
+struct ExpenseGateFake {
+    access_result: Result<Access, FinanceError>,
+    calls: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl ExpenseGateFake {
+    fn new(access_result: Result<Access, FinanceError>) -> Self {
+        Self {
+            access_result,
+            calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn record(&self, call: &'static str) {
+        self.calls.lock().expect("calls lock").push(call);
+    }
+
+    fn seen_calls(&self) -> Vec<&'static str> {
+        self.calls.lock().expect("calls lock").clone()
+    }
+}
+
+impl FinancePort for ExpenseGateFake {
+    fn list_invoices<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, InvoicePage> {
+        Box::pin(async move {
+            Ok(InvoicePage {
+                items: Vec::new(),
+                next_cursor: None,
+                access: Access::none(),
+            })
+        })
+    }
+
+    fn get_invoice<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Invoice>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn list_journals<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, JournalPage> {
+        Box::pin(async move {
+            Ok(JournalPage {
+                items: Vec::new(),
+                next_cursor: None,
+                access: Access::none(),
+            })
+        })
+    }
+
+    fn get_journal<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Journal>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn expense_access<'a>(&'a self) -> Fut<'a, Access> {
+        self.record("expense_access");
+        let result = self.access_result.clone();
+        Box::pin(async move { result })
+    }
+
+    fn create_expense<'a>(
+        &'a self,
+        _input: &'a ExpenseCreateInput,
+        _key: &'a str,
+    ) -> Fut<'a, CreatedExpense> {
+        self.record("create_expense");
+        Box::pin(async move {
+            Ok(CreatedExpense {
+                id: "expense-1".to_owned(),
+                status: "draft".to_owned(),
+                stage: Some("draft".to_owned()),
+                version: 1,
+            })
+        })
+    }
+}
+
+fn expense_write_access(writable: bool) -> Access {
+    Access {
+        read: true,
+        write: writable,
+        approve: false,
+        pay: false,
+        role: Some("accountant".to_owned()),
+    }
+}
+
+#[test]
+fn expense_new_cold_unavailable_fails_closed_without_writes() {
+    let fake = ExpenseGateFake::new(Err(FinanceError::Unavailable(
+        "expense access is not available on this connection".to_owned(),
+    )));
+    let loaded = run(load_expense_access(&fake)).expect("cold unavailable tolerated as denied");
+    assert_eq!(loaded, Access::none());
+    assert!(!can_create_expense(&loaded));
+    assert_eq!(
+        expense_new_denied_note(&loaded).as_deref(),
+        Some("Your role cannot create expenses.")
+    );
+    assert_eq!(fake.seen_calls(), vec!["expense_access"]);
+    let denied = ExpenseGateFake::new(Ok(expense_write_access(false)));
+    let loaded = run(load_expense_access(&denied)).expect("read-only access");
+    assert!(!can_create_expense(&loaded));
+    assert_eq!(
+        expense_new_denied_note(&loaded).as_deref(),
+        Some("Your role cannot create expenses.")
+    );
+    assert_eq!(denied.seen_calls(), vec!["expense_access"]);
+}
+
+#[test]
+fn expense_new_authorization_errors_surface_without_writes() {
+    for expected in [
+        FinanceError::Unauthorized,
+        FinanceError::Forbidden("No expense access.".to_owned()),
+    ] {
+        let fake = ExpenseGateFake::new(Err(expected.clone()));
+        assert_eq!(run(load_expense_access(&fake)), Err(expected));
+        assert_eq!(fake.seen_calls(), vec!["expense_access"]);
+    }
+    let writable = ExpenseGateFake::new(Ok(expense_write_access(true)));
+    let loaded = run(load_expense_access(&writable)).expect("writable access");
+    assert!(can_create_expense(&loaded));
+    assert_eq!(expense_new_denied_note(&loaded), None);
+    assert_eq!(writable.seen_calls(), vec!["expense_access"]);
 }

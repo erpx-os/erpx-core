@@ -52,6 +52,10 @@ pub fn view<'a, T>(value: Option<&'a Result<T, SupportError>>) -> View<'a, T> {
     }
 }
 
+pub fn route_matches(route: &(String, String), slug: &str, id: &str) -> bool {
+    route.0 == slug && route.1 == id
+}
+
 pub fn error_line(error: &SupportError) -> String {
     match error {
         SupportError::Unauthorized => SIGN_IN_TEXT.to_owned(),
@@ -69,6 +73,18 @@ pub fn retryable(error: &SupportError) -> bool {
         error,
         SupportError::Unauthorized | SupportError::Unavailable(_)
     )
+}
+
+pub fn accept(port_same: bool, scope_same: bool) -> bool {
+    port_same && scope_same
+}
+
+async fn fresh<T>(live: bool, done: Result<T, SupportError>) -> Result<T, SupportError> {
+    if live {
+        done
+    } else {
+        std::future::pending::<Result<T, SupportError>>().await
+    }
 }
 
 const ENTROPY_ERROR: &str =
@@ -861,6 +877,40 @@ pub fn desk_tickets(items: &[Ticket]) -> Vec<Ticket> {
 
 pub fn case_tickets(items: &[Ticket]) -> Vec<Ticket> {
     items.iter().filter(|ticket| is_case_ticket(ticket)).cloned().collect()
+}
+
+pub fn case_record_denied(error: &SupportError) -> bool {
+    matches!(error, SupportError::Denied(_) | SupportError::NotFound)
+}
+
+pub const CASE_DENIED_TEXT: &str = "This record is unavailable in your current work scope.";
+
+pub fn case_denied_text(error: &SupportError) -> Option<&'static str> {
+    case_record_denied(error).then_some(CASE_DENIED_TEXT)
+}
+
+pub fn case_pick_after_detail(
+    picked: &Option<String>,
+    detail: Option<&Result<Option<TicketDetail>, SupportError>>,
+) -> Option<String> {
+    match detail {
+        Some(Err(error)) if case_record_denied(error) => None,
+        Some(Ok(None)) => None,
+        _ => picked.clone(),
+    }
+}
+
+pub fn selected_case_detail<'a>(
+    picked: &Option<String>,
+    detail: Option<&'a Result<Option<TicketDetail>, SupportError>>,
+) -> Option<&'a TicketDetail> {
+    let want = case_pick_after_detail(picked, detail)?;
+    match detail {
+        Some(Ok(Some(view))) if view.ticket.id == want && is_case_ticket(&view.ticket) => {
+            Some(view)
+        }
+        _ => None,
+    }
 }
 
 pub fn queue_page(items: &[Ticket], page: usize, size: usize) -> QueueSlice {
@@ -2853,8 +2903,16 @@ pub fn same_evidence_stage(a: &EvidenceStageIntent, b: &EvidenceStageIntent) -> 
     a.request == b.request && a.file == b.file
 }
 
+pub fn evidence_reset_needed(held_ticket: &str, same_port: bool, ticket_id: &str) -> bool {
+    held_ticket != ticket_id || !same_port
+}
+
 pub fn staged_scan_ready(state: &str) -> bool {
     state == "available"
+}
+
+pub fn mutation_in_flight(intent_held: bool, result_held: bool) -> bool {
+    intent_held && !result_held
 }
 
 pub fn evidence_stage_message(outcome: &EvidenceStageOutcome) -> String {
@@ -2917,6 +2975,63 @@ pub fn portal_row(binding: &PortalBinding) -> Row {
         sub: join_bits(&[&binding.status, &binding.customer_name]),
         tag: binding.email.clone(),
     }
+}
+
+fn slug_ok(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 128
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+pub fn customer_portal_href(holding_slug: &str, binding: &PortalBinding) -> Option<String> {
+    if binding.status != "approved" || !slug_ok(holding_slug) {
+        return None;
+    }
+    Some(format!(
+        "/customer-portal/{}/tickets#support-ticket-{}",
+        erpx_client::wire::escape(holding_slug),
+        erpx_client::wire::escape(&binding.id)
+    ))
+}
+
+pub fn service_href(slug: &str, child: &str) -> Option<String> {
+    if !slug_ok(slug)
+        || !matches!(child, "cases" | "incidents" | "sessions" | "sla" | "portal")
+    {
+        return None;
+    }
+    Some(format!(
+        "/holdings/{}/customers-sales/customers/service/{}",
+        erpx_client::wire::escape(slug),
+        child
+    ))
+}
+
+pub fn service_links(
+    slug: &str,
+    cases: bool,
+    incidents: bool,
+    sessions: bool,
+    sla: bool,
+    portal: bool,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (label, child, ok) in [
+        ("Service cases", "cases", cases),
+        ("Incidents", "incidents", incidents),
+        ("Sessions", "sessions", sessions),
+        ("SLA policies", "sla", sla),
+        ("Customer access", "portal", portal),
+    ] {
+        if ok {
+            if let Some(href) = service_href(slug, child) {
+                out.push((label.to_owned(), href));
+            }
+        }
+    }
+    out
 }
 
 fn portal_email_ok(value: &str) -> bool {
@@ -3437,19 +3552,23 @@ fn TicketContextPanel(port: TicketPort, ticket_id: String, version: i64) -> Elem
 }
 
 fn ticket_context_panel(port: Arc<dyn SupportPort>, ticket_id: String, version: i64) -> Element {
-    let mut epoch = use_signal(|| version);
-    if *epoch.peek() != version {
-        epoch.set(version);
+    let mut epoch = use_signal(|| (ticket_id.clone(), version));
+    if *epoch.peek() != (ticket_id.clone(), version) {
+        epoch.set((ticket_id.clone(), version));
     }
-    let first = port.clone();
-    let load_id = ticket_id.clone();
-    let load = use_resource(move || {
-        let p = first.clone();
-        let load_id = load_id.clone();
-        async move {
-            let _ = epoch.read().clone();
-            p.ticket_context(&load_id).await
-        }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let load = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = epoch.read().clone();
+        let done = p.ticket_context(&held.0).await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *epoch.peek() == held),
+            done,
+        )
+        .await
     });
     let retry = Callback::new(move |_: ()| {
         let mut r = load;
@@ -3499,19 +3618,23 @@ fn TicketHistoryPanel(port: TicketPort, ticket_id: String, version: i64) -> Elem
 }
 
 fn ticket_history_panel(port: Arc<dyn SupportPort>, ticket_id: String, version: i64) -> Element {
-    let mut epoch = use_signal(|| version);
-    if *epoch.peek() != version {
-        epoch.set(version);
+    let mut epoch = use_signal(|| (ticket_id.clone(), version));
+    if *epoch.peek() != (ticket_id.clone(), version) {
+        epoch.set((ticket_id.clone(), version));
     }
-    let first = port.clone();
-    let load_id = ticket_id.clone();
-    let load = use_resource(move || {
-        let p = first.clone();
-        let load_id = load_id.clone();
-        async move {
-            let _ = epoch.read().clone();
-            p.ticket_history(&load_id).await
-        }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let load = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = epoch.read().clone();
+        let done = p.ticket_history(&held.0).await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *epoch.peek() == held),
+            done,
+        )
+        .await
     });
     let retry = Callback::new(move |_: ()| {
         let mut r = load;
@@ -3555,19 +3678,23 @@ fn TicketSourcePanel(port: TicketPort, ticket_id: String, version: i64) -> Eleme
 }
 
 fn ticket_source_panel(port: Arc<dyn SupportPort>, ticket_id: String, version: i64) -> Element {
-    let mut epoch = use_signal(|| version);
-    if *epoch.peek() != version {
-        epoch.set(version);
+    let mut epoch = use_signal(|| (ticket_id.clone(), version));
+    if *epoch.peek() != (ticket_id.clone(), version) {
+        epoch.set((ticket_id.clone(), version));
     }
-    let first = port.clone();
-    let load_id = ticket_id.clone();
-    let load = use_resource(move || {
-        let p = first.clone();
-        let load_id = load_id.clone();
-        async move {
-            let _ = epoch.read().clone();
-            p.ticket_source_link(&load_id).await
-        }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let load = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = epoch.read().clone();
+        let done = p.ticket_source_link(&held.0).await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *epoch.peek() == held),
+            done,
+        )
+        .await
     });
     let retry = Callback::new(move |_: ()| {
         let mut r = load;
@@ -3609,19 +3736,23 @@ fn IncidentHistoryPanel(port: TicketPort, incident_id: String, version: i64) -> 
 }
 
 fn incident_history_panel(port: Arc<dyn SupportPort>, incident_id: String, version: i64) -> Element {
-    let mut epoch = use_signal(|| version);
-    if *epoch.peek() != version {
-        epoch.set(version);
+    let mut epoch = use_signal(|| (incident_id.clone(), version));
+    if *epoch.peek() != (incident_id.clone(), version) {
+        epoch.set((incident_id.clone(), version));
     }
-    let first = port.clone();
-    let load_id = incident_id.clone();
-    let load = use_resource(move || {
-        let p = first.clone();
-        let load_id = load_id.clone();
-        async move {
-            let _ = epoch.read().clone();
-            p.incident_history(&load_id).await
-        }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let load = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = epoch.read().clone();
+        let done = p.incident_history(&held.0).await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *epoch.peek() == held),
+            done,
+        )
+        .await
     });
     let retry = Callback::new(move |_: ()| {
         let mut r = load;
@@ -3669,7 +3800,12 @@ impl PartialEq for TicketPort {
 }
 
 #[component]
-fn TicketDetailBlock(port: TicketPort, detail: TicketDetail, on_refresh: Callback<()>) -> Element {
+fn TicketDetailBlock(
+    port: TicketPort,
+    detail: TicketDetail,
+    holding_slug: String,
+    on_refresh: Callback<()>,
+) -> Element {
     rsx! {
         {ticket_detail(&detail.ticket)}
         TicketContextPanel {
@@ -3701,6 +3837,7 @@ fn TicketDetailBlock(port: TicketPort, detail: TicketDetail, on_refresh: Callbac
         PortalPanel {
             port: port.clone(),
             detail: detail.clone(),
+            holding_slug: holding_slug.clone(),
             on_refresh: on_refresh.clone(),
         }
         SlaAttachPanel {
@@ -3742,13 +3879,18 @@ fn ticket_action_panel(
     let mut note = use_signal(String::new);
     let mut intent = use_signal(|| None::<TicketChangeInput>);
     let mut validation = use_signal(|| None::<String>);
-    let second = port.clone();
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
     let ticket_id = detail.ticket.id.clone();
     let submit = use_resource(move || {
-        let p = second.clone();
         let ticket_id = ticket_id.clone();
         async move {
-            match intent.read().clone() {
+            let p = live_port.read().clone();
+            let ticket_id = ticket_id.clone();
+            let held_change = intent.read().clone();
+            match held_change {
                 Some(change) => p.change_ticket(&ticket_id, &change).await.map(Some),
                 None => Ok(None),
             }
@@ -4069,13 +4211,18 @@ fn incident_action_panel(
     let mut ticket = use_signal(String::new);
     let mut intent = use_signal(|| None::<IncidentChangeInput>);
     let mut validation = use_signal(|| None::<String>);
-    let second = port.clone();
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
     let incident_id = detail.incident.id.clone();
     let submit = use_resource(move || {
-        let p = second.clone();
         let incident_id = incident_id.clone();
         async move {
-            match intent.read().clone() {
+            let p = live_port.read().clone();
+            let incident_id = incident_id.clone();
+            let held_change = intent.read().clone();
+            match held_change {
                 Some(change) => p.change_incident(&incident_id, &change).await.map(Some),
                 None => Ok(None),
             }
@@ -4431,19 +4578,23 @@ fn SessionReviewPanel(port: TicketPort, detail: SessionDetail) -> Element {
 
 fn session_review_panel(port: Arc<dyn SupportPort>, detail: SessionDetail) -> Element {
     let version = detail.session.version;
-    let mut epoch = use_signal(|| version);
-    if *epoch.peek() != version {
-        epoch.set(version);
+    let mut epoch = use_signal(|| (detail.session.id.clone(), version));
+    if *epoch.peek() != (detail.session.id.clone(), version) {
+        epoch.set((detail.session.id.clone(), version));
     }
-    let first = port.clone();
-    let load_id = detail.session.id.clone();
-    let load = use_resource(move || {
-        let p = first.clone();
-        let load_id = load_id.clone();
-        async move {
-            let _ = epoch.read().clone();
-            p.get_session_review(&load_id).await
-        }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let load = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = epoch.read().clone();
+        let done = p.get_session_review(&held.0).await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *epoch.peek() == held),
+            done,
+        )
+        .await
     });
     let retry = Callback::new(move |_: ()| {
         let mut r = load;
@@ -4522,19 +4673,23 @@ fn SessionContextPanel(port: TicketPort, detail: SessionDetail) -> Element {
 
 fn session_context_panel(port: Arc<dyn SupportPort>, detail: SessionDetail) -> Element {
     let version = detail.session.version;
-    let mut epoch = use_signal(|| version);
-    if *epoch.peek() != version {
-        epoch.set(version);
+    let mut epoch = use_signal(|| (detail.session.id.clone(), version));
+    if *epoch.peek() != (detail.session.id.clone(), version) {
+        epoch.set((detail.session.id.clone(), version));
     }
-    let first = port.clone();
-    let load_id = detail.session.id.clone();
-    let load = use_resource(move || {
-        let p = first.clone();
-        let load_id = load_id.clone();
-        async move {
-            let _ = epoch.read().clone();
-            p.get_session_context(&load_id).await
-        }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let load = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = epoch.read().clone();
+        let done = p.get_session_context(&held.0).await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *epoch.peek() == held),
+            done,
+        )
+        .await
     });
     let got = load.read();
     match view((*got).as_ref()) {
@@ -4590,13 +4745,18 @@ fn session_action_panel(
     let mut key = use_signal(String::new);
     let mut seq = use_signal(|| 0u64);
     let mut validation = use_signal(|| None::<String>);
-    let second = port.clone();
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
     let session_id = detail.session.id.clone();
     let submit = use_resource(move || {
-        let p = second.clone();
         let session_id = session_id.clone();
         async move {
-            match intent.read().clone() {
+            let p = live_port.read().clone();
+            let session_id = session_id.clone();
+            let held_change = intent.read().clone();
+            match held_change {
                 Some(change) => {
                     let held = key.read().clone();
                     p.change_session_with_key(&session_id, &change, &held)
@@ -4830,13 +4990,18 @@ fn sla_attach_panel(
     let mut key = use_signal(String::new);
     let mut seq = use_signal(|| 0u64);
     let mut validation = use_signal(|| None::<String>);
-    let second = port.clone();
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
     let ticket_id = detail.ticket.id.clone();
     let submit = use_resource(move || {
-        let p = second.clone();
         let ticket_id = ticket_id.clone();
         async move {
-            match intent.read().clone() {
+            let p = live_port.read().clone();
+            let ticket_id = ticket_id.clone();
+            let held_change = intent.read().clone();
+            match held_change {
                 Some(change) => {
                     let held = key.read().clone();
                     p.attach_sla_with_key(&ticket_id, &change, &held)
@@ -5014,14 +5179,20 @@ fn SlaPolicyCreatePanel(port: TicketPort, on_refresh: Callback<()>) -> Element {
     sla_policy_create_panel(port.0, on_refresh)
 }
 
-fn portal_binding_block(binding: &PortalBinding) -> Element {
+fn portal_binding_block(binding: &PortalBinding, holding_slug: &str) -> Element {
     let expires_line = expiry_label(binding.expires_at);
+    let portal_href = customer_portal_href(holding_slug, binding);
     rsx! {
         div { class: "sup-actions", aria_label: "Customer access",
             p { class: "sup-empty-title", "{binding.subject} · {binding.status}" }
             p { class: "sup-muted", "{binding.customer_name} · {binding.email} · revision {binding.version}" }
             p { class: "sup-muted", "{binding.summary}" }
             p { class: "sup-muted", "Access expires {expires_line}" }
+            if let Some(href) = portal_href.as_ref() {
+                p {
+                    a { href: "{href}", "Customer Portal link · recipient sign-in required" }
+                }
+            }
             if let Some(response) = &binding.response {
                 p { class: "sup-muted", "Published response · revision {response.version}" }
                 p { class: "sup-muted", "{response.message}" }
@@ -5037,10 +5208,11 @@ fn portal_binding_block(binding: &PortalBinding) -> Element {
 fn PortalBindingPanels(
     port: TicketPort,
     binding: PortalBinding,
+    holding_slug: String,
     on_refresh: Callback<()>,
 ) -> Element {
     rsx! {
-        {portal_binding_block(&binding)}
+        {portal_binding_block(&binding, &holding_slug)}
         PortalDecisionPanel {
             port: port.clone(),
             binding: binding.clone(),
@@ -5079,13 +5251,18 @@ fn portal_decision_panel(
     let mut key = use_signal(String::new);
     let mut seq = use_signal(|| 0u64);
     let mut validation = use_signal(|| None::<String>);
-    let second = port.clone();
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
     let binding_id = binding.id.clone();
     let submit = use_resource(move || {
-        let p = second.clone();
         let binding_id = binding_id.clone();
         async move {
-            match intent.read().clone() {
+            let p = live_port.read().clone();
+            let binding_id = binding_id.clone();
+            let held_change = intent.read().clone();
+            match held_change {
                 Some(change) => {
                     let held = key.read().clone();
                     p.decide_portal_with_key(&binding_id, &change, &held)
@@ -5261,13 +5438,18 @@ fn portal_respond_panel(
     let mut key = use_signal(String::new);
     let mut seq = use_signal(|| 0u64);
     let mut validation = use_signal(|| None::<String>);
-    let second = port.clone();
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
     let binding_id = binding.id.clone();
     let submit = use_resource(move || {
-        let p = second.clone();
         let binding_id = binding_id.clone();
         async move {
-            match intent.read().clone() {
+            let p = live_port.read().clone();
+            let binding_id = binding_id.clone();
+            let held_change = intent.read().clone();
+            match held_change {
                 Some(change) => {
                     let held = key.read().clone();
                     p.respond_portal_with_key(&binding_id, &change, &held)
@@ -5426,22 +5608,35 @@ fn portal_respond_panel(
 fn PortalPanel(
     port: TicketPort,
     detail: TicketDetail,
+    holding_slug: String,
     on_refresh: Callback<()>,
 ) -> Element {
-    portal_panel(port.0, detail, on_refresh)
+    portal_panel(port.0, detail, holding_slug, on_refresh)
 }
 
 fn portal_panel(
     port: Arc<dyn SupportPort>,
     detail: TicketDetail,
+    holding_slug: String,
     on_refresh: Callback<()>,
 ) -> Element {
-    let first = port.clone();
-    let load_id = detail.ticket.id.clone();
-    let load = use_resource(move || {
-        let p = first.clone();
-        let load_id = load_id.clone();
-        async move { p.portal_workspace(Some(&load_id)).await }
+    let mut load_epoch = use_signal(|| (detail.ticket.id.clone(), detail.ticket.version));
+    if *load_epoch.peek() != (detail.ticket.id.clone(), detail.ticket.version) {
+        load_epoch.set((detail.ticket.id.clone(), detail.ticket.version));
+    }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let load = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = load_epoch.read().clone();
+        let done = p.portal_workspace(Some(&held.0)).await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *load_epoch.peek() == held),
+            done,
+        )
+        .await
     });
     let mut customer_name = use_signal(String::new);
     let mut email = use_signal(String::new);
@@ -5455,17 +5650,15 @@ fn portal_panel(
     let mut kept_intent = use_signal(|| None::<CreatePortalBinding>);
     let mut seq = use_signal(|| 0u64);
     let mut validation = use_signal(|| None::<String>);
-    let second = port.clone();
-    let submit = use_resource(move || {
-        let p = second.clone();
-        async move {
-            match intent.read().clone() {
-                Some(change) => {
-                    let held = key.read().clone();
-                    p.prepare_portal_with_key(&change, &held).await.map(Some)
-                }
-                None => Ok(None),
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held_change = intent.read().clone();
+        match held_change {
+            Some(change) => {
+                let held = key.read().clone();
+                p.prepare_portal_with_key(&change, &held).await.map(Some)
             }
+            None => Ok(None),
         }
     });
     let got_load = load.read();
@@ -5714,6 +5907,7 @@ fn portal_panel(
                                 key: "portal-{binding.id}-v{binding.version}",
                                 port: TicketPort(port.clone()),
                                 binding: binding.clone(),
+                                holding_slug: holding_slug.clone(),
                                 on_refresh: on_refresh.clone(),
                             }
                         }
@@ -5743,13 +5937,18 @@ fn customer_portal_panel(
     let mut key = use_signal(String::new);
     let mut seq = use_signal(|| 0u64);
     let mut validation = use_signal(|| None::<String>);
-    let second = port.clone();
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
     let binding_id = item.id.clone();
     let submit = use_resource(move || {
-        let p = second.clone();
         let binding_id = binding_id.clone();
         async move {
-            match intent.read().clone() {
+            let p = live_port.read().clone();
+            let binding_id = binding_id.clone();
+            let held_input = intent.read().clone();
+            match held_input {
                 Some(input) => {
                     let held = key.read().clone();
                     p.acknowledge_customer_portal_with_key(&binding_id, &input, &held)
@@ -5917,12 +6116,24 @@ fn evidence_panel(
     detail: TicketDetail,
     on_refresh: Callback<()>,
 ) -> Element {
-    let first = port.clone();
-    let load_id = detail.ticket.id.clone();
-    let load = use_resource(move || {
-        let p = first.clone();
-        let load_id = load_id.clone();
-        async move { p.evidence_workspace(&load_id).await }
+    let mut load_epoch = use_signal(|| (detail.ticket.id.clone(), detail.ticket.version));
+    if *load_epoch.peek() != (detail.ticket.id.clone(), detail.ticket.version) {
+        load_epoch.set((detail.ticket.id.clone(), detail.ticket.version));
+    }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let mut scope = use_signal(|| (detail.ticket.id.clone(), port.clone()));
+    let load = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = load_epoch.read().clone();
+        let done = p.evidence_workspace(&held.0).await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *load_epoch.peek() == held),
+            done,
+        )
+        .await
     });
     let mut set_id = use_signal(String::new);
     let mut bind_reason = use_signal(String::new);
@@ -5930,21 +6141,18 @@ fn evidence_panel(
     let mut bind_key = use_signal(String::new);
     let mut bind_seq = use_signal(|| 0u64);
     let mut bind_validation = use_signal(|| None::<String>);
-    let second = port.clone();
-    let bind_ticket = detail.ticket.id.clone();
-    let bind_submit = use_resource(move || {
-        let p = second.clone();
-        let bind_ticket = bind_ticket.clone();
-        async move {
-            match bind_intent.read().clone() {
-                Some(change) => {
-                    let held = bind_key.read().clone();
-                    p.bind_evidence_with_key(&bind_ticket, &change, &held)
-                        .await
-                        .map(Some)
-                }
-                None => Ok(None),
+    let bind_submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let bind_ticket = scope.read().0.clone();
+        let bind_change = bind_intent.read().clone();
+        match bind_change {
+            Some(change) => {
+                let held = bind_key.read().clone();
+                p.bind_evidence_with_key(&bind_ticket, &change, &held)
+                    .await
+                    .map(Some)
             }
+            None => Ok(None),
         }
     });
     let mut revoke_item = use_signal(String::new);
@@ -5953,21 +6161,18 @@ fn evidence_panel(
     let mut revoke_key = use_signal(String::new);
     let mut revoke_seq = use_signal(|| 0u64);
     let mut revoke_validation = use_signal(|| None::<String>);
-    let third = port.clone();
-    let revoke_ticket = detail.ticket.id.clone();
-    let revoke_submit = use_resource(move || {
-        let p = third.clone();
-        let revoke_ticket = revoke_ticket.clone();
-        async move {
-            match revoke_intent.read().clone() {
-                Some(change) => {
-                    let held = revoke_key.read().clone();
-                    p.revoke_evidence_with_key(&revoke_ticket, &change, &held)
-                        .await
-                        .map(Some)
-                }
-                None => Ok(None),
+    let revoke_submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let revoke_ticket = scope.read().0.clone();
+        let revoke_change = revoke_intent.read().clone();
+        match revoke_change {
+            Some(change) => {
+                let held = revoke_key.read().clone();
+                p.revoke_evidence_with_key(&revoke_ticket, &change, &held)
+                    .await
+                    .map(Some)
             }
+            None => Ok(None),
         }
     });
     let mut stage_purpose = use_signal(|| "internal_evidence".to_owned());
@@ -5978,14 +6183,38 @@ fn evidence_panel(
     let mut stage_seq = use_signal(|| 0u64);
     let mut stage_validation = use_signal(|| None::<String>);
     let mut stage_applied = use_signal(String::new);
+    {
+        let held = scope.peek().clone();
+        if evidence_reset_needed(&held.0, Arc::ptr_eq(&held.1, &port), &detail.ticket.id) {
+            scope.set((detail.ticket.id.clone(), port.clone()));
+            set_id.set(String::new());
+            bind_reason.set(String::new());
+            bind_intent.set(None);
+            bind_key.set(String::new());
+            bind_validation.set(None);
+            revoke_item.set(String::new());
+            revoke_reason.set(String::new());
+            revoke_intent.set(None);
+            revoke_key.set(String::new());
+            revoke_validation.set(None);
+            stage_purpose.set("internal_evidence".to_owned());
+            stage_picked.set(None);
+            stage_file.set(None);
+            stage_pick_error.set(None);
+            stage_intent.set(None);
+            stage_validation.set(None);
+            stage_applied.set(String::new());
+        }
+    }
     let stage_read = use_resource(move || {
         let picked = stage_picked;
         async move {
-            match picked.read().clone() {
+            let picked_data = picked.read().clone();
+            match picked_data {
                 Some(data) => {
                     let name = data.name();
                     let content_type = data.content_type();
-                    match data.read_bytes().await {
+                    let done = match data.read_bytes().await {
                         Ok(bytes) => match build_upload_file(
                             &name,
                             content_type.as_deref(),
@@ -5995,19 +6224,28 @@ fn evidence_panel(
                             Err(message) => Err(message),
                         },
                         Err(_) => Err("The selected file could not be read.".to_owned()),
+                    };
+                    if picked
+                        .peek()
+                        .clone()
+                        .is_some_and(|now| now.name() == name)
+                    {
+                        done
+                    } else {
+                        std::future::pending::<Result<Option<EvidenceUploadFile>, String>>()
+                            .await
                     }
                 }
                 None => Ok(None),
             }
         }
     });
-    let fourth = port.clone();
-    let stage_ticket = detail.ticket.id.clone();
     let stage_submit = use_resource(move || {
-        let p = fourth.clone();
-        let stage_ticket = stage_ticket.clone();
         async move {
-            match stage_intent.read().clone() {
+            let p = live_port.read().clone();
+            let stage_ticket = scope.read().0.clone();
+            let stage_change = stage_intent.read().clone();
+            match stage_change {
                 Some(intent) => {
                     let outcome = async {
                         let set = p
@@ -6069,6 +6307,7 @@ fn evidence_panel(
     };
     let bind_submitting = bind_intent.read().is_some() && (*got_bind).is_none();
     let bind_uncertain = matches!(&bind_error, Some(SupportError::Unavailable(_)));
+    let bind_pending_now = bind_intent.read().is_some() && bind_receipt.is_none() && bind_error.is_none();
     let refresh_for_bind = on_refresh.clone();
     let retry_bind = Callback::new(move |_: ()| {
         bind_validation.set(None);
@@ -6092,6 +6331,7 @@ fn evidence_panel(
         };
     let revoke_submitting = revoke_intent.read().is_some() && (*got_revoke).is_none();
     let revoke_uncertain = matches!(&revoke_error, Some(SupportError::Unavailable(_)));
+    let revoke_pending_now = revoke_intent.read().is_some() && revoke_receipt.is_none() && revoke_error.is_none();
     let refresh_for_revoke = on_refresh.clone();
     let retry_revoke = Callback::new(move |_: ()| {
         revoke_validation.set(None);
@@ -6115,6 +6355,7 @@ fn evidence_panel(
         };
     let stage_submitting = stage_intent.read().is_some() && (*got_stage).is_none();
     let stage_uncertain = matches!(&stage_error, Some(SupportError::Unavailable(_)));
+    let stage_pending_now = stage_intent.read().is_some() && stage_outcome.is_none() && stage_error.is_none();
     let refresh_for_stage = on_refresh.clone();
     let retry_stage = Callback::new(move |_: ()| {
         stage_validation.set(None);
@@ -6131,6 +6372,7 @@ fn evidence_panel(
     {
         let outcome_now = stage_outcome.clone();
         let intent_now = stage_intent.read().clone();
+        let scope_ticket = scope.read().0.clone();
         use_effect(move || {
             let Some(outcome) = outcome_now.clone() else {
                 return;
@@ -6140,7 +6382,8 @@ fn evidence_panel(
             }
             let stamp = match &intent_now {
                 Some(intent) => format!(
-                    "{}:{}:{}:{}",
+                    "{}:{}:{}:{}:{}",
+                    scope_ticket,
                     intent.create_key,
                     intent.request.purpose.as_str(),
                     intent.file.name,
@@ -6156,7 +6399,11 @@ fn evidence_panel(
     }
     {
         let read_outcome = (*stage_read.read()).clone();
+        let picked_now = stage_picked.read().clone();
         use_effect(move || {
+            if picked_now.is_none() {
+                return;
+            }
             match read_outcome.clone() {
                 Some(Ok(Some(file))) => {
                     if stage_file.read().as_ref() != Some(&file) {
@@ -6265,7 +6512,11 @@ fn evidence_panel(
                             id: "sup-evidence-purpose",
                             class: "sup-input",
                             value: "{stage_purpose_now}",
+                            disabled: stage_submitting || stage_uncertain,
                             onchange: move |event| {
+                                if stage_pending_now || stage_uncertain {
+                                    return;
+                                }
                                 stage_purpose.set(event.value());
                                 stage_picked.set(None);
                                 stage_file.set(None);
@@ -6326,6 +6577,9 @@ fn evidence_panel(
                             type: "button",
                             disabled: stage_submitting || stage_file_now.is_none(),
                             onclick: move |_| {
+                                if stage_pending_now {
+                                    return;
+                                }
                                 let Some(found) = &workspace_for_stage else {
                                     return;
                                 };
@@ -6455,6 +6709,9 @@ fn evidence_panel(
                         type: "button",
                         disabled: bind_submitting,
                         onclick: move |_| {
+                            if bind_pending_now {
+                                return;
+                            }
                             let Some(found) = &workspace_for_bind else {
                                 return;
                             };
@@ -6569,6 +6826,9 @@ fn evidence_panel(
                             type: "button",
                             disabled: revoke_submitting,
                             onclick: move |_| {
+                                if revoke_pending_now {
+                                    return;
+                                }
                                 let Some(found) = &workspace_for_revoke else {
                                     return;
                                 };
@@ -6681,17 +6941,19 @@ fn sla_policy_create_panel(port: Arc<dyn SupportPort>, on_refresh: Callback<()>)
     let mut kept_intent = use_signal(|| None::<CreateSlaPolicy>);
     let mut seq = use_signal(|| 0u64);
     let mut validation = use_signal(|| None::<String>);
-    let second = port.clone();
-    let submit = use_resource(move || {
-        let p = second.clone();
-        async move {
-            match intent.read().clone() {
-                Some(input) => {
-                    let held = key.read().clone();
-                    p.create_sla_policy_with_key(&input, &held).await.map(Some)
-                }
-                None => Ok(None),
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held_input = intent.read().clone();
+        match held_input {
+            Some(input) => {
+                let held = key.read().clone();
+                p.create_sla_policy_with_key(&input, &held).await.map(Some)
             }
+            None => Ok(None),
         }
     });
     let got_submit = submit.read();
@@ -7046,13 +7308,18 @@ fn sla_policy_decision_panel(
     let mut key = use_signal(String::new);
     let mut seq = use_signal(|| 0u64);
     let mut validation = use_signal(|| None::<String>);
-    let second = port.clone();
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
     let policy_id = policy.id.clone();
     let submit = use_resource(move || {
-        let p = second.clone();
         let policy_id = policy_id.clone();
         async move {
-            match intent.read().clone() {
+            let p = live_port.read().clone();
+            let policy_id = policy_id.clone();
+            let held_change = intent.read().clone();
+            match held_change {
                 Some(change) => {
                     let held = key.read().clone();
                     p.change_sla_policy_with_key(&policy_id, &change, &held)
@@ -7257,13 +7524,18 @@ fn sla_alert_panel(
     let mut key = use_signal(String::new);
     let mut seq = use_signal(|| 0u64);
     let mut validation = use_signal(|| None::<String>);
-    let second = port.clone();
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
     let alert_id = alert.id.clone();
     let submit = use_resource(move || {
-        let p = second.clone();
         let alert_id = alert_id.clone();
         async move {
-            match intent.read().clone() {
+            let p = live_port.read().clone();
+            let alert_id = alert_id.clone();
+            let held_input = intent.read().clone();
+            match held_input {
                 Some(input) => {
                     let held = key.read().clone();
                     p.acknowledge_sla_with_key(&alert_id, &input, &held)
@@ -7457,32 +7729,38 @@ fn incident_create_panel(
     let mut kept_key = use_signal(String::new);
     let mut kept_intent = use_signal(|| None::<CreateIncident>);
     let mut seq = use_signal(|| 0u64);
-    let first = port.clone();
-    let submit = use_resource(move || {
-        let p = first.clone();
-        async move {
-            match intent.read().clone() {
-                Some(input) => {
-                    let held = key.read().clone();
-                    p.create_incident_with_key(&input, &held).await.map(Some)
-                }
-                None => Ok(None),
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held_input = intent.read().clone();
+        match held_input {
+            Some(input) => {
+                let held = key.read().clone();
+                p.create_incident_with_key(&input, &held).await.map(Some)
             }
+            None => Ok(None),
         }
     });
-    let second = port.clone();
     let owners = use_resource(move || {
-        let p = second.clone();
         async move {
+            let p = live_port.read().clone();
             let wanted = ticket_id.read().clone();
             if wanted.is_empty() {
                 Ok(Vec::new())
             } else {
-                match p.get_ticket_detail(&wanted).await {
+                let done = match p.get_ticket_detail(&wanted).await {
                     Ok(Some(detail)) => Ok(detail.recipients),
                     Ok(None) => Ok(Vec::new()),
                     Err(error) => Err(error),
-                }
+                };
+                fresh(
+                    accept(Arc::ptr_eq(&live_port.peek(), &p), *ticket_id.peek() == wanted),
+                    done,
+                )
+                .await
             }
         }
     });
@@ -7735,17 +8013,19 @@ fn session_request_panel(
     let mut kept_key = use_signal(String::new);
     let mut kept_intent = use_signal(|| None::<CreateSession>);
     let mut seq = use_signal(|| 0u64);
-    let first = port.clone();
-    let submit = use_resource(move || {
-        let p = first.clone();
-        async move {
-            match intent.read().clone() {
-                Some(input) => {
-                    let held = key.read().clone();
-                    p.create_session_with_key(&input, &held).await.map(Some)
-                }
-                None => Ok(None),
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held_input = intent.read().clone();
+        match held_input {
+            Some(input) => {
+                let held = key.read().clone();
+                p.create_session_with_key(&input, &held).await.map(Some)
             }
+            None => Ok(None),
         }
     });
     let got_submit = submit.read();
@@ -7959,54 +8239,56 @@ fn ticket_create_panel(
     let mut s_kept_key = use_signal(String::new);
     let mut s_kept_intent = use_signal(|| None::<CreateTicket>);
     let mut s_seq = use_signal(|| 0u64);
-    let first = port.clone();
-    let g_submit = use_resource(move || {
-        let p = first.clone();
-        async move {
-            match g_intent.read().clone() {
-                Some(input) => {
-                    let held = g_key.read().clone();
-                    p.create_ticket_with_key(&input, &held).await.map(Some)
-                }
-                None => Ok(None),
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let g_submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held_input = g_intent.read().clone();
+        match held_input {
+            Some(input) => {
+                let held = g_key.read().clone();
+                p.create_ticket_with_key(&input, &held).await.map(Some)
             }
+            None => Ok(None),
         }
     });
-    let second = port.clone();
-    let o_submit = use_resource(move || {
-        let p = second.clone();
-        async move {
-            match o_intent.read().clone() {
-                Some(input) => {
-                    let held = o_key.read().clone();
-                    p.create_ticket_with_key(&input, &held).await.map(Some)
-                }
-                None => Ok(None),
+    let o_submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held_input = o_intent.read().clone();
+        match held_input {
+            Some(input) => {
+                let held = o_key.read().clone();
+                p.create_ticket_with_key(&input, &held).await.map(Some)
             }
+            None => Ok(None),
         }
     });
-    let fourth = port.clone();
-    let s_submit = use_resource(move || {
-        let p = fourth.clone();
-        async move {
-            match s_intent.read().clone() {
-                Some(input) => {
-                    let held = s_key.read().clone();
-                    p.create_ticket_with_key(&input, &held).await.map(Some)
-                }
-                None => Ok(None),
+    let s_submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held_input = s_intent.read().clone();
+        match held_input {
+            Some(input) => {
+                let held = s_key.read().clone();
+                p.create_ticket_with_key(&input, &held).await.map(Some)
             }
+            None => Ok(None),
         }
     });
-    let third = port.clone();
     let recips = use_resource(move || {
-        let p = third.clone();
         async move {
+            let p = live_port.read().clone();
             let wanted = o_source.read().clone();
             if wanted.is_empty() {
                 Ok(Vec::new())
             } else {
-                p.list_order_recipients(&wanted).await
+                let done = p.list_order_recipients(&wanted).await;
+                fresh(
+                    accept(Arc::ptr_eq(&live_port.peek(), &p), *o_source.peek() == wanted),
+                    done,
+                )
+                .await
             }
         }
     });
@@ -8554,27 +8836,32 @@ pub fn TicketNewFromSource(
     let mut validation = use_signal(|| None::<String>);
     let mut key = use_signal(String::new);
     let mut seq = use_signal(|| 0u64);
-    let first = port.clone();
-    let submit = use_resource(move || {
-        let p = first.clone();
-        async move {
-            match intent.read().clone() {
-                Some(input) => {
-                    let held = key.read().clone();
-                    p.create_ticket_with_key(&input, &held).await.map(Some)
-                }
-                None => Ok(None),
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held_input = intent.read().clone();
+        match held_input {
+            Some(input) => {
+                let held = key.read().clone();
+                p.create_ticket_with_key(&input, &held).await.map(Some)
             }
+            None => Ok(None),
         }
     });
-    let second = port.clone();
     let link_for_ws = link.clone();
     let workspace = use_resource(move || {
-        let p = second.clone();
         let link_for_ws = link_for_ws.clone();
         async move {
+            let p = live_port.read().clone();
+            let link_for_ws = link_for_ws.clone();
             match link_for_ws {
-                Ok(_) => p.ticket_workspace().await,
+                Ok(_) => {
+                    let done = p.ticket_workspace().await;
+                    fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
+                }
                 Err(message) => Err(SupportError::Invalid(message)),
             }
         }
@@ -8923,35 +9210,38 @@ pub fn DeskNew(
         }
     });
     use_drop(|| desk_guard_js(desk_guard_remove_script()));
-    let first = port.clone();
-    let options_res = use_resource(move || {
-        let p = first.clone();
-        async move { p.desk_request_options().await }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let options_res = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let done = p.desk_request_options().await;
+        fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
     });
-    let second = port.clone();
     let parent_want = parent_id.clone();
     let parent_res = use_resource(move || {
-        let p = second.clone();
-        let want = parent_want.clone();
+        let parent_want = parent_want.clone();
         async move {
+            let p = live_port.read().clone();
+            let want = parent_want.clone();
             if want.trim().is_empty() {
                 Ok(None)
             } else {
-                p.get_desk_request_parent(want.trim()).await
+                let done = p.get_desk_request_parent(want.trim()).await;
+                fresh(Arc::ptr_eq(&live_port.peek(), &p), done).await
             }
         }
     });
-    let third = port.clone();
-    let submit = use_resource(move || {
-        let p = third.clone();
-        async move {
-            match intent.read().clone() {
-                Some(input) => {
-                    let held = key.read().clone();
-                    p.create_desk_request_with_key(&input, &held).await.map(Some)
-                }
-                None => Ok(None),
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held_input = intent.read().clone();
+        match held_input {
+            Some(input) => {
+                let held = key.read().clone();
+                p.create_desk_request_with_key(&input, &held).await.map(Some)
             }
+            None => Ok(None),
         }
     });
     let got_submit = submit.read();
@@ -9473,40 +9763,83 @@ pub fn DeskNew(
 
 #[allow(non_snake_case)]
 pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
-    let first = port.clone();
-    let tickets = use_resource(move || {
-        let p = first.clone();
-        async move { p.list_tickets().await }
+    let mut scope = use_signal(|| holding_slug.clone());
+    if *scope.peek() != holding_slug {
+        scope.set(holding_slug.clone());
+    }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let tickets = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = scope.read().clone();
+        let done = p.list_tickets().await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *scope.peek() == held),
+            done,
+        )
+        .await
     });
-    let second = port.clone();
-    let incidents = use_resource(move || {
-        let p = second.clone();
-        async move { p.list_incidents().await }
+    let incidents = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = scope.read().clone();
+        let done = p.list_incidents().await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *scope.peek() == held),
+            done,
+        )
+        .await
     });
-    let third = port.clone();
-    let sessions = use_resource(move || {
-        let p = third.clone();
-        async move { p.session_workspace().await }
+    let sessions = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = scope.read().clone();
+        let done = p.session_workspace().await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *scope.peek() == held),
+            done,
+        )
+        .await
     });
-    let fourth = port.clone();
-    let sla = use_resource(move || {
-        let p = fourth.clone();
-        async move { p.sla_workspace().await }
+    let sla = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = scope.read().clone();
+        let done = p.sla_workspace().await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *scope.peek() == held),
+            done,
+        )
+        .await
     });
-    let fifth = port.clone();
-    let portal = use_resource(move || {
-        let p = fifth.clone();
-        async move { p.portal_workspace(None).await }
+    let portal = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = scope.read().clone();
+        let done = p.portal_workspace(None).await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *scope.peek() == held),
+            done,
+        )
+        .await
     });
-    let sixth = port.clone();
-    let teams = use_resource(move || {
-        let p = sixth.clone();
-        async move { p.service_team_options().await }
+    let teams = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = scope.read().clone();
+        let done = p.service_team_options().await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *scope.peek() == held),
+            done,
+        )
+        .await
     });
-    let seventh = port.clone();
-    let policy_work = use_resource(move || {
-        let p = seventh.clone();
-        async move { p.sla_policy_work().await }
+    let policy_work = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = scope.read().clone();
+        let done = p.sla_policy_work().await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *scope.peek() == held),
+            done,
+        )
+        .await
     });
     let got_tickets = tickets.read();
     let (tick_value, tick_caption) =
@@ -9552,16 +9885,69 @@ pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
         Some(Ok(items)) => items.iter().filter(|item| item.can_act).cloned().collect(),
         _ => Vec::new(),
     };
-    let destinations: Vec<(&str, String, String)> = vec![
-        ("Service desk", desk_value, desk_caption),
-        ("Service cases", case_value, case_caption),
-        ("Incidents", inc_value.clone(), inc_caption.clone()),
-        ("Sessions", sess_value.clone(), sess_caption.clone()),
-        ("SLA policies", sla_value.clone(), sla_caption.clone()),
-        ("Policy reviews", pw_value.clone(), pw_caption.clone()),
-        ("Customer access", portal_value.clone(), portal_caption.clone()),
-        ("Service teams", team_value.clone(), team_caption.clone()),
-    ];
+    let tickets_ok = matches!(&*got_tickets, Some(Ok(_)));
+    let incidents_ok = matches!(&*got_incidents, Some(Ok(_)));
+    let sessions_ok = matches!(&*got_sessions, Some(Ok(_)));
+    let sla_ok = matches!(&*got_sla, Some(Ok(_)));
+    let portal_ok = matches!(&*got_portal, Some(Ok(_)));
+    let teams_ok = matches!(&*got_teams, Some(Ok(_)));
+    let policy_ok = matches!(&*got_policy_work, Some(Ok(_)));
+    let pending = matches!(&*got_tickets, None)
+        || matches!(&*got_incidents, None)
+        || matches!(&*got_sessions, None)
+        || matches!(&*got_sla, None)
+        || matches!(&*got_portal, None)
+        || matches!(&*got_teams, None)
+        || matches!(&*got_policy_work, None);
+    let tile_of = |label: &str| -> (String, String) {
+        match label {
+            "Service cases" => (case_value.clone(), case_caption.clone()),
+            "Incidents" => (inc_value.clone(), inc_caption.clone()),
+            "Sessions" => (sess_value.clone(), sess_caption.clone()),
+            "SLA policies" => (sla_value.clone(), sla_caption.clone()),
+            "Customer access" => (portal_value.clone(), portal_caption.clone()),
+            _ => (String::new(), String::new()),
+        }
+    };
+    let link_rows: Vec<(String, String, String, String)> = service_links(
+        &holding_slug,
+        tickets_ok,
+        incidents_ok,
+        sessions_ok,
+        sla_ok,
+        portal_ok,
+    )
+    .into_iter()
+    .map(|(label, href)| {
+        let (value, caption) = tile_of(&label);
+        (label, value, caption, href)
+    })
+    .collect();
+    let mut rows: Vec<(String, String, String)> = Vec::new();
+    if tickets_ok {
+        rows.push(("Service desk".to_owned(), desk_value, desk_caption));
+    }
+    if policy_ok {
+        rows.push((
+            "Policy reviews".to_owned(),
+            pw_value.clone(),
+            pw_caption.clone(),
+        ));
+    }
+    if teams_ok {
+        rows.push((
+            "Service teams".to_owned(),
+            team_value.clone(),
+            team_caption.clone(),
+        ));
+    }
+    let empty_note = if link_rows.is_empty() && rows.is_empty() && !pending {
+        rsx! {
+            p { class: "sup-muted", "No pages are available for your selected work role." }
+        }
+    } else {
+        rsx! {}
+    };
     rsx! {
         div { class: "sup-root",
             style { "{CSS}" }
@@ -9606,8 +9992,17 @@ pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
             section { class: "sup-card", aria_label: "Support destinations",
                 h2 { class: "sup-h2", "Support destinations" }
                 div { class: "sup-rows",
-                    for (label, value, caption) in destinations {
-                        div { class: "sup-row",
+                    for (label, value, caption, href) in link_rows {
+                        a { key: "{label}", class: "sup-row", href: "{href}", style: "text-decoration:none",
+                            span {
+                                span { class: "sup-row-title", "{label}" }
+                                span { class: "sup-row-sub", "{caption}" }
+                            }
+                            span { class: "sup-row-tag", "{value}" }
+                        }
+                    }
+                    for (label, value, caption) in rows {
+                        div { key: "{label}", class: "sup-row",
                             span {
                                 span { class: "sup-row-title", "{label}" }
                                 span { class: "sup-row-sub", "{caption}" }
@@ -9616,6 +10011,7 @@ pub fn SupportHome(port: Arc<dyn SupportPort>, holding_slug: String) -> Element 
                         }
                     }
                 }
+                {empty_note}
             }
             if matches!(&*got_policy_work, Some(Ok(_))) {
                 {home_policy_work_section(&actionable)}
@@ -9661,6 +10057,14 @@ fn not_found(title: &str) -> Element {
     }
 }
 
+fn case_denied_block() -> Element {
+    rsx! {
+        div { class: "sup-load-error",
+            p { class: "sup-error", role: "alert", "{CASE_DENIED_TEXT}" }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     All,
@@ -9702,24 +10106,50 @@ pub fn CaseList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
 }
 
 fn ticket_list_screen(port: Arc<dyn SupportPort>, holding_slug: String, kind: Kind) -> Element {
-    let first = port.clone();
-    let list = use_resource(move || {
-        let p = first.clone();
-        async move { p.ticket_workspace().await }
-    });
+    let mut scope = use_signal(|| holding_slug.clone());
     let mut picked = use_signal(|| None::<String>);
     let mut q_status = use_signal(String::new);
     let mut q_query = use_signal(String::new);
     let mut q_page = use_signal(|| 0usize);
-    let second = port.clone();
-    let record = use_resource(move || {
-        let p = second.clone();
-        async move {
-            let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_ticket_detail(&id).await,
-                None => Ok(None),
+    if *scope.peek() != holding_slug {
+        scope.set(holding_slug.clone());
+        picked.set(None);
+        q_status.set(String::new());
+        q_query.set(String::new());
+        q_page.set(0);
+    }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        picked.set(None);
+    }
+    let list = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = scope.read().clone();
+        let done = p.ticket_workspace().await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *scope.peek() == held),
+            done,
+        )
+        .await
+    });
+    let record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = scope.read().clone();
+        let want = picked.read().clone();
+        match want {
+            Some(id) => {
+                let done = p.get_ticket_detail(&id).await;
+                fresh(
+                    accept(
+                        Arc::ptr_eq(&live_port.peek(), &p) && *scope.peek() == held,
+                        *picked.peek() == Some(id.clone()),
+                    ),
+                    done,
+                )
+                .await
             }
+            None => Ok(None),
         }
     });
     let got = list.read();
@@ -9785,6 +10215,12 @@ fn ticket_list_screen(port: Arc<dyn SupportPort>, holding_slug: String, kind: Ki
     let pages_now = slice.pages;
     let want = picked.read().clone();
     let got_record = record.read();
+    let case_denied = matches!(kind, Kind::Case)
+        && matches!(view((*got_record).as_ref()), View::Fail(error) if case_record_denied(error));
+    if case_denied && want.is_some() {
+        picked.set(None);
+    }
+    let want = if case_denied { None } else { want };
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -9944,19 +10380,53 @@ fn ticket_list_screen(port: Arc<dyn SupportPort>, holding_slug: String, kind: Ki
                 }
             }
             if let Some(id) = &want {
-                section { class: "sup-card", aria_label: "Ticket record",
+                if matches!(kind, Kind::Case) {
+                    style { ".sup-overlay-backdrop{{position:fixed;inset:0;background:rgba(10,15,26,.45);z-index:40;border:0;width:100%;height:100%}}.sup-overlay{{position:fixed;top:0;right:0;height:100%;width:min(560px,100%);overflow:auto;z-index:41;margin:0;border-radius:0}}" }
+                    button {
+                        class: "sup-overlay-backdrop",
+                        type: "button",
+                        aria_label: "Close case record",
+                        onclick: move |_| picked.set(None),
+                    }
+                }
+                section {
+                    class: if matches!(kind, Kind::Case) { "sup-card sup-overlay" } else { "sup-card" },
+                    role: if matches!(kind, Kind::Case) { "dialog" } else { "region" },
+                    aria_modal: if matches!(kind, Kind::Case) { "true" } else { "false" },
+                    aria_label: "Ticket record",
+                    onkeydown: move |event| {
+                        if event.key() == Key::Named(NamedKey::Escape) {
+                            picked.set(None);
+                        }
+                    },
+                    if matches!(kind, Kind::Case) {
+                        div { class: "sup-actions",
+                            button {
+                                class: "sup-btn sup-btn-ghost",
+                                type: "button",
+                                aria_label: "Close case record",
+                                onclick: move |_| picked.set(None),
+                                "Close"
+                            }
+                        }
+                    }
                     h2 { class: "sup-h2", "Ticket {id}" }
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail))
-                            if detail.ticket.id == *id && kind.matches(&detail.ticket) =>
+                            if detail.ticket.id == *id
+                                && kind.matches(&detail.ticket)
+                                && (!matches!(kind, Kind::Case)
+                                    || selected_case_detail(&want, (*got_record).as_ref())
+                                        .is_some()) =>
                         {
                             rsx! {
                                 TicketDetailBlock {
                                     key: "act-{detail.ticket.id}",
                                     port: TicketPort(port.clone()),
                                     detail: detail.clone(),
+                                    holding_slug: holding_slug.clone(),
                                     on_refresh: refresh.clone(),
                                 }
                             }
@@ -10010,12 +10480,24 @@ fn ticket_record_screen(
     id: String,
     kind: Kind,
 ) -> Element {
-    let first = port.clone();
-    let want = id.clone();
-    let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move { p.get_ticket_detail(&want).await }
+    let mut route = use_signal(|| (holding_slug.clone(), id.clone()));
+    if !route_matches(&route.peek(), &holding_slug, &id) {
+        route.set((holding_slug.clone(), id.clone()));
+    }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = route.read().clone();
+        let want = held.1.clone();
+        let done = p.get_ticket_detail(&want).await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *route.peek() == held),
+            done,
+        )
+        .await
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -10037,24 +10519,43 @@ fn ticket_record_screen(
             section { class: "sup-card", aria_label: "Ticket record",
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error)
+                        if kind == Kind::Case && case_denied_text(error).is_some() =>
+                    {
+                        case_denied_block()
+                    }
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail))
-                        if detail.ticket.id == id && kind.matches(&detail.ticket) =>
+                        if detail.ticket.id == id
+                            && kind.matches(&detail.ticket)
+                            && (!matches!(kind, Kind::Case)
+                                || selected_case_detail(
+                                    &Some(id.clone()),
+                                    (*got).as_ref(),
+                                )
+                                .is_some()) =>
                     {
                         rsx! {
                             TicketDetailBlock {
                                 key: "act-{detail.ticket.id}",
                                 port: TicketPort(port.clone()),
                                 detail: detail.clone(),
+                                holding_slug: holding_slug.clone(),
                                 on_refresh: refresh.clone(),
                             }
                         }
+                    }
+                    View::Ready(Some(detail))
+                        if kind == Kind::Case && detail.ticket.id != id =>
+                    {
+                        rsx! { p { class: "sup-muted", "Loading…" } }
                     }
                     View::Ready(Some(_)) => not_found(match kind {
                         Kind::Desk => "Desk ticket not found",
                         Kind::Case => "Case not found",
                         Kind::All => "Ticket not found",
                     }),
+                    View::Ready(None) if kind == Kind::Case => case_denied_block(),
                     View::Ready(None) => not_found(match kind {
                         Kind::Desk => "Desk ticket not found",
                         Kind::Case => "Case not found",
@@ -10072,12 +10573,24 @@ pub fn FieldSupportRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
-    let first = port.clone();
-    let want = id.clone();
-    let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move { p.get_field_support(&want).await }
+    let mut route = use_signal(|| (holding_slug.clone(), id.clone()));
+    if !route_matches(&route.peek(), &holding_slug, &id) {
+        route.set((holding_slug.clone(), id.clone()));
+    }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = route.read().clone();
+        let want = held.1.clone();
+        let done = p.get_field_support(&want).await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *route.peek() == held),
+            done,
+        )
+        .await
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -10105,24 +10618,50 @@ pub fn FieldSupportRecord(
 
 #[allow(non_snake_case)]
 pub fn IncidentList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
-    let first = port.clone();
-    let list = use_resource(move || {
-        let p = first.clone();
-        async move { p.incident_workspace().await }
-    });
+    let mut scope = use_signal(|| holding_slug.clone());
     let mut picked = use_signal(|| None::<String>);
     let mut q_status = use_signal(String::new);
     let mut q_query = use_signal(String::new);
     let mut q_page = use_signal(|| 0usize);
-    let second = port.clone();
-    let record = use_resource(move || {
-        let p = second.clone();
-        async move {
-            let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_incident_detail(&id).await,
-                None => Ok(None),
+    if *scope.peek() != holding_slug {
+        scope.set(holding_slug.clone());
+        picked.set(None);
+        q_status.set(String::new());
+        q_query.set(String::new());
+        q_page.set(0);
+    }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        picked.set(None);
+    }
+    let list = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = scope.read().clone();
+        let done = p.incident_workspace().await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *scope.peek() == held),
+            done,
+        )
+        .await
+    });
+    let record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = scope.read().clone();
+        let want = picked.read().clone();
+        match want {
+            Some(id) => {
+                let done = p.get_incident_detail(&id).await;
+                fresh(
+                    accept(
+                        Arc::ptr_eq(&live_port.peek(), &p) && *scope.peek() == held,
+                        *picked.peek() == Some(id.clone()),
+                    ),
+                    done,
+                )
+                .await
             }
+            None => Ok(None),
         }
     });
     let got = list.read();
@@ -10339,12 +10878,24 @@ pub fn IncidentRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
-    let first = port.clone();
-    let want = id.clone();
-    let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move { p.get_incident_detail(&want).await }
+    let mut route = use_signal(|| (holding_slug.clone(), id.clone()));
+    if !route_matches(&route.peek(), &holding_slug, &id) {
+        route.set((holding_slug.clone(), id.clone()));
+    }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = route.read().clone();
+        let want = held.1.clone();
+        let done = p.get_incident_detail(&want).await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *route.peek() == held),
+            done,
+        )
+        .await
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -10381,24 +10932,50 @@ pub fn IncidentRecord(
 
 #[allow(non_snake_case)]
 pub fn SessionList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
-    let first = port.clone();
-    let list = use_resource(move || {
-        let p = first.clone();
-        async move { p.session_workspace().await }
-    });
+    let mut scope = use_signal(|| holding_slug.clone());
     let mut picked = use_signal(|| None::<String>);
     let mut q_status = use_signal(String::new);
     let mut q_query = use_signal(String::new);
     let mut q_page = use_signal(|| 0usize);
-    let second = port.clone();
-    let record = use_resource(move || {
-        let p = second.clone();
-        async move {
-            let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_session_detail(&id).await,
-                None => Ok(None),
+    if *scope.peek() != holding_slug {
+        scope.set(holding_slug.clone());
+        picked.set(None);
+        q_status.set(String::new());
+        q_query.set(String::new());
+        q_page.set(0);
+    }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        picked.set(None);
+    }
+    let list = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = scope.read().clone();
+        let done = p.session_workspace().await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *scope.peek() == held),
+            done,
+        )
+        .await
+    });
+    let record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = scope.read().clone();
+        let want = picked.read().clone();
+        match want {
+            Some(id) => {
+                let done = p.get_session_detail(&id).await;
+                fresh(
+                    accept(
+                        Arc::ptr_eq(&live_port.peek(), &p) && *scope.peek() == held,
+                        *picked.peek() == Some(id.clone()),
+                    ),
+                    done,
+                )
+                .await
             }
+            None => Ok(None),
         }
     });
     let got = list.read();
@@ -10615,12 +11192,24 @@ pub fn SessionRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
-    let first = port.clone();
-    let want = id.clone();
-    let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move { p.get_session_detail(&want).await }
+    let mut route = use_signal(|| (holding_slug.clone(), id.clone()));
+    if !route_matches(&route.peek(), &holding_slug, &id) {
+        route.set((holding_slug.clone(), id.clone()));
+    }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = route.read().clone();
+        let want = held.1.clone();
+        let done = p.get_session_detail(&want).await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *route.peek() == held),
+            done,
+        )
+        .await
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -10657,44 +11246,88 @@ pub fn SessionRecord(
 
 #[allow(non_snake_case)]
 pub fn SlaList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
-    let first = port.clone();
-    let list = use_resource(move || {
-        let p = first.clone();
-        async move { p.sla_workspace().await }
-    });
+    let mut scope = use_signal(|| holding_slug.clone());
     let mut q_status = use_signal(String::new);
     let mut q_query = use_signal(String::new);
     let mut q_page = use_signal(|| 0usize);
     let mut picked_case = use_signal(|| None::<String>);
-    let second = port.clone();
-    let case_record = use_resource(move || {
-        let p = second.clone();
-        async move {
-            let want = picked_case.read().clone();
-            match want {
-                Some(id) => p.get_ticket_detail(&id).await,
-                None => Ok(None),
-            }
-        }
-    });
     let mut w_queue = use_signal(String::new);
     let mut w_query = use_signal(String::new);
     let mut w_page = use_signal(|| 0usize);
     let mut picked_policy = use_signal(|| None::<String>);
-    let third = port.clone();
-    let policy_work = use_resource(move || {
-        let p = third.clone();
-        async move { p.sla_policy_work().await }
+    if *scope.peek() != holding_slug {
+        scope.set(holding_slug.clone());
+        q_status.set(String::new());
+        q_query.set(String::new());
+        q_page.set(0);
+        picked_case.set(None);
+        w_queue.set(String::new());
+        w_query.set(String::new());
+        w_page.set(0);
+        picked_policy.set(None);
+    }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        picked_case.set(None);
+        picked_policy.set(None);
+    }
+    let list = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = scope.read().clone();
+        let done = p.sla_workspace().await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *scope.peek() == held),
+            done,
+        )
+        .await
     });
-    let fourth = port.clone();
-    let policy_record = use_resource(move || {
-        let p = fourth.clone();
-        async move {
-            let want = picked_policy.read().clone();
-            match want {
-                Some(id) => p.get_sla_policy(&id).await,
-                None => Ok(None),
+    let case_record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = scope.read().clone();
+        let want = picked_case.read().clone();
+        match want {
+            Some(id) => {
+                let done = p.get_ticket_detail(&id).await;
+                fresh(
+                    accept(
+                        Arc::ptr_eq(&live_port.peek(), &p) && *scope.peek() == held,
+                        *picked_case.peek() == Some(id.clone()),
+                    ),
+                    done,
+                )
+                .await
             }
+            None => Ok(None),
+        }
+    });
+    let policy_work = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = scope.read().clone();
+        let done = p.sla_policy_work().await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *scope.peek() == held),
+            done,
+        )
+        .await
+    });
+    let policy_record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = scope.read().clone();
+        let want = picked_policy.read().clone();
+        match want {
+            Some(id) => {
+                let done = p.get_sla_policy(&id).await;
+                fresh(
+                    accept(
+                        Arc::ptr_eq(&live_port.peek(), &p) && *scope.peek() == held,
+                        *picked_policy.peek() == Some(id.clone()),
+                    ),
+                    done,
+                )
+                .await
+            }
+            None => Ok(None),
         }
     });
     let got = list.read();
@@ -11140,6 +11773,7 @@ pub fn SlaList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
                                 key: "sla-case-{detail.ticket.id}-v{detail.ticket.version}",
                                 port: TicketPort(port.clone()),
                                 detail: detail.clone(),
+                                holding_slug: holding_slug.clone(),
                                 on_refresh: refresh.clone(),
                             }
                         },
@@ -11154,17 +11788,34 @@ pub fn SlaList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn SlaRecord(port: Arc<dyn SupportPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
-    let want = id.clone();
-    let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move { p.get_sla_policy(&want).await }
+    let mut route = use_signal(|| (holding_slug.clone(), id.clone()));
+    if !route_matches(&route.peek(), &holding_slug, &id) {
+        route.set((holding_slug.clone(), id.clone()));
+    }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = route.read().clone();
+        let want = held.1.clone();
+        let done = p.get_sla_policy(&want).await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *route.peek() == held),
+            done,
+        )
+        .await
     });
-    let second = port.clone();
-    let list = use_resource(move || {
-        let p = second.clone();
-        async move { p.sla_workspace().await }
+    let list = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = route.read().clone();
+        let done = p.sla_workspace().await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *route.peek() == held),
+            done,
+        )
+        .await
     });
     let got = record.read();
     let got_list = list.read();
@@ -11215,24 +11866,50 @@ pub fn SlaRecord(port: Arc<dyn SupportPort>, holding_slug: String, id: String) -
 
 #[allow(non_snake_case)]
 pub fn PortalList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
-    let first = port.clone();
-    let list = use_resource(move || {
-        let p = first.clone();
-        async move { p.portal_workspace(None).await }
-    });
+    let mut scope = use_signal(|| holding_slug.clone());
     let mut picked = use_signal(|| None::<String>);
     let mut q_status = use_signal(String::new);
     let mut q_query = use_signal(String::new);
     let mut q_page = use_signal(|| 0usize);
-    let second = port.clone();
-    let record = use_resource(move || {
-        let p = second.clone();
-        async move {
-            let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_portal_binding(&id).await,
-                None => Ok(None),
+    if *scope.peek() != holding_slug {
+        scope.set(holding_slug.clone());
+        picked.set(None);
+        q_status.set(String::new());
+        q_query.set(String::new());
+        q_page.set(0);
+    }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        picked.set(None);
+    }
+    let list = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = scope.read().clone();
+        let done = p.portal_workspace(None).await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *scope.peek() == held),
+            done,
+        )
+        .await
+    });
+    let record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = scope.read().clone();
+        let want = picked.read().clone();
+        match want {
+            Some(id) => {
+                let done = p.get_portal_binding(&id).await;
+                fresh(
+                    accept(
+                        Arc::ptr_eq(&live_port.peek(), &p) && *scope.peek() == held,
+                        *picked.peek() == Some(id.clone()),
+                    ),
+                    done,
+                )
+                .await
             }
+            None => Ok(None),
         }
     });
     let got = list.read();
@@ -11426,7 +12103,7 @@ pub fn PortalList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
                             if page.bindings.first().is_none_or(|binding| binding.id == *id) =>
                         {
                             rsx! {
-                                {portal_record_body(page, port.clone(), refresh.clone())}
+                                {portal_record_body(page, port.clone(), &holding_slug, refresh.clone())}
                             }
                         }
                         View::Ready(Some(_)) => rsx! { p { class: "sup-muted", "Loading…" } },
@@ -11441,6 +12118,7 @@ pub fn PortalList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
 fn portal_record_body(
     workspace: &PortalWorkspace,
     port: Arc<dyn SupportPort>,
+    holding_slug: &str,
     on_refresh: Callback<()>,
 ) -> Element {
     let binding = workspace.bindings.first();
@@ -11454,6 +12132,7 @@ fn portal_record_body(
                 key: "record-{binding.id}-v{binding.version}",
                 port: TicketPort(port.clone()),
                 binding: binding.clone(),
+                holding_slug: holding_slug.to_owned(),
                 on_refresh: on_refresh,
             }
         } else {
@@ -11468,12 +12147,24 @@ pub fn PortalRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
-    let first = port.clone();
-    let want = id.clone();
-    let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move { p.get_portal_binding(&want).await }
+    let mut route = use_signal(|| (holding_slug.clone(), id.clone()));
+    if !route_matches(&route.peek(), &holding_slug, &id) {
+        route.set((holding_slug.clone(), id.clone()));
+    }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = route.read().clone();
+        let want = held.1.clone();
+        let done = p.get_portal_binding(&want).await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *route.peek() == held),
+            done,
+        )
+        .await
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -11496,7 +12187,7 @@ pub fn PortalRecord(
                         if page.bindings.first().is_none_or(|binding| binding.id == id) =>
                     {
                         rsx! {
-                            {portal_record_body(page, port.clone(), refresh.clone())}
+                            {portal_record_body(page, port.clone(), &holding_slug, refresh.clone())}
                         }
                     }
                     View::Ready(Some(_)) => not_found("Customer access not found"),
@@ -11509,14 +12200,31 @@ pub fn PortalRecord(
 
 #[allow(non_snake_case)]
 pub fn CustomerPortalList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
-    let first = port.clone();
-    let list = use_resource(move || {
-        let p = first.clone();
-        async move { p.customer_portal_workspace().await }
-    });
+    let mut scope = use_signal(|| holding_slug.clone());
     let mut picked = use_signal(|| None::<String>);
     let mut q_query = use_signal(String::new);
     let mut q_page = use_signal(|| 0usize);
+    if *scope.peek() != holding_slug {
+        scope.set(holding_slug.clone());
+        picked.set(None);
+        q_query.set(String::new());
+        q_page.set(0);
+    }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        picked.set(None);
+    }
+    let list = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = scope.read().clone();
+        let done = p.customer_portal_workspace().await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *scope.peek() == held),
+            done,
+        )
+        .await
+    });
     let got = list.read();
     let (items, list_error, ready) = match view((*got).as_ref()) {
         View::Ready(page) => (page.items.clone(), None, customer_portal_ready(page)),
@@ -11671,10 +12379,23 @@ pub fn CustomerPortalRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
-    let first = port.clone();
-    let record = use_resource(move || {
-        let p = first.clone();
-        async move { p.customer_portal_workspace().await }
+    let mut route = use_signal(|| (holding_slug.clone(), id.clone()));
+    if !route_matches(&route.peek(), &holding_slug, &id) {
+        route.set((holding_slug.clone(), id.clone()));
+    }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = route.read().clone();
+        let done = p.customer_portal_workspace().await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *route.peek() == held),
+            done,
+        )
+        .await
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -11759,13 +12480,18 @@ fn service_team_editor(
     let mut kept_intent = use_signal(|| None::<ServiceTeamInput>);
     let mut seq = use_signal(|| 0u64);
     let mut validation = use_signal(|| None::<String>);
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
     let edit_for_submit = editing_id.clone();
-    let second = port.clone();
     let submit = use_resource(move || {
-        let p = second.clone();
-        let edit = edit_for_submit.clone();
+        let edit_for_submit = edit_for_submit.clone();
         async move {
-            match intent.read().clone() {
+            let p = live_port.read().clone();
+            let edit = edit_for_submit.clone();
+            let held_input = intent.read().clone();
+            match held_input {
                 Some(input) => {
                     let held = key.read().clone();
                     p.save_service_team_with_key(edit.as_deref(), &input, &held)
@@ -11777,13 +12503,25 @@ fn service_team_editor(
         }
     });
     let edit_for_preview = editing_id.clone();
-    let third = port.clone();
     let preview = use_resource(move || {
-        let p = third.clone();
-        let edit = edit_for_preview.clone();
+        let edit_for_preview = edit_for_preview.clone();
         async move {
-            match preview_intent.read().clone() {
-                Some(input) => p.preview_service_team(edit.as_deref(), &input).await.map(Some),
+            let p = live_port.read().clone();
+            let edit = edit_for_preview.clone();
+            let held_input = preview_intent.read().clone();
+            match held_input {
+                Some(input) => {
+                    let done = p.preview_service_team(edit.as_deref(), &input).await;
+                    fresh(
+                        accept(
+                            Arc::ptr_eq(&live_port.peek(), &p),
+                            *preview_intent.peek() == Some(input.clone()),
+                        ),
+                        done,
+                    )
+                    .await
+                    .map(Some)
+                }
                 None => Ok(None),
             }
         }
@@ -11899,7 +12637,9 @@ fn service_team_editor(
                             }
                             "{choice.name} ({choice.id})"
                             select {
+                                id: "sup-team-responsibility-{choice.id}",
                                 class: "sup-input",
+                                aria_label: "Responsibility for {choice.name} ({choice.id})",
                                 value: "{responsibility}",
                                 disabled: !checked,
                                 onchange: move |event| {
@@ -12143,16 +12883,34 @@ fn service_team_editor(
 
 #[allow(non_snake_case)]
 pub fn ServiceTeamList(port: Arc<dyn SupportPort>, holding_slug: String) -> Element {
-    let first = port.clone();
-    let list = use_resource(move || {
-        let p = first.clone();
-        async move { p.service_team_options().await }
-    });
+    let mut scope = use_signal(|| holding_slug.clone());
     let mut picked = use_signal(|| None::<String>);
     let mut draft = use_signal(|| 0u64);
     let mut q_active = use_signal(String::new);
     let mut q_query = use_signal(String::new);
     let mut q_page = use_signal(|| 0usize);
+    if *scope.peek() != holding_slug {
+        scope.set(holding_slug.clone());
+        picked.set(None);
+        q_active.set(String::new());
+        q_query.set(String::new());
+        q_page.set(0);
+    }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        picked.set(None);
+    }
+    let list = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = scope.read().clone();
+        let done = p.service_team_options().await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *scope.peek() == held),
+            done,
+        )
+        .await
+    });
     let got = list.read();
     let (options, list_error) = match view((*got).as_ref()) {
         View::Ready(page) => (Some(page.clone()), None),
@@ -12360,6 +13118,24 @@ pub fn find_service_team(options: &ServiceTeamOptions, id: &str) -> Option<Servi
         .cloned()
 }
 
+pub fn service_team_record_view<'a>(
+    route: &(String, String),
+    port_epoch: u64,
+    got: Option<
+        &'a (((String, String), u64), Result<Option<ServiceTeamOptions>, SupportError>),
+    >,
+) -> View<'a, Option<ServiceTeamOptions>> {
+    match got {
+        Some((loaded, Ok(options))) if loaded.0 == *route && loaded.1 == port_epoch => {
+            View::Ready(options)
+        }
+        Some((loaded, Err(error))) if loaded.0 == *route && loaded.1 == port_epoch => {
+            View::Fail(error)
+        }
+        _ => View::Wait,
+    }
+}
+
 pub fn service_team_member_name(options: &ServiceTeamOptions, user_id: &str) -> String {
     options
         .members
@@ -12426,12 +13202,23 @@ fn ServiceTeamRevisionsPanel(port: TicketPort, team_id: String) -> Element {
 }
 
 fn service_team_revisions_panel(port: Arc<dyn SupportPort>, team_id: String) -> Element {
-    let first = port.clone();
-    let load_id = team_id.clone();
-    let load = use_resource(move || {
-        let p = first.clone();
-        let load_id = load_id.clone();
-        async move { p.service_team_revisions(&load_id).await }
+    let mut epoch = use_signal(|| team_id.clone());
+    if *epoch.peek() != team_id {
+        epoch.set(team_id.clone());
+    }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+    }
+    let load = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = epoch.read().clone();
+        let done = p.service_team_revisions(&held).await;
+        fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *epoch.peek() == held),
+            done,
+        )
+        .await
     });
     let retry = Callback::new(move |_: ()| {
         let mut r = load;
@@ -12475,18 +13262,33 @@ fn service_team_revisions_panel(port: Arc<dyn SupportPort>, team_id: String) -> 
 
 #[allow(non_snake_case)]
 pub fn ServiceTeamRecord(port: Arc<dyn SupportPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
-    let want = id.clone();
-    let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move {
-            if want.trim().is_empty() {
-                Err(SupportError::Invalid("team id is required".into()))
-            } else {
-                p.service_team_options().await.map(Some)
-            }
-        }
+    let mut route = use_signal(|| (holding_slug.clone(), id.clone()));
+    if !route_matches(&route.peek(), &holding_slug, &id) {
+        route.set((holding_slug.clone(), id.clone()));
+    }
+    let mut live_port = use_signal(|| port.clone());
+    let mut port_epoch = use_signal(|| 0u64);
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let next = port_epoch.peek().saturating_add(1);
+        port_epoch.set(next);
+    }
+    let record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let held = route.read().clone();
+        let held_epoch = *port_epoch.read();
+        let want = held.1.clone();
+        let done = if want.trim().is_empty() {
+            Err(SupportError::Invalid("team id is required".into()))
+        } else {
+            p.service_team_options().await.map(Some)
+        };
+        let result = fresh(
+            accept(Arc::ptr_eq(&live_port.peek(), &p), *route.peek() == held),
+            done,
+        )
+        .await;
+        ((held, held_epoch), result)
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -12502,7 +13304,11 @@ pub fn ServiceTeamRecord(port: Arc<dyn SupportPort>, holding_slug: String, id: S
             style { "{CSS}" }
             {head("Service team", &holding_slug)}
             section { class: "sup-card", aria_label: "Service team",
-                match view((*got).as_ref()) {
+                match service_team_record_view(
+                    &(holding_slug.clone(), id.clone()),
+                    *port_epoch.read(),
+                    (*got).as_ref(),
+                ) {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(None) => not_found("Service team not found"),
@@ -12540,6 +13346,31 @@ pub fn ServiceTeamRecord(port: Arc<dyn SupportPort>, holding_slug: String, id: S
 mod tests {
     use super::*;
     use crate::port::Fut;
+
+    #[test]
+    fn route_matches_rejects_prior_slug_and_record() {
+        let route = ("acme".to_owned(), "t-1".to_owned());
+        assert!(route_matches(&route, "acme", "t-1"));
+        assert!(!route_matches(&route, "northstar", "t-1"));
+        assert!(!route_matches(&route, "acme", "t-2"));
+        assert!(!route_matches(&route, "northstar", "t-2"));
+    }
+
+    #[test]
+    fn stale_completion_rejected_after_port_or_scope_change() {
+        assert!(accept(true, true));
+        assert!(!accept(false, true));
+        assert!(!accept(true, false));
+        assert!(!accept(false, false));
+    }
+
+    #[test]
+    fn mutation_in_flight_only_while_intent_awaits_result() {
+        assert!(mutation_in_flight(true, false));
+        assert!(!mutation_in_flight(true, true));
+        assert!(!mutation_in_flight(false, false));
+        assert!(!mutation_in_flight(false, true));
+    }
 
     fn inc(id: &str, severity: &str, status: &str, owner_id: &str) -> Incident {
         Incident {
@@ -13352,6 +14183,64 @@ mod tests {
     }
 
     #[test]
+    fn customer_portal_href_only_for_approved_bindings() {
+        let approved = pb("p2", "approved", "Beta Ltd", "help@beta.example");
+        assert_eq!(
+            customer_portal_href("acme", &approved).as_deref(),
+            Some("/customer-portal/acme/tickets#support-ticket-p2")
+        );
+        for status in ["draft", "pending_review", "rejected", "revoked", ""] {
+            let binding = pb("p3", status, "Gamma Inc", "desk@gamma.example");
+            assert_eq!(customer_portal_href("acme", &binding), None, "{status}");
+        }
+        for bad in ["..", ".", "Acme", "a/b", "", &"a".repeat(129)] {
+            assert_eq!(customer_portal_href(bad, &approved), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn service_links_only_authorized_children_cases_first() {
+        assert_eq!(
+            service_href("acme", "cases").as_deref(),
+            Some("/holdings/acme/customers-sales/customers/service/cases")
+        );
+        assert_eq!(service_href("acme", "desk"), None);
+        assert_eq!(service_href("acme", "bogus"), None);
+        assert_eq!(service_href("", "cases"), None);
+        for bad in ["..", ".", "Acme", "a/b", &"a".repeat(129)] {
+            assert_eq!(service_href(bad, "cases"), None, "{bad}");
+        }
+        assert!(service_href(&"a".repeat(128), "cases").is_some());
+        let labels = |found: Vec<(String, String)>| {
+            found
+                .iter()
+                .map(|(label, _)| label.clone())
+                .collect::<Vec<_>>()
+        };
+        let all = service_links("acme", true, true, true, true, true);
+        assert_eq!(
+            labels(all.clone()),
+            vec![
+                "Service cases",
+                "Incidents",
+                "Sessions",
+                "SLA policies",
+                "Customer access"
+            ]
+        );
+        assert!(all[0].1.ends_with("/service/cases"), "{all:?}");
+        assert!(all[4].1.ends_with("/service/portal"), "{all:?}");
+        let denied = service_links("acme", false, true, false, true, false);
+        assert_eq!(labels(denied.clone()), vec!["Incidents", "SLA policies"]);
+        assert!(
+            !denied.iter().any(|(_, href)| href.ends_with("/cases")),
+            "{denied:?}"
+        );
+        assert!(service_links("acme", false, false, false, false, false).is_empty());
+        assert!(service_links("", true, true, true, true, true).is_empty());
+    }
+
+    #[test]
     fn filter_portals_matches_status_then_search_fields() {
         let items = vec![
             pb("p1", "pending_review", "Acme Co", "ops@acme.example"),
@@ -13509,6 +14398,80 @@ mod tests {
         }
     }
 
+    fn stage_case_detail(id: &str, source_kind: &str) -> TicketDetail {
+        let mut ticket = stage_ticket("open", false);
+        ticket.id = id.to_owned();
+        ticket.source_kind = source_kind.to_owned();
+        TicketDetail {
+            ticket,
+            can_work: false,
+            can_manage: false,
+            can_report: false,
+            can_confirm: false,
+            can_reopen: false,
+            has_sla_clock: false,
+            sla_policies: Vec::new(),
+            recipients: Vec::new(),
+            notes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn case_denied_text_covers_scoped_record_errors_only() {
+        let text = "This record is unavailable in your current work scope.";
+        assert_eq!(CASE_DENIED_TEXT, text);
+        assert_eq!(
+            case_denied_text(&SupportError::Denied("no scope".into())),
+            Some(text)
+        );
+        assert_eq!(case_denied_text(&SupportError::Unauthorized), None);
+        assert!(!case_record_denied(&SupportError::Unauthorized));
+        assert_eq!(case_denied_text(&SupportError::NotFound), Some(text));
+        assert_eq!(case_denied_text(&SupportError::Unavailable("down".into())), None);
+        assert_eq!(case_denied_text(&SupportError::Invalid("bad".into())), None);
+        assert_eq!(case_denied_text(&SupportError::Conflict("stale".into())), None);
+    }
+
+    #[test]
+    fn case_selection_requires_supported_case_detail_in_scope() {
+        let picked = Some("case-1".to_owned());
+        let wanted = Some("case-1".to_owned());
+        let case_detail = Ok(Some(stage_case_detail("case-1", "sales_order")));
+        assert!(selected_case_detail(&picked, Some(&case_detail)).is_some());
+        assert_eq!(case_pick_after_detail(&picked, Some(&case_detail)), wanted);
+        let desk_detail = Ok(Some(stage_case_detail("case-1", "general")));
+        assert!(selected_case_detail(&picked, Some(&desk_detail)).is_none());
+        let other_detail = Ok(Some(stage_case_detail("case-2", "sales_order")));
+        assert!(selected_case_detail(&picked, Some(&other_detail)).is_none());
+        let missing = Ok(None);
+        assert!(selected_case_detail(&picked, Some(&missing)).is_none());
+        assert_eq!(case_pick_after_detail(&picked, Some(&missing)), None);
+        for error in [
+            SupportError::Denied("no scope".into()),
+            SupportError::NotFound,
+        ] {
+            let failed = Err(error);
+            assert_eq!(case_pick_after_detail(&picked, Some(&failed)), None);
+            assert!(selected_case_detail(&picked, Some(&failed)).is_none());
+        }
+        let failed = Err(SupportError::Unauthorized);
+        assert_eq!(
+            case_pick_after_detail(&picked, Some(&failed)),
+            Some("case-1".to_owned())
+        );
+        assert!(selected_case_detail(&picked, Some(&failed)).is_none());
+        let failed = Err(SupportError::Unavailable("down".into()));
+        assert_eq!(
+            case_pick_after_detail(&picked, Some(&failed)),
+            Some("case-1".to_owned())
+        );
+        assert!(selected_case_detail(&picked, Some(&failed)).is_none());
+        assert_eq!(
+            case_pick_after_detail(&picked, None),
+            Some("case-1".to_owned())
+        );
+    }
+
     #[test]
     fn evidence_stage_follows_role_and_state_gates() {
         let ticket = stage_ticket("open", false);
@@ -13568,6 +14531,640 @@ mod tests {
             &file,
         )
         .is_err());
+    }
+
+    #[test]
+    fn evidence_scope_reset_follows_ticket_and_auth_only() {
+        assert!(!evidence_reset_needed("t1", true, "t1"));
+        assert!(evidence_reset_needed("t1", true, "t2"));
+        assert!(evidence_reset_needed("t1", false, "t1"));
+        assert!(evidence_reset_needed("t1", false, "t2"));
+    }
+
+    struct EvidenceStub {
+        gate: Arc<std::sync::Mutex<bool>>,
+        calls: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl SupportPort for EvidenceStub {
+        fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+            Box::pin(async move {
+                Err(SupportError::Unavailable("stub".to_owned()))
+            })
+        }
+
+        fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+            Box::pin(async move {
+                Err(SupportError::Unavailable("stub".to_owned()))
+            })
+        }
+
+        fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+            Box::pin(async move {
+                Err(SupportError::Unavailable("stub".to_owned()))
+            })
+        }
+
+        fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+            Box::pin(async move {
+                Err(SupportError::Unavailable("stub".to_owned()))
+            })
+        }
+
+        fn bind_evidence_with_key<'a>(
+            &'a self,
+            ticket_id: &'a str,
+            _input: &'a BindEvidence,
+            _key: &'a str,
+        ) -> Fut<'a, crate::port::SlaResult> {
+            if let Ok(mut calls) = self.calls.lock() {
+                calls.push(ticket_id.to_owned());
+            }
+            let gate = self.gate.clone();
+            Box::pin(std::future::poll_fn(move |_cx| {
+                let ready = gate.lock().map(|held| *held).unwrap_or(false);
+                if ready {
+                    std::task::Poll::Ready(Ok(crate::port::SlaResult {
+                        id: "bind-r1".to_owned(),
+                        version: 5,
+                    }))
+                } else {
+                    std::task::Poll::Pending
+                }
+            }))
+        }
+
+        fn evidence_workspace<'a>(&'a self, ticket_id: &'a str) -> Fut<'a, EvidenceWorkspace> {
+            let name = if ticket_id == "t2" {
+                "beta-t2"
+            } else {
+                "alpha-t1"
+            };
+            Box::pin(async move {
+                Ok(EvidenceWorkspace {
+                    items: vec![EvidenceItem {
+                        id: format!("item-{name}"),
+                        original_name: name.to_owned(),
+                        media_type: "text/plain".to_owned(),
+                        bytes: 3,
+                        checksum_sha256: String::new(),
+                        created_at: 0,
+                        created_by: "u1".to_owned(),
+                        revoked_at: None,
+                        legal_hold: false,
+                    }],
+                    can_change: true,
+                    can_share: true,
+                })
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct EvidenceProps {
+        port: Arc<dyn SupportPort>,
+        slot: Arc<std::sync::Mutex<Option<Signal<String>>>>,
+    }
+
+    #[component]
+    fn evidence_root(props: EvidenceProps) -> Element {
+        let mut current = use_signal(|| "t1".to_owned());
+        if let Ok(mut held) = props.slot.lock() {
+            *held = Some(current);
+        }
+        let mut ticket = stage_ticket("open", false);
+        ticket.id = current.read().clone();
+        let detail = TicketDetail {
+            ticket,
+            can_work: false,
+            can_manage: false,
+            can_report: false,
+            can_confirm: false,
+            can_reopen: false,
+            has_sla_clock: false,
+            sla_policies: Vec::new(),
+            recipients: Vec::new(),
+            notes: Vec::new(),
+        };
+        rsx! {
+            EvidencePanel {
+                port: TicketPort(props.port.clone()),
+                detail,
+                on_refresh: Callback::new(|_: ()| {}),
+            }
+        }
+    }
+
+    struct EvEl {
+        tag: String,
+        text: String,
+        attrs: Vec<(String, String)>,
+        kids: Vec<usize>,
+        parent: Option<usize>,
+    }
+
+    struct EvTree {
+        els: Vec<EvEl>,
+        by_id: std::collections::HashMap<usize, usize>,
+        stack: Vec<usize>,
+    }
+
+    impl EvTree {
+        fn new() -> Self {
+            Self {
+                els: vec![EvEl {
+                    tag: String::new(),
+                    text: String::new(),
+                    attrs: Vec::new(),
+                    kids: Vec::new(),
+                    parent: None,
+                }],
+                by_id: std::collections::HashMap::from([(0, 0)]),
+                stack: Vec::new(),
+            }
+        }
+
+        fn top(&self) -> usize {
+            *self.stack.last().expect("mutation stack")
+        }
+
+        fn detach(&mut self, idx: usize) {
+            if let Some(parent) = self.els[idx].parent.take() {
+                self.els[parent].kids.retain(|kid| *kid != idx);
+            }
+        }
+
+        fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+            for (offset, item) in items.iter().enumerate() {
+                self.detach(*item);
+                self.els[*item].parent = Some(parent);
+                self.els[parent].kids.insert(at + offset, *item);
+            }
+        }
+
+        fn clone_sub(&mut self, idx: usize) -> usize {
+            let src = &self.els[idx];
+            let copy = EvEl {
+                tag: src.tag.clone(),
+                text: src.text.clone(),
+                attrs: src.attrs.clone(),
+                kids: Vec::new(),
+                parent: None,
+            };
+            let at = self.els.len();
+            self.els.push(copy);
+            let kids = self.els[idx].kids.clone();
+            for kid in kids {
+                let kid_copy = self.clone_sub(kid);
+                self.els[kid_copy].parent = Some(at);
+                self.els[at].kids.push(kid_copy);
+            }
+            at
+        }
+
+        fn apply(&mut self, mutations: dioxus::dioxus_vdom::Mutations) {
+            use dioxus::dioxus_vdom::{AttributeValue, Mutation};
+            for edit in mutations.edits {
+                match edit {
+                    Mutation::PushId { id } => {
+                        let node = self.by_id[&id.raw()];
+                        self.stack.push(node);
+                    }
+                    Mutation::SetId { id } => {
+                        let node = self.top();
+                        self.by_id.insert(id.raw(), node);
+                    }
+                    Mutation::Child { index } => {
+                        let parent = self.top();
+                        let kid = self.els[parent].kids[index];
+                        *self.stack.last_mut().expect("mutation stack") = kid;
+                    }
+                    Mutation::Pop => {
+                        self.stack.pop();
+                    }
+                    Mutation::CreateElement { tag, .. } => {
+                        let at = self.els.len();
+                        self.els.push(EvEl {
+                            tag,
+                            text: String::new(),
+                            attrs: Vec::new(),
+                            kids: Vec::new(),
+                            parent: None,
+                        });
+                        self.stack.push(at);
+                    }
+                    Mutation::CreateText { value } => {
+                        let at = self.els.len();
+                        self.els.push(EvEl {
+                            tag: String::new(),
+                            text: value,
+                            attrs: Vec::new(),
+                            kids: Vec::new(),
+                            parent: None,
+                        });
+                        self.stack.push(at);
+                    }
+                    Mutation::Clone => {
+                        let node = self.top();
+                        let copy = self.clone_sub(node);
+                        *self.stack.last_mut().expect("mutation stack") = copy;
+                    }
+                    Mutation::AppendChildren { m } => {
+                        let parent_at = self.stack.len() - m - 1;
+                        let parent = self.stack[parent_at];
+                        let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                        let at = self.els[parent].kids.len();
+                        self.insert(parent, at, &items);
+                    }
+                    Mutation::ReplaceWith { m } => {
+                        let target_at = self.stack.len() - m - 1;
+                        let target = self.stack[target_at];
+                        let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                        self.stack.pop();
+                        if let Some(parent) = self.els[target].parent {
+                            let at = self
+                                .els[parent]
+                                .kids
+                                .iter()
+                                .position(|kid| *kid == target)
+                                .expect("replace target");
+                            self.detach(target);
+                            self.insert(parent, at, &items);
+                        }
+                    }
+                    Mutation::InsertAfter { m } => {
+                        let anchor_at = self.stack.len() - m - 1;
+                        let anchor = self.stack[anchor_at];
+                        let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                        if let Some(parent) = self.els[anchor].parent {
+                            let at = self
+                                .els[parent]
+                                .kids
+                                .iter()
+                                .position(|kid| *kid == anchor)
+                                .expect("insert anchor")
+                                + 1;
+                            self.insert(parent, at, &items);
+                        }
+                    }
+                    Mutation::InsertBefore { m } => {
+                        let anchor_at = self.stack.len() - m - 1;
+                        let anchor = self.stack[anchor_at];
+                        let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                        if let Some(parent) = self.els[anchor].parent {
+                            let at = self
+                                .els[parent]
+                                .kids
+                                .iter()
+                                .position(|kid| *kid == anchor)
+                                .expect("insert anchor");
+                            self.insert(parent, at, &items);
+                        }
+                    }
+                    Mutation::SetAttribute { name, value, .. } => {
+                        let node = self.top();
+                        let text = match value {
+                            AttributeValue::Text(found) => Some(found),
+                            AttributeValue::Int(found) => Some(found.to_string()),
+                            AttributeValue::Float(found) => Some(found.to_string()),
+                            AttributeValue::Bool(found) => Some(found.to_string()),
+                            AttributeValue::None | AttributeValue::Any(_) | AttributeValue::Listener(_) => None,
+                        };
+                        self.els[node].attrs.retain(|(key, _)| *key != name);
+                        if let Some(text) = text {
+                            self.els[node].attrs.push((name, text));
+                        }
+                    }
+                    Mutation::SetText { value } => {
+                        let node = self.top();
+                        self.els[node].text = value;
+                    }
+                    Mutation::NewEventListener { .. } | Mutation::RemoveEventListener { .. } => {}
+                    Mutation::Remove => {
+                        if let Some(node) = self.stack.pop() {
+                            self.detach(node);
+                        }
+                    }
+                }
+            }
+        }
+
+        fn text_of(&self, idx: usize) -> String {
+            let mut s = self.els[idx].text.clone();
+            for kid in self.els[idx].kids.clone() {
+                s.push_str(&self.text_of(kid));
+            }
+            s
+        }
+
+        fn live(&self) -> Vec<usize> {
+            fn walk(tree: &EvTree, idx: usize, out: &mut Vec<usize>) {
+                out.push(idx);
+                for kid in tree.els[idx].kids.clone() {
+                    walk(tree, kid, out);
+                }
+            }
+            let mut out = Vec::new();
+            walk(self, 0, &mut out);
+            out
+        }
+
+        fn element_id(&self, node: usize) -> dioxus::dioxus_vdom::ElementId {
+            self.by_id
+                .iter()
+                .find(|(_, found)| **found == node)
+                .map(|(raw, _)| dioxus::dioxus_vdom::ElementId::from_raw(*raw))
+                .expect("element id")
+        }
+
+        fn field_id(&self, id: &str) -> dioxus::dioxus_vdom::ElementId {
+            let node = self
+                .live()
+                .into_iter()
+                .find(|idx| {
+                    self.els[*idx]
+                        .attrs
+                        .iter()
+                        .any(|(key, value)| key == "id" && value == id)
+                })
+                .expect("field not found");
+            self.element_id(node)
+        }
+
+        fn button_id(&self, needle: &str) -> dioxus::dioxus_vdom::ElementId {
+            let node = self
+                .live()
+                .into_iter()
+                .find(|idx| self.els[*idx].tag == "button" && self.text_of(*idx).contains(needle))
+                .expect("button not found");
+            self.element_id(node)
+        }
+    }
+
+    struct EvText {
+        value: String,
+    }
+
+    impl dioxus::html::HasFileData for EvText {
+        fn files(&self) -> Vec<dioxus::html::FileData> {
+            Vec::new()
+        }
+    }
+
+    impl dioxus::html::HasFormData for EvText {
+        fn value(&self) -> String {
+            self.value.clone()
+        }
+
+        fn valid(&self) -> bool {
+            true
+        }
+
+        fn values(&self) -> Vec<(String, dioxus::html::FormValue)> {
+            vec![(
+                "value".to_owned(),
+                dioxus::html::FormValue::Text(self.value.clone()),
+            )]
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    struct EvClick;
+
+    impl dioxus::html::InteractionLocation for EvClick {
+        fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
+            dioxus::html::geometry::ClientPoint::new(0.0, 0.0)
+        }
+
+        fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
+            dioxus::html::geometry::ScreenPoint::new(0.0, 0.0)
+        }
+
+        fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
+            dioxus::html::geometry::PagePoint::new(0.0, 0.0)
+        }
+    }
+
+    impl dioxus::html::InteractionElementOffset for EvClick {
+        fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
+            dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
+        }
+    }
+
+    impl dioxus::html::ModifiersInteraction for EvClick {
+        fn modifiers(&self) -> dioxus::html::Modifiers {
+            dioxus::html::Modifiers::empty()
+        }
+    }
+
+    impl dioxus::html::PointerInteraction for EvClick {
+        fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
+            None
+        }
+
+        fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
+            dioxus::html::input_data::MouseButtonSet::empty()
+        }
+    }
+
+    impl dioxus::html::HasMouseData for EvClick {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    struct EvConv;
+
+    impl dioxus::html::HtmlEventConverter for EvConv {
+        fn convert_animation_data(&self, _event: &dioxus::html::PlatformEventData) -> dioxus::html::AnimationData {
+            panic!("unsupported")
+        }
+        fn convert_before_input_data(&self, _event: &dioxus::html::PlatformEventData) -> dioxus::html::BeforeInputData {
+            panic!("unsupported")
+        }
+        fn convert_cancel_data(&self, _event: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData {
+            panic!("unsupported")
+        }
+        fn convert_clipboard_data(&self, _event: &dioxus::html::PlatformEventData) -> dioxus::html::ClipboardData {
+            panic!("unsupported")
+        }
+        fn convert_composition_data(&self, _event: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData {
+            panic!("unsupported")
+        }
+        fn convert_drag_data(&self, _event: &dioxus::html::PlatformEventData) -> dioxus::html::DragData {
+            panic!("unsupported")
+        }
+        fn convert_focus_data(&self, _event: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData {
+            panic!("unsupported")
+        }
+        fn convert_form_data(&self, event: &dioxus::html::PlatformEventData) -> dioxus::html::FormData {
+            let data = event.downcast::<EvText>().expect("test text events carry text");
+            dioxus::html::FormData::new(EvText {
+                value: data.value.clone(),
+            })
+        }
+        fn convert_image_data(&self, _event: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData {
+            panic!("unsupported")
+        }
+        fn convert_keyboard_data(&self, _event: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData {
+            panic!("unsupported")
+        }
+        fn convert_media_data(&self, _event: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData {
+            panic!("unsupported")
+        }
+        fn convert_mounted_data(&self, _event: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData {
+            panic!("unsupported")
+        }
+        fn convert_mouse_data(&self, event: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
+            let _ = event.downcast::<EvClick>().expect("test clicks carry click data");
+            dioxus::html::MouseData::new(EvClick)
+        }
+        fn convert_pointer_data(&self, _event: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData {
+            panic!("unsupported")
+        }
+        fn convert_resize_data(&self, _event: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData {
+            panic!("unsupported")
+        }
+        fn convert_scroll_data(&self, _event: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData {
+            panic!("unsupported")
+        }
+        fn convert_selection_data(&self, _event: &dioxus::html::PlatformEventData) -> dioxus::html::SelectionData {
+            panic!("unsupported")
+        }
+        fn convert_toggle_data(&self, _event: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData {
+            panic!("unsupported")
+        }
+        fn convert_touch_data(&self, _event: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData {
+            panic!("unsupported")
+        }
+        fn convert_transition_data(&self, _event: &dioxus::html::PlatformEventData) -> dioxus::html::TransitionData {
+            panic!("unsupported")
+        }
+        fn convert_visible_data(&self, _event: &dioxus::html::PlatformEventData) -> dioxus::html::VisibleData {
+            panic!("unsupported")
+        }
+        fn convert_wheel_data(&self, _event: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData {
+            panic!("unsupported")
+        }
+    }
+
+    fn install_evidence_converter() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| dioxus::html::set_event_converter(Box::new(EvConv)));
+    }
+
+    fn evidence_settle(dom: &mut dioxus::prelude::VirtualDom, tree: &mut EvTree) -> String {
+        let mut text = String::new();
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            text.push_str(&review_text(&mutations));
+            tree.apply(mutations);
+            if done {
+                break;
+            }
+        }
+        text
+    }
+
+    fn evidence_type(dom: &mut dioxus::prelude::VirtualDom, tree: &EvTree, field: &str, value: &str) {
+        let id = tree.field_id(field);
+        let data: Box<dyn std::any::Any> = Box::new(EvText {
+            value: value.to_owned(),
+        });
+        let event = dioxus::dioxus_vdom::Event::new(
+            std::rc::Rc::new(dioxus::html::PlatformEventData::new(data))
+                as std::rc::Rc<dyn std::any::Any>,
+            true,
+        );
+        dom.runtime().handle_event_for_target(
+            dioxus::dioxus_vdom::RenderTargetId::ROOT,
+            "input",
+            event,
+            id,
+        );
+    }
+
+    fn evidence_click(dom: &mut dioxus::prelude::VirtualDom, tree: &EvTree, needle: &str) {
+        let id = tree.button_id(needle);
+        let event = dioxus::dioxus_vdom::Event::new(
+            std::rc::Rc::new(dioxus::html::PlatformEventData::new(Box::new(EvClick)))
+                as std::rc::Rc<dyn std::any::Any>,
+            true,
+        );
+        dom.runtime().handle_event_for_target(
+            dioxus::dioxus_vdom::RenderTargetId::ROOT,
+            "click",
+            event,
+            id,
+        );
+    }
+
+    #[test]
+    fn evidence_panel_clears_prior_ticket_on_switch() {
+        use dioxus::prelude::VirtualDom;
+        install_evidence_converter();
+        let gate = Arc::new(std::sync::Mutex::new(false));
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port: Arc<dyn SupportPort> = Arc::new(EvidenceStub {
+            gate: gate.clone(),
+            calls: calls.clone(),
+        });
+        let slot: Arc<std::sync::Mutex<Option<Signal<String>>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let props = EvidenceProps {
+            port,
+            slot: slot.clone(),
+        };
+        let mut dom = VirtualDom::new_with_props(evidence_root, props);
+        let mut tree = EvTree::new();
+        let mutations = dom.rebuild_to_vec();
+        let mut first = review_text(&mutations);
+        tree.apply(mutations);
+        first.push_str(&evidence_settle(&mut dom, &mut tree));
+        assert!(first.contains("alpha-t1"), "{first}");
+        assert!(!first.contains("beta-t2"), "{first}");
+        evidence_type(&mut dom, &tree, "sup-evidence-set", "set-t1-draft");
+        evidence_type(
+            &mut dom,
+            &tree,
+            "sup-evidence-bind-reason",
+            "Reviewed on site",
+        );
+        let seeded = evidence_settle(&mut dom, &mut tree);
+        assert!(seeded.contains("set-t1-draft"), "{seeded}");
+        evidence_click(&mut dom, &tree, "Bind reviewed file set");
+        let pending = evidence_settle(&mut dom, &mut tree);
+        assert_eq!(
+            calls.lock().expect("bind calls").clone(),
+            vec!["t1".to_owned()]
+        );
+        assert!(!pending.contains("Evidence bound"), "{pending}");
+        {
+            let _guard = dioxus::dioxus_vdom::RuntimeGuard::new(dom.runtime());
+            let mut held = slot
+                .lock()
+                .expect("evidence slot")
+                .clone()
+                .expect("evidence signal captured");
+            held.set("t2".to_owned());
+        }
+        let second = evidence_settle(&mut dom, &mut tree);
+        assert!(second.contains("beta-t2"), "{second}");
+        assert!(!second.contains("alpha-t1"), "{second}");
+        assert!(!second.contains("set-t1-draft"), "{second}");
+        *gate.lock().expect("bind gate") = true;
+        let late = evidence_settle(&mut dom, &mut tree);
+        assert!(!late.contains("Evidence bound"), "{late}");
+        assert!(!late.contains("set-t1-draft"), "{late}");
+        assert_eq!(
+            calls.lock().expect("bind calls").clone(),
+            vec!["t1".to_owned()]
+        );
     }
 
     #[test]
@@ -13888,6 +15485,67 @@ mod tests {
             ..options.clone()
         };
         assert!(find_service_team(&empty, "t1").is_none());
+    }
+
+    #[test]
+    fn service_team_record_view_rejects_prior_route_outcomes() {
+        let route = ("acme".to_owned(), "t1".to_owned());
+        let epoch = 7u64;
+        let options = team_options();
+        let ready = ((route.clone(), epoch), Ok(Some(options.clone())));
+        assert!(matches!(
+            service_team_record_view(&route, epoch, Some(&ready)),
+            View::Ready(Some(found)) if found.teams.len() == 2
+        ));
+        let prior_port_ready = (
+            (route.clone(), epoch.saturating_add(1)),
+            Ok(Some(options.clone())),
+        );
+        assert!(matches!(
+            service_team_record_view(&route, epoch, Some(&prior_port_ready)),
+            View::Wait
+        ));
+        let prior_port_error = (
+            (route.clone(), epoch.saturating_add(1)),
+            Err(SupportError::Unavailable("down".into())),
+        );
+        assert!(matches!(
+            service_team_record_view(&route, epoch, Some(&prior_port_error)),
+            View::Wait
+        ));
+        let prior_holding = (
+            (("northstar".to_owned(), "t1".to_owned()), epoch),
+            Ok(Some(options.clone())),
+        );
+        assert!(matches!(
+            service_team_record_view(&route, epoch, Some(&prior_holding)),
+            View::Wait
+        ));
+        let prior_record = (
+            (("acme".to_owned(), "t2".to_owned()), epoch),
+            Ok(Some(options.clone())),
+        );
+        assert!(matches!(
+            service_team_record_view(&route, epoch, Some(&prior_record)),
+            View::Wait
+        ));
+        let prior_error = (
+            (("northstar".to_owned(), "t1".to_owned()), epoch),
+            Err(SupportError::Unavailable("down".into())),
+        );
+        assert!(matches!(
+            service_team_record_view(&route, epoch, Some(&prior_error)),
+            View::Wait
+        ));
+        let failed = ((route.clone(), epoch), Err(SupportError::Unauthorized));
+        assert!(matches!(
+            service_team_record_view(&route, epoch, Some(&failed)),
+            View::Fail(error) if *error == SupportError::Unauthorized
+        ));
+        assert!(matches!(
+            service_team_record_view(&route, epoch, None),
+            View::Wait
+        ));
     }
 
     #[test]

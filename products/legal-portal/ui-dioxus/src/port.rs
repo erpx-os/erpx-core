@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use erpx_client::legal_wire;
 use erpx_client::wire::{error_code, error_message, escape};
-use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::{Context, ContextIdentity, Transport, TransportResponse};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -301,15 +301,6 @@ pub trait UploadTransport {
     ) -> Result<TransportResponse, String>;
 }
 
-const CTX_HEADERS: [&str; 6] = [
-    "x-erpx-context-company",
-    "x-erpx-context-assignment",
-    "x-erpx-context-revision",
-    "x-erpx-context-assignment-version",
-    "x-erpx-workspace-branch",
-    "x-erpx-workspace-department",
-];
-
 const COMMAND_ACTIONS: [&str; 6] = [
     "accept",
     "comment",
@@ -318,6 +309,7 @@ const COMMAND_ACTIONS: [&str; 6] = [
     "decline",
     "billing.submit",
 ];
+pub(crate) const SIGNING_REFUSED: &str = "Signing through ERPX is unavailable in this release. Import the signed original for independent review.";
 const MAX_COMMAND_BODY_UNITS: usize = 20_000;
 const MAX_BILLING_TEXT_UNITS: usize = 12_000;
 const MAX_BILLING_MINUTES: i64 = 100_000;
@@ -338,7 +330,6 @@ const MAX_COMMENTS: usize = 100;
 const MAX_BILLING: usize = 100;
 const MAX_ENVELOPES: usize = 10;
 const MAX_TEXT_BYTES: usize = 1024;
-const SAFE_INT: i64 = 9_007_199_254_740_991;
 const RESERVED: [&str; 3] = ["quick-access", "presentation-snapshot", "continue"];
 
 pub struct HttpLegalPortalPort<T: Transport> {
@@ -350,9 +341,27 @@ pub struct HttpLegalPortalPort<T: Transport> {
     transport: T,
     held: Mutex<Option<HeldAttempt>>,
     pin_key: Mutex<Option<(String, String)>>,
-    enroll_key: Mutex<Option<(String, String)>>,
+    enroll_key: Mutex<Option<(String, String, String)>>,
     in_flight: Mutex<bool>,
     file_cache: Mutex<Option<Arc<UploadFile>>>,
+}
+
+fn definitive_rejection(status: u16) -> bool {
+    (400..500).contains(&status) && !matches!(status, 408 | 429)
+}
+
+fn drop_retained_key(slot: &Mutex<Option<(String, String)>>, key: &str) {
+    let mut retained = slot.lock().unwrap_or_else(|poison| poison.into_inner());
+    if retained.as_ref().is_some_and(|(_, saved)| saved == key) {
+        *retained = None;
+    }
+}
+
+fn drop_retained_enroll_key(slot: &Mutex<Option<(String, String, String)>>, key: &str) {
+    let mut retained = slot.lock().unwrap_or_else(|poison| poison.into_inner());
+    if retained.as_ref().is_some_and(|(_, _, saved)| saved == key) {
+        *retained = None;
+    }
 }
 
 impl<T: Transport> HttpLegalPortalPort<T> {
@@ -384,21 +393,40 @@ impl<T: Transport> HttpLegalPortalPort<T> {
 
     pub fn with_context_user(mut self, user_id: impl Into<String>) -> Self {
         let user_id = user_id.into();
-        if !user_id.is_empty()
+        let next = (!user_id.is_empty()
             && user_id.len() <= 256
-            && user_id.chars().all(|ch| (' '..='~').contains(&ch))
-        {
-            self.context_user = Some(user_id);
+            && user_id.chars().all(|ch| (' '..='~').contains(&ch)))
+        .then_some(user_id);
+        if self.context_user != next {
+            self.context_user = next;
+            *self.held.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            *self.pin_key.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            *self.enroll_key.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            *self.file_cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
         }
         self
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        legal_wire::scoped_headers(
+        let mut out = legal_wire::scoped_headers(
             &self.headers,
             self.context.as_ref(),
             self.context_user.as_deref(),
-        )
+        );
+        out.retain(|(name, _)| {
+            ![
+                "x-erpx-context-module",
+                "x-erpx-context-destination",
+                "x-erpx-context-proof",
+                "x-erpx-context-role",
+                "x-erpx-context-roles",
+            ]
+            .iter()
+            .any(|seen| seen.eq_ignore_ascii_case(name))
+                && (self.context_user.is_some()
+                    || !name.eq_ignore_ascii_case("x-erpx-context-user"))
+        });
+        out
     }
 
     fn url(&self, suffix: &str) -> String {
@@ -489,9 +517,14 @@ impl<T: Transport> HttpLegalPortalPort<T> {
         valid_slug(&self.slug).map_err(FetchError::into_error)?;
         let body = preference_body(input)?;
         let mut retained = self.pin_key.lock().unwrap_or_else(|p| p.into_inner());
-        let key = match retained.as_ref() {
-            Some((saved, key)) if *saved == body => key.clone(),
-            _ => {
+        let (key, reused) = match retained.as_ref() {
+            Some((saved, key)) if *saved == body => (key.clone(), true),
+            Some(_) => {
+                return Err(LegalPortalError::Invalid(
+                    "Check the previous shortcuts result before changing them.".into(),
+                ));
+            }
+            None => {
                 let key = mint_uuid().ok_or_else(|| {
                     LegalPortalError::Invalid(
                         "Secure request key is unavailable. Reload the page, then try again."
@@ -499,7 +532,7 @@ impl<T: Transport> HttpLegalPortalPort<T> {
                     )
                 })?;
                 *retained = Some((body.clone(), key.clone()));
-                key
+                (key, false)
             }
         };
         drop(retained);
@@ -508,15 +541,22 @@ impl<T: Transport> HttpLegalPortalPort<T> {
             Ok(reply) => reply,
             Err(message) => return Err(LegalPortalError::Unavailable(message)),
         };
-        *self.pin_key.lock().unwrap_or_else(|p| p.into_inner()) = None;
-        if (200..300).contains(&reply.status) {
+        let status = reply.status;
+        if (200..300).contains(&status) {
             let data = data_of(&reply.body)?;
-            return preference_of(&data);
+            let preference = preference_of(&data)?;
+            drop_retained_key(&self.pin_key, &key);
+            return Ok(preference);
+        }
+        if definitive_rejection(status)
+            && !(reused && matches!(status, 401 | 403 | 404 | 409))
+        {
+            drop_retained_key(&self.pin_key, &key);
         }
         Err(FetchError::Http {
-            status: reply.status,
+            status,
             code: error_code(&reply.body),
-            message: error_message(&reply.body).unwrap_or_else(|| format!("http {}", reply.status)),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
         }
         .into_error())
     }
@@ -542,23 +582,23 @@ impl<T: Transport> HttpLegalPortalPort<T> {
             .enroll_key
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        let key = match retained.as_ref() {
-            Some((saved, key)) if *saved == body => key.clone(),
-            Some(_) => {
+        let (key, reused) = match retained.as_ref() {
+            Some((_, saved, key)) if *saved == body => (key.clone(), true),
+            Some((saved_token, _, _)) if *saved_token == input.token => {
                 return Err(LegalPortalError::Invalid(
                     "Check the previous enrollment result before changing your details."
                         .into(),
                 ));
             }
-            None => {
+            _ => {
                 let key = mint_uuid().ok_or_else(|| {
                     LegalPortalError::Invalid(
                         "Secure request key is unavailable. Reload the page, then try again."
                             .into(),
                     )
                 })?;
-                *retained = Some((body.clone(), key.clone()));
-                key
+                *retained = Some((input.token.clone(), body.clone(), key.clone()));
+                (key, false)
             }
         };
         drop(retained);
@@ -572,16 +612,18 @@ impl<T: Transport> HttpLegalPortalPort<T> {
                 ));
             }
         };
-        *self
-            .enroll_key
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = None;
-        if !(200..300).contains(&reply.status) {
+        let status = reply.status;
+        if !(200..300).contains(&status) {
+            if definitive_rejection(status)
+                && !(reused && matches!(status, 401 | 403 | 404 | 409))
+            {
+                drop_retained_enroll_key(&self.enroll_key, &key);
+            }
             return Err(FetchError::Http {
-                status: reply.status,
+                status,
                 code: error_code(&reply.body),
                 message: error_message(&reply.body)
-                    .unwrap_or_else(|| format!("http {}", reply.status)),
+                    .unwrap_or_else(|| format!("http {status}")),
             }
             .into_error());
         }
@@ -589,6 +631,7 @@ impl<T: Transport> HttpLegalPortalPort<T> {
         if !exact_keys(&data, &["enrolled"]) || data.get("enrolled") != Some(&Value::Bool(true)) {
             return Err(malformed());
         }
+        drop_retained_enroll_key(&self.enroll_key, &key);
         Ok(())
     }
 
@@ -614,6 +657,12 @@ impl<T: Transport> HttpLegalPortalPort<T> {
         *flight = false;
     }
 
+    fn scope_stamp(&self) -> String {
+        let base =
+            ContextIdentity::stamp_with_user(&self.context, self.context_user.as_deref());
+        ContextIdentity::stamp_with_selector(&base, &self.send_headers())
+    }
+
     fn held_for(&self, scope: &str) -> Option<HeldAttempt> {
         {
             let mem = self.held.lock().unwrap_or_else(|p| p.into_inner());
@@ -624,7 +673,7 @@ impl<T: Transport> HttpLegalPortalPort<T> {
             }
         }
         let raw = storage_get(&storage_key(scope))?;
-        let (attempt, uncertain) = attempt_from_saved(&raw, &self.url(""))?;
+        let (attempt, uncertain) = attempt_from_saved(&raw, &self.url(""), &self.scope_stamp())?;
         let held = HeldAttempt {
             scope: scope.to_owned(),
             attempt,
@@ -642,7 +691,7 @@ impl<T: Transport> HttpLegalPortalPort<T> {
         }
         storage_set(
             &storage_key(&held.scope),
-            &serialize_held(held, &self.url("")),
+            &serialize_held(held, &self.url(""), &self.scope_stamp()),
         );
     }
 
@@ -707,11 +756,18 @@ impl<T: Transport> HttpLegalPortalPort<T> {
     fn enroll_headers(&self, key: &str, content_type: &str) -> Vec<(String, String)> {
         let mut out = self.write_headers(key, content_type, None);
         out.retain(|(name, _)| {
-            !name.eq_ignore_ascii_case("x-erpx-context-user")
-                && !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
+            !name.eq_ignore_ascii_case("cookie")
+                && !name.eq_ignore_ascii_case("authorization")
+                && !name.eq_ignore_ascii_case("host")
+                && !name.eq_ignore_ascii_case("origin")
+                && !name.to_ascii_lowercase().starts_with("x-erpx-")
         });
+        if let Some(origin) = enroll_origin_of(&self.base) {
+            if let Some(host) = enroll_host_of(&origin) {
+                out.push(("host".to_owned(), host));
+            }
+            out.push(("origin".to_owned(), origin));
+        }
         out
     }
 
@@ -1205,7 +1261,7 @@ fn data_of(body: &str) -> Result<Value, LegalPortalError> {
 }
 
 fn text_of(row: &Value, key: &str) -> Option<String> {
-    row.get(key)?.as_str().map(str::to_owned)
+    erpx_client::wire::text_of(row, key).map(str::to_owned)
 }
 
 fn bounded_text(row: &Value, key: &str) -> Option<String> {
@@ -1489,6 +1545,61 @@ fn valid_scope(scope: &str) -> bool {
     legal_wire::valid_command_scope(scope)
 }
 
+fn enroll_origin_of(base: &str) -> Option<String> {
+    let base = base.trim_end_matches('/');
+    let (scheme, rest) = base.split_once("://")?;
+    if scheme != "https" && scheme != "http" {
+        return None;
+    }
+    if rest.is_empty()
+        || rest.contains(['/', '?', '#', '@'])
+        || rest.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return None;
+    }
+    let (host, port) = if let Some(bracket) = rest.strip_prefix('[') {
+        let (inside, tail) = bracket.split_once(']')?;
+        if inside.is_empty() {
+            return None;
+        }
+        let port = if tail.is_empty() {
+            None
+        } else {
+            Some(tail.strip_prefix(':')?)
+        };
+        (format!("[{}]", inside.to_ascii_lowercase()), port)
+    } else {
+        match rest.rsplit_once(':') {
+            Some((host, port)) => (host.to_owned(), Some(port)),
+            None => (rest.to_owned(), None),
+        }
+    };
+    if host.is_empty() || (!host.starts_with('[') && host.contains(':')) {
+        return None;
+    }
+    if let Some(port) = port
+        && !((1..=5).contains(&port.len())
+            && !(port.len() > 1 && port.starts_with('0'))
+            && port.bytes().all(|byte| byte.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|value| value > 0))
+    {
+        return None;
+    }
+    let host = host.to_ascii_lowercase();
+    if scheme == "http" && !matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]") {
+        return None;
+    }
+    match port {
+        Some(port) => Some(format!("{scheme}://{host}:{port}")),
+        None => Some(format!("{scheme}://{host}")),
+    }
+}
+
+fn enroll_host_of(origin: &str) -> Option<String> {
+    let checked = enroll_origin_of(origin)?;
+    checked.split_once("://").map(|(_, rest)| rest.to_owned())
+}
+
 pub fn valid_uuid(value: &str) -> bool {
     let bytes = value.as_bytes();
     bytes.len() == 36
@@ -1523,7 +1634,7 @@ fn same_source(a: &CommandSource, b: &CommandSource) -> bool {
 fn validate_source(source: &CommandSource) -> Result<(), LegalPortalError> {
     detail_id(&source.share_id)?;
     if source.version < 0
-        || source.version > SAFE_INT
+        || source.version > legal_wire::SAFE_INT
         || source.checksum.is_empty()
         || source.checksum.len() > MAX_TEXT_BYTES
     {
@@ -1536,7 +1647,7 @@ fn validate_source(source: &CommandSource) -> Result<(), LegalPortalError> {
 
 fn preference_body(input: &PreferenceInput) -> Result<String, LegalPortalError> {
     let invalid = || LegalPortalError::Invalid("Choose up to six unique shortcuts.".into());
-    if !(0..=SAFE_INT).contains(&input.expected_version) {
+    if !(0..=legal_wire::SAFE_INT).contains(&input.expected_version) {
         return Err(invalid());
     }
     if let Some(pins) = &input.pinned_ids {
@@ -1568,7 +1679,8 @@ fn preference_body(input: &PreferenceInput) -> Result<String, LegalPortalError> 
 
 fn enroll_body(input: &EnrollInput) -> Result<String, LegalPortalError> {
     let name = input.name.trim();
-    if units(&input.token) > MAX_ENROLL_TOKEN_UNITS
+    if input.token.is_empty()
+        || units(&input.token) > MAX_ENROLL_TOKEN_UNITS
         || !(1..=MAX_ENROLL_NAME_UNITS).contains(&units(name))
         || !(MIN_ENROLL_PASSWORD_UNITS..=MAX_ENROLL_PASSWORD_UNITS)
             .contains(&units(&input.password))
@@ -1602,6 +1714,9 @@ fn validate_input(input: &PortalCommandInput) -> Result<(), LegalPortalError> {
             "Use the original shared-document action.".into(),
         ));
     }
+    if matches!(input.action.as_str(), "sign" | "decline") {
+        return Err(LegalPortalError::Invalid(SIGNING_REFUSED.to_owned()));
+    }
     match input.action.as_str() {
         "comment" => {
             let body = input
@@ -1615,19 +1730,10 @@ fn validate_input(input: &PortalCommandInput) -> Result<(), LegalPortalError> {
                 ));
             }
         }
-        "view" | "decline" => {
+        "view" => {
             let envelope = input.envelope_id.as_deref().unwrap_or("");
             detail_id(envelope)
                 .map_err(|_| LegalPortalError::Invalid("Invalid portal command.".into()))?;
-        }
-        "sign" => {
-            let envelope = input.envelope_id.as_deref().unwrap_or("");
-            detail_id(envelope)
-                .map_err(|_| LegalPortalError::Invalid("Invalid portal command.".into()))?;
-            let consent = input.consent.as_deref().unwrap_or("");
-            if consent.is_empty() || units(consent) > MAX_COMMAND_BODY_UNITS {
-                return Err(LegalPortalError::Invalid("Invalid portal command.".into()));
-            }
         }
         "billing.submit" => {
             let billing = input.billing.as_ref().ok_or_else(invalid_billing)?;
@@ -1820,8 +1926,12 @@ fn storage_remove(key: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 fn storage_remove(_key: &str) {}
 
-fn serialize_held(held: &HeldAttempt, base_url: &str) -> String {
+fn serialize_held(held: &HeldAttempt, base_url: &str, scope_stamp: &str) -> String {
     let mut object = Map::new();
+    object.insert(
+        "scopeStamp".to_owned(),
+        Value::String(scope_stamp.to_owned()),
+    );
     match &held.attempt {
         Attempt::Command { key, source, body } => {
             object.insert("kind".to_owned(), Value::String("command".to_owned()));
@@ -1884,8 +1994,11 @@ fn saved_source(value: &Value) -> Option<CommandSource> {
     })
 }
 
-fn attempt_from_saved(raw: &str, base_url: &str) -> Option<(Attempt, bool)> {
+fn attempt_from_saved(raw: &str, base_url: &str, scope_stamp: &str) -> Option<(Attempt, bool)> {
     let saved: Value = serde_json::from_str(raw).ok()?;
+    if saved.get("scopeStamp")?.as_str()? != scope_stamp {
+        return None;
+    }
     let source = saved_source(saved.get("source")?)?;
     let key = saved.get("key")?.as_str()?.to_owned();
     let uncertain = saved.get("uncertain")?.as_bool()?;
@@ -1898,11 +2011,9 @@ fn attempt_from_saved(raw: &str, base_url: &str) -> Option<(Attempt, bool)> {
             let body = saved.get("body")?.as_str()?.to_owned();
             let parsed: Value = serde_json::from_str(&body).ok()?;
             if parsed.get("shareId").and_then(Value::as_str) != Some(source.share_id.as_str())
-                || !COMMAND_ACTIONS.contains(
-                    &parsed
-                        .get("action")
-                        .and_then(Value::as_str)
-                        .unwrap_or(""),
+                || !matches!(
+                    parsed.get("action").and_then(Value::as_str),
+                    Some("accept" | "comment" | "view" | "billing.submit")
                 )
             {
                 return None;
@@ -1961,4 +2072,842 @@ fn xhr_text(error: web_sys::wasm_bindgen::JsValue) -> String {
     error
         .as_string()
         .unwrap_or_else(|| "browser request failed: network unavailable".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fake {
+        posts: Mutex<Vec<(String, Vec<(String, String)>, String)>>,
+    }
+
+    impl Fake {
+        fn new() -> Self {
+            Self {
+                posts: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Transport for Fake {
+        fn get(&self, _url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.posts.lock().unwrap().push((
+                url.to_owned(),
+                headers.to_owned(),
+                body.to_owned(),
+            ));
+            Ok(TransportResponse {
+                status: 200,
+                body: r#"{"data":{"id":"s1"}}"#.to_owned(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+    }
+
+    impl UploadTransport for Fake {
+        fn post_bytes(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &[u8],
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: r#"{"data":{"id":"s1"}}"#.to_owned(),
+            })
+        }
+    }
+
+    struct Scripted {
+        posts: Mutex<Vec<(String, Vec<(String, String)>, String)>>,
+        replies: Mutex<std::collections::VecDeque<Result<TransportResponse, String>>>,
+    }
+
+    impl Scripted {
+        fn new(replies: Vec<Result<TransportResponse, String>>) -> Self {
+            Self {
+                posts: Mutex::new(Vec::new()),
+                replies: Mutex::new(replies.into()),
+            }
+        }
+    }
+
+    impl Transport for Scripted {
+        fn get(&self, _url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.posts.lock().unwrap().push((
+                url.to_owned(),
+                headers.to_owned(),
+                body.to_owned(),
+            ));
+            self.replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Err("no scripted reply".to_owned()))
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+    }
+
+    fn scripted_reply(status: u16, body: &str) -> Result<TransportResponse, String> {
+        Ok(TransportResponse {
+            status,
+            body: body.to_owned(),
+        })
+    }
+
+    fn port() -> HttpLegalPortalPort<Fake> {
+        HttpLegalPortalPort::new("http://127.0.0.1:4100", "acme", Vec::new(), Fake::new())
+    }
+
+    fn source() -> CommandSource {
+        CommandSource {
+            share_id: "s1".to_owned(),
+            version: 2,
+            checksum: "sum1".to_owned(),
+        }
+    }
+
+    fn scope() -> String {
+        "a".repeat(64)
+    }
+
+    fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn authorized_accept_posts_exact_owner_wire_shape() {
+        let port = port();
+        let ack = port
+            .do_command(&source(), &scope(), &PortalCommandInput::accept())
+            .expect("accept command");
+        assert_eq!(ack.id, "s1");
+        let posts = port.transport.posts.lock().unwrap();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0].0, "http://127.0.0.1:4100/api/legal-portal/acme");
+        assert_eq!(posts[0].2, r#"{"action":"accept","shareId":"s1"}"#);
+        let key = header(&posts[0].1, "idempotency-key").expect("key header");
+        assert!(valid_uuid(key), "{key}");
+        assert_eq!(
+            header(&posts[0].1, "content-type"),
+            Some("application/json")
+        );
+        assert_eq!(port.pending_action(&scope()), None);
+    }
+
+    #[test]
+    fn sign_is_denied_before_transport() {
+        let port = port();
+        let input = PortalCommandInput::sign("e1".to_owned(), "I agree".to_owned());
+        assert_eq!(
+            port.do_command(&source(), &scope(), &input),
+            Err(LegalPortalError::Invalid(SIGNING_REFUSED.to_owned()))
+        );
+        assert!(port.transport.posts.lock().unwrap().is_empty());
+        assert_eq!(port.pending_action(&scope()), None);
+    }
+
+    #[test]
+    fn decline_is_denied_before_transport() {
+        let port = port();
+        let input = PortalCommandInput::decline("e1".to_owned());
+        assert_eq!(
+            port.do_command(&source(), &scope(), &input),
+            Err(LegalPortalError::Invalid(SIGNING_REFUSED.to_owned()))
+        );
+        assert!(port.transport.posts.lock().unwrap().is_empty());
+        assert_eq!(port.pending_action(&scope()), None);
+    }
+
+    #[test]
+    fn malformed_sign_and_decline_are_refused_without_field_detail() {
+        let port = port();
+        let refused = Err(LegalPortalError::Invalid(SIGNING_REFUSED.to_owned()));
+        let sign = PortalCommandInput::sign("bad/id".to_owned(), String::new());
+        assert_eq!(port.do_command(&source(), &scope(), &sign), refused);
+        let decline = PortalCommandInput::decline(String::new());
+        assert_eq!(port.do_command(&source(), &scope(), &decline), refused);
+        assert!(port.transport.posts.lock().unwrap().is_empty());
+        assert_eq!(port.pending_action(&scope()), None);
+    }
+
+    #[test]
+    fn stale_window_identity_never_overrides_current_scope() {
+        let stale: Vec<(String, String)> = [
+            ("host", "acme.jesadakorn.com"),
+            ("authorization", "Bearer current"),
+            ("x-custom", "kept"),
+            ("x-erpx-context-company", "stale-company"),
+            ("x-erpx-context-assignment", "stale-assignment"),
+            ("x-erpx-context-revision", "99"),
+            ("x-erpx-context-assignment-version", "99"),
+            ("x-erpx-workspace-branch", "stale-branch"),
+            ("x-erpx-workspace-department", "stale-department"),
+            ("X-ERPX-CONTEXT-USER", "stale-user"),
+            ("x-erpx-context-user", "stale-user-2"),
+            ("x-erpx-context-role", "stale-role"),
+            ("x-erpx-context-roles", "stale-roles"),
+            ("x-erpx-context-module", "stale-module"),
+            ("x-erpx-context-destination", "stale-destination"),
+            ("x-erpx-context-proof", "stale-proof"),
+        ]
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+        let values = |headers: &[(String, String)], name: &str| -> Vec<String> {
+            headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+                .collect()
+        };
+        let absent = [
+            "x-erpx-context-role",
+            "x-erpx-context-roles",
+            "x-erpx-context-module",
+            "x-erpx-context-destination",
+            "x-erpx-context-proof",
+        ];
+        let current = HttpLegalPortalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale.clone(),
+            Fake::new(),
+        )
+        .with_context(
+            Context::new(
+                "company-1",
+                "assign-1",
+                7,
+                3,
+                Some("main".to_owned()),
+                Some("legal".to_owned()),
+            )
+            .expect("test context"),
+        )
+        .with_context_user("u-1");
+        let headers = current.send_headers();
+        assert_eq!(values(&headers, "x-erpx-context-company"), ["company-1"]);
+        assert_eq!(values(&headers, "x-erpx-context-assignment"), ["assign-1"]);
+        assert_eq!(values(&headers, "x-erpx-context-revision"), ["7"]);
+        assert_eq!(
+            values(&headers, "x-erpx-context-assignment-version"),
+            ["3"]
+        );
+        assert_eq!(values(&headers, "x-erpx-workspace-branch"), ["main"]);
+        assert_eq!(values(&headers, "x-erpx-workspace-department"), ["legal"]);
+        assert_eq!(values(&headers, "x-erpx-context-user"), ["u-1"]);
+        for name in absent {
+            assert!(values(&headers, name).is_empty(), "{name}");
+        }
+        assert_eq!(values(&headers, "host"), ["acme.jesadakorn.com"]);
+        assert_eq!(values(&headers, "authorization"), ["Bearer current"]);
+        assert_eq!(values(&headers, "x-custom"), ["kept"]);
+        let unscoped = HttpLegalPortalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale,
+            Fake::new(),
+        )
+        .with_context_user("");
+        let headers = unscoped.send_headers();
+        for name in [
+            "x-erpx-context-company",
+            "x-erpx-context-assignment",
+            "x-erpx-context-revision",
+            "x-erpx-context-assignment-version",
+            "x-erpx-workspace-branch",
+            "x-erpx-workspace-department",
+            "x-erpx-context-user",
+        ] {
+            assert!(values(&headers, name).is_empty(), "{name}");
+        }
+        for name in absent {
+            assert!(values(&headers, name).is_empty(), "{name}");
+        }
+        assert_eq!(values(&headers, "host"), ["acme.jesadakorn.com"]);
+        assert_eq!(values(&headers, "authorization"), ["Bearer current"]);
+        assert_eq!(values(&headers, "x-custom"), ["kept"]);
+    }
+
+    #[test]
+    fn stale_context_record_stripped_from_get_and_post_headers() {
+        let stale: Vec<(String, String)> = [
+            ("authorization", "Bearer current"),
+            ("x-custom", "kept"),
+            ("x-erpx-context-record", "stale-record"),
+            ("X-ERPX-CONTEXT-RECORD", "stale-record-2"),
+            ("x-erpx-context-company", "stale-company"),
+            ("x-erpx-context-user", "stale-user"),
+            ("x-erpx-context-module", "stale-module"),
+            ("content-type", "text/plain"),
+            ("idempotency-key", "stale-key"),
+        ]
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+        let values = |headers: &[(String, String)], name: &str| -> Vec<String> {
+            headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+                .collect()
+        };
+        let scoped = HttpLegalPortalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale.clone(),
+            Fake::new(),
+        )
+        .with_context(
+            Context::new(
+                "company-1",
+                "assign-1",
+                7,
+                3,
+                Some("main".to_owned()),
+                Some("legal".to_owned()),
+            )
+            .expect("test context"),
+        )
+        .with_context_user("u-1");
+        let get_headers = scoped.send_headers();
+        assert!(values(&get_headers, "x-erpx-context-record").is_empty());
+        assert_eq!(values(&get_headers, "x-erpx-context-company"), ["company-1"]);
+        assert_eq!(values(&get_headers, "x-erpx-context-user"), ["u-1"]);
+        assert!(values(&get_headers, "x-erpx-context-module").is_empty());
+        assert_eq!(values(&get_headers, "authorization"), ["Bearer current"]);
+        assert_eq!(values(&get_headers, "x-custom"), ["kept"]);
+        let post_headers = scoped.write_headers("key-1", "application/json", None);
+        assert!(values(&post_headers, "x-erpx-context-record").is_empty());
+        assert_eq!(values(&post_headers, "content-type"), ["application/json"]);
+        assert_eq!(values(&post_headers, "idempotency-key"), ["key-1"]);
+        assert_eq!(values(&post_headers, "x-erpx-context-company"), ["company-1"]);
+        let enroll = scoped.enroll_headers("key-2", "application/json");
+        assert!(values(&enroll, "x-erpx-context-record").is_empty());
+        assert!(values(&enroll, "authorization").is_empty());
+        assert!(values(&enroll, "cookie").is_empty());
+        assert_eq!(values(&enroll, "origin"), ["http://127.0.0.1:4100"]);
+        assert_eq!(values(&enroll, "host"), ["127.0.0.1:4100"]);
+        let unscoped = HttpLegalPortalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale,
+            Fake::new(),
+        );
+        let bare = unscoped.send_headers();
+        assert!(values(&bare, "x-erpx-context-record").is_empty());
+        assert!(values(&bare, "x-erpx-context-company").is_empty());
+        assert!(values(&bare, "x-erpx-context-user").is_empty());
+        let ack = scoped
+            .do_command(&source(), &scope(), &PortalCommandInput::accept())
+            .expect("accept command");
+        assert_eq!(ack.id, "s1");
+        let posts = scoped.transport.posts.lock().unwrap();
+        assert_eq!(posts.len(), 1);
+        assert!(values(&posts[0].1, "x-erpx-context-record").is_empty());
+        assert_eq!(values(&posts[0].1, "x-erpx-context-company"), ["company-1"]);
+        assert_eq!(values(&posts[0].1, "x-erpx-context-user"), ["u-1"]);
+    }
+
+    #[test]
+    fn rejected_second_user_stamp_clears_prior_actor() {
+        let captured = vec![
+            ("authorization".to_owned(), "Bearer current".to_owned()),
+            ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+        ];
+        let values = |headers: &[(String, String)], name: &str| -> Vec<String> {
+            headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+                .collect()
+        };
+        for rejected in ["".to_owned(), "bad\u{7f}user".to_owned(), "a".repeat(257)] {
+            let stamped = HttpLegalPortalPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                captured.clone(),
+                Fake::new(),
+            )
+            .with_context_user("u-1")
+            .with_context_user(rejected);
+            let headers = stamped.send_headers();
+            assert!(values(&headers, "x-erpx-context-user").is_empty());
+            assert_eq!(values(&headers, "authorization"), ["Bearer current"]);
+        }
+        let replaced = HttpLegalPortalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            captured,
+            Fake::new(),
+        )
+        .with_context_user("u-1")
+        .with_context_user("u-2");
+        assert_eq!(
+            values(&replaced.send_headers(), "x-erpx-context-user"),
+            ["u-2"]
+        );
+    }
+
+    #[test]
+    fn replaced_actor_drops_held_attempt_context_keeps_it() {
+        let values = |headers: &[(String, String)], name: &str| -> Vec<String> {
+            headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+                .collect()
+        };
+        let held = || HeldAttempt {
+            scope: scope(),
+            attempt: Attempt::Command {
+                key: "11111111-1111-1111-1111-111111111111".to_owned(),
+                source: source(),
+                body: r#"{"action":"accept","shareId":"s1"}"#.to_owned(),
+            },
+            uncertain: true,
+        };
+        let seeded = || {
+            let stamped = port().with_context_user("u-1");
+            *stamped.held.lock().unwrap() = Some(held());
+            stamped
+        };
+        assert!(seeded().pending_action(&scope()).is_some());
+        let cleared = seeded().with_context_user("bad\u{7f}user");
+        assert_eq!(cleared.pending_action(&scope()), None);
+        assert!(values(&cleared.send_headers(), "x-erpx-context-user").is_empty());
+        let replaced = seeded().with_context_user("u-2");
+        assert_eq!(replaced.pending_action(&scope()), None);
+        assert_eq!(
+            values(&replaced.send_headers(), "x-erpx-context-user"),
+            ["u-2"]
+        );
+        let kept = seeded().with_context(
+            Context::new(
+                "company-1",
+                "assign-1",
+                7,
+                3,
+                Some("main".to_owned()),
+                Some("legal".to_owned()),
+            )
+            .expect("test context"),
+        );
+        assert!(kept.pending_action(&scope()).is_some());
+        assert_eq!(
+            values(&kept.send_headers(), "x-erpx-context-user"),
+            ["u-1"]
+        );
+        assert_eq!(
+            values(&kept.send_headers(), "x-erpx-context-company"),
+            ["company-1"]
+        );
+    }
+
+    #[test]
+    fn view_posts_exact_owner_wire_shape() {
+        let port = port();
+        let ack = port
+            .do_command(
+                &source(),
+                &scope(),
+                &PortalCommandInput::view("e1".to_owned()),
+            )
+            .expect("view command");
+        assert_eq!(ack.id, "s1");
+        let posts = port.transport.posts.lock().unwrap();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&posts[0].2).expect("posted body"),
+            serde_json::json!({"action":"view","shareId":"s1","envelopeId":"e1"})
+        );
+        assert_eq!(port.pending_action(&scope()), None);
+    }
+
+    #[test]
+    fn enroll_headers_pin_base_origin_and_host_without_session_stamps() {
+        let stale: Vec<(String, String)> = [
+            ("host", "acme.jesadakorn.com"),
+            ("origin", "https://evil.example.test"),
+            ("cookie", "session=secret"),
+            ("authorization", "Bearer secret"),
+            ("x-erpx-context-company", "stale-company"),
+            ("x-erpx-context-user", "stale-user"),
+            ("x-custom", "kept"),
+        ]
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+        let values = |headers: &[(String, String)], name: &str| -> Vec<String> {
+            headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+                .collect()
+        };
+        let pinned = HttpLegalPortalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale,
+            Fake::new(),
+        )
+        .enroll_headers("key-1", "application/json");
+        for absent in ["cookie", "authorization", "x-erpx-context-company", "x-erpx-context-user"]
+        {
+            assert!(values(&pinned, absent).is_empty(), "{absent}");
+        }
+        assert_eq!(values(&pinned, "origin"), ["http://127.0.0.1:4100"]);
+        assert_eq!(values(&pinned, "host"), ["127.0.0.1:4100"]);
+        assert_eq!(values(&pinned, "x-custom"), ["kept"]);
+        assert_eq!(values(&pinned, "idempotency-key"), ["key-1"]);
+        let unpinned =
+            HttpLegalPortalPort::new("", "acme", Vec::new(), Fake::new())
+                .enroll_headers("key-1", "application/json");
+        assert!(values(&unpinned, "origin").is_empty());
+        assert!(values(&unpinned, "host").is_empty());
+    }
+
+    #[test]
+    fn saved_attempt_never_loads_into_a_different_actor_scope() {
+        let ctx = |company: &str| {
+            Context::new(
+                company,
+                "assign-1",
+                7,
+                3,
+                Some("main".to_owned()),
+                Some("legal".to_owned()),
+            )
+            .expect("test context")
+        };
+        let held = HeldAttempt {
+            scope: scope(),
+            attempt: Attempt::Command {
+                key: "11111111-1111-1111-1111-111111111111".to_owned(),
+                source: source(),
+                body: r#"{"action":"accept","shareId":"s1"}"#.to_owned(),
+            },
+            uncertain: true,
+        };
+        let owner =
+            HttpLegalPortalPort::new("http://127.0.0.1:4100", "acme", Vec::new(), Fake::new())
+                .with_context(ctx("company-1"))
+                .with_context_user("u-a");
+        let raw = serialize_held(&held, &owner.url(""), &owner.scope_stamp());
+        let loaded = attempt_from_saved(&raw, &owner.url(""), &owner.scope_stamp())
+            .expect("same scope loads");
+        assert_eq!(loaded.0, held.attempt);
+        assert!(loaded.1);
+        let other_actor =
+            HttpLegalPortalPort::new("http://127.0.0.1:4100", "acme", Vec::new(), Fake::new())
+                .with_context(ctx("company-1"))
+                .with_context_user("u-b");
+        assert!(
+            attempt_from_saved(&raw, &other_actor.url(""), &other_actor.scope_stamp()).is_none()
+        );
+        let other_company =
+            HttpLegalPortalPort::new("http://127.0.0.1:4100", "acme", Vec::new(), Fake::new())
+                .with_context(ctx("company-2"))
+                .with_context_user("u-a");
+        assert!(
+            attempt_from_saved(&raw, &other_company.url(""), &other_company.scope_stamp())
+                .is_none()
+        );
+        let unscoped = port();
+        assert!(
+            attempt_from_saved(&raw, &unscoped.url(""), &unscoped.scope_stamp()).is_none()
+        );
+    }
+
+    #[test]
+    fn plain_scope_stamp_binds_requested_company_selector() {
+        let plain = |headers: Vec<(String, String)>| {
+            HttpLegalPortalPort::new("http://127.0.0.1:4100", "acme", headers, Fake::new())
+        };
+        let selector = |value: &str| {
+            vec![("x-erpx-requested-company".to_owned(), value.to_owned())]
+        };
+        let missing = plain(Vec::new());
+        assert_eq!(missing.scope_stamp(), "1:||0|");
+        let first = plain(selector("company-1"));
+        assert_eq!(first.scope_stamp(), "1:||1|9:company-1;");
+        assert_eq!(
+            first.scope_stamp(),
+            plain(selector("company-1")).scope_stamp()
+        );
+        assert_ne!(first.scope_stamp(), missing.scope_stamp());
+        assert_ne!(
+            first.scope_stamp(),
+            plain(selector("company-2")).scope_stamp()
+        );
+        assert_ne!(plain(selector("")).scope_stamp(), missing.scope_stamp());
+        let upper = plain(vec![(
+            "X-ERPX-REQUESTED-COMPANY".to_owned(),
+            "company-1".to_owned(),
+        )]);
+        assert_eq!(upper.scope_stamp(), first.scope_stamp());
+        let multi = |values: &[&str]| {
+            plain(
+                values
+                    .iter()
+                    .map(|value| {
+                        ("x-erpx-requested-company".to_owned(), (*value).to_owned())
+                    })
+                    .collect(),
+            )
+        };
+        assert_eq!(multi(&[""]).scope_stamp(), "1:||1|0:;");
+        assert_ne!(multi(&["1:||0|"]).scope_stamp(), missing.scope_stamp());
+        assert_ne!(
+            multi(&["ab", "c"]).scope_stamp(),
+            multi(&["a", "bc"]).scope_stamp()
+        );
+        assert_ne!(
+            multi(&["a;1:b"]).scope_stamp(),
+            multi(&["a", "b"]).scope_stamp()
+        );
+        assert_ne!(
+            multi(&["a|1:b;"]).scope_stamp(),
+            multi(&["a"]).scope_stamp()
+        );
+        assert_ne!(
+            multi(&["a", "b"]).scope_stamp(),
+            multi(&["b", "a"]).scope_stamp()
+        );
+        assert_ne!(
+            multi(&["a"]).scope_stamp(),
+            multi(&["a", "a"]).scope_stamp()
+        );
+        let framed_user = plain(Vec::new()).with_context_user("x|1|1:a;");
+        assert_eq!(framed_user.scope_stamp(), "9:|x|1|1:a;|0|");
+        assert_ne!(
+            framed_user.scope_stamp(),
+            plain(selector("a")).with_context_user("x").scope_stamp()
+        );
+        let held = HeldAttempt {
+            scope: scope(),
+            attempt: Attempt::Command {
+                key: "11111111-1111-1111-1111-111111111111".to_owned(),
+                source: source(),
+                body: r#"{"action":"accept","shareId":"s1"}"#.to_owned(),
+            },
+            uncertain: true,
+        };
+        let raw = serialize_held(&held, &first.url(""), &first.scope_stamp());
+        assert!(
+            attempt_from_saved(&raw, &first.url(""), &first.scope_stamp()).is_some()
+        );
+        let other = plain(selector("company-2"));
+        assert!(
+            attempt_from_saved(&raw, &other.url(""), &other.scope_stamp()).is_none()
+        );
+        assert!(
+            attempt_from_saved(&raw, &missing.url(""), &missing.scope_stamp()).is_none()
+        );
+    }
+
+    #[test]
+    fn pin_retry_after_5xx_and_malformed_success_reuses_key_and_blocks_change() {
+        let port = HttpLegalPortalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            Scripted::new(vec![
+                scripted_reply(
+                    500,
+                    r#"{"error":{"code":"INTERNAL_ERROR","message":"boom"}}"#,
+                ),
+                scripted_reply(
+                    200,
+                    r#"{"data":{"pinnedIds":null,"version":2,"extra":1}}"#,
+                ),
+                scripted_reply(200, r#"{"data":{"pinnedIds":["share:s1"],"version":2}}"#),
+                scripted_reply(200, r#"{"data":{"pinnedIds":["share:s1"],"version":2}}"#),
+            ]),
+        );
+        let input = PreferenceInput {
+            pinned_ids: Some(vec!["share:s1".to_owned()]),
+            expected_version: 1,
+        };
+        let other = PreferenceInput {
+            pinned_ids: Some(vec!["share:s2".to_owned()]),
+            expected_version: 1,
+        };
+        assert!(port.fetch_save_preferences(&input).is_err());
+        assert_eq!(
+            port.fetch_save_preferences(&other),
+            Err(LegalPortalError::Invalid(
+                "Check the previous shortcuts result before changing them.".into()
+            ))
+        );
+        assert!(port.fetch_save_preferences(&input).is_err());
+        port.fetch_save_preferences(&input).expect("pin replay");
+        port.fetch_save_preferences(&input).expect("save after success");
+        let posts = port.transport.posts.lock().unwrap();
+        assert_eq!(posts.len(), 4);
+        let key = |index: usize| {
+            header(&posts[index].1, "idempotency-key")
+                .expect("key header")
+                .to_owned()
+        };
+        assert_eq!(key(0), key(1));
+        assert_eq!(key(1), key(2));
+        assert_ne!(key(2), key(3));
+        assert_eq!(posts[0].2, posts[1].2);
+        assert_eq!(posts[1].2, posts[2].2);
+    }
+
+    #[test]
+    fn enroll_retry_after_5xx_and_malformed_success_reuses_key() {
+        let port = HttpLegalPortalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            Scripted::new(vec![
+                scripted_reply(
+                    503,
+                    r#"{"error":{"code":"INTERNAL_ERROR","message":"boom"}}"#,
+                ),
+                scripted_reply(200, r#"{"data":{"enrolled":true,"extra":1}}"#),
+                scripted_reply(200, r#"{"data":{"enrolled":true}}"#),
+                scripted_reply(200, r#"{"data":{"enrolled":true}}"#),
+            ]),
+        );
+        let input = EnrollInput {
+            token: "tok-1".to_owned(),
+            name: "Ada Lovelace".to_owned(),
+            password: "correct horse battery".to_owned(),
+        };
+        assert!(port.fetch_enroll(&input).is_err());
+        assert!(port.fetch_enroll(&input).is_err());
+        port.fetch_enroll(&input).expect("enroll replay");
+        port.fetch_enroll(&input).expect("enroll after success");
+        let posts = port.transport.posts.lock().unwrap();
+        assert_eq!(posts.len(), 4);
+        let key = |index: usize| {
+            header(&posts[index].1, "idempotency-key")
+                .expect("key header")
+                .to_owned()
+        };
+        assert_eq!(key(0), key(1));
+        assert_eq!(key(1), key(2));
+        assert_ne!(key(2), key(3));
+        assert_eq!(posts[0].2, posts[1].2);
+        assert_eq!(posts[1].2, posts[2].2);
+    }
+
+    #[test]
+    fn enroll_empty_token_never_reaches_transport() {
+        let port = HttpLegalPortalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            Scripted::new(vec![]),
+        );
+        let input = EnrollInput {
+            token: String::new(),
+            name: "Ada Lovelace".to_owned(),
+            password: "correct horse battery".to_owned(),
+        };
+        assert_eq!(
+            port.fetch_enroll(&input),
+            Err(LegalPortalError::Invalid("Invalid input.".into()))
+        );
+        assert!(port.transport.posts.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn enroll_new_token_after_uncertain_outcome_mints_fresh_key() {
+        let port = HttpLegalPortalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            Scripted::new(vec![
+                scripted_reply(
+                    503,
+                    r#"{"error":{"code":"INTERNAL_ERROR","message":"boom"}}"#,
+                ),
+                scripted_reply(200, r#"{"data":{"enrolled":true}}"#),
+            ]),
+        );
+        let first = EnrollInput {
+            token: "tok-1".to_owned(),
+            name: "Ada Lovelace".to_owned(),
+            password: "correct horse battery".to_owned(),
+        };
+        assert!(port.fetch_enroll(&first).is_err());
+        let changed = EnrollInput {
+            token: "tok-1".to_owned(),
+            name: "Ada Lovelace".to_owned(),
+            password: "a different passphrase".to_owned(),
+        };
+        assert_eq!(
+            port.fetch_enroll(&changed),
+            Err(LegalPortalError::Invalid(
+                "Check the previous enrollment result before changing your details.".into()
+            ))
+        );
+        let second = EnrollInput {
+            token: "tok-2".to_owned(),
+            ..first.clone()
+        };
+        port.fetch_enroll(&second).expect("enroll new token");
+        let posts = port.transport.posts.lock().unwrap();
+        assert_eq!(posts.len(), 2);
+        assert_ne!(
+            header(&posts[0].1, "idempotency-key"),
+            header(&posts[1].1, "idempotency-key")
+        );
+    }
 }

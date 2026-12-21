@@ -5,20 +5,21 @@ use dioxus::prelude::*;
 use crate::port::{
     ACCOUNT_KEYS, ACCOUNT_STATUSES, AccountFilter, BankEvidence, CashierPage, ChannelReport,
     ChargeCorrection,
-    ChargeCorrectionPage, Credit, CreditPage, Document, Entry, Folio,
+    ChargeCorrectionPage, Credit, CreditPage, Document, DocumentSummary, Entry, Folio,
     Guest, GuestAccount, GuestAccountDetail, GuestAccountPage, GuestFilter, GuestOption, GuestPage,
     HousekeepingPage, ITEM_KINDS, InventoryFilter, InventoryPage, Item, LOST_RELEASE_STATES,
     LostItem, MaintenanceBlock, Movement, Night, NightAuditPage, PAYMENT_METHODS, PartyOption,
     PacePoint,
     PmsError, PmsPort, RATE_MARKETS, REFUND_POCKETS, Refund, RoomTypeOption, TRANSFER_KINDS,
     TransferPage, TransferRequest,
-    PropertySettings, RangeReport, RateOption, ReportEntriesFilter, ReportEntry, ReportFilter,
+    PropertySettings, PropertySummary, RangeReport, RateOption, ReportEntriesFilter, ReportEntry,
+    ReportFilter,
     Reservation, ReservationDetail, ReservationFilter, ReservationGuestInput,
     ReservationLineInput, ReservationPage, ROOM_STATUSES, Room, RoomFilter, RoomPage,
     BookingEmail, BookingReadiness, BookingRoomContent, BookingSettings,
     SERVICE_STATES, SectionAction, SectionIntent, ServiceRequest, SettingsPage, Shift,
     StaffOption, STAY_STATUSES, Stay, StayAction, StayFilter, StayIntent, StayPage, Task,
-    TodayView, can_accounting_approve, can_accounting_prepare, can_approve, can_assign_room,
+    TodayView, can_accounting_approve, can_accounting_prepare, can_approve, can_assign_room, can_audit,
     can_adjustment, can_apply_deposit, can_audit_write, can_block, can_booking_fees_approve, can_booking_fees_prepare,
     can_booking_retry_email, can_booking_save,
     can_cancel, can_cashier, can_charge_add, can_check_in, can_checkout, can_change_guest,
@@ -533,6 +534,29 @@ pub fn refunds_for_account(refunds: &[Refund], account_id: &str) -> Vec<Refund> 
         .collect()
 }
 
+pub fn find_refund<'a>(refunds: &'a [Refund], id: &str) -> Option<&'a Refund> {
+    refunds.iter().find(|refund| refund.id == id)
+}
+
+pub fn picked_refund<'a>(want: &str, refund: Option<&'a Refund>) -> Option<&'a Refund> {
+    refund.filter(|refund| !want.is_empty() && refund.id == want)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefundAction {
+    Decide,
+    Pay,
+    None,
+}
+
+pub fn refund_record_action(state: &str) -> RefundAction {
+    match state {
+        "requested" => RefundAction::Decide,
+        "approved" => RefundAction::Pay,
+        _ => RefundAction::None,
+    }
+}
+
 pub fn transfer_state_label(state: &str) -> &str {
     match state {
         "pending" => "Pending verification",
@@ -707,6 +731,10 @@ pub fn can_open_shift(page: &CashierPage) -> bool {
     can_cashier(&page.permissions) && !page.user_id.is_empty() && !own_open_shift(page)
 }
 
+pub fn can_view_shifts(page: &CashierPage) -> bool {
+    can_cashier(&page.permissions) || can_approve(&page.permissions) || can_audit(&page.permissions)
+}
+
 fn minor_plain(minor: i64) -> String {
     let sign = if minor < 0 { "-" } else { "" };
     let abs = minor.unsigned_abs();
@@ -757,6 +785,28 @@ pub fn picked_record<'a>(
     }
     match value {
         Ok(Some(night)) => picked_night(want, Some(night)),
+        _ => None,
+    }
+}
+
+pub fn fresh_record<'a, T>(
+    want: Option<&str>,
+    got: Option<&'a (Option<String>, Result<Option<T>, PmsError>)>,
+) -> Option<&'a Result<Option<T>, PmsError>> {
+    match (want, got) {
+        (Some(want_id), Some((fetched, value))) if record_fresh(want_id, fetched.as_deref()) => {
+            Some(value)
+        }
+        _ => None,
+    }
+}
+
+pub fn stamped<'a, T>(
+    stamp_now: &str,
+    got: Option<&'a (Option<String>, Result<T, PmsError>)>,
+) -> Option<&'a Result<T, PmsError>> {
+    match got {
+        Some((Some(stamp), value)) if stamp == stamp_now => Some(value),
         _ => None,
     }
 }
@@ -2106,6 +2156,21 @@ fn use_section_submit(port: Arc<dyn PmsPort>) -> SectionSubmit {
     let queue = Callback::new(move |(target, action): (String, SectionAction)| {
         let prev = intent.read().clone();
         let got_now = submit.read();
+        if submit_in_flight(prev.is_some(), (*got_now).as_ref()) {
+            let same = prev
+                .as_ref()
+                .is_some_and(|item| item.target_id == target && item.action == action);
+            if !same {
+                let held_text = prev
+                    .as_ref()
+                    .map(|item| held_section_line(&item.action))
+                    .unwrap_or_default();
+                validation.set(Some(format!(
+                    "Those changes were not sent. The earlier result is still unknown, so retry can only resend {held_text}. Reload the record to check whether it landed before changing them."
+                )));
+            }
+            return;
+        }
         let uncertain_now = prev.is_some()
             && matches!((*got_now).as_ref(), Some(Err(PmsError::Unavailable(_))));
         if section_terms_changed(prev.as_ref(), &target, &action, uncertain_now) {
@@ -2123,6 +2188,7 @@ fn use_section_submit(port: Arc<dyn PmsPort>) -> SectionSubmit {
                 validation.set(None);
                 intent.set(Some(want));
                 let mut s = submit;
+                s.clear();
                 s.restart();
             }
             None => validation.set(Some(
@@ -2132,7 +2198,11 @@ fn use_section_submit(port: Arc<dyn PmsPort>) -> SectionSubmit {
         }
     });
     let retry = Callback::new(move |_: ()| {
+        if submit_in_flight(intent.read().is_some(), (*submit.read()).as_ref()) {
+            return;
+        }
         let mut s = submit;
+        s.clear();
         s.restart();
     });
     SectionSubmit {
@@ -2153,6 +2223,13 @@ struct SubmitState {
     locked: bool,
 }
 
+fn submit_in_flight(
+    held: bool,
+    got: Option<&Result<Option<serde_json::Value>, PmsError>>,
+) -> bool {
+    held && (got.is_none() || matches!(got, Some(Ok(None))))
+}
+
 fn submit_state(sub: &SectionSubmit) -> SubmitState {
     let held = sub.intent.read().clone();
     let got = sub.submit.read();
@@ -2161,7 +2238,7 @@ fn submit_state(sub: &SectionSubmit) -> SubmitState {
         (Some(Err(error)), Some(_)) => (false, Some(error.clone())),
         _ => (false, None),
     };
-    let submitting = held.is_some() && (*got).is_none();
+    let submitting = submit_in_flight(held.is_some(), (*got).as_ref());
     let uncertain = matches!(&submit_error, Some(PmsError::Unavailable(_)));
     SubmitState {
         locked: submitting || uncertain,
@@ -2226,24 +2303,50 @@ fn use_submit_refresh(sub: SectionSubmit, done: Callback<()>) {
 
 #[allow(non_snake_case)]
 pub fn PmsHome(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let scope = night_scope_key(&holding_slug, &port);
+    rsx! {
+        PmsHomeBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn PmsHomeBodyView(port: Port, holding_slug: String) -> Element {
+    PmsHomeBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn PmsHomeBody(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let stamp_now = night_scope_key(&holding_slug, &port);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let rooms = use_resource(move || {
         let p = first.clone();
-        async move { p.list_rooms(None).await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (Some(stamp), p.list_rooms(None).await)
+        }
     });
     let second = port.clone();
     let stays = use_resource(move || {
         let p = second.clone();
-        async move { p.list_stays(None).await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (Some(stamp), p.list_stays(None).await)
+        }
     });
     let got_rooms = rooms.read();
-    let (room_value, room_caption) = tile(view((*got_rooms).as_ref()), |page: &RoomPage| {
-        (page.items.len(), page.next_cursor.is_some())
-    });
+    let (room_value, room_caption) =
+        tile(view(stamped(&stamp_now, (*got_rooms).as_ref())), |page: &RoomPage| {
+            (page.items.len(), page.next_cursor.is_some())
+        });
     let got_stays = stays.read();
-    let (stay_value, stay_caption) = tile(view((*got_stays).as_ref()), |page: &StayPage| {
-        (page.items.len(), page.next_cursor.is_some())
-    });
+    let (stay_value, stay_caption) =
+        tile(view(stamped(&stamp_now, (*got_stays).as_ref())), |page: &StayPage| {
+            (page.items.len(), page.next_cursor.is_some())
+        });
     rsx! {
         div { class: "pms-root",
             style { "{CSS}" }
@@ -2258,6 +2361,232 @@ pub fn PmsHome(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                     span { class: "pms-tile-label", "Front desk stays" }
                     span { class: "pms-tile-value", "{stay_value}" }
                     span { class: "pms-tile-caption", "{stay_caption}" }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrontCompanyChoice {
+    pub id: String,
+    pub label: String,
+    pub holding: String,
+    pub slug: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FrontAccess {
+    Redirect(String),
+    Picker(Vec<FrontCompanyChoice>),
+    Denied,
+}
+
+pub const FRONT_NO_LOCATION_TEXT: &str =
+    "No available locations for this account. Contact your company administrator.";
+
+pub const FRONT_CUSTOMIZE_DENIED_TEXT: &str =
+    "Customizing shortcuts is not available in this front. Saved shortcut preferences are not supported here.";
+
+pub const FRONT_ERP_DENIED_TEXT: &str =
+    "Back to ERP is not available from this front.";
+
+fn encode_segment(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        let plain = byte.is_ascii_alphanumeric()
+            || matches!(byte, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')');
+        if plain {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+pub fn front_visible_path(holding: &str, slug: &str) -> String {
+    format!("/{}/{}", encode_segment(holding), encode_segment(slug))
+}
+
+pub fn front_company_href(choice: &FrontCompanyChoice) -> String {
+    front_visible_path(&choice.holding, &choice.slug)
+}
+
+pub fn front_remembered_allowed(
+    remembered: &str,
+    choices: &[FrontCompanyChoice],
+    locations: &[&str],
+) -> bool {
+    let parts: Vec<&str> = remembered.split('/').filter(|part| !part.is_empty()).collect();
+    parts.len() >= 3
+        && choices
+            .iter()
+            .any(|choice| remembered.starts_with(&format!("{}/", front_company_href(choice))))
+        && locations
+            .iter()
+            .any(|location| remembered.contains(&format!("/{location}/")))
+}
+
+pub fn front_access_decision(
+    choices: Vec<FrontCompanyChoice>,
+    remembered: Option<String>,
+    location_paths: &[&str],
+    choose: bool,
+) -> FrontAccess {
+    if !choose {
+        if let Some(target) = &remembered {
+            if front_remembered_allowed(target, &choices, location_paths) {
+                return FrontAccess::Redirect(target.clone());
+            }
+        }
+    }
+    if choices.len() == 1 {
+        return FrontAccess::Redirect(front_company_href(&choices[0]));
+    }
+    if choices.is_empty() {
+        FrontAccess::Denied
+    } else {
+        FrontAccess::Picker(choices)
+    }
+}
+
+pub fn authorized_front_companies(
+    choices: &[FrontCompanyChoice],
+    allowed_ids: &[String],
+) -> Vec<FrontCompanyChoice> {
+    choices
+        .iter()
+        .filter(|choice| allowed_ids.iter().any(|id| id == &choice.id))
+        .cloned()
+        .collect()
+}
+
+pub fn pick_front_company(choices: &[FrontCompanyChoice], id: &str) -> Pick {
+    match choices.iter().find(|choice| choice.id == id) {
+        Some(choice) => Pick::Show(choice.id.clone()),
+        None => Pick::Missing(id.to_owned()),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrontQuickItem {
+    pub id: String,
+    pub title: String,
+    pub href: String,
+}
+
+pub fn front_company_items(choices: &[FrontCompanyChoice]) -> Vec<FrontQuickItem> {
+    choices
+        .iter()
+        .map(|choice| FrontQuickItem {
+            id: choice.id.clone(),
+            title: choice.label.clone(),
+            href: front_company_href(choice),
+        })
+        .collect()
+}
+
+pub fn front_quick_visible(
+    choices: &[FrontCompanyChoice],
+    preferred: Option<&[String]>,
+) -> Vec<FrontQuickItem> {
+    let items = front_company_items(choices);
+    match preferred {
+        None => items.into_iter().take(6).collect(),
+        Some(ids) => ids
+            .iter()
+            .filter_map(|id| items.iter().find(|item| &item.id == id).cloned())
+            .take(6)
+            .collect(),
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn FrontAccess(
+    choices: Vec<FrontCompanyChoice>,
+    remembered: Option<String>,
+    location_paths: Vec<String>,
+    choose: bool,
+    error: Option<PmsError>,
+) -> Element {
+    let paths: Vec<&str> = location_paths.iter().map(|path| path.as_str()).collect();
+    let decision = front_access_decision(choices, remembered, &paths, choose);
+    let rows_data: Vec<(String, String, String)> = match &decision {
+        FrontAccess::Picker(companies) => companies
+            .iter()
+            .map(|company| {
+                (
+                    company.id.clone(),
+                    company.label.clone(),
+                    front_company_href(company),
+                )
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let quick_data: Vec<(String, String, String)> = match &decision {
+        FrontAccess::Picker(companies) => front_quick_visible(companies, None)
+            .iter()
+            .map(|item| (item.id.clone(), item.title.clone(), item.href.clone()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    rsx! {
+        div { class: "pms-root",
+            style { "{CSS}" }
+            a { href: "#front-company-list", "Skip to company list" }
+            {head("Choose a company to begin", "Hotel operations")}
+            p { class: "pms-muted", "Choose a company and location your account can access. This device will remember your last location." }
+            if let Some(error) = &error {
+                {fail_block(error, Callback::new(|_: ()| {}))}
+            }
+            if error.is_none() {
+                match &decision {
+                    FrontAccess::Redirect(href) => rsx! {
+                        p { class: "pms-muted",
+                            "Continue to "
+                            a { href: "{href}", "{href}" }
+                        }
+                    },
+                    FrontAccess::Picker(_) => rsx! {
+                        aside { class: "pms-card", aria_label: "Company shortcuts",
+                            section { aria_label: "Quick access",
+                                div { class: "pms-rows",
+                                    for (id, title, href) in quick_data {
+                                        a {
+                                            key: "{id}",
+                                            class: "pms-row",
+                                            href: "{href}",
+                                            span { class: "pms-row-title", "{title}" }
+                                            span { class: "pms-row-sub", "{href}" }
+                                        }
+                                    }
+                                }
+                                p { class: "pms-muted", role: "status", "{FRONT_CUSTOMIZE_DENIED_TEXT}" }
+                            }
+                        }
+                        p { class: "pms-muted", role: "status", "{FRONT_ERP_DENIED_TEXT}" }
+                        section { class: "pms-card", id: "front-company-list", aria_label: "Available companies",
+                            div { class: "pms-rows",
+                                for (id, label, href) in rows_data {
+                                    a {
+                                        key: "{id}",
+                                        class: "pms-row",
+                                        href: "{href}",
+                                        span { class: "pms-row-title", "{label}" }
+                                        span { class: "pms-row-sub", "{href}" }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    FrontAccess::Denied => rsx! {
+                        div { class: "pms-empty", id: "front-company-list",
+                            p { class: "pms-muted", role: "status", "{FRONT_NO_LOCATION_TEXT}" }
+                            p { class: "pms-muted", role: "status", "{FRONT_ERP_DENIED_TEXT}" }
+                        }
+                    },
                 }
             }
         }
@@ -2427,8 +2756,23 @@ pub fn room_status_label(status: &str) -> &str {
     }
 }
 
+#[component]
+fn StayWithRoomView(port: Port, holding_slug: String, stay: Stay) -> Element {
+    StayWithRoom(port.0, holding_slug, stay)
+}
+
 #[allow(non_snake_case)]
-fn StayWithRoom(port: Arc<dyn PmsPort>, stay: Stay) -> Element {
+fn StayWithRoom(port: Arc<dyn PmsPort>, holding_slug: String, stay: Stay) -> Element {
+    let stamp_now = format!(
+        "{}\u{1f}{}\u{1f}{}",
+        night_scope_key(&holding_slug, &port),
+        stay.id,
+        stay.room_id
+    );
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let mut shown = use_signal(|| false);
     let first = port.clone();
     let room_id = stay.room_id.clone();
@@ -2436,15 +2780,18 @@ fn StayWithRoom(port: Arc<dyn PmsPort>, stay: Stay) -> Element {
         let p = first.clone();
         let room_id = room_id.clone();
         async move {
-            if !shown.read().clone() || room_id.trim().is_empty() {
+            let stamp = live_stamp.read().clone();
+            let value = if !shown.read().clone() || room_id.trim().is_empty() {
                 Ok(None)
             } else {
                 p.get_room(&room_id).await
-            }
+            };
+            (Some(stamp), value)
         }
     });
     let is_shown = shown.read().clone();
     let got = record.read();
+    let fresh = stamped(&stamp_now, (*got).as_ref());
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -2463,7 +2810,7 @@ fn StayWithRoom(port: Arc<dyn PmsPort>, stay: Stay) -> Element {
                 }
                 if is_shown {
                     h3 { class: "pms-h3", "Room {stay.room_id}" }
-                    match view((*got).as_ref()) {
+                    match view(fresh) {
                         View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry),
                         View::Ready(Some(room)) => room_detail(room),
@@ -2523,8 +2870,22 @@ fn folio_detail(folio: &Folio) -> Element {
     }
 }
 
+#[component]
+fn StayFolioView(port: Port, holding_slug: String, stay: Stay) -> Element {
+    StayFolio(port.0, holding_slug, stay)
+}
+
 #[allow(non_snake_case)]
-fn StayFolio(port: Arc<dyn PmsPort>, stay: Stay) -> Element {
+fn StayFolio(port: Arc<dyn PmsPort>, holding_slug: String, stay: Stay) -> Element {
+    let stamp_now = format!(
+        "{}\u{1f}{}",
+        night_scope_key(&holding_slug, &port),
+        stay.id
+    );
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let mut shown = use_signal(|| false);
     let first = port.clone();
     let stay_id = stay.id.clone();
@@ -2532,15 +2893,18 @@ fn StayFolio(port: Arc<dyn PmsPort>, stay: Stay) -> Element {
         let p = first.clone();
         let stay_id = stay_id.clone();
         async move {
-            if !shown.read().clone() {
+            let stamp = live_stamp.read().clone();
+            let value = if !shown.read().clone() {
                 Ok(None)
             } else {
                 p.get_folio(&stay_id).await
-            }
+            };
+            (Some(stamp), value)
         }
     });
     let is_shown = shown.read().clone();
     let got = record.read();
+    let fresh = stamped(&stamp_now, (*got).as_ref());
     let open = Callback::new(move |_: ()| {
         shown.set(true);
         let mut r = record;
@@ -2566,7 +2930,7 @@ fn StayFolio(port: Arc<dyn PmsPort>, stay: Stay) -> Element {
             }
             if is_shown {
                 h3 { class: "pms-h3", "Folio" }
-                match view((*got).as_ref()) {
+                match view(fresh) {
                     View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(folio)) => rsx! {
@@ -2587,8 +2951,36 @@ fn StayFolio(port: Arc<dyn PmsPort>, stay: Stay) -> Element {
     }
 }
 
+#[component]
+fn StayActionsView(port: Port, holding_slug: String, stay: Stay, done: Callback<()>) -> Element {
+    StayActions(port.0, holding_slug, stay, done)
+}
+
 #[allow(non_snake_case)]
-fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Element {
+fn StayActions(
+    port: Arc<dyn PmsPort>,
+    holding_slug: String,
+    stay: Stay,
+    done: Callback<()>,
+) -> Element {
+    let stamp_now = format!(
+        "{}\u{1f}{}\u{1f}{}",
+        night_scope_key(&holding_slug, &port),
+        stay.id,
+        stay.reservation_id
+    );
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
+    let mut live_port = use_signal(|| port.clone());
+    if !Arc::ptr_eq(&live_port.read().clone(), &port) {
+        live_port.set(port.clone());
+    }
+    let mut live_stay = use_signal(|| stay.clone());
+    if *live_stay.read() != stay {
+        live_stay.set(stay.clone());
+    }
     let mut d_cancel = use_signal(String::new);
     let mut d_noshow = use_signal(String::new);
     let mut d_late = use_signal(String::new);
@@ -2606,26 +2998,31 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
     let mut d_upgrade_room = use_signal(String::new);
     let mut d_upgrade_rate = use_signal(String::new);
     let mut d_upgrade_reason = use_signal(String::new);
+    let mut live_dates_id = use_signal(|| stay.id.clone());
+    if *live_dates_id.read() != stay.id {
+        live_dates_id.set(stay.id.clone());
+        d_dates_arrival.set(stay.arrival.clone());
+        d_dates_departure.set(stay.departure.clone());
+    }
     let mut intent = use_signal(|| None::<StayIntent>);
     let mut validation = use_signal(|| None::<String>);
     let mut refreshed = use_signal(|| None::<String>);
-    let second = port.clone();
-    let submit = use_resource(move || {
-        let p = second.clone();
-        async move {
-            match intent.read().clone() {
-                Some(want) => p.stay_action(&want).await.map(Some),
-                None => Ok(None),
-            }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match intent.read().clone() {
+            Some(want) => p.stay_action(&want).await.map(Some),
+            None => Ok(None),
         }
     });
     let frontdesk_ok = can_frontdesk(&stay.permissions);
-    let room_gate = frontdesk_ok && (can_assign_room(&stay.state) || can_move_room(&stay.state));
-    let third = port.clone();
-    let rooms = use_resource(move || {
-        let p = third.clone();
-        async move {
-            if !room_gate {
+    let rooms = use_resource(move || async move {
+        let stamp = live_stamp.read().clone();
+        let p = live_port.read().clone();
+        let cur = live_stay.read().clone();
+        let value = async {
+            if !(can_frontdesk(&cur.permissions)
+                && (can_assign_room(&cur.state) || can_move_room(&cur.state)))
+            {
                 return Ok(None);
             }
             let mut items: Vec<Room> = Vec::new();
@@ -2641,36 +3038,34 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
             }
             Ok(Some(items))
         }
+        .await;
+        (Some(stamp), value)
     });
     let retry_rooms = Callback::new(move |_: ()| {
         let mut r = rooms;
         r.restart();
     });
-    let guest_gate = frontdesk_ok && can_change_guest(&stay.state);
-    let fourth = port.clone();
-    let guest_stay_id = stay.id.clone();
-    let guests = use_resource(move || {
-        let p = fourth.clone();
-        let guest_stay_id = guest_stay_id.clone();
-        async move {
-            if !guest_gate {
-                return Ok(None);
-            }
-            p.list_guests(&guest_stay_id).await.map(Some)
-        }
+    let guests = use_resource(move || async move {
+        let stamp = live_stamp.read().clone();
+        let p = live_port.read().clone();
+        let cur = live_stay.read().clone();
+        let value = if !(can_frontdesk(&cur.permissions) && can_change_guest(&cur.state)) {
+            Ok(None)
+        } else {
+            p.list_guests(&cur.id).await.map(Some)
+        };
+        (Some(stamp), value)
     });
     let retry_guests = Callback::new(move |_: ()| {
         let mut r = guests;
         r.restart();
     });
-    let route_gate = frontdesk_ok && can_route_guest_account(&stay.state);
-    let fifth = port.clone();
-    let route_stay = stay.clone();
-    let accounts = use_resource(move || {
-        let p = fifth.clone();
-        let route_stay = route_stay.clone();
-        async move {
-            if !route_gate {
+    let accounts = use_resource(move || async move {
+        let stamp = live_stamp.read().clone();
+        let p = live_port.read().clone();
+        let cur = live_stay.read().clone();
+        let value = async {
+            if !(can_frontdesk(&cur.permissions) && can_route_guest_account(&cur.state)) {
                 return Ok(None);
             }
             let filter = AccountFilter::default();
@@ -2685,26 +3080,27 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
                 }
                 cursor = page.next_cursor;
             }
-            Ok(Some(route_account_options(&items, &route_stay)))
+            Ok(Some(route_account_options(&items, &cur)))
         }
+        .await;
+        (Some(stamp), value)
     });
     let retry_accounts = Callback::new(move |_: ()| {
         let mut r = accounts;
         r.restart();
     });
-    let detail_gate =
-        frontdesk_ok && (can_change_dates(&stay.state) || can_upgrade(&stay.state));
-    let sixth = port.clone();
-    let detail_reservation_id = stay.reservation_id.clone();
-    let detail = use_resource(move || {
-        let p = sixth.clone();
-        let detail_reservation_id = detail_reservation_id.clone();
-        async move {
-            if !detail_gate || detail_reservation_id.trim().is_empty() {
-                return Ok(None);
-            }
-            p.get_reservation(&detail_reservation_id).await.map(Some)
-        }
+    let detail = use_resource(move || async move {
+        let stamp = live_stamp.read().clone();
+        let p = live_port.read().clone();
+        let cur = live_stay.read().clone();
+        let gate = can_frontdesk(&cur.permissions)
+            && (can_change_dates(&cur.state) || can_upgrade(&cur.state));
+        let value = if !gate || cur.reservation_id.trim().is_empty() {
+            Ok(None)
+        } else {
+            p.get_reservation(&cur.reservation_id).await.map(Some)
+        };
+        (Some(stamp), value)
     });
     let retry_detail = Callback::new(move |_: ()| {
         let mut r = detail;
@@ -2720,7 +3116,7 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
         (Some(Err(error)), Some(_)) => (false, Some(error.clone())),
         _ => (false, None),
     };
-    let submitting = held.is_some() && (*got_submit).is_none();
+    let submitting = submit_in_flight(held.is_some(), (*got_submit).as_ref());
     let preview_done = done_ok
         && matches!(
             held.as_ref().map(|want| &want.action),
@@ -2757,12 +3153,13 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
     let guest_ok = frontdesk_ok && can_change_guest(&stay.state);
     let route_ok = frontdesk_ok && can_route_guest_account(&stay.state);
     let got_rooms = rooms.read();
+    let fresh_rooms = stamped(&stamp_now, (*got_rooms).as_ref());
     let (room_opts, all_rooms, rooms_error, rooms_waiting): (
         Vec<Room>,
         Vec<Room>,
         Option<PmsError>,
         bool,
-    ) = match view((*got_rooms).as_ref()) {
+    ) = match view(fresh_rooms) {
         View::Wait => (Vec::new(), Vec::new(), None, true),
         View::Fail(error) => (Vec::new(), Vec::new(), Some(error.clone()), false),
         View::Ready(Some(list)) => (
@@ -2781,8 +3178,9 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
         View::Ready(None) => (Vec::new(), Vec::new(), None, false),
     };
     let got_guests = guests.read();
+    let fresh_guests = stamped(&stamp_now, (*got_guests).as_ref());
     let (guest_opts, guests_error, guests_waiting): (Vec<GuestOption>, Option<PmsError>, bool) =
-        match view((*got_guests).as_ref()) {
+        match view(fresh_guests) {
             View::Wait => (Vec::new(), None, true),
             View::Fail(error) => (Vec::new(), Some(error.clone()), false),
             View::Ready(Some(list)) => (
@@ -2796,22 +3194,24 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
             View::Ready(None) => (Vec::new(), None, false),
         };
     let got_accounts = accounts.read();
+    let fresh_accounts = stamped(&stamp_now, (*got_accounts).as_ref());
     let (account_opts, accounts_error, accounts_waiting): (
         Vec<GuestAccount>,
         Option<PmsError>,
         bool,
-    ) = match view((*got_accounts).as_ref()) {
+    ) = match view(fresh_accounts) {
         View::Wait => (Vec::new(), None, true),
         View::Fail(error) => (Vec::new(), Some(error.clone()), false),
         View::Ready(Some(list)) => (list.clone(), None, false),
         View::Ready(None) => (Vec::new(), None, false),
     };
     let got_detail = detail.read();
+    let fresh_detail = stamped(&stamp_now, (*got_detail).as_ref());
     let (detail_view, detail_error, detail_waiting): (
         Option<ReservationDetail>,
         Option<PmsError>,
         bool,
-    ) = match view((*got_detail).as_ref()) {
+    ) = match view(fresh_detail) {
         View::Wait => (None, None, true),
         View::Fail(error) => (None, Some(error.clone()), false),
         View::Ready(Some(found)) => (found.clone(), None, false),
@@ -2849,8 +3249,6 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
         .unwrap_or_default();
     let stay_for_terms = stay.clone();
     let dates_business = business_date_now.clone();
-    let stay_arrival_reset = stay.arrival.clone();
-    let stay_departure_reset = stay.departure.clone();
     let account_now = d_account.read().clone();
     let account_btn = if submitting {
         "Working…"
@@ -2888,6 +3286,21 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
     let queue = Callback::new(move |action: StayAction| {
         let prev = intent.read().clone();
         let got_now = submit.read();
+        if submit_in_flight(prev.is_some(), (*got_now).as_ref()) {
+            let same = prev
+                .as_ref()
+                .is_some_and(|item| item.stay_id == stay.id && item.action == action);
+            if !same {
+                let held_text = prev
+                    .as_ref()
+                    .map(|item| held_line(&item.action, &held_currency))
+                    .unwrap_or_default();
+                validation.set(Some(format!(
+                    "Those changes were not sent. The earlier result is still unknown, so retry can only resend {held_text}. Reload the stay to check whether it landed, then make any change there."
+                )));
+            }
+            return;
+        }
         let uncertain_now = prev.is_some()
             && matches!((*got_now).as_ref(), Some(Err(PmsError::Unavailable(_))));
         if terms_changed(prev.as_ref(), &stay.id, &action, uncertain_now) {
@@ -2905,6 +3318,7 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
                 validation.set(None);
                 intent.set(Some(want));
                 let mut s = submit;
+                s.clear();
                 s.restart();
             }
             None => validation.set(Some(
@@ -2914,7 +3328,11 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
         }
     });
     let retry_submit = Callback::new(move |_: ()| {
+        if submit_in_flight(intent.read().is_some(), (*submit.read()).as_ref()) {
+            return;
+        }
         let mut s = submit;
+        s.clear();
         s.restart();
     });
     use_effect(move || {
@@ -2926,13 +3344,14 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
         if let Some(key) = key {
             if refreshed.read().as_deref() != Some(key.as_str()) {
                 refreshed.set(Some(key));
+                let dates = live_stay.read().clone();
                 d_room.set(String::new());
                 d_room_reason.set(String::new());
                 d_noshow.set(String::new());
                 d_guest.set(String::new());
                 d_account.set(String::new());
-                d_dates_arrival.set(stay_arrival_reset.clone());
-                d_dates_departure.set(stay_departure_reset.clone());
+                d_dates_arrival.set(dates.arrival.clone());
+                d_dates_departure.set(dates.departure.clone());
                 d_dates_rate.set(String::new());
                 d_dates_reason.set(String::new());
                 d_upgrade_room.set(String::new());
@@ -3455,6 +3874,19 @@ fn StayActions(port: Arc<dyn PmsPort>, stay: Stay, done: Callback<()>) -> Elemen
 
 #[allow(non_snake_case)]
 pub fn RoomList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let scope = night_scope_key(&holding_slug, &port);
+    rsx! {
+        RoomListBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn RoomListBodyView(port: Port, holding_slug: String) -> Element {
+    RoomListBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn RoomListBody(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let mut d_status = use_signal(|| String::new());
     let mut d_q = use_signal(|| String::new());
     let mut d_building = use_signal(|| String::new());
@@ -3465,34 +3897,51 @@ pub fn RoomList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let mut applied = use_signal(|| RoomFilter::default());
     let mut form_error = use_signal(|| None::<String>);
     let mut cursor = use_signal(|| None::<String>);
+    let stamp_now = night_scope_key(&holding_slug, &port);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
+    let mut live_pick = use_signal(|| stamp_now.clone());
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
         async move {
+            let stamp = live_stamp.read().clone();
             let filter = applied.read().clone();
             let cur = cursor.read().clone();
-            p.list_rooms_in(&filter, cur.as_deref()).await
+            (Some(stamp), p.list_rooms_in(&filter, cur.as_deref()).await)
         }
     });
     let mut picked = use_signal(|| None::<String>);
+    let stamp_rec_now = format!(
+        "{}\u{1f}{}",
+        stamp_now,
+        picked.read().clone().unwrap_or_default()
+    );
+    if *live_pick.read() != stamp_rec_now {
+        live_pick.set(stamp_rec_now.clone());
+    }
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
         async move {
+            let stamp = live_pick.read().clone();
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_room(&id).await,
-                None => Ok(None),
+                Some(id) => (Some(stamp), p.get_room(&id).await),
+                None => (None, Ok(None)),
             }
         }
     });
     let got = list.read();
-    let (rows, list_error, next_cursor) = match view((*got).as_ref()) {
+    let fresh_list = stamped(&stamp_now, (*got).as_ref());
+    let (rows, list_error, next_cursor) = match view(fresh_list) {
         View::Ready(page) => (room_rows(page), None, page.next_cursor.clone()),
         View::Fail(error) => (Vec::new(), Some(error.clone()), None),
         View::Wait => (Vec::new(), None, None),
     };
-    let waiting = (*got).is_none();
+    let waiting = fresh_list.is_none();
     let is_filtered = !applied.read().is_default();
     let want = picked.read().clone();
     let got_record = record.read();
@@ -3516,6 +3965,7 @@ pub fn RoomList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let page_now = page_no(cursor_now.as_deref());
     let has_next = next_cursor.is_some();
     let next_now = next_cursor.clone();
+    let fresh_record = fresh_record(Some(stamp_rec_now.as_str()), (*got_record).as_ref());
     rsx! {
         div { class: "pms-root",
             style { "{CSS}" }
@@ -3705,7 +4155,7 @@ pub fn RoomList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
             if let Some(id) = &want {
                 section { class: "pms-card", aria_label: "Room record",
                     h2 { class: "pms-h2", "Room {id}" }
-                    match view((*got_record).as_ref()) {
+                    match view(fresh_record) {
                         View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(room)) => room_detail(room),
@@ -3723,17 +4173,41 @@ pub fn RoomRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
+    let scope = format!("{}\u{1f}{id}", night_scope_key(&holding_slug, &port));
+    rsx! {
+        RoomRecordBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn RoomRecordBodyView(port: Port, holding_slug: String, id: String) -> Element {
+    RoomRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn RoomRecordBody(
+    port: Arc<dyn PmsPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let stamp_now = format!("{}\u{1f}{id}", night_scope_key(&holding_slug, &port));
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
         async move {
-            if want.is_empty() {
+            let stamp = live_stamp.read().clone();
+            let value = if want.is_empty() {
                 Ok(None)
             } else {
                 p.get_room(&want).await
-            }
+            };
+            (Some(stamp), value)
         }
     });
     let got = record.read();
@@ -3746,7 +4220,7 @@ pub fn RoomRecord(
             style { "{CSS}" }
             {head("Room", &holding_slug)}
             section { class: "pms-card", aria_label: "Room record",
-                match view((*got).as_ref()) {
+                match view(stamped(&stamp_now, (*got).as_ref())) {
                     View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(room)) => room_detail(room),
@@ -3759,6 +4233,19 @@ pub fn RoomRecord(
 
 #[allow(non_snake_case)]
 pub fn StayList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let scope = night_scope_key(&holding_slug, &port);
+    rsx! {
+        StayListBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn StayListBodyView(port: Port, holding_slug: String) -> Element {
+    StayListBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn StayListBody(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let mut d_status = use_signal(|| String::new());
     let mut d_q = use_signal(|| String::new());
     let mut d_from = use_signal(|| String::new());
@@ -3766,34 +4253,51 @@ pub fn StayList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let mut applied = use_signal(|| StayFilter::default());
     let mut form_error = use_signal(|| None::<String>);
     let mut cursor = use_signal(|| None::<String>);
+    let stamp_now = night_scope_key(&holding_slug, &port);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
+    let mut live_pick = use_signal(|| stamp_now.clone());
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
         async move {
+            let stamp = live_stamp.read().clone();
             let filter = applied.read().clone();
             let cur = cursor.read().clone();
-            p.list_stays_in(&filter, cur.as_deref()).await
+            (Some(stamp), p.list_stays_in(&filter, cur.as_deref()).await)
         }
     });
     let mut picked = use_signal(|| None::<String>);
+    let stamp_rec_now = format!(
+        "{}\u{1f}{}",
+        stamp_now,
+        picked.read().clone().unwrap_or_default()
+    );
+    if *live_pick.read() != stamp_rec_now {
+        live_pick.set(stamp_rec_now.clone());
+    }
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
         async move {
+            let stamp = live_pick.read().clone();
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_stay(&id).await,
-                None => Ok(None),
+                Some(id) => (Some(stamp), p.get_stay(&id).await),
+                None => (None, Ok(None)),
             }
         }
     });
     let got = list.read();
-    let (rows, list_error, next_cursor) = match view((*got).as_ref()) {
+    let fresh_list = stamped(&stamp_now, (*got).as_ref());
+    let (rows, list_error, next_cursor) = match view(fresh_list) {
         View::Ready(page) => (stay_rows(page), None, page.next_cursor.clone()),
         View::Fail(error) => (Vec::new(), Some(error.clone()), None),
         View::Wait => (Vec::new(), None, None),
     };
-    let waiting = (*got).is_none();
+    let waiting = fresh_list.is_none();
     let is_filtered = !applied.read().is_default();
     let want = picked.read().clone();
     let got_record = record.read();
@@ -3820,6 +4324,7 @@ pub fn StayList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         let mut r = record;
         r.restart();
     });
+    let fresh_record = fresh_record(Some(stamp_rec_now.as_str()), (*got_record).as_ref());
     rsx! {
         div { class: "pms-root",
             style { "{CSS}" }
@@ -3976,14 +4481,14 @@ pub fn StayList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
             if let Some(id) = &want {
                 section { class: "pms-card", aria_label: "Stay record",
                     h2 { class: "pms-h2", "Stay {id}" }
-                    match view((*got_record).as_ref()) {
+                    match view(fresh_record) {
                         View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(stay)) => rsx! {
                             {stay_detail(stay)}
-                            {StayWithRoom(port.clone(), stay.clone())}
-                            {StayFolio(port.clone(), stay.clone())}
-                            {StayActions(port.clone(), stay.clone(), refresh_stay)}
+                            StayWithRoomView { port: Port(port.clone()), holding_slug: holding_slug.clone(), stay: stay.clone() }
+                            StayFolioView { port: Port(port.clone()), holding_slug: holding_slug.clone(), stay: stay.clone() }
+                            StayActionsView { port: Port(port.clone()), holding_slug: holding_slug.clone(), stay: stay.clone(), done: refresh_stay }
                         },
                         View::Ready(None) => not_found("Stay not found"),
                     }
@@ -3993,53 +4498,264 @@ pub fn StayList(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     }
 }
 
+pub fn pinned_stay(want: &str, stay: Stay) -> Result<Stay, PmsError> {
+    if !want.is_empty() && stay.id == want {
+        Ok(stay)
+    } else {
+        Err(PmsError::Unavailable(
+            "mismatched stay id in PMS response".to_owned(),
+        ))
+    }
+}
+
+pub fn pms_record_section_ok(section: &str) -> bool {
+    section.is_empty() || section == "overview"
+}
+
 #[allow(non_snake_case)]
 pub fn StayRecord(
     port: Arc<dyn PmsPort>,
     holding_slug: String,
     id: String,
 ) -> Element {
+    let scope = format!("{}\u{1f}{id}", night_scope_key(&holding_slug, &port));
+    rsx! {
+        StayRecordBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn StayRecordBodyView(port: Port, holding_slug: String, id: String) -> Element {
+    StayRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn StayRecordBody(
+    port: Arc<dyn PmsPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let stamp_now = format!("{}\u{1f}{id}", night_scope_key(&holding_slug, &port));
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
         async move {
+            let stamp = live_stamp.read().clone();
             if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_stay(&want).await
+                return (None, Ok(None));
             }
+            let value = match p.get_stay(&want).await {
+                Ok(Some(stay)) => pinned_stay(&want, stay).map(Some),
+                other => other,
+            };
+            (Some(stamp), value)
         }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
+        r.clear();
         r.restart();
     });
     let refresh_stay = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
     });
+    let fresh = fresh_record(Some(stamp_now.as_str()), (*got).as_ref());
+    let body: Element = if id.is_empty() {
+        not_found("Stay not found")
+    } else {
+        match view(fresh) {
+            View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
+            View::Fail(error) => fail_block(error, retry),
+            View::Ready(Some(stay)) => rsx! {
+                {stay_detail(stay)}
+                StayWithRoomView { port: Port(port.clone()), holding_slug: holding_slug.clone(), stay: stay.clone() }
+                StayFolioView { port: Port(port.clone()), holding_slug: holding_slug.clone(), stay: stay.clone() }
+                StayActionsView { port: Port(port.clone()), holding_slug: holding_slug.clone(), stay: stay.clone(), done: refresh_stay }
+            },
+            View::Ready(None) => not_found("Stay not found"),
+        }
+    };
     rsx! {
         div { class: "pms-root",
             style { "{CSS}" }
             {head("Stay", &holding_slug)}
             section { class: "pms-card", aria_label: "Stay record",
-                match view((*got).as_ref()) {
-                    View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(stay)) => rsx! {
-                        {stay_detail(stay)}
-                        {StayWithRoom(port.clone(), stay.clone())}
-                        {StayFolio(port.clone(), stay.clone())}
-                        {StayActions(port.clone(), stay.clone(), refresh_stay)}
-                    },
-                    View::Ready(None) => not_found("Stay not found"),
+                {body}
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PmsRecordSection(
+    port: Arc<dyn PmsPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if pms_record_section_ok(&section) {
+        rsx! {
+            { StayRecord(port, holding_slug, id) }
+        }
+    } else {
+        rsx! {
+            div { class: "pms-root",
+                style { "{CSS}" }
+                {head("Stay", &holding_slug)}
+                section { class: "pms-card", aria_label: "Stay record",
+                    {not_found("Stay not found")}
                 }
             }
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomsRecordTarget {
+    Room,
+    Entry,
+    HotelRecord,
+}
+
+pub fn rooms_record_target(kind: &str) -> Option<RoomsRecordTarget> {
+    match kind {
+        "pms_record" => Some(RoomsRecordTarget::Room),
+        "pms_entry" => Some(RoomsRecordTarget::Entry),
+        "pms_hotel_record" => Some(RoomsRecordTarget::HotelRecord),
+        _ => None,
+    }
+}
+
+pub fn pinned_entry(want: &str, entry: Entry) -> Result<Entry, PmsError> {
+    if !want.is_empty() && entry.id == want {
+        Ok(entry)
+    } else {
+        Err(PmsError::Unavailable(
+            "mismatched entry id in PMS response".to_owned(),
+        ))
+    }
+}
+
+fn entry_detail(entry: &Entry) -> Element {
+    rsx! {
+        dl { class: "pms-fields",
+            div { class: "pms-field", dt { "Date" } dd { "{entry.date}" } }
+            div { class: "pms-field", dt { "Kind" } dd { "{entry.kind}" } }
+            div { class: "pms-field", dt { "Description" } dd { "{entry.description}" } }
+            div { class: "pms-field", dt { "Reference" } dd { "{entry.reference}" } }
+            div { class: "pms-field", dt { "Method" } dd { "{entry.method}" } }
+            if !entry.original_id.trim().is_empty() {
+                div { class: "pms-field", dt { "Original entry" } dd { "{entry.original_id}" } }
+            }
+            div { class: "pms-field", dt { "Net" } dd { "{money(entry.net_minor, &entry.currency)}" } }
+            div { class: "pms-field", dt { "Service" } dd { "{money(entry.service_minor, &entry.currency)}" } }
+            div { class: "pms-field", dt { "Tax" } dd { "{money(entry.tax_minor, &entry.currency)}" } }
+            div { class: "pms-field", dt { "Total" } dd { "{money(entry.total_minor, &entry.currency)}" } }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn EntryRecord(port: Arc<dyn PmsPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!("{}\u{1f}{id}", night_scope_key(&holding_slug, &port));
+    rsx! {
+        EntryRecordBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn EntryRecordBodyView(port: Port, holding_slug: String, id: String) -> Element {
+    EntryRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn EntryRecordBody(port: Arc<dyn PmsPort>, holding_slug: String, id: String) -> Element {
+    let stamp_now = format!("{}\u{1f}{id}", night_scope_key(&holding_slug, &port));
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            let stamp = live_stamp.read().clone();
+            if want.is_empty() {
+                return (None, Ok(None));
+            }
+            let value = match p.get_entry(&want).await {
+                Ok(Some(entry)) => pinned_entry(&want, entry).map(Some),
+                other => other,
+            };
+            (Some(stamp), value)
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.clear();
+        r.restart();
+    });
+    let fresh = fresh_record(Some(stamp_now.as_str()), (*got).as_ref());
+    let body: Element = if id.is_empty() {
+        not_found("Entry not found")
+    } else {
+        match view(fresh) {
+            View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
+            View::Fail(error) => fail_block(error, retry),
+            View::Ready(Some(entry)) => entry_detail(entry),
+            View::Ready(None) => not_found("Entry not found"),
+        }
+    };
+    rsx! {
+        div { class: "pms-root",
+            style { "{CSS}" }
+            {head("Guest account entry", &holding_slug)}
+            section { class: "pms-card", aria_label: "Guest account entry record",
+                {body}
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn RoomsRecordSection(
+    port: Arc<dyn PmsPort>,
+    holding_slug: String,
+    id: String,
+    record_kind: String,
+    section: String,
+) -> Element {
+    let target = if pms_record_section_ok(&section) {
+        rooms_record_target(&record_kind)
+    } else {
+        None
+    };
+    let body = match target {
+        Some(RoomsRecordTarget::Room) => rsx! { { RoomRecord(port, holding_slug, id) } },
+        Some(RoomsRecordTarget::Entry) => rsx! { { EntryRecord(port, holding_slug, id) } },
+        Some(RoomsRecordTarget::HotelRecord) => rsx! { { HotelSetupRecord(port, holding_slug, id) } },
+        None => rsx! {
+            div { class: "pms-root",
+                style { "{CSS}" }
+                {head("Room", &holding_slug)}
+                section { class: "pms-card", aria_label: "Room record",
+                    {not_found("Room not found")}
+                }
+            }
+        },
+    };
+    rsx! { {body} }
 }
 
 #[allow(non_snake_case)]
@@ -4179,6 +4895,11 @@ fn RoomSaveForm(
     let active_now = *d_active.read();
     let existing_id = existing.as_ref().map(|room| room.id.clone());
     let is_edit = existing_id.is_some();
+    let id_prefix = if is_edit { "pms-room-edit" } else { "pms-room-new" };
+    let id_number = format!("{id_prefix}-number");
+    let id_type = format!("{id_prefix}-type-id");
+    let id_building = format!("{id_prefix}-building");
+    let id_floor = format!("{id_prefix}-floor");
     rsx! {
         div { class: "pms-actions",
             h3 { class: "pms-h3", if is_edit { "Save room" } else { "Add room" } }
@@ -4186,10 +4907,10 @@ fn RoomSaveForm(
                 p { class: "pms-muted", "Saving rooms needs the configure permission in this workspace." }
             }
             div { class: "pms-action-form",
-                label { class: "pms-form-field", for: "pms-room-number",
+                label { class: "pms-form-field", for: "{id_number}",
                     "Room number"
                     input {
-                        id: "pms-room-number",
+                        id: "{id_number}",
                         class: "pms-input",
                         r#type: "text",
                         value: "{number_now}",
@@ -4197,10 +4918,10 @@ fn RoomSaveForm(
                         oninput: move |event| d_number.set(event.value()),
                     }
                 }
-                label { class: "pms-form-field", for: "pms-room-type-id",
+                label { class: "pms-form-field", for: "{id_type}",
                     "Room type ID"
                     input {
-                        id: "pms-room-type-id",
+                        id: "{id_type}",
                         class: "pms-input",
                         r#type: "text",
                         value: "{type_now}",
@@ -4208,10 +4929,10 @@ fn RoomSaveForm(
                         oninput: move |event| d_type.set(event.value()),
                     }
                 }
-                label { class: "pms-form-field", for: "pms-room-building",
+                label { class: "pms-form-field", for: "{id_building}",
                     "Building"
                     input {
-                        id: "pms-room-building",
+                        id: "{id_building}",
                         class: "pms-input",
                         r#type: "text",
                         value: "{building_now}",
@@ -4219,10 +4940,10 @@ fn RoomSaveForm(
                         oninput: move |event| d_building.set(event.value()),
                     }
                 }
-                label { class: "pms-form-field", for: "pms-room-floor",
+                label { class: "pms-form-field", for: "{id_floor}",
                     "Floor"
                     input {
-                        id: "pms-room-floor",
+                        id: "{id_floor}",
                         class: "pms-input",
                         r#type: "text",
                         value: "{floor_now}",
@@ -4688,6 +5409,19 @@ fn MaintenancePanel(
 
 #[allow(non_snake_case)]
 pub fn Housekeeping(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let scope = night_scope_key(&holding_slug, &port);
+    rsx! {
+        HousekeepingBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn HousekeepingBodyView(port: Port, holding_slug: String) -> Element {
+    HousekeepingBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn HousekeepingBody(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let mut d_status = use_signal(String::new);
     let mut d_q = use_signal(String::new);
     let mut d_building = use_signal(String::new);
@@ -4699,35 +5433,52 @@ pub fn Housekeeping(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let mut applied = use_signal(|| RoomFilter::default());
     let mut form_error = use_signal(|| None::<String>);
     let mut cursor = use_signal(|| None::<String>);
+    let stamp_now = night_scope_key(&holding_slug, &port);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
+    let mut live_pick = use_signal(|| stamp_now.clone());
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
         async move {
+            let stamp = live_stamp.read().clone();
             let filter = applied.read().clone();
             let cur = cursor.read().clone();
-            p.list_tasks_in(&filter, cur.as_deref()).await
+            (Some(stamp), p.list_tasks_in(&filter, cur.as_deref()).await)
         }
     });
     let mut picked = use_signal(|| None::<String>);
+    let stamp_rec_now = format!(
+        "{}\u{1f}{}",
+        stamp_now,
+        picked.read().clone().unwrap_or_default()
+    );
+    if *live_pick.read() != stamp_rec_now {
+        live_pick.set(stamp_rec_now.clone());
+    }
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
         async move {
+            let stamp = live_pick.read().clone();
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_task(&id).await,
-                None => Ok(None),
+                Some(id) => (Some(stamp), p.get_task(&id).await),
+                None => (None, Ok(None)),
             }
         }
     });
     let got = list.read();
+    let fresh_list = stamped(&stamp_now, (*got).as_ref());
     let (page_data, list_error): (Option<HousekeepingPage>, Option<PmsError>) =
-        match view((*got).as_ref()) {
+        match view(fresh_list) {
             View::Ready(page) => (Some((*page).clone()), None),
             View::Fail(error) => (None, Some(error.clone())),
             View::Wait => (None, None),
         };
-    let waiting = (*got).is_none();
+    let waiting = fresh_list.is_none();
     let is_filtered = !applied.read().is_default();
     let want = picked.read().clone();
     let got_record = record.read();
@@ -4773,6 +5524,7 @@ pub fn Housekeeping(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         .iter()
         .map(|task| task_row(task, &rooms_now))
         .collect();
+    let fresh_record = fresh_record(Some(stamp_rec_now.as_str()), (*got_record).as_ref());
     rsx! {
         div { class: "pms-root",
             style { "{CSS}" }
@@ -4939,7 +5691,7 @@ pub fn Housekeeping(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
             if let Some(id) = &want {
                 section { class: "pms-card", aria_label: "Housekeeping task record",
                     h2 { class: "pms-h2", "Task {id}" }
-                    match view((*got_record).as_ref()) {
+                    match view(fresh_record) {
                         View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(task)) => rsx! {
@@ -4955,9 +5707,9 @@ pub fn Housekeeping(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
 }
 
 #[derive(Clone)]
-struct NightPort(Arc<dyn PmsPort>);
+struct Port(Arc<dyn PmsPort>);
 
-impl PartialEq for NightPort {
+impl PartialEq for Port {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
@@ -5044,12 +5796,12 @@ fn NightActions(
 pub fn NightAudit(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let scope = night_scope_key(&holding_slug, &port);
     rsx! {
-        NightAuditBodyView { key: "{scope}", port: NightPort(port), holding_slug: holding_slug }
+        NightAuditBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
     }
 }
 
 #[component]
-fn NightAuditBodyView(port: NightPort, holding_slug: String) -> Element {
+fn NightAuditBodyView(port: Port, holding_slug: String) -> Element {
     NightAuditBody(port.0, holding_slug)
 }
 
@@ -5057,42 +5809,68 @@ fn NightAuditBodyView(port: NightPort, holding_slug: String) -> Element {
 fn NightAuditBody(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let mut cursor = use_signal(|| None::<String>);
     let mut picked = use_signal(|| None::<String>);
+    let stamp_now = night_scope_key(&holding_slug, &port);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
+    let mut live_pick = use_signal(|| stamp_now.clone());
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
         async move {
+            let stamp = live_stamp.read().clone();
             let cur = cursor.read().clone();
-            p.list_night_audits(cur.as_deref()).await
+            (Some(stamp), p.list_night_audits(cur.as_deref()).await)
         }
     });
+    let stamp_rec_now = format!(
+        "{}\u{1f}{}",
+        stamp_now,
+        picked.read().clone().unwrap_or_default()
+    );
+    if *live_pick.read() != stamp_rec_now {
+        live_pick.set(stamp_rec_now.clone());
+    }
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
         async move {
+            let stamp = live_pick.read().clone();
             let want = picked.read().clone();
             match want {
-                Some(id) => (Some(id.clone()), p.get_night(&id).await),
+                Some(id) => (Some(stamp), p.get_night(&id).await),
                 None => (None, Ok(None)),
             }
         }
     });
     let got = list.read();
+    let fresh_list = stamped(&stamp_now, (*got).as_ref());
     let (page_data, list_error): (Option<NightAuditPage>, Option<PmsError>) =
-        match view((*got).as_ref()) {
+        match view(fresh_list) {
             View::Ready(page) => (Some((*page).clone()), None),
             View::Fail(error) => (None, Some(error.clone())),
             View::Wait => (None, None),
         };
-    let waiting = (*got).is_none();
+    let waiting = fresh_list.is_none();
     let want = picked.read().clone();
     let got_record = record.read();
-    let fetched_id = (*got_record).as_ref().and_then(|(id, _)| id.as_deref());
+    let fetched_id = match (want.as_deref(), (*got_record).as_ref()) {
+        (Some(want_id), Some((stamp, _)))
+            if stamp.as_deref() == Some(stamp_rec_now.as_str()) =>
+        {
+            Some(want_id)
+        }
+        _ => None,
+    };
     let fresh = want
         .as_deref()
         .is_some_and(|want_id| record_fresh(want_id, fetched_id));
     let record_night: Option<Night> = match (want.as_deref(), (*got_record).as_ref()) {
-        (Some(want_id), Some((fetched, value))) => {
-            picked_record(want_id, fetched.as_deref(), value).cloned()
+        (Some(want_id), Some((stamp, value)))
+            if stamp.as_deref() == Some(stamp_rec_now.as_str()) =>
+        {
+            picked_record(want_id, Some(want_id), value).cloned()
         }
         _ => None,
     };
@@ -5527,35 +6305,65 @@ fn ShiftActions(
 
 #[allow(non_snake_case)]
 pub fn Cashier(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let scope = night_scope_key(&holding_slug, &port);
+    rsx! {
+        CashierBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn CashierBodyView(port: Port, holding_slug: String) -> Element {
+    CashierBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn CashierBody(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let mut cursor = use_signal(|| None::<String>);
     let mut picked = use_signal(|| None::<String>);
+    let stamp_now = night_scope_key(&holding_slug, &port);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
+    let mut live_pick = use_signal(|| stamp_now.clone());
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
         async move {
+            let stamp = live_stamp.read().clone();
             let cur = cursor.read().clone();
-            p.list_cashier(cur.as_deref()).await
+            (Some(stamp), p.list_cashier(cur.as_deref()).await)
         }
     });
+    let stamp_rec_now = format!(
+        "{}\u{1f}{}",
+        stamp_now,
+        picked.read().clone().unwrap_or_default()
+    );
+    if *live_pick.read() != stamp_rec_now {
+        live_pick.set(stamp_rec_now.clone());
+    }
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
         async move {
+            let stamp = live_pick.read().clone();
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_shift(&id).await,
-                None => Ok(None),
+                Some(id) => (Some(stamp), p.get_shift(&id).await),
+                None => (None, Ok(None)),
             }
         }
     });
     let got = list.read();
+    let fresh_list = stamped(&stamp_now, (*got).as_ref());
     let (page_data, list_error): (Option<CashierPage>, Option<PmsError>) =
-        match view((*got).as_ref()) {
+        match view(fresh_list) {
             View::Ready(page) => (Some((*page).clone()), None),
             View::Fail(error) => (None, Some(error.clone())),
             View::Wait => (None, None),
         };
-    let waiting = (*got).is_none();
+    let waiting = fresh_list.is_none();
     let want = picked.read().clone();
     let got_record = record.read();
     let retry_list = Callback::new(move |_: ()| {
@@ -5585,6 +6393,13 @@ pub fn Cashier(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         .as_ref()
         .map(|page| can_approve(&page.permissions))
         .unwrap_or(false);
+    let view_ok = page_data
+        .as_ref()
+        .map(|page| can_view_shifts(page))
+        .unwrap_or(false);
+    let denied = !view_ok && page_data.is_some();
+    let page_data = if view_ok { page_data } else { None };
+    let want = if view_ok { want } else { None };
     let current_user = page_data
         .as_ref()
         .map(|page| page.user_id.clone())
@@ -5597,6 +6412,10 @@ pub fn Cashier(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         .as_ref()
         .map(|page| page.staff.clone())
         .unwrap_or_default();
+    let fresh_record = fresh_record(
+        want.as_deref().map(|_| stamp_rec_now.as_str()),
+        (*got_record).as_ref(),
+    );
     rsx! {
         div { class: "pms-root",
             style { "{CSS}" }
@@ -5606,6 +6425,9 @@ pub fn Cashier(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
             }
             if let Some(error) = &list_error {
                 {fail_block(error, retry_list)}
+            }
+            if denied {
+                {fail_block(&PmsError::Forbidden, retry_list)}
             }
             if let Some(page) = &page_data {
                 section { class: "pms-card", aria_label: "Open shift",
@@ -5663,7 +6485,7 @@ pub fn Cashier(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
             if let Some(id) = &want {
                 section { class: "pms-card", aria_label: "Shift record",
                     h2 { class: "pms-h2", "Shift {id}" }
-                    match view((*got_record).as_ref()) {
+                    match view(fresh_record) {
                         View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(shift)) => rsx! {
@@ -5680,17 +6502,39 @@ pub fn Cashier(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn Today(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let scope = night_scope_key(&holding_slug, &port);
+    rsx! {
+        TodayBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn TodayBodyView(port: Port, holding_slug: String) -> Element {
+    TodayBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn TodayBody(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let stamp_now = night_scope_key(&holding_slug, &port);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let data = use_resource(move || {
         let p = first.clone();
-        async move { p.today().await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (Some(stamp), p.today().await)
+        }
     });
     let got = data.read();
-    let ready_counts = match view((*got).as_ref()) {
+    let fresh = stamped(&stamp_now, (*got).as_ref());
+    let ready_counts = match view(fresh) {
         View::Ready(data) => Some(today_counts(data)),
         _ => None,
     };
-    let ready_work = match view((*got).as_ref()) {
+    let ready_work = match view(fresh) {
         View::Ready(data) => today_stays(data),
         _ => Vec::new(),
     };
@@ -5702,7 +6546,7 @@ pub fn Today(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         div { class: "pms-root",
             style { "{CSS}" }
             {head("Today", &holding_slug)}
-            match view((*got).as_ref()) {
+            match view(fresh) {
                 View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
                 View::Fail(error) => fail_block(error, retry),
                 View::Ready(view_data) => rsx! {
@@ -6598,6 +7442,235 @@ fn RefundPayForm(
                 }
             }
             {submit_feedback(&sub, &state)}
+        }
+    }
+}
+
+struct RefundRecordData {
+    refund: Refund,
+    account: Option<GuestAccount>,
+    permissions: Vec<String>,
+    user_id: String,
+    shifts: Vec<Shift>,
+    currency: String,
+}
+
+fn refund_detail(refund: &Refund, currency: &str) -> Element {
+    let amount = money(refund.amount_minor, currency);
+    rsx! {
+        dl { class: "pms-fields",
+            div { class: "pms-field", dt { "State" } dd { "{refund_state_label(&refund.state)}" } }
+            div { class: "pms-field", dt { "Fund type" } dd { "{refund.pocket}" } }
+            div { class: "pms-field", dt { "Amount" } dd { "{amount}" } }
+            div { class: "pms-field", dt { "Guest account" } dd { "{refund.guest_account_id}" } }
+            if !refund.reason.trim().is_empty() {
+                div { class: "pms-field", dt { "Reason" } dd { "{refund.reason}" } }
+            }
+            div { class: "pms-field", dt { "Requested by" } dd { "{refund.requested_by}" } }
+            if !refund.approved_by.trim().is_empty() {
+                div { class: "pms-field", dt { "Approved by" } dd { "{refund.approved_by}" } }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PmsRefundRecord(
+    port: Arc<dyn PmsPort>,
+    holding_slug: String,
+    refund_id: String,
+) -> Element {
+    let scope = format!("{}\u{1f}{refund_id}", night_scope_key(&holding_slug, &port));
+    rsx! {
+        PmsRefundRecordBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug, refund_id: refund_id }
+    }
+}
+
+#[component]
+fn PmsRefundRecordBodyView(port: Port, holding_slug: String, refund_id: String) -> Element {
+    PmsRefundRecordBody(port.0, holding_slug, refund_id)
+}
+
+#[component]
+fn RefundDecisionView(
+    port: Port,
+    refund: Refund,
+    currency: String,
+    permissions: Vec<String>,
+    user_id: String,
+    done: Callback<()>,
+) -> Element {
+    RefundDecisionActions(port.0, refund, currency, permissions, user_id, done)
+}
+
+#[component]
+fn RefundPayFormView(
+    port: Port,
+    refund: Refund,
+    account: GuestAccount,
+    shifts: Vec<Shift>,
+    permissions: Vec<String>,
+    done: Callback<()>,
+) -> Element {
+    RefundPayForm(port.0, refund, account, shifts, permissions, done)
+}
+
+#[component]
+fn RefundPayView(
+    port: Port,
+    refund: Refund,
+    account: Option<GuestAccount>,
+    shifts: Vec<Shift>,
+    permissions: Vec<String>,
+    done: Callback<()>,
+) -> Element {
+    match account {
+        Some(account) => rsx! {
+            RefundPayFormView {
+                port: port,
+                refund: refund,
+                account: account,
+                shifts: shifts,
+                permissions: permissions,
+                done: done,
+            }
+        },
+        None => rsx! {
+            p { class: "pms-muted", "The guest account details are unavailable — open the guest account to pay this refund." }
+        },
+    }
+}
+
+#[allow(non_snake_case)]
+fn PmsRefundRecordBody(
+    port: Arc<dyn PmsPort>,
+    holding_slug: String,
+    refund_id: String,
+) -> Element {
+    let stamp_now = format!("{}\u{1f}{refund_id}", night_scope_key(&holding_slug, &port));
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
+    let first = port.clone();
+    let want = refund_id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            let stamp = live_stamp.read().clone();
+            if want.is_empty() {
+                return (Some(stamp), Ok(None));
+            }
+            let value = match p.list_refunds().await {
+                Ok(refunds) => {
+                    match picked_refund(&want, find_refund(&refunds, &want)).cloned() {
+                        Some(refund) => {
+                            let cashier: Option<CashierPage> = p.list_cashier(None).await.ok();
+                            let account_id = refund.guest_account_id.clone();
+                            let account = p
+                                .get_guest_account(&account_id)
+                                .await
+                                .ok()
+                                .flatten()
+                                .map(|detail| detail.account);
+                            let currency = account
+                                .as_ref()
+                                .map(|item| item.currency.clone())
+                                .filter(|item| !item.trim().is_empty())
+                                .or_else(|| {
+                                    cashier.as_ref().map(|page| page.currency.clone())
+                                })
+                                .unwrap_or_default();
+                            let permissions = cashier
+                                .as_ref()
+                                .map(|page| page.permissions.clone())
+                                .unwrap_or_default();
+                            let user_id = cashier
+                                .as_ref()
+                                .map(|page| page.user_id.clone())
+                                .unwrap_or_default();
+                            let shifts =
+                                cashier.as_ref().map(own_open_shifts).unwrap_or_default();
+                            Ok(Some(RefundRecordData {
+                                refund,
+                                account,
+                                permissions,
+                                user_id,
+                                shifts,
+                                currency,
+                            }))
+                        }
+                        None => Ok(None),
+                    }
+                }
+                Err(error) => Err(error),
+            };
+            (Some(stamp), value)
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let fresh = match (*got).as_ref() {
+        Some((Some(stamp), value)) if *stamp == stamp_now => Some(value),
+        _ => None,
+    };
+    let body: Element = if refund_id.is_empty() {
+        not_found("Refund not found")
+    } else {
+        match view(fresh) {
+            View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
+            View::Fail(error) => fail_block(error, retry),
+            View::Ready(Some(data)) => {
+                let refund = &data.refund;
+                let currency = data.currency.clone();
+                let action_view: Element = match refund_record_action(&refund.state) {
+                    RefundAction::Decide => rsx! {
+                        RefundDecisionView {
+                            port: Port(port.clone()),
+                            refund: refund.clone(),
+                            currency: currency.clone(),
+                            permissions: data.permissions.clone(),
+                            user_id: data.user_id.clone(),
+                            done: refresh,
+                        }
+                    },
+                    RefundAction::Pay => rsx! {
+                        RefundPayView {
+                            port: Port(port.clone()),
+                            refund: refund.clone(),
+                            account: data.account.clone(),
+                            shifts: data.shifts.clone(),
+                            permissions: data.permissions.clone(),
+                            done: refresh,
+                        }
+                    },
+                    RefundAction::None => rsx! {},
+                };
+                rsx! {
+                    div {
+                        {refund_detail(refund, &currency)}
+                        {action_view}
+                    }
+                }
+            }
+            View::Ready(None) => not_found("Refund not found"),
+        }
+    };
+    rsx! {
+        div { class: "pms-root",
+            style { "{CSS}" }
+            {head("Refund", &holding_slug)}
+            section { class: "pms-card", aria_label: "Refund record",
+                {body}
+            }
         }
     }
 }
@@ -7830,6 +8903,23 @@ fn TransferActions(
     }
 }
 
+pub fn pinned_guest_account(
+    want: &str,
+    detail: GuestAccountDetail,
+) -> Result<GuestAccountDetail, PmsError> {
+    if !want.is_empty() && detail.account.id == want {
+        Ok(detail)
+    } else {
+        Err(PmsError::Unavailable(
+            "mismatched guest account id in PMS response".to_owned(),
+        ))
+    }
+}
+
+pub fn guest_account_section_ok(section: &str) -> bool {
+    section.is_empty() || section == "overview"
+}
+
 fn account_detail(detail: &GuestAccountDetail) -> Element {
     rsx! {
         {account_fields(&detail.account)}
@@ -7851,7 +8941,119 @@ fn account_detail(detail: &GuestAccountDetail) -> Element {
 }
 
 #[allow(non_snake_case)]
+pub fn GuestAccountRecord(
+    port: Arc<dyn PmsPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = format!("{}\u{1f}{id}", night_scope_key(&holding_slug, &port));
+    rsx! {
+        GuestAccountRecordBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn GuestAccountRecordBodyView(port: Port, holding_slug: String, id: String) -> Element {
+    GuestAccountRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn GuestAccountRecordBody(
+    port: Arc<dyn PmsPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let stamp_now = format!("{}\u{1f}{id}", night_scope_key(&holding_slug, &port));
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            let stamp = live_stamp.read().clone();
+            if want.is_empty() {
+                return (None, Ok(None));
+            }
+            let value = match p.get_guest_account(&want).await {
+                Ok(Some(detail)) => pinned_guest_account(&want, detail).map(Some),
+                Ok(None) => Ok(None),
+                Err(error) => Err(error),
+            };
+            (Some(stamp), value)
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.clear();
+        r.restart();
+    });
+    let fresh = fresh_record(Some(stamp_now.as_str()), (*got).as_ref());
+    let body: Element = if id.is_empty() {
+        not_found("Guest account not found")
+    } else {
+        match view(fresh) {
+            View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
+            View::Fail(error) => fail_block(error, retry),
+            View::Ready(Some(detail)) => account_detail(detail),
+            View::Ready(None) => not_found("Guest account not found"),
+        }
+    };
+    rsx! {
+        div { class: "pms-root",
+            style { "{CSS}" }
+            {head("Guest account", &holding_slug)}
+            section { class: "pms-card", aria_label: "Guest account record",
+                h2 { class: "pms-h2", "Guest account" }
+                {body}
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn GuestAccountRecordSection(
+    port: Arc<dyn PmsPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if guest_account_section_ok(&section) {
+        rsx! {
+            { GuestAccountRecord(port, holding_slug, id) }
+        }
+    } else {
+        rsx! {
+            div { class: "pms-root",
+                style { "{CSS}" }
+                {head("Guest account", &holding_slug)}
+                section { class: "pms-card", aria_label: "Guest account record",
+                    {not_found("Guest account not found")}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let scope = night_scope_key(&holding_slug, &port);
+    rsx! {
+        GuestAccountsBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn GuestAccountsBodyView(port: Port, holding_slug: String) -> Element {
+    GuestAccountsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn GuestAccountsBody(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let mut d_status = use_signal(String::new);
     let mut d_q = use_signal(String::new);
     let mut d_from = use_signal(String::new);
@@ -7859,70 +9061,120 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let mut applied = use_signal(|| AccountFilter::default());
     let mut form_error = use_signal(|| None::<String>);
     let mut cursor = use_signal(|| None::<String>);
+    let stamp_now = night_scope_key(&holding_slug, &port);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
+    let mut live_pick = use_signal(|| stamp_now.clone());
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
         async move {
+            let stamp = live_stamp.read().clone();
             let filter = applied.read().clone();
             let cur = cursor.read().clone();
-            p.list_guest_accounts_in(&filter, cur.as_deref()).await
+            (Some(stamp), p.list_guest_accounts_in(&filter, cur.as_deref()).await)
         }
     });
     let mut picked = use_signal(|| None::<String>);
+    let stamp_rec_now = format!(
+        "{}\u{1f}{}",
+        stamp_now,
+        picked.read().clone().unwrap_or_default()
+    );
+    if *live_pick.read() != stamp_rec_now {
+        live_pick.set(stamp_rec_now.clone());
+    }
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
         async move {
+            let stamp = live_pick.read().clone();
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_guest_account(&id).await,
-                None => Ok(None),
+                Some(id) => {
+                    let value = match p.get_guest_account(&id).await {
+                        Ok(Some(detail)) => pinned_guest_account(&id, detail).map(Some),
+                        other => other,
+                    };
+                    (Some(stamp), value)
+                }
+                None => (None, Ok(None)),
             }
         }
     });
     let third = port.clone();
     let cashier = use_resource(move || {
         let p = third.clone();
-        async move { p.list_cashier(None).await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (Some(stamp), p.list_cashier(None).await)
+        }
     });
     let fourth = port.clone();
     let guest_choices = use_resource(move || {
         let p = fourth.clone();
-        async move { p.list_guests_in(&GuestFilter::default(), None).await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (
+                Some(stamp),
+                p.list_guests_in(&GuestFilter::default(), None).await,
+            )
+        }
     });
     let fifth = port.clone();
     let reservation_choices = use_resource(move || {
         let p = fifth.clone();
-        async move { p.list_reservations_in(&ReservationFilter::default(), None).await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (
+                Some(stamp),
+                p.list_reservations_in(&ReservationFilter::default(), None).await,
+            )
+        }
     });
     let sixth = port.clone();
     let credits = use_resource(move || {
         let p = sixth.clone();
-        async move { p.list_credits().await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (Some(stamp), p.list_credits().await)
+        }
     });
     let seventh = port.clone();
     let corrections = use_resource(move || {
         let p = seventh.clone();
-        async move { p.list_charge_corrections().await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (Some(stamp), p.list_charge_corrections().await)
+        }
     });
     let eighth = port.clone();
     let refunds = use_resource(move || {
         let p = eighth.clone();
-        async move { p.list_refunds().await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (Some(stamp), p.list_refunds().await)
+        }
     });
     let ninth = port.clone();
     let transfers = use_resource(move || {
         let p = ninth.clone();
-        async move { p.list_transfers().await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (Some(stamp), p.list_transfers().await)
+        }
     });
     let got = list.read();
+    let fresh_list = stamped(&stamp_now, (*got).as_ref());
     let (page_data, list_error): (Option<GuestAccountPage>, Option<PmsError>) =
-        match view((*got).as_ref()) {
+        match view(fresh_list) {
             View::Ready(page) => (Some((*page).clone()), None),
             View::Fail(error) => (None, Some(error.clone())),
             View::Wait => (None, None),
         };
-    let waiting = (*got).is_none();
+    let waiting = fresh_list.is_none();
     let is_filtered = !applied.read().is_default();
     let want = picked.read().clone();
     let got_record = record.read();
@@ -7965,26 +9217,28 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let has_next = next_cursor.is_some();
     let permissions_now: Vec<String> = page_data.as_ref().map(|page| page.permissions.clone()).unwrap_or_default();
     let got_cashier = cashier.read();
-    let payment_shifts: Vec<Shift> = match view((*got_cashier).as_ref()) {
+    let payment_shifts: Vec<Shift> =
+        match view(stamped(&stamp_now, (*got_cashier).as_ref())) {
         View::Ready(page) => own_open_shifts(page),
         _ => Vec::new(),
     };
     let got_guests = guest_choices.read();
-    let (guest_opts, guests_waiting): (Vec<Guest>, bool) = match view((*got_guests).as_ref()) {
+    let (guest_opts, guests_waiting): (Vec<Guest>, bool) =
+        match view(stamped(&stamp_now, (*got_guests).as_ref())) {
         View::Ready(page) => (page.items.clone(), false),
         View::Fail(_) => (Vec::new(), false),
         View::Wait => (Vec::new(), true),
     };
     let got_reservations = reservation_choices.read();
     let (reservation_opts, reservations_waiting): (Vec<Reservation>, bool) =
-        match view((*got_reservations).as_ref()) {
+        match view(stamped(&stamp_now, (*got_reservations).as_ref())) {
             View::Ready(page) => (page.items.clone(), false),
             View::Fail(_) => (Vec::new(), false),
             View::Wait => (Vec::new(), true),
         };
     let got_credits = credits.read();
     let (credit_page, credit_error, credits_waiting): (Option<CreditPage>, Option<PmsError>, bool) =
-        match view((*got_credits).as_ref()) {
+        match view(stamped(&stamp_now, (*got_credits).as_ref())) {
             View::Ready(page) => (Some((*page).clone()), None, false),
             View::Fail(error) => (None, Some(error.clone()), false),
             View::Wait => (None, None, true),
@@ -8018,7 +9272,7 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         Option<ChargeCorrectionPage>,
         Option<PmsError>,
         bool,
-    ) = match view((*got_corrections).as_ref()) {
+    ) = match view(stamped(&stamp_now, (*got_corrections).as_ref())) {
         View::Ready(page) => (Some((*page).clone()), None, false),
         View::Fail(error) => (None, Some(error.clone()), false),
         View::Wait => (None, None, true),
@@ -8044,7 +9298,8 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         .map(|page| page.property_state.clone())
         .unwrap_or_default();
     let got_refunds = refunds.read();
-    let refund_list: Vec<Refund> = match view((*got_refunds).as_ref()) {
+    let refund_list: Vec<Refund> =
+        match view(stamped(&stamp_now, (*got_refunds).as_ref())) {
         View::Ready(list) => (*list).clone(),
         _ => Vec::new(),
     };
@@ -8053,7 +9308,7 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         Option<TransferPage>,
         Option<PmsError>,
         bool,
-    ) = match view((*got_transfers).as_ref()) {
+    ) = match view(stamped(&stamp_now, (*got_transfers).as_ref())) {
         View::Ready(page) => (Some((*page).clone()), None, false),
         View::Fail(error) => (None, Some(error.clone()), false),
         View::Wait => (None, None, true),
@@ -8099,6 +9354,7 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                 .collect()
         })
         .unwrap_or_default();
+    let fresh_record = fresh_record(Some(stamp_rec_now.as_str()), (*got_record).as_ref());
     rsx! {
         div { class: "pms-root",
             style { "{CSS}" }
@@ -8292,7 +9548,7 @@ pub fn GuestAccounts(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
             if let Some(id) = &want {
                 section { class: "pms-card", aria_label: "Guest account record",
                     h2 { class: "pms-h2", "Guest account {id}" }
-                    match view((*got_record).as_ref()) {
+                    match view(fresh_record) {
                         View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) => rsx! {
@@ -8567,39 +9823,69 @@ fn ServiceRequestEdit(
 
 #[allow(non_snake_case)]
 pub fn Guests(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let scope = night_scope_key(&holding_slug, &port);
+    rsx! {
+        GuestsBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn GuestsBodyView(port: Port, holding_slug: String) -> Element {
+    GuestsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn GuestsBody(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let mut d_q = use_signal(String::new);
     let mut applied = use_signal(GuestFilter::default);
     let mut form_error = use_signal(|| None::<String>);
     let mut cursor = use_signal(|| None::<String>);
+    let stamp_now = night_scope_key(&holding_slug, &port);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
+    let mut live_pick = use_signal(|| stamp_now.clone());
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
         async move {
+            let stamp = live_stamp.read().clone();
             let filter = applied.read().clone();
             let cur = cursor.read().clone();
-            p.list_guests_in(&filter, cur.as_deref()).await
+            (Some(stamp), p.list_guests_in(&filter, cur.as_deref()).await)
         }
     });
     let mut picked = use_signal(|| None::<String>);
+    let stamp_rec_now = format!(
+        "{}\u{1f}{}",
+        stamp_now,
+        picked.read().clone().unwrap_or_default()
+    );
+    if *live_pick.read() != stamp_rec_now {
+        live_pick.set(stamp_rec_now.clone());
+    }
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
         async move {
+            let stamp = live_pick.read().clone();
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_guest(&id).await,
-                None => Ok(None),
+                Some(id) => (Some(stamp), p.get_guest(&id).await),
+                None => (None, Ok(None)),
             }
         }
     });
     let got = list.read();
+    let fresh_list = stamped(&stamp_now, (*got).as_ref());
     let (page_data, list_error): (Option<GuestPage>, Option<PmsError>) =
-        match view((*got).as_ref()) {
+        match view(fresh_list) {
             View::Ready(page) => (Some((*page).clone()), None),
             View::Fail(error) => (None, Some(error.clone())),
             View::Wait => (None, None),
         };
-    let waiting = (*got).is_none();
+    let waiting = fresh_list.is_none();
     let is_filtered = !applied.read().is_default();
     let want = picked.read().clone();
     let got_record = record.read();
@@ -8638,6 +9924,7 @@ pub fn Guests(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         .as_ref()
         .map(|page| page.items.iter().map(guest_row).collect())
         .unwrap_or_default();
+    let fresh_record = fresh_record(Some(stamp_rec_now.as_str()), (*got_record).as_ref());
     rsx! {
         div { class: "pms-root",
             style { "{CSS}" }
@@ -8744,7 +10031,7 @@ pub fn Guests(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
             if let Some(id) = &want {
                 section { class: "pms-card", aria_label: "Guest record",
                     h2 { class: "pms-h2", "Guest {id}" }
-                    match view((*got_record).as_ref()) {
+                    match view(fresh_record) {
                         View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(guest)) => rsx! {
@@ -9246,6 +10533,19 @@ pub fn reservation_status_label(status: &str) -> &str {
 
 #[allow(non_snake_case)]
 pub fn Reservations(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let scope = night_scope_key(&holding_slug, &port);
+    rsx! {
+        ReservationsBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn ReservationsBodyView(port: Port, holding_slug: String) -> Element {
+    ReservationsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn ReservationsBody(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let mut d_status = use_signal(String::new);
     let mut d_q = use_signal(String::new);
     let mut d_from = use_signal(String::new);
@@ -9253,35 +10553,55 @@ pub fn Reservations(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let mut applied = use_signal(|| ReservationFilter::default());
     let mut form_error = use_signal(|| None::<String>);
     let mut cursor = use_signal(|| None::<String>);
+    let stamp_now = night_scope_key(&holding_slug, &port);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
+    let mut live_pick = use_signal(|| stamp_now.clone());
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
         async move {
+            let stamp = live_stamp.read().clone();
             let filter = applied.read().clone();
             let cur = cursor.read().clone();
-            p.list_reservations_in(&filter, cur.as_deref()).await
+            (
+                Some(stamp),
+                p.list_reservations_in(&filter, cur.as_deref()).await,
+            )
         }
     });
     let mut picked = use_signal(|| None::<String>);
+    let stamp_rec_now = format!(
+        "{}\u{1f}{}",
+        stamp_now,
+        picked.read().clone().unwrap_or_default()
+    );
+    if *live_pick.read() != stamp_rec_now {
+        live_pick.set(stamp_rec_now.clone());
+    }
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
         async move {
+            let stamp = live_pick.read().clone();
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_reservation(&id).await,
-                None => Ok(None),
+                Some(id) => (Some(stamp), p.get_reservation(&id).await),
+                None => (None, Ok(None)),
             }
         }
     });
     let got = list.read();
+    let fresh_list = stamped(&stamp_now, (*got).as_ref());
     let (page_data, list_error): (Option<ReservationPage>, Option<PmsError>) =
-        match view((*got).as_ref()) {
+        match view(fresh_list) {
             View::Ready(page) => (Some((*page).clone()), None),
             View::Fail(error) => (None, Some(error.clone())),
             View::Wait => (None, None),
         };
-    let waiting = (*got).is_none();
+    let waiting = fresh_list.is_none();
     let is_filtered = !applied.read().is_default();
     let want = picked.read().clone();
     let got_record = record.read();
@@ -9316,6 +10636,7 @@ pub fn Reservations(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let business_now: String = page_data.as_ref().map(|page| page.business_date.clone()).unwrap_or_default();
     let property_state_now: String = page_data.as_ref().map(|page| page.property_state.clone()).unwrap_or_default();
     let permissions_now: Vec<String> = page_data.as_ref().map(|page| page.permissions.clone()).unwrap_or_default();
+    let fresh_record = fresh_record(Some(stamp_rec_now.as_str()), (*got_record).as_ref());
     rsx! {
         div { class: "pms-root",
             style { "{CSS}" }
@@ -9447,7 +10768,7 @@ pub fn Reservations(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
             if let Some(id) = &want {
                 section { class: "pms-card", aria_label: "Reservation record",
                     h2 { class: "pms-h2", "Reservation {id}" }
-                    match view((*got_record).as_ref()) {
+                    match view(fresh_record) {
                         View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) => rsx! {
@@ -9468,17 +10789,41 @@ pub fn ReservationRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
+    let scope = format!("{}\u{1f}{id}", night_scope_key(&holding_slug, &port));
+    rsx! {
+        ReservationRecordBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn ReservationRecordBodyView(port: Port, holding_slug: String, id: String) -> Element {
+    ReservationRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn ReservationRecordBody(
+    port: Arc<dyn PmsPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let stamp_now = format!("{}\u{1f}{id}", night_scope_key(&holding_slug, &port));
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
         async move {
-            if want.is_empty() {
+            let stamp = live_stamp.read().clone();
+            let value = if want.is_empty() {
                 Ok(None)
             } else {
                 p.get_reservation(&want).await
-            }
+            };
+            (Some(stamp), value)
         }
     });
     let got = record.read();
@@ -9495,7 +10840,7 @@ pub fn ReservationRecord(
             style { "{CSS}" }
             {head("Reservation", &holding_slug)}
             section { class: "pms-card", aria_label: "Reservation record",
-                match view((*got).as_ref()) {
+                match view(stamped(&stamp_now, (*got).as_ref())) {
                     View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) => rsx! {
@@ -10052,39 +11397,69 @@ fn LostReleaseForm(
 
 #[allow(non_snake_case)]
 pub fn Inventory(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let scope = night_scope_key(&holding_slug, &port);
+    rsx! {
+        InventoryBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn InventoryBodyView(port: Port, holding_slug: String) -> Element {
+    InventoryBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn InventoryBody(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let mut d_q = use_signal(String::new);
     let mut applied = use_signal(|| InventoryFilter::default());
     let mut form_error = use_signal(|| None::<String>);
     let mut cursor = use_signal(|| None::<String>);
+    let stamp_now = night_scope_key(&holding_slug, &port);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
+    let mut live_pick = use_signal(|| stamp_now.clone());
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
         async move {
+            let stamp = live_stamp.read().clone();
             let filter = applied.read().clone();
             let cur = cursor.read().clone();
-            p.list_inventory_in(&filter, cur.as_deref()).await
+            (Some(stamp), p.list_inventory_in(&filter, cur.as_deref()).await)
         }
     });
     let mut picked = use_signal(|| None::<String>);
+    let stamp_rec_now = format!(
+        "{}\u{1f}{}",
+        stamp_now,
+        picked.read().clone().unwrap_or_default()
+    );
+    if *live_pick.read() != stamp_rec_now {
+        live_pick.set(stamp_rec_now.clone());
+    }
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
         async move {
+            let stamp = live_pick.read().clone();
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_item(&id).await,
-                None => Ok(None),
+                Some(id) => (Some(stamp), p.get_item(&id).await),
+                None => (None, Ok(None)),
             }
         }
     });
     let got = list.read();
+    let fresh_list = stamped(&stamp_now, (*got).as_ref());
     let (page_data, list_error): (Option<InventoryPage>, Option<PmsError>) =
-        match view((*got).as_ref()) {
+        match view(fresh_list) {
             View::Ready(page) => (Some((*page).clone()), None),
             View::Fail(error) => (None, Some(error.clone())),
             View::Wait => (None, None),
         };
-    let waiting = (*got).is_none();
+    let waiting = fresh_list.is_none();
     let is_filtered = !applied.read().is_default();
     let want = picked.read().clone();
     let got_record = record.read();
@@ -10132,6 +11507,7 @@ pub fn Inventory(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         .collect();
     let can_save_item = can_item_save(&permissions_now, &state_now);
     let can_record_lost = can_lost_save(&permissions_now, &state_now);
+    let fresh_record = fresh_record(Some(stamp_rec_now.as_str()), (*got_record).as_ref());
     rsx! {
         div { class: "pms-root",
             style { "{CSS}" }
@@ -10239,7 +11615,7 @@ pub fn Inventory(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
             if let Some(id) = &want {
                 section { class: "pms-card", aria_label: "Item record",
                     h2 { class: "pms-h2", "Item {id}" }
-                    match view((*got_record).as_ref()) {
+                    match view(fresh_record) {
                         View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(item)) => rsx! {
@@ -10288,13 +11664,207 @@ pub fn Inventory(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentBill {
+    pub title: String,
+    pub property_name: String,
+    pub currency: String,
+    pub business_date: String,
+    pub guest_name: String,
+    pub guest_contact: String,
+    pub account_name: String,
+    pub total_minor: i64,
+    pub due_minor: Option<i64>,
+    pub entries: Vec<Entry>,
+}
+
+pub fn document_title(kind: &str) -> &str {
+    match kind {
+        "invoice" => "Invoice / expense summary",
+        "receipt" => "Receipt",
+        "refund" => "Refund evidence",
+        "credit_note" => "Credit note",
+        "opening" => "Opening balance evidence",
+        other => other,
+    }
+}
+
+fn bill_obj(value: &serde_json::Value) -> Option<&serde_json::Map<String, serde_json::Value>> {
+    value.as_object()
+}
+
+fn bill_text(
+    value: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Option<String> {
+    value.get(key)?.as_str().map(str::to_owned)
+}
+
+fn bill_int(
+    value: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Option<i64> {
+    value.get(key)?.as_i64()
+}
+
+fn bill_entry(row: &serde_json::Value, currency: &str) -> Option<Entry> {
+    let row = bill_obj(row)?;
+    let id = bill_text(row, "id")?;
+    let data = bill_obj(row.get("data")?)?;
+    let net = bill_int(data, "net")?;
+    let service = bill_int(data, "service")?;
+    let tax = bill_int(data, "tax")?;
+    let total = bill_int(data, "total")?;
+    if net.checked_add(service).and_then(|sum| sum.checked_add(tax)) != Some(total) {
+        return None;
+    }
+    Some(Entry {
+        id,
+        account_id: bill_text(data, "guestAccountId").unwrap_or_default(),
+        date: bill_text(data, "date").unwrap_or_default(),
+        description: bill_text(data, "description").unwrap_or_default(),
+        kind: bill_text(data, "kind")?,
+        reference: bill_text(data, "reference").unwrap_or_default(),
+        total_minor: total,
+        net_minor: net,
+        service_minor: service,
+        tax_minor: tax,
+        method: bill_text(data, "method").unwrap_or_default(),
+        original_id: bill_text(data, "originalId").unwrap_or_default(),
+        currency: currency.to_owned(),
+    })
+}
+
+pub fn document_bill(document: &Document) -> Option<DocumentBill> {
+    let root: serde_json::Value = serde_json::from_str(&document.snapshot_json).ok()?;
+    let root = bill_obj(&root)?;
+    let property = bill_obj(root.get("property")?)?;
+    let property_name = bill_text(property, "name")?;
+    let currency = bill_text(property, "currency")?;
+    if property_name.trim().is_empty() || currency.trim().is_empty() {
+        return None;
+    }
+    let guest = bill_obj(root.get("guest")?)?;
+    let guest_name = bill_text(guest, "name")?;
+    if guest_name.trim().is_empty() {
+        return None;
+    }
+    let guest_contact = join_bits(&[
+        &bill_text(guest, "email").unwrap_or_default(),
+        &bill_text(guest, "phone").unwrap_or_default(),
+    ]);
+    let account = bill_obj(root.get("guestAccount")?)?;
+    let account_name = bill_text(account, "name")?;
+    if account_name.trim().is_empty() {
+        return None;
+    }
+    let due_minor = match account.get("due") {
+        None | Some(serde_json::Value::Null) => None,
+        _ => bill_int(account, "due"),
+    };
+    if account.contains_key("due") && !matches!(account.get("due"), None | Some(serde_json::Value::Null)) && due_minor.is_none() {
+        return None;
+    }
+    let total_minor = bill_int(root, "amount")?;
+    let business_date = bill_text(root, "businessDate").unwrap_or_default();
+    let rows = root.get("entries")?.as_array()?;
+    let mut entries = Vec::new();
+    for row in rows {
+        let entry = bill_entry(row, &currency)?;
+        if document.kind != "invoice" || matches!(entry.kind.as_str(), "charge" | "adjustment" | "transfer") {
+            entries.push(entry);
+        }
+    }
+    Some(DocumentBill {
+        title: document_title(&document.kind).to_owned(),
+        property_name,
+        currency,
+        business_date,
+        guest_name,
+        guest_contact,
+        account_name,
+        total_minor,
+        due_minor,
+        entries,
+    })
+}
+
+pub fn bill_entry_row(entry: &Entry) -> Row {
+    Row {
+        id: entry.id.clone(),
+        title: if entry.description.trim().is_empty() {
+            entry.kind.clone()
+        } else {
+            entry.description.clone()
+        },
+        sub: join_bits(&[
+            &entry.date,
+            &entry.kind,
+            &format!("Net {}", money(entry.net_minor, &entry.currency)),
+            &format!("Service {}", money(entry.service_minor, &entry.currency)),
+            &format!("Tax {}", money(entry.tax_minor, &entry.currency)),
+        ]),
+        amount: money(entry.total_minor, &entry.currency),
+    }
+}
+
 fn document_detail(document: &Document) -> Element {
     let finance = document
         .finance_id
         .clone()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "—".to_owned());
+    let bill = document_bill(document);
     rsx! {
+        if let Some(bill) = &bill {
+            section { class: "pms-card", aria_label: "Issued document",
+                h3 { class: "pms-h3", "{bill.title}" }
+                p { class: "pms-muted", "{bill.property_name} · {bill.business_date}" }
+                dl { class: "pms-fields",
+                    div { class: "pms-field",
+                        dt { "Guest" }
+                        dd { "{bill.guest_name}" }
+                    }
+                    if !bill.guest_contact.is_empty() {
+                        div { class: "pms-field",
+                            dt { "Contact" }
+                            dd { "{bill.guest_contact}" }
+                        }
+                    }
+                    div { class: "pms-field",
+                        dt { "Guest account" }
+                        dd { "{bill.account_name}" }
+                    }
+                    div { class: "pms-field",
+                        dt { "Total" }
+                        dd { "{money(bill.total_minor, &bill.currency)}" }
+                    }
+                    if let Some(due) = bill.due_minor {
+                        div { class: "pms-field",
+                            dt { "Balance due at issue" }
+                            dd { "{money(due, &bill.currency)}" }
+                        }
+                    }
+                }
+                if document.kind == "opening" {
+                    p { class: "pms-muted", "Balances carried from the previous system. This evidence records no new cash receipt or historical revenue." }
+                }
+                if bill.entries.is_empty() {
+                    p { class: "pms-muted", "This document lists no entries." }
+                }
+                div { class: "pms-rows",
+                    for entry in bill.entries.clone() {
+                        div { key: "{entry.id}", class: "pms-row",
+                            span {
+                                span { class: "pms-row-title", "{bill_entry_row(&entry).title}" }
+                                span { class: "pms-row-sub", "{bill_entry_row(&entry).sub}" }
+                            }
+                            span { class: "pms-row-amount", "{bill_entry_row(&entry).amount}" }
+                        }
+                    }
+                }
+            }
+        }
         dl { class: "pms-fields",
             div { class: "pms-field",
                 dt { "Type" }
@@ -10316,12 +11886,66 @@ fn document_detail(document: &Document) -> Element {
                 dt { "Created" }
                 dd { "{document.created_at}" }
             }
-            div { class: "pms-field",
-                dt { "Snapshot" }
-                dd { pre { "{document.snapshot_json}" } }
+            if bill.is_none() {
+                div { class: "pms-field",
+                    dt { "Snapshot" }
+                    dd { pre { "{document.snapshot_json}" } }
+                }
             }
         }
     }
+}
+
+pub fn pinned_document(want: &str, document: Document) -> Result<Document, PmsError> {
+    if document.id == want {
+        Ok(document)
+    } else {
+        Err(PmsError::Unavailable(
+            "mismatched document id in PMS response".to_owned(),
+        ))
+    }
+}
+
+pub fn document_row(document: &DocumentSummary) -> Row {
+    Row {
+        id: document.id.clone(),
+        title: document_title(&document.kind).to_owned(),
+        sub: join_bits(&[
+            &document.created_at.to_string(),
+            &document.guest_account_id,
+            &document.property_id,
+        ]),
+        amount: String::new(),
+    }
+}
+
+pub fn document_rows(documents: &[DocumentSummary]) -> Vec<Row> {
+    documents.iter().map(document_row).collect()
+}
+
+pub fn find_document<'a>(
+    documents: &'a [DocumentSummary],
+    id: &str,
+) -> Option<&'a DocumentSummary> {
+    documents.iter().find(|document| document.id == id)
+}
+
+pub fn pick_document(documents: &[DocumentSummary], id: &str) -> Pick {
+    match find_document(documents, id) {
+        Some(document) => Pick::Show(document.id.clone()),
+        None => Pick::Missing(id.to_owned()),
+    }
+}
+
+pub fn picked_document_summary<'a>(
+    want: &str,
+    documents: &'a [DocumentSummary],
+) -> Option<&'a DocumentSummary> {
+    find_document(documents, want)
+}
+
+pub fn document_in_scope(summary: &DocumentSummary, document: &Document) -> bool {
+    summary.id == document.id && summary.property_id == document.property_id
 }
 
 #[allow(non_snake_case)]
@@ -10330,29 +11954,58 @@ pub fn DocumentRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
+    let scope = format!("{}\u{1f}{id}", night_scope_key(&holding_slug, &port));
+    rsx! {
+        DocumentRecordBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn DocumentRecordBodyView(port: Port, holding_slug: String, id: String) -> Element {
+    DocumentRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn DocumentRecordBody(
+    port: Arc<dyn PmsPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let stamp_now = format!("{}\u{1f}{id}", night_scope_key(&holding_slug, &port));
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
         async move {
-            if want.is_empty() {
-                return Ok((None, None));
-            }
-            match p.get_document(&want).await? {
-                Some(document) => {
-                    let postings = p
-                        .list_document_postings(&document.property_id, &document.id)
-                        .await?;
-                    Ok((Some(document), postings))
+            let stamp = live_stamp.read().clone();
+            let value = async {
+                if want.is_empty() {
+                    return Ok((None, None));
                 }
-                None => Ok((None, None)),
+                match p.get_document(&want).await? {
+                    Some(document) => {
+                        let document = pinned_document(&want, document)?;
+                        let postings = p
+                            .list_document_postings(&document.property_id, &document.id)
+                            .await?;
+                        Ok((Some(document), postings))
+                    }
+                    None => Ok((None, None)),
+                }
             }
+            .await;
+            (Some(stamp), value)
         }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
+        r.clear();
         r.restart();
     });
     rsx! {
@@ -10360,7 +12013,7 @@ pub fn DocumentRecord(
             style { "{CSS}" }
             {head("Document", &holding_slug)}
             section { class: "pms-card", aria_label: "Document record",
-                match view((*got).as_ref()) {
+                match view(stamped(&stamp_now, (*got).as_ref())) {
                     View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready((Some(document), postings)) => rsx! {
@@ -10382,6 +12035,294 @@ pub fn DocumentRecord(
                         }
                     },
                     View::Ready((None, _)) => not_found("Document not found"),
+                }
+            }
+        }
+    }
+}
+
+pub fn document_record_section_ok(section: &str) -> bool {
+    section.is_empty() || section == "overview"
+}
+
+#[allow(non_snake_case)]
+pub fn DocumentRecordSection(
+    port: Arc<dyn PmsPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if document_record_section_ok(&section) {
+        rsx! {
+            { DocumentRecord(port, holding_slug, id) }
+        }
+    } else {
+        rsx! {
+            div { class: "pms-root",
+                style { "{CSS}" }
+                {head("Document", &holding_slug)}
+                section { class: "pms-card", aria_label: "Document record",
+                    {not_found("Document not found")}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn Documents(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let scope = night_scope_key(&holding_slug, &port);
+    rsx! {
+        DocumentsBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn DocumentsBodyView(port: Port, holding_slug: String) -> Element {
+    DocumentsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn DocumentsBody(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let mut picked = use_signal(|| None::<String>);
+    let stamp_now = night_scope_key(&holding_slug, &port);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
+    let mut live_pick = use_signal(|| stamp_now.clone());
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let stamp = live_stamp.read().clone();
+            let value = async {
+                let page = p.get_settings(None).await?;
+                let documents = match &page.property {
+                    Some(property) => p.list_documents(&property.id).await?,
+                    None => Vec::new(),
+                };
+                Ok((page, documents))
+            }
+            .await;
+            (Some(stamp), value)
+        }
+    });
+    let stamp_rec_now = format!(
+        "{}\u{1f}{}",
+        stamp_now,
+        picked.read().clone().unwrap_or_default()
+    );
+    if *live_pick.read() != stamp_rec_now {
+        live_pick.set(stamp_rec_now.clone());
+    }
+    let second = port.clone();
+    let record = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let stamp = live_pick.read().clone();
+            match picked.read().clone() {
+                Some(id) => {
+                    let value = match p.get_document(&id).await {
+                        Ok(Some(document)) => match pinned_document(&id, document) {
+                            Ok(document) => match p
+                                .list_document_postings(&document.property_id, &document.id)
+                                .await
+                            {
+                                Ok(postings) => Ok(Some((document, postings))),
+                                Err(error) => Err(error),
+                            },
+                            Err(error) => Err(error),
+                        },
+                        Ok(None) => Ok(None),
+                        Err(error) => Err(error),
+                    };
+                    (Some(stamp), value)
+                }
+                None => (None, Ok(None)),
+            }
+        }
+    });
+    let got = list.read();
+    let fresh_list = stamped(&stamp_now, (*got).as_ref());
+    let (page_data, docs_data, list_error): (
+        Option<SettingsPage>,
+        Option<Vec<DocumentSummary>>,
+        Option<PmsError>,
+    ) = match view(fresh_list) {
+        View::Ready(pair) => (Some(pair.0.clone()), Some(pair.1.clone()), None),
+        View::Fail(error) => (None, None, Some(error.clone())),
+        View::Wait => (None, None, None),
+    };
+    let waiting = fresh_list.is_none();
+    let want = picked.read().clone();
+    let got_record = record.read();
+    let fetched_id = match (want.as_deref(), (*got_record).as_ref()) {
+        (Some(want_id), Some((stamp, _)))
+            if stamp.as_deref() == Some(stamp_rec_now.as_str()) =>
+        {
+            Some(want_id)
+        }
+        _ => None,
+    };
+    let fresh = want
+        .as_deref()
+        .is_some_and(|want_id| record_fresh(want_id, fetched_id));
+    let fresh_doc: Option<(Document, Option<Vec<String>>)> =
+        match (want.as_deref(), (*got_record).as_ref()) {
+            (Some(_), Some((stamp, Ok(Some(pair)))))
+                if stamp.as_deref() == Some(stamp_rec_now.as_str()) =>
+            {
+                Some(pair.clone())
+            }
+            _ => None,
+        };
+    let fresh_error: Option<PmsError> = match (fresh, (*got_record).as_ref()) {
+        (true, Some((_, Err(error)))) => Some(error.clone()),
+        _ => None,
+    };
+    let fresh_none = fresh && matches!((*got_record).as_ref(), Some((_, Ok(None))));
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let documents_now: Vec<DocumentSummary> = docs_data.clone().unwrap_or_default();
+    let summary_now: Option<DocumentSummary> = want
+        .as_deref()
+        .and_then(|id| picked_document_summary(id, &documents_now).cloned());
+    let stale = want.is_some() && docs_data.is_some() && summary_now.is_none();
+    let in_scope = match (&summary_now, &fresh_doc) {
+        (Some(summary), Some((document, _))) => document_in_scope(summary, document),
+        _ => false,
+    };
+    let detail_kind: u8 = match (
+        stale,
+        &fresh_doc,
+        summary_now.is_some(),
+        &fresh_error,
+        fresh_none,
+    ) {
+        (true, _, _, _, _) => 0,
+        (_, Some(_), true, _, _) if in_scope => 1,
+        (_, Some(_), true, _, _) => 2,
+        (_, Some(_), false, _, _) => 3,
+        (_, None, _, Some(_), _) => 4,
+        (_, None, _, _, true) => 5,
+        _ => 3,
+    };
+    let rows: Vec<Row> = docs_data
+        .as_ref()
+        .map(|documents| document_rows(documents))
+        .unwrap_or_default();
+    let property_name = page_data
+        .as_ref()
+        .and_then(|page| page.property.as_ref())
+        .map(|property| property.name.clone())
+        .unwrap_or_default();
+    let has_property = page_data
+        .as_ref()
+        .and_then(|page| page.property.as_ref())
+        .is_some();
+    rsx! {
+        div { class: "pms-root",
+            style { "{CSS}" }
+            {head("Documents", &holding_slug)}
+            if waiting {
+                p { class: "pms-muted", "Loading…" }
+            }
+            if let Some(error) = &list_error {
+                {fail_block(error, retry_list)}
+            }
+            if let Some(documents) = &docs_data {
+                section { class: "pms-card", aria_label: "Issued documents",
+                    h2 { class: "pms-h2",
+                        if property_name.is_empty() {
+                            "Documents"
+                        } else {
+                            "Documents · {property_name}"
+                        }
+                    }
+                    if !has_property {
+                        div { class: "pms-empty",
+                            p { class: "pms-empty-title", "No hotel is selected" }
+                            p { class: "pms-muted", "Create or select a hotel in Settings before viewing its documents." }
+                        }
+                    } else if documents.is_empty() {
+                        div { class: "pms-empty",
+                            p { class: "pms-empty-title", "No documents yet" }
+                            p { class: "pms-muted", "Issued invoices, receipts and other documents for this hotel will appear here." }
+                        }
+                    }
+                    div { class: "pms-rows",
+                        for row in rows.clone() {
+                            button {
+                                key: "{row.id}",
+                                class: if want.as_ref() == Some(&row.id) { "pms-row pms-row-active" } else { "pms-row" },
+                                aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                onclick: move |_| picked.set(Some(row.id.clone())),
+                                span {
+                                    span { class: "pms-row-title", "{row.title}" }
+                                    span { class: "pms-row-sub", "{row.sub}" }
+                                }
+                                span { class: "pms-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                section { class: "pms-card", aria_label: "Document record",
+                    h2 { class: "pms-h2", "Document {id}" }
+                    if detail_kind == 0 {
+                        p { class: "pms-muted", "That document is no longer in this hotel's list. It may belong to another hotel, or the list has changed since you selected it." }
+                        div { class: "pms-form-actions",
+                            button {
+                                class: "pms-btn pms-btn-ghost",
+                                onclick: move |_| picked.set(None),
+                                "Back to documents"
+                            }
+                        }
+                    } else if detail_kind == 1 {
+                        if let Some((document, postings)) = &fresh_doc {
+                            {document_detail(document)}
+                            section { class: "pms-card", aria_label: "Related postings",
+                                h2 { class: "pms-h2", "Related postings" }
+                                match postings {
+                                    None => rsx! { p { class: "pms-muted", "Related postings are unavailable in the current scope." } },
+                                    Some(ids) if ids.is_empty() => rsx! { p { class: "pms-muted", "No journal postings are linked to this document." } },
+                                    Some(ids) => rsx! {
+                                        for journal_id in ids.clone() {
+                                            div { key: "{journal_id}", class: "pms-field",
+                                                dt { "Journal" }
+                                                dd { "{journal_id}" }
+                                            }
+                                        }
+                                    },
+                                }
+                            }
+                        }
+                    } else if detail_kind == 2 {
+                        p { class: "pms-error", role: "alert", "That document does not belong to this hotel's list." }
+                        div { class: "pms-form-actions",
+                            button {
+                                class: "pms-btn pms-btn-ghost",
+                                onclick: move |_| picked.set(None),
+                                "Back to documents"
+                            }
+                        }
+                    } else if detail_kind == 4 {
+                        if let Some(error) = &fresh_error {
+                            {fail_block(error, retry_record)}
+                        }
+                    } else if detail_kind == 5 {
+                        {not_found("Document not found")}
+                    } else {
+                        p { class: "pms-muted", "Loading…" }
+                    }
                 }
             }
         }
@@ -10413,6 +12354,19 @@ fn use_import_submit(port: Arc<dyn PmsPort>) -> ImportSubmit {
     let queue = Callback::new(move |action: ImportAction| {
         let prev = intent.read().clone();
         let got_now = submit.read();
+        if submit_in_flight(prev.is_some(), (*got_now).as_ref()) {
+            let same = prev.as_ref().is_some_and(|item| item.action == action);
+            if !same {
+                let held_text = prev
+                    .as_ref()
+                    .map(|item| held_import_line(&item.action))
+                    .unwrap_or_default();
+                validation.set(Some(format!(
+                    "Those changes were not sent. The earlier result is still unknown, so retry can only resend {held_text}. Reload the batches to check whether it landed before changing them."
+                )));
+            }
+            return;
+        }
         let uncertain_now = prev.is_some()
             && matches!((*got_now).as_ref(), Some(Err(PmsError::Unavailable(_))));
         if import_terms_changed(prev.as_ref(), &action, uncertain_now) {
@@ -10430,6 +12384,7 @@ fn use_import_submit(port: Arc<dyn PmsPort>) -> ImportSubmit {
                 validation.set(None);
                 intent.set(Some(want));
                 let mut s = submit;
+                s.clear();
                 s.restart();
             }
             None => validation.set(Some(
@@ -10439,7 +12394,11 @@ fn use_import_submit(port: Arc<dyn PmsPort>) -> ImportSubmit {
         }
     });
     let retry = Callback::new(move |_: ()| {
+        if submit_in_flight(intent.read().is_some(), (*submit.read()).as_ref()) {
+            return;
+        }
         let mut s = submit;
+        s.clear();
         s.restart();
     });
     ImportSubmit {
@@ -10468,7 +12427,7 @@ fn import_submit_state(sub: &ImportSubmit) -> ImportSubmitState {
         (Some(Err(error)), Some(_)) => (false, Some(error.clone())),
         _ => (false, None),
     };
-    let submitting = held.is_some() && (*got).is_none();
+    let submitting = submit_in_flight(held.is_some(), (*got).as_ref());
     let uncertain = matches!(&submit_error, Some(PmsError::Unavailable(_)));
     ImportSubmitState {
         locked: submitting || uncertain,
@@ -10533,19 +12492,43 @@ fn use_import_refresh(sub: ImportSubmit, done: Callback<()>) {
 
 #[allow(non_snake_case)]
 pub fn Import(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let scope = night_scope_key(&holding_slug, &port);
+    rsx! {
+        ImportBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn ImportBodyView(port: Port, holding_slug: String) -> Element {
+    ImportBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn ImportBody(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let stamp_now = night_scope_key(&holding_slug, &port);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let data = use_resource(move || {
         let p = first.clone();
         async move {
-            let page = p.get_settings(None).await?;
-            let batches = match &page.property {
-                Some(property) => p.list_import_batches(&property.id).await?,
-                None => Vec::new(),
-            };
-            Ok((page, batches))
+            let stamp = live_stamp.read().clone();
+            let value = async {
+                let page = p.get_settings(None).await?;
+                let batches = match &page.property {
+                    Some(property) => p.list_import_batches(&property.id).await?,
+                    None => Vec::new(),
+                };
+                Ok((page, batches))
+            }
+            .await;
+            (Some(stamp), value)
         }
     });
     let got = data.read();
+    let fresh = stamped(&stamp_now, (*got).as_ref());
     let retry = Callback::new(move |_: ()| {
         let mut r = data;
         r.restart();
@@ -10558,7 +12541,7 @@ pub fn Import(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         div { class: "pms-root",
             style { "{CSS}" }
             {head("Cutover import", &holding_slug)}
-            match view((*got).as_ref()) {
+            match view(fresh) {
                 View::Wait => rsx! {
                     section { class: "pms-card", aria_label: "Cutover import",
                         p { class: "pms-muted", "Loading…" }
@@ -10770,6 +12753,19 @@ fn import_body(
 
 #[allow(non_snake_case)]
 pub fn Reports(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let scope = night_scope_key(&holding_slug, &port);
+    rsx! {
+        ReportsBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn ReportsBodyView(port: Port, holding_slug: String) -> Element {
+    ReportsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn ReportsBody(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let mut d_property = use_signal(String::new);
     let mut d_from = use_signal(String::new);
     let mut d_to = use_signal(String::new);
@@ -10777,29 +12773,38 @@ pub fn Reports(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
     let mut applied = use_signal(|| None::<ReportFilter>);
     let mut entry_applied = use_signal(|| None::<ReportEntriesFilter>);
     let mut form_error = use_signal(|| None::<String>);
+    let stamp_now = night_scope_key(&holding_slug, &port);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let range = use_resource(move || {
         let p = first.clone();
         async move {
-            match applied.read().clone() {
+            let stamp = live_stamp.read().clone();
+            let value = match applied.read().clone() {
                 Some(filter) => p.report_range_in(&filter).await.map(Some),
                 None => Ok(None),
-            }
+            };
+            (Some(stamp), value)
         }
     });
     let second = port.clone();
     let entries = use_resource(move || {
         let p = second.clone();
         async move {
-            match entry_applied.read().clone() {
+            let stamp = live_stamp.read().clone();
+            let value = match entry_applied.read().clone() {
                 Some(filter) => p.report_entries_in(&filter).await.map(Some),
                 None => Ok(None),
-            }
+            };
+            (Some(stamp), value)
         }
     });
     let got = range.read();
     let (report_data, range_error): (Option<RangeReport>, Option<PmsError>) =
-        match view((*got).as_ref()) {
+        match view(stamped(&stamp_now, (*got).as_ref())) {
             View::Ready(Some(report)) => (Some((*report).clone()), None),
             View::Ready(None) => (None, None),
             View::Fail(error) => (None, Some(error.clone())),
@@ -10807,7 +12812,7 @@ pub fn Reports(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         };
     let got_entries = entries.read();
     let (entry_data, entry_error): (Option<crate::port::ReportEntries>, Option<PmsError>) =
-        match view((*got_entries).as_ref()) {
+        match view(stamped(&stamp_now, (*got_entries).as_ref())) {
             View::Ready(Some(page)) => (Some((*page).clone()), None),
             View::Ready(None) => (None, None),
             View::Fail(error) => (None, Some(error.clone())),
@@ -11238,6 +13243,77 @@ pub fn booking_room_content(
     Ok(out)
 }
 
+pub fn find_property_summary<'a>(
+    properties: &'a [PropertySummary],
+    id: &str,
+) -> Option<&'a PropertySummary> {
+    properties.iter().find(|property| property.id == id)
+}
+
+pub fn picked_property_summary<'a>(
+    want: &str,
+    properties: &'a [PropertySummary],
+) -> Option<&'a PropertySummary> {
+    if want.is_empty() {
+        None
+    } else {
+        find_property_summary(properties, want)
+    }
+}
+
+pub fn picked_property<'a>(
+    want: &str,
+    property: Option<&'a PropertySettings>,
+) -> Option<&'a PropertySettings> {
+    property.filter(|property| !want.is_empty() && property.id == want)
+}
+
+pub fn property_in_scope(summary: &PropertySummary, property: &PropertySettings) -> bool {
+    summary.id == property.id
+}
+
+pub fn pinned_property(
+    want: &str,
+    property: PropertySettings,
+) -> Result<PropertySettings, PmsError> {
+    if !want.is_empty() && property.id == want {
+        Ok(property)
+    } else {
+        Err(PmsError::Unavailable(
+            "mismatched hotel id in PMS response".to_owned(),
+        ))
+    }
+}
+
+pub fn scoped_property(
+    want: &str,
+    page: &SettingsPage,
+) -> Result<Option<PropertySettings>, PmsError> {
+    if want.is_empty() {
+        return Ok(None);
+    }
+    let summary = picked_property_summary(want, &page.properties);
+    if !page.properties.is_empty() && summary.is_none() {
+        return Ok(None);
+    }
+    match &page.property {
+        None => Ok(None),
+        Some(property) => {
+            let property = pinned_property(want, property.clone())?;
+            if let Some(summary) = summary {
+                if !property_in_scope(summary, &property) {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(property))
+        }
+    }
+}
+
+pub fn hotel_setup_section_ok(section: &str) -> bool {
+    section.is_empty() || section == "overview"
+}
+
 fn property_detail(property: &PropertySettings) -> Element {
     rsx! {
         dl { class: "pms-fields",
@@ -11257,24 +13333,146 @@ fn property_detail(property: &PropertySettings) -> Element {
 }
 
 #[allow(non_snake_case)]
+pub fn HotelSetupRecord(
+    port: Arc<dyn PmsPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = format!("{}\u{1f}{id}", night_scope_key(&holding_slug, &port));
+    rsx! {
+        HotelSetupRecordBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn HotelSetupRecordBodyView(port: Port, holding_slug: String, id: String) -> Element {
+    HotelSetupRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn HotelSetupRecordBody(
+    port: Arc<dyn PmsPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let stamp_now = format!("{}\u{1f}{id}", night_scope_key(&holding_slug, &port));
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            let stamp = live_stamp.read().clone();
+            if want.is_empty() {
+                return (None, Ok(None));
+            }
+            let value = match p.get_settings(Some(&want)).await {
+                Ok(page) => scoped_property(&want, &page),
+                Err(error) => Err(error),
+            };
+            (Some(stamp), value)
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.clear();
+        r.restart();
+    });
+    let fresh = fresh_record(Some(stamp_now.as_str()), (*got).as_ref());
+    let body: Element = if id.is_empty() {
+        not_found("Hotel not found")
+    } else {
+        match view(fresh) {
+            View::Wait => rsx! { p { class: "pms-muted", "Loading…" } },
+            View::Fail(error) => fail_block(error, retry),
+            View::Ready(Some(property)) => property_detail(property),
+            View::Ready(None) => not_found("Hotel not found"),
+        }
+    };
+    rsx! {
+        div { class: "pms-root",
+            style { "{CSS}" }
+            {head("Hotel setup", &holding_slug)}
+            section { class: "pms-card", aria_label: "Hotel setup record",
+                h2 { class: "pms-h2", "Hotel setup" }
+                {body}
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn HotelSetupRecordSection(
+    port: Arc<dyn PmsPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if hotel_setup_section_ok(&section) {
+        rsx! {
+            { HotelSetupRecord(port, holding_slug, id) }
+        }
+    } else {
+        rsx! {
+            div { class: "pms-root",
+                style { "{CSS}" }
+                {head("Hotel setup", &holding_slug)}
+                section { class: "pms-card", aria_label: "Hotel setup record",
+                    {not_found("Hotel not found")}
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn Settings(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let scope = night_scope_key(&holding_slug, &port);
+    rsx! {
+        SettingsBodyView { key: "{scope}", port: Port(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn SettingsBodyView(port: Port, holding_slug: String) -> Element {
+    SettingsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn SettingsBody(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
+    let stamp_now = night_scope_key(&holding_slug, &port);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let setup = use_resource(move || {
         let p = first.clone();
         async move {
-            let page = p.get_settings(None).await?;
-            let booking = match &page.property {
-                Some(property) => p.get_booking_settings(Some(&property.id)).await.ok(),
-                None => None,
-            };
-            let emails = match &page.property {
-                Some(property) => p.list_booking_emails(Some(&property.id)).await.ok(),
-                None => None,
-            };
-            Ok((page, booking, emails))
+            let stamp = live_stamp.read().clone();
+            let value = async {
+                let page = p.get_settings(None).await?;
+                let booking = match &page.property {
+                    Some(property) => p.get_booking_settings(Some(&property.id)).await.ok(),
+                    None => None,
+                };
+                let emails = match &page.property {
+                    Some(property) => p.list_booking_emails(Some(&property.id)).await.ok(),
+                    None => None,
+                };
+                Ok((page, booking, emails))
+            }
+            .await;
+            (Some(stamp), value)
         }
     });
     let got = setup.read();
+    let fresh = stamped(&stamp_now, (*got).as_ref());
     let retry = Callback::new(move |_: ()| {
         let mut r = setup;
         r.restart();
@@ -11287,7 +13485,7 @@ pub fn Settings(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
         div { class: "pms-root",
             style { "{CSS}" }
             {head("Hotel settings and setup", &holding_slug)}
-            match view((*got).as_ref()) {
+            match view(fresh) {
                 View::Wait => rsx! {
                     section { class: "pms-card", aria_label: "Hotel setup",
                         p { class: "pms-muted", "Loading…" }
@@ -12834,5 +15032,848 @@ fn RateCalendarForm(
             }
             {submit_feedback(&sub, &state)}
         }
+    }
+}
+
+#[cfg(test)]
+mod document_bill_tests {
+    use super::*;
+
+    fn doc(kind: &str, snapshot_json: &str) -> Document {
+        Document {
+            id: "doc1".to_owned(),
+            property_id: "prop1".to_owned(),
+            guest_account_id: "ga1".to_owned(),
+            kind: kind.to_owned(),
+            finance_id: None,
+            snapshot_json: snapshot_json.to_owned(),
+            created_at: 1767225600000,
+        }
+    }
+
+    fn snapshot(entries: &str, amount: i64) -> String {
+        format!(
+            "{{\"property\":{{\"name\":\"Riverside\",\"currency\":\"THB\"}},\"guest\":{{\"name\":\"Ana\",\"email\":\"ana@example.test\",\"phone\":\"081\"}},\"guestAccount\":{{\"name\":\"Ana — room 101\",\"due\":2500}},\"amount\":{amount},\"businessDate\":\"2026-01-01\",\"entries\":[{entries}]}}"
+        )
+    }
+
+    #[test]
+    fn invoice_bill_keeps_only_bill_entries() {
+        let entries = concat!(
+            "{\"id\":\"e1\",\"data\":{\"date\":\"2026-01-01\",\"description\":\"Room\",\"kind\":\"charge\",\"guestAccountId\":\"ga1\",\"net\":10000,\"service\":1000,\"tax\":700,\"total\":11700}},",
+            "{\"id\":\"e2\",\"data\":{\"date\":\"2026-01-01\",\"description\":\"Card\",\"kind\":\"payment\",\"guestAccountId\":\"ga1\",\"net\":5000,\"service\":0,\"tax\":0,\"total\":5000}}"
+        );
+        let bill = document_bill(&doc("invoice", &snapshot(entries, 11700))).expect("bill");
+        assert_eq!(bill.title, "Invoice / expense summary");
+        assert_eq!(bill.property_name, "Riverside");
+        assert_eq!(bill.guest_name, "Ana");
+        assert_eq!(bill.guest_contact, "ana@example.test · 081");
+        assert_eq!(bill.account_name, "Ana — room 101");
+        assert_eq!(bill.total_minor, 11700);
+        assert_eq!(bill.due_minor, Some(2500));
+        assert_eq!(bill.entries.len(), 1);
+        assert_eq!(bill.entries[0].id, "e1");
+        let row = bill_entry_row(&bill.entries[0]);
+        assert_eq!(row.title, "Room");
+        assert!(row.sub.contains("Net 100.00 THB"), "{}", row.sub);
+        assert!(row.sub.contains("Service 10.00 THB"), "{}", row.sub);
+        assert!(row.sub.contains("Tax 7.00 THB"), "{}", row.sub);
+        assert_eq!(row.amount, "117.00 THB");
+    }
+
+    #[test]
+    fn receipt_bill_keeps_every_entry() {
+        let entries = "{\"id\":\"e1\",\"data\":{\"date\":\"2026-01-01\",\"description\":\"Card\",\"kind\":\"payment\",\"guestAccountId\":\"ga1\",\"net\":5000,\"service\":0,\"tax\":0,\"total\":5000}}";
+        let bill = document_bill(&doc("receipt", &snapshot(entries, 5000))).expect("bill");
+        assert_eq!(bill.title, "Receipt");
+        assert_eq!(bill.entries.len(), 1);
+    }
+
+    #[test]
+    fn malformed_snapshots_yield_no_bill() {
+        assert!(document_bill(&doc("receipt", "{\"total\":1500}")).is_none());
+        assert!(document_bill(&doc("receipt", "not json")).is_none());
+        let bad_total = "{\"id\":\"e1\",\"data\":{\"date\":\"2026-01-01\",\"description\":\"Room\",\"kind\":\"charge\",\"guestAccountId\":\"ga1\",\"net\":10000,\"service\":1000,\"tax\":700,\"total\":99999}}";
+        assert!(document_bill(&doc("invoice", &snapshot(bad_total, 11700))).is_none());
+        let bad_due = "{\"property\":{\"name\":\"Riverside\",\"currency\":\"THB\"},\"guest\":{\"name\":\"Ana\"},\"guestAccount\":{\"name\":\"Ana\",\"due\":\"2500\"},\"amount\":100,\"businessDate\":\"2026-01-01\",\"entries\":[]}";
+        assert!(document_bill(&doc("receipt", bad_due)).is_none());
+    }
+
+    #[test]
+    fn titles_fall_back_to_kind() {
+        assert_eq!(document_title("credit_note"), "Credit note");
+        assert_eq!(document_title("opening"), "Opening balance evidence");
+        assert_eq!(document_title("other_kind"), "other_kind");
+    }
+
+    #[test]
+    fn pinned_document_rejects_foreign_reply() {
+        let kept = pinned_document("doc1", doc("receipt", "{}")).expect("pinned");
+        assert_eq!(kept.id, "doc1");
+        let mut foreign = doc("receipt", "{}");
+        foreign.id = "doc-other".to_owned();
+        let err = pinned_document("doc1", foreign).expect_err("foreign id");
+        assert_eq!(
+            err,
+            PmsError::Unavailable("mismatched document id in PMS response".to_owned())
+        );
+        assert!(retryable(&err));
+        assert!(pinned_document("", doc("receipt", "{}")).is_err());
+    }
+
+    fn summary(id: &str, property_id: &str, kind: &str) -> DocumentSummary {
+        DocumentSummary {
+            id: id.to_owned(),
+            property_id: property_id.to_owned(),
+            guest_account_id: "ga1".to_owned(),
+            kind: kind.to_owned(),
+            created_at: 1767225600000,
+        }
+    }
+
+    #[test]
+    fn document_index_rows_pick_and_scope() {
+        let documents = vec![
+            summary("doc1", "prop1", "receipt"),
+            summary("doc2", "prop1", "invoice"),
+        ];
+        let rows = document_rows(&documents);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "doc1");
+        assert_eq!(rows[0].title, "Receipt");
+        assert_eq!(rows[0].sub, "1767225600000 · ga1 · prop1");
+        assert_eq!(rows[1].title, "Invoice / expense summary");
+        assert_eq!(
+            pick_document(&documents, "doc2"),
+            Pick::Show("doc2".to_owned())
+        );
+        assert_eq!(
+            pick_document(&documents, "doc9"),
+            Pick::Missing("doc9".to_owned())
+        );
+        assert!(picked_document_summary("doc9", &documents).is_none());
+        assert_eq!(
+            picked_document_summary("doc1", &documents).map(|item| item.id.as_str()),
+            Some("doc1")
+        );
+        let own = doc("receipt", "{}");
+        assert!(document_in_scope(&documents[0], &own));
+        let mut foreign_property = doc("receipt", "{}");
+        foreign_property.property_id = "prop2".to_owned();
+        assert!(!document_in_scope(&documents[0], &foreign_property));
+        let mut foreign_id = doc("receipt", "{}");
+        foreign_id.id = "doc2".to_owned();
+        assert!(!document_in_scope(&documents[0], &foreign_id));
+    }
+
+    #[test]
+    fn document_record_section_allows_only_overview() {
+        assert!(document_record_section_ok(""));
+        assert!(document_record_section_ok("overview"));
+        assert!(!document_record_section_ok("history"));
+        assert!(!document_record_section_ok("documents"));
+        assert!(!document_record_section_ok("postings"));
+        assert!(!document_record_section_ok("Overview"));
+        assert!(!document_record_section_ok(" overview"));
+        assert!(!document_record_section_ok("overview "));
+    }
+}
+
+#[cfg(test)]
+mod pending_submit_tests {
+    use super::*;
+
+    #[test]
+    fn in_flight_held_intent_blocks_new_dispatch() {
+        assert!(submit_in_flight(true, None));
+        assert!(submit_in_flight(true, Some(&Ok(None))));
+        assert!(!submit_in_flight(
+            true,
+            Some(&Ok(Some(serde_json::Value::Null)))
+        ));
+        assert!(!submit_in_flight(
+            true,
+            Some(&Err(PmsError::Unavailable("down".to_owned())))
+        ));
+        assert!(!submit_in_flight(false, None));
+        assert!(!submit_in_flight(false, Some(&Ok(None))));
+    }
+
+    #[test]
+    fn stale_picked_completion_rejected_data_error_and_none() {
+        let found: (Option<String>, Result<Option<String>, PmsError>) =
+            (Some("a".to_owned()), Ok(Some("old".to_owned())));
+        let failed: (Option<String>, Result<Option<String>, PmsError>) =
+            (Some("a".to_owned()), Err(PmsError::Forbidden));
+        let missing: (Option<String>, Result<Option<String>, PmsError>) =
+            (Some("a".to_owned()), Ok(None));
+        assert!(fresh_record(Some("b"), Some(&found)).is_none());
+        assert!(fresh_record(Some("b"), Some(&failed)).is_none());
+        assert!(fresh_record(Some("b"), Some(&missing)).is_none());
+        assert_eq!(fresh_record(Some("a"), Some(&found)), Some(&found.1));
+        assert!(fresh_record(Some("a"), Some(&failed)).is_some());
+        assert!(fresh_record(Some("a"), Some(&missing)).is_some());
+        assert!(fresh_record(Some(""), Some(&found)).is_none());
+        assert!(fresh_record(None, Some(&found)).is_none());
+        assert!(
+            fresh_record(
+                Some("a"),
+                None::<&(Option<String>, Result<Option<String>, PmsError>)>
+            )
+            .is_none()
+        );
+    }
+}
+
+#[cfg(test)]
+mod refund_record_tests {
+    use super::*;
+
+    fn refund(id: &str) -> Refund {
+        Refund {
+            id: id.to_owned(),
+            guest_account_id: "ga1".to_owned(),
+            amount_minor: 300,
+            pocket: "advance".to_owned(),
+            reason: "Guest left early".to_owned(),
+            state: "requested".to_owned(),
+            requested_by: "u2".to_owned(),
+            approved_by: String::new(),
+        }
+    }
+
+    #[test]
+    fn picked_refund_rejects_wrong_and_empty_records() {
+        let refunds = vec![refund("rf1"), refund("rf2")];
+        assert_eq!(
+            find_refund(&refunds, "rf2").map(|item| item.id.as_str()),
+            Some("rf2")
+        );
+        assert!(find_refund(&refunds, "rf9").is_none());
+        assert_eq!(
+            picked_refund("rf1", find_refund(&refunds, "rf1")).map(|item| item.id.as_str()),
+            Some("rf1")
+        );
+        assert!(picked_refund("rf9", find_refund(&refunds, "rf1")).is_none());
+        assert!(picked_refund("", find_refund(&refunds, "rf1")).is_none());
+    }
+
+    #[test]
+    fn refund_record_action_gates_decide_and_pay() {
+        assert_eq!(refund_record_action("requested"), RefundAction::Decide);
+        assert_eq!(refund_record_action("approved"), RefundAction::Pay);
+        assert_eq!(refund_record_action("paid"), RefundAction::None);
+        assert_eq!(refund_record_action("rejected"), RefundAction::None);
+        assert_eq!(refund_record_action(""), RefundAction::None);
+    }
+}
+
+#[cfg(test)]
+mod hotel_setup_record_tests {
+    use super::*;
+
+    fn summary(id: &str) -> PropertySummary {
+        PropertySummary {
+            id: id.to_owned(),
+            name: "Seaside Hotel".to_owned(),
+            branch_id: "b1".to_owned(),
+            state: "setup".to_owned(),
+            business_date: "2026-01-01".to_owned(),
+        }
+    }
+
+    fn property(id: &str) -> PropertySettings {
+        PropertySettings {
+            id: id.to_owned(),
+            branch_id: "b1".to_owned(),
+            name: "Seaside Hotel".to_owned(),
+            business_date: "2026-01-01".to_owned(),
+            state: "setup".to_owned(),
+            version: 3,
+            country: "TH".to_owned(),
+            currency: "THB".to_owned(),
+            timezone: "Asia/Bangkok".to_owned(),
+            check_in: "14:00".to_owned(),
+            check_out: "12:00".to_owned(),
+            cancellation_policy: "Free cancellation".to_owned(),
+            chart_id: "chart1".to_owned(),
+            accounts: Vec::new(),
+            tax_bps: 700,
+            service_bps: 1000,
+            tax_inclusive: false,
+            advance_tax: true,
+            prepared_by: "preparer1".to_owned(),
+            approved_by: None,
+            booking_fees_prepared: false,
+            booking_fees_prepared_by: String::new(),
+            online_prepared: false,
+            online_prepared_by: String::new(),
+        }
+    }
+
+    fn page(properties: Vec<PropertySummary>, property: Option<PropertySettings>) -> SettingsPage {
+        SettingsPage {
+            properties,
+            property,
+            room_types: Vec::new(),
+            rooms: Vec::new(),
+            rates: Vec::new(),
+            readiness: Vec::new(),
+            booking_readiness: BookingReadiness {
+                email: false,
+                accounting: false,
+                online_accounting: false,
+                fees: false,
+                connect: false,
+            },
+            can_manage_setup: false,
+            permissions: Vec::new(),
+            user_id: "u1".to_owned(),
+            default_date: "2026-01-01".to_owned(),
+        }
+    }
+
+    #[test]
+    fn picked_hotel_rejects_wrong_and_empty_records() {
+        let properties = vec![summary("prop1"), summary("prop2")];
+        assert_eq!(
+            find_property_summary(&properties, "prop2").map(|item| item.id.as_str()),
+            Some("prop2")
+        );
+        assert!(find_property_summary(&properties, "prop9").is_none());
+        assert_eq!(
+            picked_property_summary("prop1", &properties).map(|item| item.id.as_str()),
+            Some("prop1")
+        );
+        assert!(picked_property_summary("prop9", &properties).is_none());
+        assert!(picked_property_summary("", &properties).is_none());
+        let own = property("prop1");
+        assert_eq!(
+            picked_property("prop1", Some(&own)).map(|item| item.id.as_str()),
+            Some("prop1")
+        );
+        assert!(picked_property("prop9", Some(&own)).is_none());
+        assert!(picked_property("", Some(&own)).is_none());
+        assert!(property_in_scope(&properties[0], &own));
+        assert!(!property_in_scope(&properties[1], &own));
+    }
+
+    #[test]
+    fn pinned_hotel_rejects_foreign_reply() {
+        let kept = pinned_property("prop1", property("prop1")).expect("pinned");
+        assert_eq!(kept.id, "prop1");
+        let err = pinned_property("prop1", property("prop2")).expect_err("foreign id");
+        assert_eq!(
+            err,
+            PmsError::Unavailable("mismatched hotel id in PMS response".to_owned())
+        );
+        assert!(retryable(&err));
+        assert!(pinned_property("", property("prop1")).is_err());
+    }
+
+    #[test]
+    fn scoped_hotel_requires_owner_summary_and_pinned_detail() {
+        let own = page(vec![summary("prop1")], Some(property("prop1")));
+        assert_eq!(
+            scoped_property("prop1", &own).expect("scoped").map(|item| item.id),
+            Some("prop1".to_owned())
+        );
+        let foreign_list = page(vec![summary("prop2")], Some(property("prop1")));
+        assert!(scoped_property("prop1", &foreign_list)
+            .expect("scoped")
+            .is_none());
+        let no_list = page(Vec::new(), Some(property("prop1")));
+        assert!(scoped_property("prop1", &no_list)
+            .expect("scoped")
+            .is_some());
+        let missing = page(vec![summary("prop1")], None);
+        assert!(scoped_property("prop1", &missing).expect("scoped").is_none());
+        assert!(scoped_property("", &own).expect("scoped").is_none());
+        let foreign_detail = page(vec![summary("prop1"), summary("prop2")], Some(property("prop2")));
+        assert!(scoped_property("prop1", &foreign_detail).is_err());
+    }
+
+    #[test]
+    fn hotel_setup_record_section_allows_only_overview() {
+        assert!(hotel_setup_section_ok(""));
+        assert!(hotel_setup_section_ok("overview"));
+        assert!(!hotel_setup_section_ok("history"));
+        assert!(!hotel_setup_section_ok("settings"));
+        assert!(!hotel_setup_section_ok("Overview"));
+        assert!(!hotel_setup_section_ok(" overview"));
+        assert!(!hotel_setup_section_ok("overview "));
+    }
+}
+
+#[cfg(test)]
+mod guest_account_record_tests {
+    use super::*;
+
+    fn detail(id: &str) -> GuestAccountDetail {
+        GuestAccountDetail {
+            account: GuestAccount {
+                id: id.to_owned(),
+                name: "Ana".to_owned(),
+                guest_id: "g1".to_owned(),
+                reservation_id: String::new(),
+                state: "open".to_owned(),
+                due_minor: Some(2500),
+                advance_minor: None,
+                deposit_minor: None,
+                currency: "THB".to_owned(),
+            },
+            entries: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn pinned_guest_account_rejects_foreign_reply() {
+        let kept = pinned_guest_account("ga1", detail("ga1")).expect("pinned");
+        assert_eq!(kept.account.id, "ga1");
+        let err = pinned_guest_account("ga1", detail("ga2")).expect_err("foreign id");
+        assert_eq!(
+            err,
+            PmsError::Unavailable("mismatched guest account id in PMS response".to_owned())
+        );
+        assert!(retryable(&err));
+        assert!(pinned_guest_account("", detail("ga1")).is_err());
+    }
+
+    #[test]
+    fn guest_account_record_section_allows_only_overview() {
+        assert!(guest_account_section_ok(""));
+        assert!(guest_account_section_ok("overview"));
+        assert!(!guest_account_section_ok("history"));
+        assert!(!guest_account_section_ok("entries"));
+        assert!(!guest_account_section_ok("Overview"));
+        assert!(!guest_account_section_ok(" overview"));
+        assert!(!guest_account_section_ok("overview "));
+    }
+
+    #[test]
+    fn late_guest_account_completion_is_not_fresh() {
+        let done: (Option<String>, Result<Option<GuestAccountDetail>, PmsError>) =
+            (Some("ga2".to_owned()), Ok(Some(detail("ga2"))));
+        assert!(fresh_record(Some("ga1"), Some(&done)).is_none());
+        assert!(fresh_record(Some(""), Some(&done)).is_none());
+        assert!(fresh_record(None, Some(&done)).is_none());
+        assert_eq!(
+            fresh_record(Some("ga2"), Some(&done)).map(|value| value
+                .as_ref()
+                .expect("record")
+                .as_ref()
+                .expect("detail")
+                .account
+                .id
+                .as_str()),
+            Some("ga2")
+        );
+    }
+}
+
+#[cfg(test)]
+mod front_access_tests {
+    use super::*;
+
+    fn choice(id: &str, label: &str, holding: &str, slug: &str) -> FrontCompanyChoice {
+        FrontCompanyChoice {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            holding: holding.to_owned(),
+            slug: slug.to_owned(),
+        }
+    }
+
+    #[test]
+    fn visible_path_encodes_segments() {
+        assert_eq!(front_visible_path("acme", "north"), "/acme/north");
+        assert_eq!(
+            front_visible_path("acme co", "north/star"),
+            "/acme%20co/north%2Fstar"
+        );
+        assert_eq!(
+            front_company_href(&choice("company:acme:north", "North", "acme", "north")),
+            "/acme/north"
+        );
+    }
+
+    #[test]
+    fn remembered_requires_three_parts_and_location_match() {
+        let north = choice("company:acme:north", "North", "acme", "north");
+        let choices = vec![north];
+        assert!(front_remembered_allowed(
+            "/acme/north/branches/main/",
+            &choices,
+            &["branches/main"]
+        ));
+        assert!(!front_remembered_allowed(
+            "/acme/north",
+            &choices,
+            &["branches/main"]
+        ));
+        assert!(!front_remembered_allowed(
+            "/acme/north/holding/",
+            &choices,
+            &["branches/main"]
+        ));
+        assert!(!front_remembered_allowed(
+            "/acme/north/branches/main/",
+            &choices,
+            &[]
+        ));
+        assert!(!front_remembered_allowed(
+            "/acme/south/branches/main/",
+            &choices,
+            &["branches/main"]
+        ));
+        assert!(!front_remembered_allowed(
+            "/acme/northstar/branches/main/",
+            &choices,
+            &["branches/main"]
+        ));
+        assert!(!front_remembered_allowed(
+            "/acme/north/branches/main/",
+            &[],
+            &["branches/main"]
+        ));
+    }
+
+    #[test]
+    fn decision_remembered_then_single_then_picker_then_denied() {
+        let north = choice("company:acme:north", "North", "acme", "north");
+        let south = choice("company:acme:south", "South", "acme", "south");
+        assert_eq!(
+            front_access_decision(
+                vec![north.clone(), south.clone()],
+                Some("/acme/north/branches/main/".to_owned()),
+                &["branches/main"],
+                false
+            ),
+            FrontAccess::Redirect("/acme/north/branches/main/".to_owned())
+        );
+        assert_eq!(
+            front_access_decision(
+                vec![north.clone(), south.clone()],
+                Some("/acme/north/branches/main/".to_owned()),
+                &["branches/main"],
+                true
+            ),
+            FrontAccess::Picker(vec![north.clone(), south.clone()])
+        );
+        assert_eq!(
+            front_access_decision(
+                vec![north.clone()],
+                Some("/acme/south/branches/main/".to_owned()),
+                &["branches/main"],
+                false
+            ),
+            FrontAccess::Redirect("/acme/north".to_owned())
+        );
+        assert_eq!(
+            front_access_decision(
+                vec![
+                    north.clone(),
+                    choice("company:acme:east", "East", "acme", "east")
+                ],
+                Some("/acme/south/branches/main/".to_owned()),
+                &["branches/main"],
+                false
+            ),
+            FrontAccess::Picker(vec![
+                north.clone(),
+                choice("company:acme:east", "East", "acme", "east")
+            ])
+        );
+        assert_eq!(
+            front_access_decision(vec![north.clone()], None, &[], false),
+            FrontAccess::Redirect("/acme/north".to_owned())
+        );
+        assert_eq!(
+            front_access_decision(Vec::new(), None, &[], false),
+            FrontAccess::Denied
+        );
+        assert_eq!(
+            FRONT_NO_LOCATION_TEXT,
+            "No available locations for this account. Contact your company administrator."
+        );
+    }
+
+    #[test]
+    fn pick_and_authorized_scope_reject_foreign_company() {
+        let choices = vec![
+            choice("company:acme:north", "North", "acme", "north"),
+            choice("company:acme:south", "South", "acme", "south"),
+        ];
+        assert_eq!(
+            pick_front_company(&choices, "company:acme:south"),
+            Pick::Show("company:acme:south".to_owned())
+        );
+        assert_eq!(
+            pick_front_company(&choices, "company:acme:other"),
+            Pick::Missing("company:acme:other".to_owned())
+        );
+        assert_eq!(
+            authorized_front_companies(&choices, &["company:acme:north".to_owned()])
+                .iter()
+                .map(|choice| choice.id.as_str())
+                .collect::<Vec<&str>>(),
+            vec!["company:acme:north"]
+        );
+        assert!(authorized_front_companies(&choices, &[]).is_empty());
+    }
+
+    #[test]
+    fn quick_items_default_first_six_and_pinned_order() {
+        let choices: Vec<FrontCompanyChoice> = (0..8)
+            .map(|index| {
+                choice(
+                    &format!("company:acme:c{index}"),
+                    &format!("Company {index}"),
+                    "acme",
+                    &format!("c{index}"),
+                )
+            })
+            .collect();
+        let items = front_company_items(&choices);
+        assert_eq!(items.len(), 8);
+        assert_eq!(
+            items[0],
+            FrontQuickItem {
+                id: "company:acme:c0".to_owned(),
+                title: "Company 0".to_owned(),
+                href: "/acme/c0".to_owned(),
+            }
+        );
+        assert_eq!(
+            front_quick_visible(&choices, None)
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<&str>>(),
+            vec![
+                "company:acme:c0",
+                "company:acme:c1",
+                "company:acme:c2",
+                "company:acme:c3",
+                "company:acme:c4",
+                "company:acme:c5",
+            ]
+        );
+        assert_eq!(
+            front_quick_visible(
+                &choices,
+                Some(&[
+                    "company:acme:c7".to_owned(),
+                    "company:acme:other".to_owned(),
+                    "company:acme:c2".to_owned(),
+                ])
+            )
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<&str>>(),
+            vec!["company:acme:c7", "company:acme:c2"]
+        );
+        assert!(front_quick_visible(&choices, Some(&[])).is_empty());
+        assert_eq!(
+            front_quick_visible(
+                &choices,
+                Some(
+                    &choices
+                        .iter()
+                        .map(|choice| choice.id.clone())
+                        .collect::<Vec<String>>()
+                )
+            )
+            .len(),
+            6
+        );
+        assert!(front_company_items(&[]).is_empty());
+        assert!(front_quick_visible(&[], None).is_empty());
+    }
+
+    #[test]
+    fn unsupported_sections_have_explicit_denial_text() {
+        assert_eq!(
+            FRONT_CUSTOMIZE_DENIED_TEXT,
+            "Customizing shortcuts is not available in this front. Saved shortcut preferences are not supported here."
+        );
+        assert_eq!(
+            FRONT_ERP_DENIED_TEXT,
+            "Back to ERP is not available from this front."
+        );
+    }
+}
+
+#[cfg(test)]
+mod shift_view_tests {
+    use super::*;
+
+    fn page(perms: &[&str], user_id: &str, items: Vec<Shift>) -> CashierPage {
+        CashierPage {
+            items,
+            next_cursor: None,
+            permissions: perms.iter().map(|perm| perm.to_string()).collect(),
+            user_id: user_id.to_owned(),
+            business_date: "2026-01-01".to_owned(),
+            property_state: "open".to_owned(),
+            currency: "THB".to_owned(),
+            staff: Vec::new(),
+        }
+    }
+
+    fn shift(user_id: &str, state: &str) -> Shift {
+        Shift {
+            id: "sh1".to_owned(),
+            name: "Front till".to_owned(),
+            user_id: user_id.to_owned(),
+            date: "2026-01-01".to_owned(),
+            state: state.to_owned(),
+            opening_minor: 0,
+            cash_minor: 0,
+            counted_minor: 0,
+            variance_minor: 0,
+            handover: String::new(),
+            reviewed_by: String::new(),
+        }
+    }
+
+    #[test]
+    fn shifts_visible_only_to_cashier_approver_or_auditor() {
+        assert!(can_view_shifts(&page(&["pms.cashier"], "u1", vec![])));
+        assert!(can_view_shifts(&page(&["pms.approve"], "u1", vec![])));
+        assert!(can_view_shifts(&page(&["pms.audit"], "u1", vec![])));
+        assert!(!can_view_shifts(&page(&["pms.frontdesk"], "u1", vec![])));
+        assert!(!can_view_shifts(&page(&["pms.read"], "u1", vec![])));
+        assert!(!can_view_shifts(&page(&[], "u1", vec![])));
+    }
+
+    #[test]
+    fn view_gate_does_not_widen_shift_opening() {
+        let own = page(&["pms.audit"], "u1", vec![shift("u2", "open")]);
+        assert!(can_view_shifts(&own));
+        assert!(!can_open_shift(&own));
+        let cashier = page(&["pms.cashier"], "u1", vec![shift("u1", "open")]);
+        assert!(!can_open_shift(&cashier));
+        let fresh = page(&["pms.cashier"], "u1", vec![shift("u2", "open")]);
+        assert!(can_open_shift(&fresh));
+    }
+}
+
+#[cfg(test)]
+mod pms_record_section_tests {
+    use super::*;
+
+    fn stay(id: &str) -> Stay {
+        Stay {
+            id: id.to_owned(),
+            state: "in_house".to_owned(),
+            guest_id: "g1".to_owned(),
+            reservation_id: "res1".to_owned(),
+            room_id: "room1".to_owned(),
+            arrival: "2026-06-08".to_owned(),
+            departure: "2026-06-12".to_owned(),
+            adults: 2,
+            total_minor: 500_000,
+            currency: "THB".to_owned(),
+            permissions: vec!["pms.frontdesk".to_owned()],
+        }
+    }
+
+    #[test]
+    fn pms_record_section_allows_only_overview() {
+        assert!(pms_record_section_ok(""));
+        assert!(pms_record_section_ok("overview"));
+        assert!(!pms_record_section_ok("history"));
+        assert!(!pms_record_section_ok("folio"));
+        assert!(!pms_record_section_ok("Overview"));
+        assert!(!pms_record_section_ok(" overview"));
+        assert!(!pms_record_section_ok("overview "));
+    }
+
+    fn entry(id: &str) -> Entry {
+        Entry {
+            id: id.to_owned(),
+            account_id: "a1".to_owned(),
+            date: "2026-06-08".to_owned(),
+            description: "Room charge".to_owned(),
+            kind: "charge".to_owned(),
+            reference: "r1".to_owned(),
+            total_minor: 1070,
+            net_minor: 1000,
+            service_minor: 0,
+            tax_minor: 70,
+            method: "cash".to_owned(),
+            original_id: String::new(),
+            currency: "THB".to_owned(),
+        }
+    }
+
+    #[test]
+    fn rooms_record_target_maps_only_typed_kinds() {
+        assert_eq!(rooms_record_target("pms_record"), Some(RoomsRecordTarget::Room));
+        assert_eq!(rooms_record_target("pms_entry"), Some(RoomsRecordTarget::Entry));
+        assert_eq!(rooms_record_target("pms_hotel_sources"), None);
+        assert_eq!(
+            rooms_record_target("pms_hotel_record"),
+            Some(RoomsRecordTarget::HotelRecord)
+        );
+        assert_eq!(rooms_record_target(""), None);
+        assert_eq!(rooms_record_target("PMS_RECORD"), None);
+        assert_eq!(rooms_record_target(" pms_record"), None);
+    }
+
+    #[test]
+    fn pinned_entry_rejects_foreign_reply() {
+        let kept = pinned_entry("e1", entry("e1")).expect("pinned");
+        assert_eq!(kept.id, "e1");
+        let err = pinned_entry("e1", entry("e2")).expect_err("foreign id");
+        assert_eq!(
+            err,
+            PmsError::Unavailable("mismatched entry id in PMS response".to_owned())
+        );
+        assert!(retryable(&err));
+        assert!(pinned_entry("", entry("e1")).is_err());
+    }
+
+    #[test]
+    fn pinned_stay_rejects_foreign_reply() {
+        let kept = pinned_stay("s1", stay("s1")).expect("pinned");
+        assert_eq!(kept.id, "s1");
+        let err = pinned_stay("s1", stay("s2")).expect_err("foreign id");
+        assert_eq!(
+            err,
+            PmsError::Unavailable("mismatched stay id in PMS response".to_owned())
+        );
+        assert!(retryable(&err));
+        assert!(pinned_stay("", stay("s1")).is_err());
+    }
+
+    #[test]
+    fn late_stay_completion_is_not_fresh_but_fresh_denied_is_kept() {
+        let done: (Option<String>, Result<Option<Stay>, PmsError>) =
+            (Some("s2".to_owned()), Ok(Some(stay("s2"))));
+        assert!(fresh_record(Some("s1"), Some(&done)).is_none());
+        assert!(fresh_record(Some(""), Some(&done)).is_none());
+        assert!(fresh_record(None, Some(&done)).is_none());
+        assert_eq!(
+            fresh_record(Some("s2"), Some(&done)).map(|value| value
+                .as_ref()
+                .expect("record")
+                .as_ref()
+                .expect("stay")
+                .id
+                .as_str()),
+            Some("s2")
+        );
+        let denied: (Option<String>, Result<Option<Stay>, PmsError>) =
+            (Some("s1".to_owned()), Err(PmsError::Forbidden));
+        let stale_denied: (Option<String>, Result<Option<Stay>, PmsError>) =
+            (Some("s2".to_owned()), Err(PmsError::Forbidden));
+        assert!(fresh_record(Some("s1"), Some(&stale_denied)).is_none());
+        assert_eq!(fresh_record(Some("s1"), Some(&denied)), Some(&denied.1));
+        assert_eq!(
+            error_line(&PmsError::Forbidden),
+            "Access denied — Your role cannot do this."
+        );
+        assert!(!retryable(&PmsError::Forbidden));
     }
 }

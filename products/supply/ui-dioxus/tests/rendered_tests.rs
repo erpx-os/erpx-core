@@ -1,11 +1,16 @@
-use std::sync::Arc;
+use std::any::Any;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId};
 use dioxus::prelude::*;
 use erpx_supply_product_ui::port::{
     Availability, AvailabilityPage, Bill, BillAccount, BillDecisionInput, BillDecisionReceipt,
     BillDetail, BillPage, CountProductOption, CountStockOption, CountWarehouseOption, Fut,
-    Movement, MovementPage, PromiseDetail, PromiseLine, PromiseOrder, PromiseReceipt,
+    LandedCost, LandedCostDetail, LandedCostLine, Movement, MovementPage, PromiseDetail,
+    PromiseLine, PromiseOrder, PromiseReceipt,
     PromiseRecordInput, Rfq, RfqActInput, RfqActReceipt, RfqCreateInput, RfqCurrentOffer,
     RfqDetail, RfqDetailLine, RfqPage, RfqReceipt, RfqSupplierOption, RfqSupplierOptions,
     StockCount, StockCountDetail, StockCountLine, StockCountOptions, StockCountPage,
@@ -17,7 +22,7 @@ use erpx_supply_product_ui::port::{
     TransferTransitionReceipt,
 };
 use erpx_supply_product_ui::screens::{
-    BillList, BillRecord, RfqList, RfqRecord, StockCountList, StockCountRecord,
+    BillList, BillRecord, LandedCostRecord, RfqList, RfqRecord, StockCountList, StockCountRecord,
     StockMovementJourney, SupplyHome, TransitList, TransitRecord, TransferList, TransferRecord,
 };
 
@@ -83,6 +88,10 @@ fn transit_record_root(props: RootProps) -> Element {
 
 fn movement_root(props: RootProps) -> Element {
     StockMovementJourney(props.port.0)
+}
+
+fn landed_record_root(props: RootProps) -> Element {
+    LandedCostRecord(props.port.0, props.holding_slug, props.id)
 }
 
 #[derive(Default)]
@@ -157,6 +166,505 @@ fn assert_lacks(rendered: &Rendered, needle: &str) {
         rendered.short_texts(),
         rendered.tags
     );
+}
+
+struct El {
+    tag: String,
+    text: String,
+    attrs: Vec<(String, String)>,
+    kids: Vec<usize>,
+    parent: Option<usize>,
+}
+
+struct Tree {
+    els: Vec<El>,
+    by_id: HashMap<usize, usize>,
+    stack: Vec<usize>,
+}
+
+impl Tree {
+    fn new() -> Self {
+        Self {
+            els: vec![El {
+                tag: String::new(),
+                text: String::new(),
+                attrs: Vec::new(),
+                kids: Vec::new(),
+                parent: None,
+            }],
+            by_id: HashMap::from([(0, 0)]),
+            stack: Vec::new(),
+        }
+    }
+
+    fn top(&self) -> usize {
+        *self.stack.last().expect("mutation stack")
+    }
+
+    fn detach(&mut self, idx: usize) {
+        if let Some(parent) = self.els[idx].parent.take() {
+            self.els[parent].kids.retain(|kid| *kid != idx);
+        }
+    }
+
+    fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+        for (offset, item) in items.iter().enumerate() {
+            self.detach(*item);
+            self.els[*item].parent = Some(parent);
+            self.els[parent].kids.insert(at + offset, *item);
+        }
+    }
+
+    fn clone_sub(&mut self, idx: usize) -> usize {
+        let src = &self.els[idx];
+        let copy = El {
+            tag: src.tag.clone(),
+            text: src.text.clone(),
+            attrs: src.attrs.clone(),
+            kids: Vec::new(),
+            parent: None,
+        };
+        let at = self.els.len();
+        self.els.push(copy);
+        let kids = self.els[idx].kids.clone();
+        for kid in kids {
+            let kid_copy = self.clone_sub(kid);
+            self.els[kid_copy].parent = Some(at);
+            self.els[at].kids.push(kid_copy);
+        }
+        at
+    }
+}
+
+impl Tree {
+    fn apply(&mut self, mutations: Mutations) {
+        for edit in mutations.edits {
+            match edit {
+                Mutation::PushId { id } => {
+                    let node = self.by_id[&id.raw()];
+                    self.stack.push(node);
+                }
+                Mutation::SetId { id } => {
+                    let node = self.top();
+                    self.by_id.insert(id.raw(), node);
+                }
+                Mutation::Child { index } => {
+                    let parent = self.top();
+                    let kid = self.els[parent].kids[index];
+                    *self.stack.last_mut().expect("mutation stack") = kid;
+                }
+                Mutation::Pop => {
+                    self.stack.pop();
+                }
+                Mutation::CreateElement { tag, .. } => {
+                    let at = self.els.len();
+                    self.els.push(El {
+                        tag,
+                        text: String::new(),
+                        attrs: Vec::new(),
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::CreateText { value } => {
+                    let at = self.els.len();
+                    self.els.push(El {
+                        tag: String::new(),
+                        text: value,
+                        attrs: Vec::new(),
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::Clone => {
+                    let node = self.top();
+                    let copy = self.clone_sub(node);
+                    *self.stack.last_mut().expect("mutation stack") = copy;
+                }
+                Mutation::AppendChildren { m } => {
+                    let parent_at = self.stack.len() - m - 1;
+                    let parent = self.stack[parent_at];
+                    let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                    let at = self.els[parent].kids.len();
+                    self.insert(parent, at, &items);
+                }
+                Mutation::ReplaceWith { m } => {
+                    let target_at = self.stack.len() - m - 1;
+                    let target = self.stack[target_at];
+                    let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                    self.stack.pop();
+                    if let Some(parent) = self.els[target].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == target)
+                            .expect("replace target");
+                        self.detach(target);
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertAfter { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor")
+                            + 1;
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertBefore { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor");
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::SetAttribute { name, value, .. } => {
+                    let node = self.top();
+                    let text = match value {
+                        AttributeValue::Text(found) => Some(found),
+                        AttributeValue::Int(found) => Some(found.to_string()),
+                        AttributeValue::Float(found) => Some(found.to_string()),
+                        AttributeValue::Bool(found) => Some(found.to_string()),
+                        AttributeValue::None | AttributeValue::Any(_) | AttributeValue::Listener(_) => None,
+                    };
+                    self.els[node].attrs.retain(|(key, _)| *key != name);
+                    if let Some(text) = text {
+                        self.els[node].attrs.push((name, text));
+                    }
+                }
+                Mutation::SetText { value } => {
+                    let node = self.top();
+                    self.els[node].text = value;
+                }
+                Mutation::NewEventListener { .. } | Mutation::RemoveEventListener { .. } => {}
+                Mutation::Remove => {
+                    if let Some(node) = self.stack.pop() {
+                        self.detach(node);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Tree {
+    fn text_of(&self, idx: usize) -> String {
+        let mut text = self.els[idx].text.clone();
+        for kid in self.els[idx].kids.clone() {
+            text.push_str(&self.text_of(kid));
+        }
+        text
+    }
+
+    fn live(&self) -> Vec<usize> {
+        fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+            out.push(idx);
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, out);
+            }
+        }
+        let mut live = Vec::new();
+        walk(self, 0, &mut live);
+        live
+    }
+
+    fn id_of(&self, node: usize) -> ElementId {
+        self.by_id
+            .iter()
+            .find(|(_, found)| **found == node)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+            .expect("element id")
+    }
+
+    fn button_id(&self, label: &str) -> ElementId {
+        let node = self
+            .live()
+            .into_iter()
+            .find(|idx| self.els[*idx].tag == "button" && self.text_of(*idx).contains(label))
+            .expect("button element");
+        self.id_of(node)
+    }
+
+    fn field_id(&self, html_id: &str) -> ElementId {
+        let node = self
+            .live()
+            .into_iter()
+            .find(|idx| {
+                self.els[*idx]
+                    .attrs
+                    .iter()
+                    .any(|(key, value)| key == "id" && value == html_id)
+            })
+            .expect("field element");
+        self.id_of(node)
+    }
+}
+
+struct FormText {
+    value: String,
+}
+
+impl dioxus::html::HasFileData for FormText {
+    fn files(&self) -> Vec<dioxus::html::FileData> {
+        Vec::new()
+    }
+}
+
+impl dioxus::html::HasFormData for FormText {
+    fn value(&self) -> String {
+        self.value.clone()
+    }
+
+    fn valid(&self) -> bool {
+        true
+    }
+
+    fn values(&self) -> Vec<(String, dioxus::html::FormValue)> {
+        vec![(
+            "value".to_owned(),
+            dioxus::html::FormValue::Text(self.value.clone()),
+        )]
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct Click;
+
+impl dioxus::html::InteractionLocation for Click {
+    fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
+        dioxus::html::geometry::ClientPoint::new(0.0, 0.0)
+    }
+
+    fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
+        dioxus::html::geometry::ScreenPoint::new(0.0, 0.0)
+    }
+
+    fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
+        dioxus::html::geometry::PagePoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::InteractionElementOffset for Click {
+    fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
+        dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::ModifiersInteraction for Click {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        dioxus::html::Modifiers::empty()
+    }
+}
+
+impl dioxus::html::PointerInteraction for Click {
+    fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
+        None
+    }
+
+    fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
+        dioxus::html::input_data::MouseButtonSet::empty()
+    }
+}
+
+impl dioxus::html::HasMouseData for Click {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct Conv;
+
+impl dioxus::html::HtmlEventConverter for Conv {
+    fn convert_animation_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::AnimationData { panic!("unsupported") }
+    fn convert_before_input_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::BeforeInputData { panic!("unsupported") }
+    fn convert_cancel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData { panic!("unsupported") }
+    fn convert_clipboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ClipboardData { panic!("unsupported") }
+    fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
+    fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
+    fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
+    fn convert_form_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData {
+        let data = e.downcast::<FormText>().expect("form text events carry text");
+        dioxus::html::FormData::new(FormText {
+            value: data.value.clone(),
+        })
+    }
+    fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
+    fn convert_keyboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData { panic!("unsupported") }
+    fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
+    fn convert_mounted_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData { panic!("unsupported") }
+    fn convert_mouse_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
+        let _ = e.downcast::<Click>().expect("click events carry click data");
+        dioxus::html::MouseData::new(Click)
+    }
+    fn convert_pointer_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData { panic!("unsupported") }
+    fn convert_resize_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData { panic!("unsupported") }
+    fn convert_scroll_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData { panic!("unsupported") }
+    fn convert_selection_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::SelectionData { panic!("unsupported") }
+    fn convert_toggle_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData { panic!("unsupported") }
+    fn convert_touch_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData { panic!("unsupported") }
+    fn convert_transition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TransitionData { panic!("unsupported") }
+    fn convert_visible_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::VisibleData { panic!("unsupported") }
+    fn convert_wheel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData { panic!("unsupported") }
+}
+
+fn install_converter() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| dioxus::html::set_event_converter(Box::new(Conv)));
+}
+
+#[derive(Clone)]
+struct RigProps {
+    port: Port,
+    port_new: Option<Port>,
+    gate: Arc<std::sync::atomic::AtomicBool>,
+    switched: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl PartialEq for RigProps {
+    fn eq(&self, other: &Self) -> bool {
+        let same_new = match (&self.port_new, &other.port_new) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => true,
+            _ => false,
+        };
+        self.port == other.port
+            && same_new
+            && Arc::ptr_eq(&self.gate, &other.gate)
+            && Arc::ptr_eq(&self.switched, &other.switched)
+    }
+}
+
+fn rig_root(props: RigProps) -> Element {
+    let id = if props.gate.load(Ordering::Relaxed) {
+        "rfq2"
+    } else {
+        "rfq1"
+    };
+    let port = match &props.port_new {
+        Some(new) if props.switched.load(Ordering::Relaxed) => new.clone(),
+        _ => props.port.clone(),
+    };
+    RfqRecord(port.0, "acme".to_owned(), id.to_owned())
+}
+
+struct Live {
+    dom: VirtualDom,
+    tree: Tree,
+    gate: Arc<std::sync::atomic::AtomicBool>,
+    switched: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Live {
+    fn start(fake: Fake) -> Self {
+        Self::start_pair(Port(Arc::new(fake)), None)
+    }
+
+    fn start_two(old: Fake, new: Fake) -> Self {
+        Self::start_pair(Port(Arc::new(old)), Some(Port(Arc::new(new))))
+    }
+
+    fn start_pair(port: Port, port_new: Option<Port>) -> Self {
+        install_converter();
+        let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let switched = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(
+                rig_root,
+                RigProps {
+                    port,
+                    port_new,
+                    gate: gate.clone(),
+                    switched: switched.clone(),
+                },
+            ),
+            tree: Tree::new(),
+            gate,
+            switched,
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..64 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            if done {
+                break;
+            }
+        }
+    }
+
+    fn click_raw(&mut self, label: &str) {
+        let id = self.tree.button_id(label);
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(Box::new(Click))) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, "click", event, id);
+    }
+
+    fn click(&mut self, label: &str) {
+        self.click_raw(label);
+        self.settle();
+    }
+
+    fn fill(&mut self, html_id: &str, event_name: &'static str, value: &str) {
+        let id = self.tree.field_id(html_id);
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+                value: value.to_owned(),
+            }))) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, event_name, event, id);
+        self.settle();
+    }
+
+    fn showing(&self, needle: &str) -> bool {
+        self.tree.text_of(0).contains(needle)
+    }
+
+    fn flip(&mut self) {
+        self.gate.store(true, Ordering::Relaxed);
+        self.dom.mark_all_dirty();
+        self.settle();
+    }
+
+    fn switch_port(&mut self) {
+        self.switched.store(true, Ordering::Relaxed);
+        self.gate.store(true, Ordering::Relaxed);
+        self.dom.mark_all_dirty();
+        self.settle();
+    }
 }
 
 fn props(fake: Fake, id: &str) -> RootProps {
@@ -484,10 +992,72 @@ fn sample_promise_detail() -> PromiseDetail {
     }
 }
 
+fn sample_landed_detail(status: &str, version: i64) -> LandedCostDetail {
+    LandedCostDetail {
+        cost: LandedCost {
+            id: "cost-1".to_owned(),
+            number: "LC-1".to_owned(),
+            status: status.to_owned(),
+            version,
+            fulfillment_id: "receipt-1".to_owned(),
+            fulfillment_number: "GR-1".to_owned(),
+            order_id: "order-1".to_owned(),
+            order_number: "PO-1".to_owned(),
+            cost_date: "2026-12-20".to_owned(),
+            description: "Freight for receipt".to_owned(),
+            allocation_method: "quantity".to_owned(),
+            amount_minor: 1_250,
+            currency: "THB".to_owned(),
+            credit_account_id: "acct-1".to_owned(),
+            warehouse_name: "Main".to_owned(),
+        },
+        lines: vec![LandedCostLine {
+            id: "line1".to_owned(),
+            product_id: "prod1".to_owned(),
+            sku: "SKU-1".to_owned(),
+            name: "Chairs".to_owned(),
+            unit: "pcs".to_owned(),
+            tracking_mode: "none".to_owned(),
+            quantity_milli: 10_000,
+            receipt_value_minor: 60_000,
+            allocated_minor: 1_250,
+        }],
+        lots: Vec::new(),
+        events: Vec::new(),
+    }
+}
+
+struct Gate {
+    done: AtomicBool,
+    waker: Mutex<Option<std::task::Waker>>,
+}
+
+impl Gate {
+    fn new() -> Self {
+        Self {
+            done: AtomicBool::new(false),
+            waker: Mutex::new(None),
+        }
+    }
+
+    fn release(&self) {
+        self.done.store(true, Ordering::Relaxed);
+        if let Some(waker) = self.waker.lock().unwrap().take() {
+            waker.wake();
+        }
+    }
+}
+
+struct DeferredAct {
+    gate: Arc<Gate>,
+    error: Option<SupplyError>,
+}
+
 #[derive(Clone)]
 struct Fake {
     rfqs: Vec<Rfq>,
     bills: Vec<Bill>,
+    bill_detail: Option<BillDetail>,
     availability: Vec<Availability>,
     movements: Vec<Movement>,
     counts: Vec<StockCount>,
@@ -495,8 +1065,16 @@ struct Fake {
     transits: Vec<Transit>,
     transit_detail: Option<TransitDetail>,
     promise: Option<PromiseDetail>,
+    landed_detail: Option<LandedCostDetail>,
     fail: Option<SupplyError>,
     pending: bool,
+    act_calls: Arc<AtomicUsize>,
+    act_ids: Arc<Mutex<Vec<String>>>,
+    act_keys: Arc<Mutex<Vec<String>>>,
+    act_kinds: Arc<Mutex<Vec<String>>>,
+    act_hang: bool,
+    act_error: Option<SupplyError>,
+    act_deferred: Arc<Mutex<Option<DeferredAct>>>,
 }
 
 impl Fake {
@@ -504,6 +1082,7 @@ impl Fake {
         Self {
             rfqs: sample_rfqs(),
             bills: sample_bills(),
+            bill_detail: None,
             availability: sample_availability(),
             movements: sample_movements(),
             counts: sample_counts(),
@@ -511,8 +1090,16 @@ impl Fake {
             transits: vec![sample_transit()],
             transit_detail: Some(sample_transit_detail()),
             promise: Some(sample_promise_detail()),
+            landed_detail: Some(sample_landed_detail("submitted", 1)),
             fail: None,
             pending: false,
+            act_calls: Arc::new(AtomicUsize::new(0)),
+            act_ids: Arc::new(Mutex::new(Vec::new())),
+            act_keys: Arc::new(Mutex::new(Vec::new())),
+            act_kinds: Arc::new(Mutex::new(Vec::new())),
+            act_hang: false,
+            act_error: None,
+            act_deferred: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -526,6 +1113,7 @@ impl Fake {
         Self {
             rfqs: Vec::new(),
             bills: Vec::new(),
+            bill_detail: None,
             availability: Vec::new(),
             movements: Vec::new(),
             counts: Vec::new(),
@@ -533,8 +1121,16 @@ impl Fake {
             transits: Vec::new(),
             transit_detail: None,
             promise: None,
+            landed_detail: None,
             fail: None,
             pending: false,
+            act_calls: Arc::new(AtomicUsize::new(0)),
+            act_ids: Arc::new(Mutex::new(Vec::new())),
+            act_keys: Arc::new(Mutex::new(Vec::new())),
+            act_kinds: Arc::new(Mutex::new(Vec::new())),
+            act_hang: false,
+            act_error: None,
+            act_deferred: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -688,11 +1284,52 @@ impl SupplyPort for Fake {
     fn act_rfq<'a>(
         &'a self,
         id: &'a str,
-        _input: &'a RfqActInput,
-        _key: &'a str,
+        input: &'a RfqActInput,
+        key: &'a str,
     ) -> Fut<'a, RfqActReceipt> {
+        self.act_calls.fetch_add(1, Ordering::Relaxed);
+        self.act_ids.lock().unwrap().push(id.to_owned());
+        self.act_keys.lock().unwrap().push(key.to_owned());
+        self.act_kinds.lock().unwrap().push(
+            match input {
+                RfqActInput::Offer(_) => "offer",
+                RfqActInput::Transition(_) => "transition",
+            }
+            .to_owned(),
+        );
+        if self.act_hang {
+            return Box::pin(std::future::pending());
+        }
+        let deferred = self.act_deferred.lock().unwrap().take();
+        if let Some(deferred) = deferred {
+            let id = id.to_owned();
+            let gate = deferred.gate;
+            let error = deferred.error;
+            return Box::pin(async move {
+                std::future::poll_fn(move |cx| {
+                    if gate.done.load(Ordering::Relaxed) {
+                        return std::task::Poll::Ready(());
+                    }
+                    *gate.waker.lock().unwrap() = Some(cx.waker().clone());
+                    if gate.done.load(Ordering::Relaxed) {
+                        std::task::Poll::Ready(())
+                    } else {
+                        std::task::Poll::Pending
+                    }
+                })
+                .await;
+                match error {
+                    Some(error) => Err(error),
+                    None => Ok(RfqActReceipt {
+                        id,
+                        version: 3,
+                        status: "review".to_owned(),
+                    }),
+                }
+            });
+        }
         let id = id.to_owned();
-        let fail = self.fail.clone();
+        let fail = self.act_error.clone().or_else(|| self.fail.clone());
         Box::pin(async move {
             match fail {
                 Some(error) => Err(error),
@@ -710,10 +1347,15 @@ impl SupplyPort for Fake {
             return Box::pin(std::future::pending());
         }
         let found = self
-            .bills
-            .iter()
-            .find(|bill| bill.id == id)
-            .map(sample_bill_detail);
+            .bill_detail
+            .clone()
+            .filter(|detail| detail.bill.id == id)
+            .or_else(|| {
+                self.bills
+                    .iter()
+                    .find(|bill| bill.id == id)
+                    .map(sample_bill_detail)
+            });
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {
@@ -1013,6 +1655,23 @@ impl SupplyPort for Fake {
         })
     }
 
+    fn get_landed_cost_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<LandedCostDetail>> {
+        if self.pending {
+            return Box::pin(std::future::pending());
+        }
+        let found = self
+            .landed_detail
+            .clone()
+            .filter(|detail| detail.cost.id == id);
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+
     fn act_transit<'a>(
         &'a self,
         id: &'a str,
@@ -1268,6 +1927,45 @@ fn bill_record_unauthorized_shows_sign_in() {
 }
 
 #[test]
+fn bill_record_denied_and_stale_roles_suppress_decision() {
+    let authorized = render(bill_record_root, props(Fake::sample(), "bill1"));
+    assert_has(&authorized, "INV-900");
+    assert_has(&authorized, "Review this bill");
+    assert_has(&authorized, "Record decision");
+    assert_has(&authorized, "Return for correction");
+    assert_has(&authorized, "Office supplies");
+
+    let mut denied = Fake::sample();
+    let mut detail = sample_bill_detail(&sample_bills()[0]);
+    detail.can_review = false;
+    denied.bill_detail = Some(detail);
+    let rendered = render(bill_record_root, props(denied, "bill1"));
+    assert_has(&rendered, "INV-900");
+    assert_has(&rendered, "You cannot review this bill");
+    assert_lacks(&rendered, "Record decision");
+    assert_lacks(&rendered, "Return for correction");
+    assert_lacks(&rendered, "Office supplies");
+
+    let mut stale = Fake::sample();
+    let mut detail = sample_bill_detail(&sample_bills()[0]);
+    detail.version = 0;
+    stale.bill_detail = Some(detail);
+    let rendered = render(bill_record_root, props(stale, "bill1"));
+    assert_has(&rendered, "INV-900");
+    assert_has(&rendered, "You cannot review this bill");
+    assert_lacks(&rendered, "Record decision");
+
+    let forbidden = render(
+        bill_record_root,
+        props(Fake::failing(SupplyError::Forbidden), "bill1"),
+    );
+    assert_has(&forbidden, "No permission");
+    assert_lacks(&forbidden, "INV-900");
+    assert_lacks(&forbidden, "Review this bill");
+    assert_lacks(&forbidden, "Record decision");
+}
+
+#[test]
 fn stock_count_list_renders_rows() {
     let rendered = render(stock_count_list_root, props(Fake::sample(), ""));
     assert_has(&rendered, "Supply · acme");
@@ -1332,6 +2030,42 @@ fn stock_count_record_unauthorized_shows_sign_in() {
     assert_has(&rendered, "Sign-in required");
     assert_has(&rendered, "session has expired");
     assert_lacks(&rendered, "SC-1");
+}
+
+#[test]
+fn stock_count_record_denied_and_cross_scope_overlay_suppress_data() {
+    let authorized = render(
+        stock_count_record_root,
+        props(Fake::sample(), "cnt1"),
+    );
+    assert_has(&authorized, "SC-1");
+    assert_has(&authorized, "Counted lines");
+    assert_has(&authorized, "Chairs");
+    assert_has(&authorized, "Count actions");
+    assert_has(&authorized, "Record action");
+
+    let denied = render(
+        stock_count_record_root,
+        props(Fake::failing(SupplyError::Forbidden), "cnt1"),
+    );
+    assert_has(&denied, "No permission");
+    assert_lacks(&denied, "SC-1");
+    assert_lacks(&denied, "Counted lines");
+    assert_lacks(&denied, "Chairs");
+    assert_lacks(&denied, "Count actions");
+    assert_lacks(&denied, "Record action");
+
+    let cross_scope = render(
+        stock_count_record_root,
+        props(Fake::empty(), "cnt1"),
+    );
+    assert_has(&cross_scope, "Stock count not found");
+    assert_has(&cross_scope, "It may belong to another workspace");
+    assert_lacks(&cross_scope, "SC-1");
+    assert_lacks(&cross_scope, "Counted lines");
+    assert_lacks(&cross_scope, "Chairs");
+    assert_lacks(&cross_scope, "Count actions");
+    assert_lacks(&cross_scope, "Record action");
 }
 
 #[test]
@@ -1460,4 +2194,232 @@ fn transit_record_unauthorized_shows_sign_in() {
     assert_has(&rendered, "Sign-in required");
     assert_has(&rendered, "session has expired");
     assert_lacks(&rendered, "TNT-1");
+}
+
+#[test]
+fn landed_record_authorized_detail_and_denied_states_suppress_action() {
+    let authorized = render(landed_record_root, props(Fake::sample(), "cost-1"));
+    assert_has(&authorized, "Landed cost");
+    assert_has(&authorized, "LC-1");
+    assert_has(&authorized, "PO-1");
+    assert_has(&authorized, "GR-1");
+    assert_has(&authorized, "submitted");
+    assert_has(&authorized, "12.50 THB");
+    assert_has(&authorized, "2026-12-20");
+    assert_has(&authorized, "Allocation");
+    assert_has(&authorized, "Chairs");
+    assert_has(&authorized, "Review landed cost");
+    assert_has(&authorized, "Record action");
+    assert_has(&authorized, "Approve");
+    assert_has(&authorized, "Reject");
+    assert_has(&authorized, "Cancel");
+
+    let mut finished = Fake::sample();
+    finished.landed_detail = Some(sample_landed_detail("posted", 2));
+    let rendered = render(landed_record_root, props(finished, "cost-1"));
+    assert_has(&rendered, "LC-1");
+    assert_has(&rendered, "posted");
+    assert_has(&rendered, "This landed cost is finished and cannot change state.");
+    assert_lacks(&rendered, "Record action");
+    assert_lacks(&rendered, "Approve");
+    assert_lacks(&rendered, "Reject");
+    assert_lacks(&rendered, "Cancel");
+
+    let missing = render(landed_record_root, props(Fake::sample(), "gone"));
+    assert_has(&missing, "Landed cost not found");
+    assert_has(&missing, "It may belong to another workspace");
+    assert_lacks(&missing, "LC-1");
+    assert_lacks(&missing, "Record action");
+
+    let forbidden = render(
+        landed_record_root,
+        props(Fake::failing(SupplyError::Forbidden), "cost-1"),
+    );
+    assert_has(&forbidden, "No permission");
+    assert_lacks(&forbidden, "LC-1");
+    assert_lacks(&forbidden, "Review landed cost");
+    assert_lacks(&forbidden, "Record action");
+}
+
+#[test]
+fn transfer_record_authorized_action_and_stale_finished_suppress_transition() {
+    let authorized = render(transfer_record_root, props(Fake::sample(), "tr1"));
+    assert_has(&authorized, "TR-1");
+    assert_has(&authorized, "Transfer actions");
+    assert_has(&authorized, "Submit for review");
+    assert_has(&authorized, "Cancel transfer");
+    assert_has(&authorized, "Record action");
+
+    let mut stale = Fake::sample();
+    stale.transfers[0].version = 0;
+    let rendered = render(transfer_record_root, props(stale, "tr1"));
+    assert_has(&rendered, "TR-1");
+    assert_has(&rendered, "draft");
+    assert_has(&rendered, "This transfer is finished and cannot change state.");
+    assert_lacks(&rendered, "Submit for review");
+    assert_lacks(&rendered, "Cancel transfer");
+    assert_lacks(&rendered, "Record action");
+
+    let mut finished = Fake::sample();
+    finished.transfers[0].status = "posted".to_owned();
+    let rendered = render(transfer_record_root, props(finished, "tr1"));
+    assert_has(&rendered, "TR-1");
+    assert_has(&rendered, "posted");
+    assert_has(&rendered, "This transfer is finished and cannot change state.");
+    assert_lacks(&rendered, "Record action");
+
+    let forbidden = render(
+        transfer_record_root,
+        props(Fake::failing(SupplyError::Forbidden), "tr1"),
+    );
+    assert_has(&forbidden, "No permission");
+    assert_lacks(&forbidden, "TR-1");
+    assert_lacks(&forbidden, "Transfer actions");
+    assert_lacks(&forbidden, "Record action");
+}
+
+#[test]
+fn rfq_act_rendered_pending_same_frame_cross_action_and_stale_single_transition() {
+    let mut fake = Fake::sample();
+    fake.act_hang = true;
+    let calls = fake.act_calls.clone();
+    let ids = fake.act_ids.clone();
+    let kinds = fake.act_kinds.clone();
+    let keys = fake.act_keys.clone();
+    let mut live = Live::start(fake);
+    assert!(live.showing("Record decision"));
+    assert!(live.showing("Record quotation"));
+    live.fill("sup-rfq-act-reason", "input", "Submit award for review");
+    live.fill("sup-rfq-offer-supplier", "change", "sup1");
+    live.fill("sup-rfq-offer-reference", "input", "QT-2027-1");
+    live.fill("sup-rfq-offer-evidence", "input", "Terms and evidence notes");
+    live.fill("sup-rfq-offer-arrival", "change", "2027-02-01");
+    live.fill("sup-rfq-offer-valid", "change", "2027-02-20");
+    live.fill("sup-rfq-offer-price-0", "input", "10.00");
+    live.click_raw("Record decision");
+    live.click_raw("Record quotation");
+    live.click_raw("Record decision");
+    live.settle();
+    assert!(live.showing("Recording…"));
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(ids.lock().unwrap().clone(), vec!["rfq1".to_owned()]);
+    assert_eq!(kinds.lock().unwrap().clone(), vec!["transition".to_owned()]);
+    assert_eq!(keys.lock().unwrap().len(), 1);
+    live.click("Recording…");
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    live.flip();
+    assert!(live.showing("Laptops"));
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert!(live.showing("Record decision"));
+    live.fill("sup-rfq-act-reason", "input", "Submit award for review");
+    live.click("Record decision");
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        ids.lock().unwrap().clone(),
+        vec!["rfq1".to_owned(), "rfq2".to_owned()]
+    );
+    assert_eq!(
+        kinds.lock().unwrap().clone(),
+        vec!["transition".to_owned(), "transition".to_owned()]
+    );
+    let recorded_keys = keys.lock().unwrap().clone();
+    assert_eq!(recorded_keys.len(), 2);
+    assert_ne!(recorded_keys[0], recorded_keys[1]);
+}
+
+#[test]
+fn rfq_act_rendered_unknown_outcome_replays_held_key_without_new_side_effect() {
+    let mut fake = Fake::sample();
+    fake.act_error = Some(SupplyError::Unavailable(
+        "Network outcome unknown".to_owned(),
+    ));
+    let calls = fake.act_calls.clone();
+    let ids = fake.act_ids.clone();
+    let kinds = fake.act_kinds.clone();
+    let keys = fake.act_keys.clone();
+    let mut live = Live::start(fake);
+    live.fill("sup-rfq-act-reason", "input", "Submit award for review");
+    live.click("Record decision");
+    assert!(live.showing("Network outcome unknown"));
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    live.click("Record quotation");
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    live.click("Record decision");
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
+    assert_eq!(
+        ids.lock().unwrap().clone(),
+        vec![
+            "rfq1".to_owned(),
+            "rfq1".to_owned(),
+            "rfq1".to_owned()
+        ]
+    );
+    assert_eq!(
+        kinds.lock().unwrap().clone(),
+        vec![
+            "transition".to_owned(),
+            "transition".to_owned(),
+            "transition".to_owned()
+        ]
+    );
+    let recorded_keys = keys.lock().unwrap().clone();
+    assert_eq!(recorded_keys.len(), 3);
+    assert!(recorded_keys.iter().all(|key| key == &recorded_keys[0]));
+    assert!(live.showing("Network outcome unknown"));
+}
+
+#[test]
+fn rfq_act_deferred_resolution_after_port_switch_never_presents_old_error_and_new_action_stays_scoped() {
+    let gate = Arc::new(Gate::new());
+    let mut old = Fake::sample();
+    old.act_deferred.lock().unwrap().replace(DeferredAct {
+        gate: gate.clone(),
+        error: Some(SupplyError::Unavailable(
+            "Old session outcome unknown".to_owned(),
+        )),
+    });
+    let old_calls = old.act_calls.clone();
+    let old_ids = old.act_ids.clone();
+    let old_keys = old.act_keys.clone();
+    let mut new = Fake::sample();
+    new.rfqs[1].title = "Port B laptops".to_owned();
+    let new_calls = new.act_calls.clone();
+    let new_ids = new.act_ids.clone();
+    let new_kinds = new.act_kinds.clone();
+    let new_keys = new.act_keys.clone();
+    let mut live = Live::start_two(old, new);
+    assert!(live.showing("Office chairs"));
+    assert!(live.showing("Record decision"));
+    live.fill("sup-rfq-act-reason", "input", "Submit award for review");
+    live.click("Record decision");
+    assert!(live.showing("Recording…"));
+    assert_eq!(old_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(old_ids.lock().unwrap().clone(), vec!["rfq1".to_owned()]);
+    live.switch_port();
+    assert!(live.showing("Port B laptops"));
+    assert!(!live.showing("Office chairs"));
+    assert!(live.showing("Record decision"));
+    gate.release();
+    live.settle();
+    assert!(live.showing("Port B laptops"));
+    assert!(!live.showing("Office chairs"));
+    assert!(!live.showing("Old session outcome unknown"));
+    assert!(!live.showing("Sign-in required"));
+    assert!(!live.showing("Recording…"));
+    live.fill("sup-rfq-act-reason", "input", "Submit award for review");
+    live.click("Record decision");
+    assert!(live.showing("Request updated"));
+    assert_eq!(old_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(old_ids.lock().unwrap().clone(), vec!["rfq1".to_owned()]);
+    assert_eq!(new_calls.load(Ordering::Relaxed), 1);
+    assert_eq!(new_ids.lock().unwrap().clone(), vec!["rfq2".to_owned()]);
+    assert_eq!(
+        new_kinds.lock().unwrap().clone(),
+        vec!["transition".to_owned()]
+    );
+    let held_old = old_keys.lock().unwrap().clone();
+    let held_new = new_keys.lock().unwrap().clone();
+    assert_eq!(held_old.len(), 1);
+    assert_eq!(held_new.len(), 1);
+    assert_ne!(held_old[0], held_new[0]);
 }

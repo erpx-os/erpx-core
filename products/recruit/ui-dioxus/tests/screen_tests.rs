@@ -1,7 +1,10 @@
+use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
+use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+use dioxus::prelude::*;
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_recruit_product_ui::port::{
     Application, ApplicationAction, ApplicationDetail, ApplicationPage, Candidate,
@@ -11,11 +14,12 @@ use erpx_recruit_product_ui::port::{
     RequisitionDetail, RequisitionEvent, RequisitionPage, RequisitionReceipt, Workspace,
 };
 use erpx_recruit_product_ui::screens::{
-    application_create_ok, application_record_section_ok, application_rows,
-    can_create_application, can_create_candidate, candidate_draft_ok,
-    candidate_privacy_record_section_ok, candidate_record_section_ok, error_line,
-    hire_handoff_record_section_ok, held_locked, held_uncertain, requisition_event_line,
-    requisition_record_section_ok, requisition_rows, retryable,
+    CandidatePrivacyRecordSection, HireHandoffRecordSection, View, application_create_ok,
+    application_record_section_ok, application_rows, can_create_application,
+    can_create_candidate, candidate_draft_ok, candidate_privacy_record_section_ok,
+    candidate_record_section_ok, error_line, hire_handoff_record_section_ok, held_locked,
+    held_uncertain, requisition_event_line,
+    requisition_record_section_ok, requisition_rows, requisition_view, retryable, scope_key,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -583,7 +587,230 @@ fn http_context_user_stamp_reaches_requisitions_get_and_create_post_once() {
     .with_context_user("");
     run(port.list_requisitions()).expect("page");
     let calls = rec.calls();
-    assert_eq!(user_headers(&calls[0].2), vec!["stale-user"]);
+    assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+}
+
+#[test]
+fn http_mixed_case_stale_context_user_dropped_without_valid_replacement() {
+    fn user_headers(headers: &[(String, String)]) -> Vec<&str> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    fn stale_headers() -> Vec<(String, String)> {
+        vec![
+            ("X-ErPx-CoNtExT-UsEr".to_owned(), "stale-actor".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ]
+    }
+    let rec = Rec::new(200, r#"{"data":{"requisitions":[]},"context":{}}"#);
+    let port = HttpRecruitPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        stale_headers(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    run(port.list_requisitions()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    for replacement in ["", "bad\u{0001}actor", "bad\nactor", "us\u{00e9}r-actor"] {
+        let rec = Rec::new(200, r#"{"data":{"requisitions":[]},"context":{}}"#);
+        let port = HttpRecruitPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale_headers(),
+            rec.clone(),
+        )
+        .with_context(ctx())
+        .with_context_user(replacement);
+        run(port.list_requisitions()).expect("page");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            user_headers(&calls[0].2),
+            Vec::<&str>::new(),
+            "replacement: {replacement:?}"
+        );
+    }
+    let rec = Rec::new(200, r#"{"data":{"requisitions":[]},"context":{}}"#);
+    let port = HttpRecruitPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        stale_headers(),
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("a".repeat(257));
+    run(port.list_requisitions()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"talent-req-rec-requisition-create-test1","status":"draft","version":1},"context":{}}"#,
+    );
+    let port = HttpRecruitPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        stale_headers(),
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("");
+    run(port.create_requisition(
+        "Engineer",
+        3,
+        "2027-01-15",
+        "Build the product team.",
+        "rec-requisition-create-test1",
+    ))
+    .expect("receipt");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+    let rec = Rec::new(200, r#"{"data":{"requisitions":[]},"context":{}}"#);
+    let port = HttpRecruitPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        stale_headers(),
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("fresh-actor");
+    run(port.list_requisitions()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(user_headers(&calls[0].2), vec!["fresh-actor"]);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_selected_window_authority_replaces_forged_headers_and_invalid_window_sends_nothing() {
+    fn stamped<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+        headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    let selected = Context::new(
+        "co-selected",
+        "asg-selected",
+        11,
+        4,
+        Some("hn-branch".to_owned()),
+        Some("talent-dept".to_owned()),
+    )
+    .expect("selected context");
+    let forged = vec![
+        ("x-erpx-context-company".to_owned(), "co-forged".to_owned()),
+        ("x-erpx-context-assignment".to_owned(), "asg-forged".to_owned()),
+        ("x-erpx-context-revision".to_owned(), "999".to_owned()),
+        (
+            "x-erpx-context-assignment-version".to_owned(),
+            "999".to_owned(),
+        ),
+        ("x-erpx-workspace-branch".to_owned(), "forged-branch".to_owned()),
+        (
+            "x-erpx-workspace-department".to_owned(),
+            "forged-dept".to_owned(),
+        ),
+        ("x-erpx-context-user".to_owned(), "user-forged".to_owned()),
+    ];
+    let rec = Rec::new(200, r#"{"data":{"requisitions":[]},"context":{}}"#);
+    let port = HttpRecruitPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        forged.clone(),
+        rec.clone(),
+    )
+    .with_context(selected.clone())
+    .with_context_user("user-selected");
+    run(port.list_requisitions()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/talent/requisitions"
+    );
+    assert_eq!(
+        stamped(&calls[0].2, "x-erpx-context-company"),
+        vec!["co-selected"]
+    );
+    assert_eq!(
+        stamped(&calls[0].2, "x-erpx-context-assignment"),
+        vec!["asg-selected"]
+    );
+    assert_eq!(stamped(&calls[0].2, "x-erpx-context-revision"), vec!["11"]);
+    assert_eq!(
+        stamped(&calls[0].2, "x-erpx-context-assignment-version"),
+        vec!["4"]
+    );
+    assert_eq!(
+        stamped(&calls[0].2, "x-erpx-workspace-branch"),
+        vec!["hn-branch"]
+    );
+    assert_eq!(
+        stamped(&calls[0].2, "x-erpx-workspace-department"),
+        vec!["talent-dept"]
+    );
+    assert_eq!(
+        stamped(&calls[0].2, "x-erpx-context-user"),
+        vec!["user-selected"]
+    );
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    );
+    let port = HttpRecruitPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        forged.clone(),
+        rec.clone(),
+    )
+    .with_context(selected)
+    .with_context_user("user-selected");
+    let err = run(port.list_requisitions()).expect_err("denied list must fail");
+    assert_eq!(err, RecruitError::Forbidden);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        stamped(&calls[0].2, "x-erpx-context-company"),
+        vec!["co-selected"]
+    );
+    assert_eq!(
+        stamped(&calls[0].2, "x-erpx-workspace-branch"),
+        vec!["hn-branch"]
+    );
+    assert_eq!(
+        stamped(&calls[0].2, "x-erpx-context-user"),
+        vec!["user-selected"]
+    );
+    assert!(
+        Context::new(
+            "co-selected",
+            "asg-selected",
+            11,
+            0,
+            Some("Hanoi Branch".to_owned()),
+            None,
+        )
+        .is_none()
+    );
+    let rec = Rec::new(200, r#"{"data":{},"context":{}}"#);
+    let port = HttpRecruitPort::new("http://127.0.0.1:4100", "acme", forged, rec.clone());
+    let err = run(port.get_hire_handoff("hire1")).expect_err("context-free hire read must fail");
+    assert_eq!(
+        err,
+        RecruitError::Invalid("Company context is required for hire handoffs.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
 }
 
 #[test]
@@ -3511,9 +3738,9 @@ fn http_candidate_record_pane_populated_read_replays_without_writes() {
             .expect("pane candidate read")
             .expect("pane candidate present");
         assert_eq!(candidate.id, "cand1");
-        assert_eq!(candidate.name, "Jane Doe");
-        assert_eq!(candidate.email, "jane@example.test");
-        assert_eq!(candidate.phone.as_deref(), Some("081-555-0100"));
+        assert_eq!(candidate.name, "Erased candidate");
+        assert_eq!(candidate.email, "");
+        assert_eq!(candidate.phone.as_deref(), None);
         assert_eq!(candidate.status, "erased");
         assert_eq!(candidate.version, 4);
         assert_eq!(candidate.updated_at, 9);
@@ -3672,7 +3899,7 @@ fn http_hire_handoff_queue_populated_read_replays_without_writes() {
 fn http_hire_handoff_detail_reads_and_fails_closed() {
     let port = http(Rec::new(
         200,
-        r#"{"data":{"handoff":{"id":"hire1","company_id":"co1","branch_id":"br1","department_id":null,"offer_id":"offer1","offer_version":4,"offer_status":"accepted","source_offer_version":4,"application_id":"app1","candidate_id":"cand1","candidate_version":3,"candidate_status":"accepted","retention_until":"2028-03-01","legal_name":"Jane Doe","email":"jane.doe@example.com","phone":null,"consent_evidence":"consent-form-1","accepted_evidence":"signed-offer-1","currency":"THB","base_amount_minor":6500000,"start_date":"2027-03-01","job_title":"Engineer","status":"open","created_at":42}},"context":{}}"#,
+        r#"{"data":{"handoff":{"id":"hire1","company_id":"co1","branch_id":"br1","department_id":null,"offer_id":"offer1","offer_version":4,"offer_status":"accepted","source_offer_version":4,"application_id":"app1","candidate_id":"cand1","candidate_version":3,"candidate_status":"active","retention_until":"2028-03-01","legal_name":"Jane Doe","email":"jane.doe@example.com","phone":null,"consent_evidence":"consent-form-1","accepted_evidence":"signed-offer-1","currency":"THB","base_amount_minor":6500000,"start_date":"2027-03-01","job_title":"Engineer","status":"open","created_at":42}},"context":{}}"#,
     ));
     let detail = run(port.get_hire_handoff("hire1"))
         .expect("handoff detail read")
@@ -3731,6 +3958,174 @@ fn hire_handoff_and_privacy_pane_section_gates() {
         assert!(!gate("history"));
         assert!(!gate("Overview"));
         assert!(!gate(" overview"));
+    }
+}
+
+#[derive(Clone)]
+struct NavPort(Arc<dyn RecruitPort>);
+
+impl PartialEq for NavPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct NavProps {
+    port: NavPort,
+    id: String,
+    section: String,
+}
+
+fn hire_nav_root(props: NavProps) -> Element {
+    HireHandoffRecordSection(
+        props.port.0,
+        "acme".to_owned(),
+        props.id,
+        props.section,
+    )
+}
+
+fn privacy_nav_root(props: NavProps) -> Element {
+    CandidatePrivacyRecordSection(
+        props.port.0,
+        "acme".to_owned(),
+        props.id,
+        props.section,
+    )
+}
+
+fn nav_collect(texts: &mut Vec<String>, mutations: &Mutations) {
+    for edit in &mutations.edits {
+        match edit {
+            Mutation::CreateText { value } | Mutation::SetText { value } => {
+                texts.push(value.clone());
+            }
+            Mutation::SetAttribute {
+                value: AttributeValue::Text(value),
+                ..
+            } => texts.push(value.clone()),
+            _ => {}
+        }
+    }
+}
+
+fn nav_render<P: Clone + PartialEq + 'static>(root: fn(P) -> Element, props: P) -> Vec<String> {
+    let mut dom = VirtualDom::new_with_props(root, props);
+    let mut texts = Vec::new();
+    nav_collect(&mut texts, &dom.rebuild_to_vec());
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        nav_collect(&mut texts, &mutations);
+        if done {
+            break;
+        }
+    }
+    texts
+}
+
+fn nav_has(texts: &[String], needle: &str) -> bool {
+    texts.iter().any(|text| text.contains(needle))
+}
+
+fn nav_port(rec: &Rec) -> NavPort {
+    NavPort(Arc::new(http(rec.clone())))
+}
+
+#[test]
+fn hire_handoff_record_section_denies_invalid_before_fetch_and_overview_fetches() {
+    let body = r#"{"data":{"handoff":{"id":"hire1","company_id":"co1","branch_id":"br1","department_id":null,"offer_id":"offer1","offer_version":4,"offer_status":"accepted","source_offer_version":4,"application_id":"app1","candidate_id":"cand1","candidate_version":3,"candidate_status":"active","retention_until":"2028-03-01","legal_name":"Jane Doe","email":"jane.doe@example.com","phone":null,"consent_evidence":"consent-form-1","accepted_evidence":"signed-offer-1","currency":"THB","base_amount_minor":6500000,"start_date":"2027-03-01","job_title":"Engineer","status":"open","created_at":42}},"context":{}}"#;
+    for section in ["history", "documents", "Overview", " overview"] {
+        let rec = Rec::new(200, body);
+        let texts = nav_render(
+            hire_nav_root,
+            NavProps {
+                port: nav_port(&rec),
+                id: "hire1".to_owned(),
+                section: section.to_owned(),
+            },
+        );
+        assert!(
+            nav_has(&texts, "Hire handoff not found"),
+            "section {section:?} texts {texts:?}"
+        );
+        assert!(!nav_has(&texts, "Jane Doe"), "section {section:?}");
+        assert!(
+            !nav_has(&texts, "jane.doe@example.com"),
+            "section {section:?}"
+        );
+        assert!(rec.calls().is_empty(), "section {section:?} must not fetch");
+    }
+    for section in ["", "overview"] {
+        let rec = Rec::new(200, body);
+        let texts = nav_render(
+            hire_nav_root,
+            NavProps {
+                port: nav_port(&rec),
+                id: "hire1".to_owned(),
+                section: section.to_owned(),
+            },
+        );
+        assert!(nav_has(&texts, "Jane Doe"), "section {section:?}");
+        assert!(nav_has(&texts, "jane.doe@example.com"), "section {section:?}");
+        assert!(!nav_has(&texts, "Hire handoff not found"), "section {section:?}");
+        let calls = rec.calls();
+        assert!(!calls.is_empty(), "section {section:?} must fetch");
+        assert!(calls.iter().all(|call| call.0 == "GET"), "section {section:?}");
+        assert!(
+            calls
+                .iter()
+                .any(|call| call.1.ends_with("/talent/hire-handoffs/hire1")),
+            "section {section:?} calls {calls:?}"
+        );
+    }
+}
+
+#[test]
+fn candidate_privacy_record_section_denies_invalid_before_fetch_and_overview_fetches() {
+    let body = r#"{"data":{"candidate":{"id":"cand1","status":"active","version":3,"retentionUntil":"2028-01-01","privacyHold":true},"actions":{"hold":false,"release":true,"withdraw":true,"erase":false},"history":[{"id":"ev1","action":"hold","candidateVersion":2,"createdAt":1760000000000}],"purchase":{"newWork":true,"settleExisting":true,"history":true,"revision":"r9"}},"context":{}}"#;
+    for section in ["history", "documents", "Overview", " overview"] {
+        let rec = Rec::new(200, body);
+        let texts = nav_render(
+            privacy_nav_root,
+            NavProps {
+                port: nav_port(&rec),
+                id: "cand1".to_owned(),
+                section: section.to_owned(),
+            },
+        );
+        assert!(
+            nav_has(&texts, "Candidate not found"),
+            "section {section:?} texts {texts:?}"
+        );
+        assert!(!nav_has(&texts, "cand1"), "section {section:?}");
+        assert!(!nav_has(&texts, "2028-01-01"), "section {section:?}");
+        assert!(rec.calls().is_empty(), "section {section:?} must not fetch");
+    }
+    for section in ["", "overview"] {
+        let rec = Rec::new(200, body);
+        let texts = nav_render(
+            privacy_nav_root,
+            NavProps {
+                port: nav_port(&rec),
+                id: "cand1".to_owned(),
+                section: section.to_owned(),
+            },
+        );
+        assert!(nav_has(&texts, "cand1"), "section {section:?}");
+        assert!(nav_has(&texts, "2028-01-01"), "section {section:?}");
+        assert!(!nav_has(&texts, "Candidate not found"), "section {section:?}");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1, "section {section:?}");
+        assert_eq!(calls[0].0, "GET", "section {section:?}");
+        assert!(
+            calls[0]
+                .1
+                .ends_with("/talent/candidates/cand1/privacy"),
+            "section {section:?} calls {calls:?}"
+        );
     }
 }
 
@@ -3817,6 +4212,36 @@ fn http_get_hire_workspace_denied_and_malformed_fail_closed() {
             want
         );
     }
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"HIRE_HANDOFF_NOT_FOUND","message":"Accepted hire handoff not found."}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_hire_workspace("hire1")).expect("stale workspace read hides"),
+        None
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/hire-handoffs/hire1/pay-groups"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"HIRE_HANDOFF_NOT_FOUND","message":"Accepted hire handoff not found."}}"#,
+    ));
+    assert_eq!(
+        run(port.get_hire_workspace("hire1")).expect_err("scoped code at 403 must fail"),
+        RecruitError::Forbidden
+    );
+    let port = http(Rec::new(404, r#"{"error":{"message":"missing"}}"#));
+    assert_eq!(
+        run(port.get_hire_workspace("hire1")).expect_err("codeless 404 must fail"),
+        RecruitError::NotFound
+    );
     let rec = Rec::new(200, r#"{"data":{},"context":{}}"#);
     let port = http(rec.clone());
     assert_eq!(
@@ -4095,4 +4520,195 @@ fn http_hire_commands_unknown_result_locks_held_draft() {
         .expect_err("unknown consumption result must fail");
     assert!(matches!(err, RecruitError::Unavailable(_)), "{err:?}");
     assert_locks(&err);
+}
+
+#[test]
+fn http_sequential_context_user_switch_clears_prior_actor_then_valid_actor_sends_once() {
+    fn user_headers(headers: &[(String, String)]) -> Vec<&str> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    let rec = Rec::new(200, r#"{"data":{"requisitions":[]},"context":{}}"#);
+    let port = HttpRecruitPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("actor-a")
+    .with_context_user("bad\nactor-b");
+    run(port.list_requisitions()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let port = port.with_context_user("actor-c");
+    run(port.list_requisitions()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+    assert_eq!(user_headers(&calls[1].2), vec!["actor-c"]);
+    assert_eq!(header(&calls[1].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn scope_key_keeps_same_holding_port_state_and_remounts_foreign_navigation() {
+    let port: Arc<dyn RecruitPort> = Arc::new(Mock::sample());
+    let same_port = port.clone();
+    let other_port: Arc<dyn RecruitPort> = Arc::new(Mock::sample());
+    let here = scope_key("acme", &port);
+    assert_eq!(here, scope_key("acme", &same_port));
+    assert_ne!(here, scope_key("other", &port));
+    assert_ne!(here, scope_key("acme", &other_port));
+    assert_ne!(here, scope_key("", &port));
+}
+
+#[derive(Clone)]
+struct Seq {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    replies: Arc<Mutex<VecDeque<Result<(u16, String), String>>>>,
+}
+
+impl Seq {
+    fn new(replies: Vec<Result<(u16, String), String>>) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            replies: Arc::new(Mutex::new(replies.into_iter().collect())),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+
+    fn next(&self) -> Result<TransportResponse, String> {
+        let reply = self
+            .replies
+            .lock()
+            .expect("reply lock")
+            .pop_front()
+            .expect("queued reply");
+        match reply {
+            Ok((status, body)) => Ok(TransportResponse { status, body }),
+            Err(message) => Err(message),
+        }
+    }
+}
+
+impl Transport for Seq {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        self.next()
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        self.next()
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by reads".to_owned())
+    }
+}
+
+#[test]
+fn http_application_retry_replay_then_stale_requisition_response_is_hidden() {
+    let seq = Seq::new(vec![
+        Err("connection refused".to_owned()),
+        Ok((
+            200,
+            r#"{"data":{"id":"app1","status":"interview","version":3},"context":{}}"#.to_owned(),
+        )),
+        Ok((
+            200,
+            r#"{"data":{"requisition":{"id":"req1","job_title":"Engineer","openings":3,"target_start_date":"2027-01-15","status":"open","version":2},"events":[]},"context":{}}"#.to_owned(),
+        )),
+    ]);
+    let port = HttpRecruitPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        seq.clone(),
+    )
+    .with_context(ctx());
+    let err = run(port.change_application(
+        "app1",
+        ApplicationAction::Interview,
+        2,
+        "Panel scheduled for Tuesday",
+        None,
+        "applied",
+        "rec-application-change-test1",
+    ))
+    .expect_err("first attempt must be unknown");
+    assert_eq!(
+        err,
+        RecruitError::Unavailable("connection refused".to_owned())
+    );
+    assert_locks(&err);
+    let receipt = run(port.change_application(
+        "app1",
+        ApplicationAction::Interview,
+        2,
+        "Panel scheduled for Tuesday",
+        None,
+        "applied",
+        "rec-application-change-test1",
+    ))
+    .expect("retry receipt");
+    assert_eq!(receipt.id, "app1");
+    assert_eq!(receipt.status, "interview");
+    assert_eq!(receipt.version, 3);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(
+        header(&calls[1].2, "idempotency-key"),
+        Some("rec-application-change-test1")
+    );
+    let got = run(port.get_requisition("req1")).expect("requisition read");
+    let result: Result<Option<Requisition>, RecruitError> = Ok(got);
+    assert!(matches!(
+        requisition_view(false, Some(&result), Some("req2")),
+        View::Wait
+    ));
+    assert!(matches!(
+        requisition_view(true, Some(&result), Some("req1")),
+        View::Wait
+    ));
+    match requisition_view(false, Some(&result), Some("req1")) {
+        View::Ready(Some(req)) => assert_eq!(req.id, "req1"),
+        View::Ready(None) => panic!("matching requisition must be ready"),
+        View::Wait => panic!("matching requisition must not wait"),
+        View::Fail(_) => panic!("matching requisition must not fail"),
+    }
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[2].0, "GET");
+    assert_eq!(
+        calls[2].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/talent/requisitions/req1"
+    );
 }

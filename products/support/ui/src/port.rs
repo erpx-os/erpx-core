@@ -2,8 +2,12 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use erpx_client::{Context, Transport, TransportResponse};
-use erpx_client::wire::{command_key, error_code, error_message, escape, valid_command_key};
+use erpx_client::{Context, ContextIdentity, Transport, TransportResponse};
+use erpx_client::legal_wire::scoped_headers;
+use erpx_client::wire::{
+    command_key, data_envelope, error_code, error_message, escape, public_headers,
+    valid_command_key,
+};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1330,6 +1334,10 @@ impl std::error::Error for SupportError {}
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, SupportError>> + Send + 'a>>;
 
 pub trait SupportPort: Send + Sync {
+    fn scope_stamp(&self) -> String {
+        String::new()
+    }
+
     fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage>;
     fn get_ticket<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Ticket>>;
     fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage>;
@@ -1897,6 +1905,15 @@ const CTX_HEADERS: [&str; 6] = [
     "x-erpx-workspace-department",
 ];
 
+const STALE_HEADERS: [&str; 6] = [
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
+    "x-erpx-context-role",
+    "x-erpx-context-roles",
+    "x-erpx-requested-company",
+];
+
 pub struct HttpSupportPort<T: Transport> {
     base: String,
     slug: String,
@@ -1945,49 +1962,23 @@ impl<T: Transport> HttpSupportPort<T> {
             && user_id.chars().all(|ch| (' '..='~').contains(&ch))
         {
             self.context_user = Some(user_id);
+        } else {
+            self.context_user = None;
         }
         self
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
-        if let Some(context) = &self.context {
-            out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
-            out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((
-                CTX_HEADERS[2].to_owned(),
-                context.revision().to_string(),
-            ));
-            out.push((
-                CTX_HEADERS[3].to_owned(),
-                context.assignment_version().to_string(),
-            ));
-            if let Some(branch) = context.branch() {
-                out.push((CTX_HEADERS[4].to_owned(), branch.to_owned()));
-            }
-            if let Some(department) = context.department() {
-                out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
-            }
-        }
-        if let Some(user_id) = &self.context_user {
-            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
-            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
-        }
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
-        }
+        let mut out = scoped_headers(
+            &self.headers,
+            self.context.as_ref(),
+            self.context_user.as_deref(),
+        );
+        out.retain(|(name, _)| {
+            !STALE_HEADERS
+                .iter()
+                .any(|seen| seen.eq_ignore_ascii_case(name))
+        });
         out
     }
 
@@ -2046,20 +2037,10 @@ impl<T: Transport> HttpSupportPort<T> {
     }
 
     fn customer_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
-        if !out.iter().any(|(name, _)| name.eq_ignore_ascii_case("accept")) {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
-        }
-        out
+        let mut blocked = CTX_HEADERS.to_vec();
+        blocked.extend(STALE_HEADERS);
+        blocked.push("x-erpx-context-user");
+        public_headers(&self.headers, &blocked)
     }
 
     fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
@@ -2162,14 +2143,8 @@ impl<T: Transport> HttpSupportPort<T> {
         }
         let message =
             error_message(&reply.body).unwrap_or_else(|| format!("http {}", reply.status));
-        Err(match reply.status {
-            401 => SupportError::Unauthorized,
-            403 => SupportError::Denied(message),
-            404 => SupportError::NotFound,
-            409 => SupportError::Conflict(message),
-            400 | 422 => SupportError::Invalid(message),
-            _ => SupportError::Unavailable(message),
-        })
+        let code = error_code(&reply.body);
+        Err(status_error(reply.status, code.as_deref(), message))
     }
 
     fn get_customer_at(&self, url: &str) -> Result<TransportResponse, SupportError> {
@@ -2185,14 +2160,8 @@ impl<T: Transport> HttpSupportPort<T> {
         }
         let message =
             error_message(&reply.body).unwrap_or_else(|| format!("http {}", reply.status));
-        Err(match reply.status {
-            401 => SupportError::Unauthorized,
-            403 => SupportError::Denied(message),
-            404 => SupportError::NotFound,
-            409 => SupportError::Conflict(message),
-            400 | 422 => SupportError::Invalid(message),
-            _ => SupportError::Unavailable(message),
-        })
+        let code = error_code(&reply.body);
+        Err(status_error(reply.status, code.as_deref(), message))
     }
 
     fn post_customer_at(
@@ -2220,14 +2189,8 @@ impl<T: Transport> HttpSupportPort<T> {
         }
         let message =
             error_message(&reply.body).unwrap_or_else(|| format!("http {}", reply.status));
-        Err(match reply.status {
-            401 => SupportError::Unauthorized,
-            403 => SupportError::Denied(message),
-            404 => SupportError::NotFound,
-            409 => SupportError::Conflict(message),
-            400 | 422 => SupportError::Invalid(message),
-            _ => SupportError::Unavailable(message),
-        })
+        let code = error_code(&reply.body);
+        Err(status_error(reply.status, code.as_deref(), message))
     }
 
     fn put_bytes_at(
@@ -2258,14 +2221,8 @@ impl<T: Transport> HttpSupportPort<T> {
         }
         let message =
             error_message(&reply.body).unwrap_or_else(|| format!("http {}", reply.status));
-        Err(match reply.status {
-            401 => SupportError::Unauthorized,
-            403 => SupportError::Denied(message),
-            404 => SupportError::NotFound,
-            409 => SupportError::Conflict(message),
-            400 | 422 => SupportError::Invalid(message),
-            _ => SupportError::Unavailable(message),
-        })
+        let code = error_code(&reply.body);
+        Err(status_error(reply.status, code.as_deref(), message))
     }
 }
 
@@ -2279,20 +2236,37 @@ enum FetchError {
     Invalid(String),
 }
 
+fn auth_expired(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some("UNAUTHENTICATED" | "AUTH_REQUIRED" | "SESSION_EXPIRED" | "SESSION_REVOKED")
+    )
+}
+
+fn status_error(status: u16, code: Option<&str>, message: String) -> SupportError {
+    if auth_expired(code) {
+        return SupportError::Unauthorized;
+    }
+    match status {
+        401 => SupportError::Unauthorized,
+        403 => SupportError::Denied(message),
+        404 => SupportError::NotFound,
+        409 => SupportError::Conflict(message),
+        400 | 422 => SupportError::Invalid(message),
+        _ => SupportError::Unavailable(message),
+    }
+}
+
 impl FetchError {
     fn into_error(self) -> SupportError {
         match self {
             FetchError::Transport(message) => SupportError::Unavailable(message),
             FetchError::Invalid(message) => SupportError::Invalid(message),
             FetchError::Http {
-                status, message, ..
-            } => match status {
-                401 => SupportError::Unauthorized,
-                403 => SupportError::Denied(message),
-                404 => SupportError::NotFound,
-                400 | 422 => SupportError::Invalid(message),
-                _ => SupportError::Unavailable(message),
-            },
+                status,
+                code,
+                message,
+            } => status_error(status, code.as_deref(), message),
         }
     }
 }
@@ -2363,11 +2337,7 @@ fn incident_of(row: &Value) -> Result<Incident, SupportError> {
 }
 
 fn data_of(body: &str) -> Result<Value, SupportError> {
-    let root: Value =
-        serde_json::from_str(body).map_err(|error| SupportError::Unavailable(error.to_string()))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| SupportError::Unavailable("missing data envelope".into()))
+    data_envelope(body).map_err(SupportError::Unavailable)
 }
 
 fn items_of(data: &Value) -> Result<&Vec<Value>, SupportError> {
@@ -2508,6 +2478,18 @@ fn result_of(data: &Value) -> Result<TicketResult, SupportError> {
         status: req_text(data, "status", "ticket result")?,
         version: req_num(data, "version", "ticket result")?,
     })
+}
+
+fn result_bound(
+    data: &Value,
+    id: Option<&str>,
+    version: i64,
+) -> Result<TicketResult, SupportError> {
+    let result = result_of(data)?;
+    if result.version != version || id.is_some_and(|want| result.id != want) {
+        return Err(malformed("ticket result"));
+    }
+    Ok(result)
 }
 
 fn bounded(value: &str, min: usize, max: usize) -> bool {
@@ -2962,8 +2944,11 @@ fn workspace_of(data: &Value) -> Result<TicketWorkspace, SupportError> {
     })
 }
 
-fn detail_of(data: &Value) -> Result<TicketDetail, SupportError> {
+fn detail_of(data: &Value, want_id: &str) -> Result<TicketDetail, SupportError> {
     let mut ticket = ticket_of(row_of(data, "ticket")?)?;
+    if ticket.id != want_id {
+        return Err(malformed("ticket"));
+    }
     ticket.managed = data
         .get("managedInFieldService")
         .and_then(Value::as_bool)
@@ -3394,9 +3379,12 @@ fn incident_workspace_of(data: &Value) -> Result<IncidentWorkspace, SupportError
     })
 }
 
-fn incident_detail_of(data: &Value) -> Result<IncidentDetail, SupportError> {
+fn incident_detail_of(data: &Value, want_id: &str) -> Result<IncidentDetail, SupportError> {
     let row = row_of(data, "incident")?;
     let incident = incident_of(row)?;
+    if incident.id != want_id {
+        return Err(malformed("incident"));
+    }
     let mut links = Vec::new();
     if let Some(rows) = data.get("links").and_then(Value::as_array) {
         for item in rows {
@@ -3615,8 +3603,11 @@ fn session_workspace_of(data: &Value) -> Result<SessionWorkspace, SupportError> 
     })
 }
 
-fn session_detail_of(data: &Value) -> Result<SessionDetail, SupportError> {
+fn session_detail_of(data: &Value, want_id: &str) -> Result<SessionDetail, SupportError> {
     let session = session_of(row_of(data, "support session")?)?;
+    if session.id != want_id {
+        return Err(malformed("support session"));
+    }
     let mut capabilities = Vec::new();
     if let Some(rows) = data.get("capabilities").and_then(Value::as_array) {
         for row in rows {
@@ -5129,7 +5120,11 @@ fn service_team_list_of(data: &Value) -> Result<Vec<ServiceTeamSummary>, Support
     Ok(teams)
 }
 
-fn service_team_preview_of(data: &Value) -> Result<ServiceTeamPreview, SupportError> {
+fn service_team_preview_of(
+    data: &Value,
+    want_previous: i64,
+    want_new: i64,
+) -> Result<ServiceTeamPreview, SupportError> {
     let mut warnings = Vec::new();
     match data.get("warnings") {
         None | Some(Value::Null) => {}
@@ -5144,12 +5139,16 @@ fn service_team_preview_of(data: &Value) -> Result<ServiceTeamPreview, SupportEr
         }
         Some(_) => return Err(malformed("service team preview")),
     }
-    Ok(ServiceTeamPreview {
+    let preview = ServiceTeamPreview {
         previous_version: req_num(data, "previousVersion", "service team preview")?,
         new_version: req_num(data, "newVersion", "service team preview")?,
         warnings,
         effect: req_text(data, "effect", "service team preview")?,
-    })
+    };
+    if preview.previous_version != want_previous || preview.new_version != want_new {
+        return Err(malformed("service team preview"));
+    }
+    Ok(preview)
 }
 
 fn validate_service_team(input: &ServiceTeamInput) -> Result<(), SupportError> {
@@ -5225,6 +5224,19 @@ fn service_team_body(input: &ServiceTeamInput) -> Result<String, SupportError> {
 }
 
 impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
+    fn scope_stamp(&self) -> String {
+        let base = if self.context.is_none() && self.context_user.is_none() {
+            self.slug.clone()
+        } else {
+            format!(
+                "{}\u{1f}{}",
+                self.slug,
+                ContextIdentity::stamp_with_user(&self.context, self.context_user.as_deref())
+            )
+        };
+        ContextIdentity::stamp_with_selector(&base, &self.send_headers())
+    }
+
     fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
         Box::pin(async move {
             let reply = self.get("")?;
@@ -5302,7 +5314,7 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(Some(detail_of(&data)?))
+            Ok(Some(detail_of(&data, id)?))
         })
     }
 
@@ -5346,12 +5358,15 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
         Box::pin(async move {
             history_id(id, "ticket")?;
             let url = self.field_url(&format!("/support/{}", escape(id)));
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned());
             let Some(reply) = self.get_opt_at(&url, &["SUPPORT_TICKET_NOT_FOUND"])? else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            let company = self.context.as_ref().map(|context| context.company());
-            Ok(Some(field_support_of(&data, id, company)?))
+            Ok(Some(field_support_of(&data, id, company.as_deref())?))
         })
     }
 
@@ -5385,7 +5400,7 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             let key = mint_create_key(tag).ok_or_else(entropy_unavailable)?;
             let reply = self.post("", &body, &key)?;
             let data = data_of(&reply.body)?;
-            result_of(&data)
+            result_bound(&data, None, 1)
         })
     }
 
@@ -5401,7 +5416,7 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             let body = create_body(input)?;
             let reply = self.post("", &body, key)?;
             let data = data_of(&reply.body)?;
-            result_of(&data)
+            result_bound(&data, None, 1)
         })
     }
 
@@ -5415,10 +5430,14 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
                 return Err(SupportError::Invalid("ticket id is required".into()));
             }
             let body = change_body(id, change)?;
+            let want = change
+                .expected_version()
+                .checked_add(1)
+                .ok_or_else(|| malformed("ticket result"))?;
             let key = command_key("support", &[&body]);
             let reply = self.post("", &body, &key)?;
             let data = data_of(&reply.body)?;
-            result_of(&data)
+            result_bound(&data, Some(id), want)
         })
     }
 
@@ -5440,7 +5459,7 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(Some(incident_detail_of(&data)?))
+            Ok(Some(incident_detail_of(&data, id)?))
         })
     }
 
@@ -5460,7 +5479,7 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             let key = mint_create_key("incident").ok_or_else(entropy_unavailable)?;
             let reply = self.post("/incidents", &body, &key)?;
             let data = data_of(&reply.body)?;
-            result_of(&data)
+            result_bound(&data, None, 1)
         })
     }
 
@@ -5476,7 +5495,7 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             let body = create_incident_body(input)?;
             let reply = self.post("/incidents", &body, key)?;
             let data = data_of(&reply.body)?;
-            result_of(&data)
+            result_bound(&data, None, 1)
         })
     }
 
@@ -5490,10 +5509,14 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
                 return Err(SupportError::Invalid("incident id is required".into()));
             }
             let body = incident_change_body(id, change)?;
+            let want = change
+                .expected_version()
+                .checked_add(1)
+                .ok_or_else(|| malformed("incident result"))?;
             let key = command_key("support", &[&body]);
             let reply = self.post("/incidents", &body, &key)?;
             let data = data_of(&reply.body)?;
-            result_of(&data)
+            result_bound(&data, Some(id), want)
         })
     }
     fn session_workspace<'a>(&'a self) -> Fut<'a, SessionWorkspace> {
@@ -5514,7 +5537,7 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(Some(session_detail_of(&data)?))
+            Ok(Some(session_detail_of(&data, id)?))
         })
     }
 
@@ -5554,7 +5577,7 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             let body = create_session_body(input)?;
             let reply = self.post("/sessions", &body, key)?;
             let data = data_of(&reply.body)?;
-            result_of(&data)
+            result_bound(&data, None, 1)
         })
     }
 
@@ -5572,9 +5595,13 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
                 return Err(invalid("Use a valid Idempotency-Key for this action."));
             }
             let body = session_change_body(id, change)?;
+            let want = change
+                .expected_version()
+                .checked_add(1)
+                .ok_or_else(|| malformed("support session result"))?;
             let reply = self.post("/sessions", &body, key)?;
             let data = data_of(&reply.body)?;
-            result_of(&data)
+            result_bound(&data, Some(id), want)
         })
     }
 
@@ -6034,9 +6061,19 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
                 None => "/preview".to_owned(),
             };
             let body = service_team_body(input)?;
+            let (want_previous, want_new) = match id {
+                Some(_) => (
+                    input.expected_version,
+                    input
+                        .expected_version
+                        .checked_add(1)
+                        .ok_or_else(|| malformed("service team preview"))?,
+                ),
+                None => (0, 1),
+            };
             let reply = self.post_at(&self.teams_url(&suffix), &body, None)?;
             let data = data_of(&reply.body)?;
-            service_team_preview_of(&data)
+            service_team_preview_of(&data, want_previous, want_new)
         })
     }
 
@@ -6089,6 +6126,14 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
 
     fn desk_request_options<'a>(&'a self) -> Fut<'a, DeskRequestOptions> {
         Box::pin(async move {
+            let branch_id = self
+                .context
+                .as_ref()
+                .and_then(|context| context.branch().map(str::to_owned));
+            let department_id = self
+                .context
+                .as_ref()
+                .and_then(|context| context.department().map(str::to_owned));
             let reply = self.get_at(&self.teams_url(""))?;
             let data = data_of(&reply.body)?;
             let teams = service_team_options_of(&data)?;
@@ -6107,11 +6152,8 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
                         },
                     })
                     .collect(),
-                branch_id: self.context.as_ref().and_then(|c| c.branch().map(str::to_owned)),
-                department_id: self
-                    .context
-                    .as_ref()
-                    .and_then(|c| c.department().map(str::to_owned)),
+                branch_id,
+                department_id,
                 currency: String::new(),
             })
         })
@@ -6370,12 +6412,522 @@ mod tests {
         )
         .with_context(ctx())
         .with_context_user("");
-        run(port.list_tickets()).expect("ticket list passthrough");
+        run(port.list_tickets()).expect("ticket list without current user");
         let calls = rec.calls();
+        assert_eq!(header(&calls[0].2, "x-erpx-context-user"), None);
+    }
+
+    #[test]
+    fn http_context_user_rejected_second_stamp_clears_prior_actor() {
+        for rejected in ["".to_owned(), "u\u{7f}1".to_owned(), "x".repeat(257)] {
+            let rec = Rec::new(200, r#"{"data":{"items":[]}}"#);
+            let port = HttpSupportPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![
+                    ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+                    ("authorization".to_owned(), "Bearer current".to_owned()),
+                ],
+                rec.clone(),
+            )
+            .with_context(ctx())
+            .with_context_user("u-1")
+            .with_context_user(rejected);
+            run(port.list_tickets()).expect("ticket list after rejected stamp");
+            let calls = rec.calls();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(header(&calls[0].2, "x-erpx-context-user"), None);
+            assert_eq!(
+                calls[0]
+                    .2
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                    .count(),
+                0
+            );
+            assert_eq!(header(&calls[0].2, "authorization"), Some("Bearer current"));
+        }
+        let rec = Rec::new(200, r#"{"data":{"items":[]}}"#);
+        let port = HttpSupportPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+            rec.clone(),
+        )
+        .with_context_user("u-1")
+        .with_context(ctx());
+        run(port.list_tickets()).expect("ticket list with preserved actor");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
         assert_eq!(
-            header(&calls[0].2, "x-erpx-context-user"),
-            Some("stale-user")
+            calls[0]
+                .2
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                .count(),
+            1
         );
+        assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    }
+
+    #[test]
+    fn scope_stamp_tracks_actor_company_assignment_branch_and_revisions() {
+        fn ctx(
+            company: &str,
+            assignment: &str,
+            revision: u64,
+            version: u64,
+            branch: Option<&str>,
+            department: Option<&str>,
+        ) -> Context {
+            Context::new(
+                company.to_owned(),
+                assignment.to_owned(),
+                revision,
+                version,
+                branch.map(str::to_owned),
+                department.map(str::to_owned),
+            )
+            .expect("context")
+        }
+        fn build(
+            slug: &str,
+            context: Option<Context>,
+            user: Option<&str>,
+        ) -> HttpSupportPort<Rec> {
+            let rec = Rec::new(200, r#"{"data":{"items":[]}}"#);
+            let mut port = HttpSupportPort::new("http://127.0.0.1:4100", slug, vec![], rec);
+            if let Some(context) = context {
+                port = port.with_context(context);
+            }
+            if let Some(user) = user {
+                port = port.with_context_user(user);
+            }
+            port
+        }
+        let base = build(
+            "acme",
+            Some(ctx("co1", "asg1", 7, 3, Some("bkk"), None)),
+            Some("u-1"),
+        );
+        let same = build(
+            "acme",
+            Some(ctx("co1", "asg1", 7, 3, Some("bkk"), None)),
+            Some("u-1"),
+        );
+        assert_eq!(base.scope_stamp(), same.scope_stamp());
+        assert_ne!(
+            base.scope_stamp(),
+            build(
+                "other",
+                Some(ctx("co1", "asg1", 7, 3, Some("bkk"), None)),
+                Some("u-1"),
+            )
+            .scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build(
+                "acme",
+                Some(ctx("co2", "asg1", 7, 3, Some("bkk"), None)),
+                Some("u-1"),
+            )
+            .scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build(
+                "acme",
+                Some(ctx("co1", "asg2", 7, 3, Some("bkk"), None)),
+                Some("u-1"),
+            )
+            .scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build(
+                "acme",
+                Some(ctx("co1", "asg1", 8, 3, Some("bkk"), None)),
+                Some("u-1"),
+            )
+            .scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build(
+                "acme",
+                Some(ctx("co1", "asg1", 7, 4, Some("bkk"), None)),
+                Some("u-1"),
+            )
+            .scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build(
+                "acme",
+                Some(ctx("co1", "asg1", 7, 3, Some("other"), None)),
+                Some("u-1"),
+            )
+            .scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build(
+                "acme",
+                Some(ctx("co1", "asg1", 7, 3, None, None)),
+                Some("u-1"),
+            )
+            .scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build(
+                "acme",
+                Some(ctx("co1", "asg1", 7, 3, Some("bkk"), Some("ops"))),
+                Some("u-1"),
+            )
+            .scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build(
+                "acme",
+                Some(ctx("co1", "asg1", 7, 3, Some("bkk"), None)),
+                Some("u-2"),
+            )
+            .scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build("acme", Some(ctx("co1", "asg1", 7, 3, Some("bkk"), None)), None)
+                .scope_stamp()
+        );
+        assert_ne!(base.scope_stamp(), build("acme", None, Some("u-1")).scope_stamp());
+        assert_ne!(base.scope_stamp(), build("acme", None, None).scope_stamp());
+        assert_eq!(build("acme", None, None).scope_stamp(), "4:acme|0|");
+        assert_ne!(
+            build("acme", None, None).scope_stamp(),
+            build("other", None, None).scope_stamp()
+        );
+    }
+
+    #[test]
+    fn scope_stamp_binds_effective_requested_company_selector() {
+        fn build(headers: Vec<(String, String)>) -> HttpSupportPort<Rec> {
+            HttpSupportPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                headers,
+                Rec::new(200, r#"{"data":{"items":[]}}"#),
+            )
+        }
+        fn selector(value: &str) -> Vec<(String, String)> {
+            vec![("x-erpx-requested-company".to_owned(), value.to_owned())]
+        }
+        assert_eq!(build(vec![]).scope_stamp(), "4:acme|0|");
+        for headers in [
+            selector(""),
+            selector("co-a"),
+            selector("co-b"),
+            selector("a|1|1:b;"),
+            selector("0|"),
+            vec![("X-ERPX-REQUESTED-COMPANY".to_owned(), "co-a".to_owned())],
+            vec![
+                ("x-erpx-requested-company".to_owned(), "co-a".to_owned()),
+                ("x-erpx-requested-company".to_owned(), "co-b".to_owned()),
+            ],
+            vec![("authorization".to_owned(), "Bearer secret".to_owned())],
+        ] {
+            let port = build(headers);
+            assert!(port
+                .send_headers()
+                .iter()
+                .all(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-requested-company")));
+            assert_eq!(port.scope_stamp(), "4:acme|0|");
+        }
+        assert_eq!(
+            build(selector("co-a")).scope_stamp(),
+            build(selector("co-b")).scope_stamp()
+        );
+        let with_raw = build(selector("co-a")).with_context(ctx()).with_context_user("u-1");
+        let without_raw = build(vec![]).with_context(ctx()).with_context_user("u-1");
+        assert_eq!(with_raw.scope_stamp(), without_raw.scope_stamp());
+        assert_ne!(
+            with_raw.scope_stamp(),
+            build(selector("co-a")).with_context(ctx()).with_context_user("u-2").scope_stamp()
+        );
+        assert_ne!(with_raw.scope_stamp(), build(vec![]).scope_stamp());
+        let framed_slug = HttpSupportPort::new(
+            "http://127.0.0.1:4100",
+            "4:acme|0|",
+            vec![],
+            Rec::new(200, r#"{"data":{"items":[]}}"#),
+        );
+        assert_eq!(framed_slug.scope_stamp(), "9:4:acme|0||0|");
+        assert_ne!(framed_slug.scope_stamp(), build(vec![]).scope_stamp());
+        let colliding_slug = HttpSupportPort::new(
+            "http://127.0.0.1:4100",
+            "x|1|1:a;",
+            vec![],
+            Rec::new(200, r#"{"data":{"items":[]}}"#),
+        );
+        let colliding_selector = HttpSupportPort::new(
+            "http://127.0.0.1:4100",
+            "x",
+            selector("a"),
+            Rec::new(200, r#"{"data":{"items":[]}}"#),
+        );
+        assert_eq!(colliding_slug.scope_stamp(), "8:x|1|1:a;|0|");
+        assert_eq!(colliding_selector.scope_stamp(), "1:x|0|");
+        assert_ne!(
+            colliding_slug.scope_stamp(),
+            colliding_selector.scope_stamp()
+        );
+        let owned = |headers: &[(&str, &str)]| -> Vec<(String, String)> {
+            headers
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect()
+        };
+        assert_eq!(
+            ContextIdentity::stamp_with_selector("base", &owned(&[])),
+            "4:base|0|"
+        );
+        assert_ne!(
+            ContextIdentity::stamp_with_selector("base", &owned(&[])),
+            ContextIdentity::stamp_with_selector(
+                "base",
+                &owned(&[("x-erpx-requested-company", "")]),
+            )
+        );
+        assert_ne!(
+            ContextIdentity::stamp_with_selector("x|1|1:a;", &owned(&[])),
+            ContextIdentity::stamp_with_selector(
+                "x",
+                &owned(&[("x-erpx-requested-company", "a")]),
+            )
+        );
+    }
+
+    #[test]
+    fn scope_stamp_guard_discards_pending_success_and_error_replies() {
+        let old = HttpSupportPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            Rec::new(
+                500,
+                r#"{"error":{"code":"INTERNAL","message":"co1-only ticket detail"}}"#,
+            ),
+        )
+        .with_context(ctx())
+        .with_context_user("u-1");
+        let started = old.scope_stamp();
+        let reply = run(old.list_tickets());
+        assert!(matches!(&reply, Err(SupportError::Unavailable(message)) if message.contains("co1-only ticket detail")));
+        let switched = HttpSupportPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            Rec::new(200, r#"{"data":{"items":[]}}"#),
+        )
+        .with_context(ctx())
+        .with_context_user("u-2");
+        assert_ne!(started, switched.scope_stamp());
+        assert!(started != switched.scope_stamp());
+        let current = run(switched.list_tickets()).expect("current scope read");
+        assert!(current.items.is_empty());
+        let old_ok = HttpSupportPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            Rec::new(200, r#"{"data":{"items":[]}}"#),
+        )
+        .with_context(ctx())
+        .with_context_user("u-1");
+        let started_ok = old_ok.scope_stamp();
+        let page = run(old_ok.list_tickets()).expect("prior scope read");
+        assert!(page.items.is_empty());
+        assert_ne!(started_ok, switched.scope_stamp());
+    }
+
+    #[test]
+    fn http_stale_authority_headers_never_reach_transport() {
+        let stale: Vec<(String, String)> = [
+            ("x-erpx-context-company", "stale-co"),
+            ("x-erpx-context-assignment", "stale-asg"),
+            ("x-erpx-context-revision", "99"),
+            ("x-erpx-context-assignment-version", "99"),
+            ("x-erpx-workspace-branch", "stale-branch"),
+            ("x-erpx-workspace-department", "stale-dept"),
+            ("x-erpx-context-module", "stale-module"),
+            ("x-erpx-context-destination", "stale-dest"),
+            ("x-erpx-context-proof", "stale-proof"),
+            ("x-erpx-context-role", "stale-role"),
+            ("x-erpx-context-roles", "stale-roles"),
+            ("x-erpx-requested-company", "stale-req"),
+            ("x-erpx-context-user", "stale-user"),
+            ("X-ERPX-CONTEXT-COMPANY", "stale-co-2"),
+            ("authorization", "Bearer current"),
+            ("host", "acme.jesadakorn.com"),
+            ("x-custom", "kept"),
+        ]
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+        let identity = [
+            "x-erpx-context-company",
+            "x-erpx-context-assignment",
+            "x-erpx-context-revision",
+            "x-erpx-context-assignment-version",
+            "x-erpx-workspace-branch",
+            "x-erpx-workspace-department",
+            "x-erpx-context-module",
+            "x-erpx-context-destination",
+            "x-erpx-context-proof",
+            "x-erpx-context-role",
+            "x-erpx-context-roles",
+            "x-erpx-requested-company",
+            "x-erpx-context-user",
+        ];
+        let count = |sent: &[(String, String)], name: &str| {
+            sent.iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .count()
+        };
+        let rec = Rec::new(200, r#"{"data":{"items":[]}}"#);
+        let port = HttpSupportPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale.clone(),
+            rec.clone(),
+        );
+        run(port.list_tickets()).expect("ticket list scoped");
+        let sent = rec.calls()[0].2.clone();
+        for name in identity {
+            assert_eq!(count(&sent, name), 0, "{name}");
+        }
+        assert_eq!(header(&sent, "authorization"), Some("Bearer current"));
+        assert_eq!(header(&sent, "host"), Some("acme.jesadakorn.com"));
+        assert_eq!(header(&sent, "x-custom"), Some("kept"));
+        let rec = Rec::new(200, r#"{"data":{"items":[]}}"#);
+        let port = HttpSupportPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale,
+            rec.clone(),
+        )
+        .with_context(ctx())
+        .with_context_user("u-1");
+        run(port.list_tickets()).expect("ticket list stamped");
+        let sent = rec.calls()[0].2.clone();
+        assert_eq!(count(&sent, "x-erpx-context-company"), 1);
+        assert_eq!(header(&sent, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(count(&sent, "x-erpx-workspace-branch"), 1);
+        assert_eq!(header(&sent, "x-erpx-workspace-branch"), Some("bkk"));
+        assert_eq!(count(&sent, "x-erpx-workspace-department"), 0);
+        assert_eq!(count(&sent, "x-erpx-context-user"), 1);
+        assert_eq!(header(&sent, "x-erpx-context-user"), Some("u-1"));
+        for name in [
+            "x-erpx-context-module",
+            "x-erpx-context-destination",
+            "x-erpx-context-proof",
+            "x-erpx-context-role",
+            "x-erpx-context-roles",
+            "x-erpx-requested-company",
+        ] {
+            assert_eq!(count(&sent, name), 0, "{name}");
+        }
+        assert_eq!(header(&sent, "authorization"), Some("Bearer current"));
+        assert_eq!(header(&sent, "host"), Some("acme.jesadakorn.com"));
+        assert_eq!(header(&sent, "x-custom"), Some("kept"));
+    }
+
+    #[test]
+    fn http_stale_context_record_never_reaches_transport() {
+        let base = || {
+            vec![
+                ("x-erpx-context-record".to_owned(), "stale-1".to_owned()),
+                ("X-ERPX-CONTEXT-RECORD".to_owned(), "stale-2".to_owned()),
+                ("x-erpx-context-company".to_owned(), "stale-co".to_owned()),
+                ("authorization".to_owned(), "Bearer current".to_owned()),
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                ("x-custom".to_owned(), "kept".to_owned()),
+            ]
+        };
+        let count = |sent: &[(String, String)], name: &str| {
+            sent.iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .count()
+        };
+        let rec = Rec::new(200, r#"{"data":{"items":[]}}"#);
+        let port = HttpSupportPort::new("http://127.0.0.1:4100", "acme", base(), rec.clone())
+            .with_context(ctx())
+            .with_context_user("u-1");
+        run(port.list_tickets()).expect("ticket list");
+        let sent = rec.calls()[0].2.clone();
+        assert_eq!(count(&sent, "x-erpx-context-record"), 0);
+        assert_eq!(count(&sent, "x-erpx-context-company"), 1);
+        assert_eq!(header(&sent, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(count(&sent, "x-erpx-context-user"), 1);
+        assert_eq!(header(&sent, "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(header(&sent, "authorization"), Some("Bearer current"));
+        let rec = Rec::new(201, r#"{"data":{"id":"t1","status":"open","version":1}}"#);
+        let port = HttpSupportPort::new("http://127.0.0.1:4100", "acme", base(), rec.clone())
+            .with_context(ctx())
+            .with_context_user("u-1");
+        run(port.create_ticket_with_key(
+            &CreateTicket::General {
+                title: "Printer down".to_owned(),
+                issue: "Printer is down".to_owned(),
+            },
+            "support-record-post-001",
+        ))
+        .expect("create ticket");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.starts_with("POST {"), "{}", calls[0].0);
+        assert_eq!(count(&calls[0].2, "x-erpx-context-record"), 0);
+        assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("support-record-post-001")
+        );
+        assert_eq!(header(&calls[0].2, "authorization"), Some("Bearer current"));
+        let rec = Rec::new(200, CUSTOMER_PORTAL_BODY);
+        let port = HttpSupportPort::new("http://127.0.0.1:4100", "acme", base(), rec.clone())
+            .with_context(ctx())
+            .with_context_user("u-1");
+        run(port.customer_portal_workspace()).expect("customer portal");
+        let sent = rec.calls()[0].2.clone();
+        assert_eq!(count(&sent, "x-erpx-context-record"), 0);
+        assert_eq!(count(&sent, "x-erpx-context-company"), 0);
+        assert_eq!(count(&sent, "x-erpx-context-user"), 0);
+        assert_eq!(header(&sent, "authorization"), Some("Bearer current"));
+        assert_eq!(header(&sent, "x-custom"), Some("kept"));
+        let rec = Rec::new(200, ACK_BODY);
+        let port = HttpSupportPort::new("http://127.0.0.1:4100", "acme", base(), rec.clone())
+            .with_context(ctx())
+            .with_context_user("u-1");
+        run(port.acknowledge_customer_portal_with_key(
+            "pb1",
+            &ack_input(),
+            "support-customer-ack-001",
+        ))
+        .expect("customer ack");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.starts_with("POST {"), "{}", calls[0].0);
+        assert_eq!(count(&calls[0].2, "x-erpx-context-record"), 0);
+        assert_eq!(count(&calls[0].2, "x-erpx-context-company"), 0);
+        assert_eq!(count(&calls[0].2, "x-erpx-context-user"), 0);
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("support-customer-ack-001")
+        );
+        assert_eq!(header(&calls[0].2, "authorization"), Some("Bearer current"));
     }
 
     #[test]
@@ -6392,6 +6944,41 @@ mod tests {
             "support-evidence-create-001",
         ))
         .expect_err("mismatched purpose must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    }
+
+    #[test]
+    fn http_ticket_mutations_reject_mismatched_success() {
+        let change = TicketChangeInput::Start {
+            expected_version: 2,
+            reason: "Accepted and starting work".to_owned(),
+        };
+        for body in [
+            r#"{"data":{"id":"t1","status":"in_progress","version":2}}"#,
+            r#"{"data":{"id":"t9","status":"in_progress","version":3}}"#,
+        ] {
+            let port = http(Rec::new(200, body));
+            let err = run(port.change_ticket("t1", &change))
+                .expect_err("mismatched change success must fail");
+            assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        }
+        let port = http(Rec::new(
+            200,
+            r#"{"data":{"id":"t1","status":"in_progress","version":3}}"#,
+        ));
+        let done = run(port.change_ticket("t1", &change)).expect("bound change result");
+        assert_eq!(done.id, "t1");
+        assert_eq!(done.version, 3);
+        let port = http(Rec::new(
+            201,
+            r#"{"data":{"id":"t1","status":"open","version":2}}"#,
+        ));
+        let input = CreateTicket::General {
+            title: "Printer unavailable".to_owned(),
+            issue: "Printer down in branch".to_owned(),
+        };
+        let err = run(port.create_ticket_with_key(&input, "support-ticket-create-001"))
+            .expect_err("mismatched create success must fail");
         assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
     }
 
@@ -6961,6 +7548,89 @@ mod tests {
         );
     }
 
+    const DETAIL_BODY: &str = r#"{"data":{"row":{"id":"t1","title":"Printer down","issue":"Branch printer is down","status":"in_progress","source_kind":"general","version":3},"managedInFieldService":false,"canWork":true,"canManage":false,"canReport":false,"canConfirm":false,"canReopen":false,"recipients":[{"id":"u9","name":"Nia"}],"notes":[],"slaPolicies":[]}}"#;
+
+    #[test]
+    fn http_ticket_detail_pins_reply_to_requested_ticket() {
+        let rec = Rec::new(200, DETAIL_BODY);
+        let port = http(rec.clone());
+        let detail = run(port.get_ticket_detail("t1"))
+            .expect("ticket detail")
+            .expect("ticket present");
+        assert_eq!(detail.ticket.id, "t1");
+        assert_eq!(detail.ticket.version, 3);
+        assert_eq!(detail.recipients.len(), 1);
+        assert_eq!(detail.recipients[0].id, "u9");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/support?id=t1"
+        );
+        let wrong = Rec::new(200, &DETAIL_BODY.replace(r#""row":{"id":"t1""#, r#""row":{"id":"t2""#));
+        let err = run(http(wrong).get_ticket_detail("t1")).expect_err("mismatched ticket must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    }
+
+    const INCIDENT_DETAIL_BODY: &str = r#"{"data":{"row":{"id":"inc 1","title":"Outage","impact":"Branch offline","severity":"high","status":"open","owner_id":"u1","due_date":"2026-01-10","version":4},"links":[],"recipients":[{"id":"u9","name":"Nia"}],"candidates":[],"canManage":true,"canWork":true,"canReview":false,"canReopen":false}}"#;
+
+    #[test]
+    fn http_incident_detail_pins_reply_to_requested_incident() {
+        let rec = Rec::new(200, INCIDENT_DETAIL_BODY);
+        let port = http(rec.clone());
+        let detail = run(port.get_incident_detail("inc 1"))
+            .expect("incident detail")
+            .expect("incident present");
+        assert_eq!(detail.incident.id, "inc 1");
+        assert_eq!(detail.incident.version, 4);
+        assert_eq!(detail.incident.owner_id, "u1");
+        assert!(detail.can_manage);
+        assert_eq!(detail.recipients.len(), 1);
+        assert_eq!(detail.recipients[0].id, "u9");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/support/incidents?id=inc%201"
+        );
+        let wrong =
+            Rec::new(200, &INCIDENT_DETAIL_BODY.replace(r#""row":{"id":"inc 1""#, r#""row":{"id":"inc 2""#));
+        let err = run(http(wrong).get_incident_detail("inc 1"))
+            .expect_err("foreign incident must fail even for its owner");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    }
+
+    const SESSION_DETAIL_BODY: &str = r#"{"data":{"row":{"id":"ses 1","ticket_id":"t1","ticket_version":3,"title":"Printer down","requested_for":"u9","status":"approved","expires_at":1767312000000,"version":2,"canReview":true,"canManage":true,"canApprove":true,"canIssueCapability":false},"capabilities":[{"id":"c1","code":"customer_order_context","status":"active","reason":"View order","issued_by":"u2","version":1}],"history":[{"id":"h1","version":2,"action":"approve","reason":"Confirmed","status":"approved"}]}}"#;
+
+    #[test]
+    fn http_session_detail_pins_reply_to_requested_session() {
+        let rec = Rec::new(200, SESSION_DETAIL_BODY);
+        let port = http(rec.clone());
+        let detail = run(port.get_session_detail("ses 1"))
+            .expect("session detail")
+            .expect("session present");
+        assert_eq!(detail.session.id, "ses 1");
+        assert_eq!(detail.session.ticket_id, "t1");
+        assert_eq!(detail.session.version, 2);
+        assert!(detail.session.can_manage);
+        assert_eq!(detail.capabilities.len(), 1);
+        assert_eq!(detail.capabilities[0].id, "c1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/support/sessions?id=ses%201"
+        );
+        let wrong =
+            Rec::new(200, &SESSION_DETAIL_BODY.replace(r#""row":{"id":"ses 1""#, r#""row":{"id":"ses 2""#));
+        let err = run(http(wrong).get_session_detail("ses 1"))
+            .expect_err("foreign session must fail even for its manager");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+    }
+
     const REVIEW_BODY: &str = r#"{"data":{"row":{"id":"s1"},"capabilities":[{"id":"c1","code":"customer_order_context","status":"active","reason":"View order","issued_by":"u2","version":1}],"history":[{"id":"h1","session_id":"s1","version":2,"action":"approve","actor_id":"u2","reason":"Confirmed","status":"approved","expires_at":1767312000000,"created_at":1767225600000}],"capabilityHistory":[{"id":"e1","capability_id":"c1","version":1,"action":"issue","actor_id":"u2","reason":"Approved access","status":"active","created_at":1767225600000}]}}"#;
 
     #[test]
@@ -7238,6 +7908,57 @@ mod tests {
     }
 
     #[test]
+    fn http_service_team_preview_rejects_stale_versions() {
+        let input = ServiceTeamInput {
+            name: "Helpdesk".to_owned(),
+            active: true,
+            expected_version: 3,
+            members: vec![TeamHandler {
+                user_id: "u1".to_owned(),
+                responsibility: "lead".to_owned(),
+            }],
+            coverage: vec![TeamCoverageRow {
+                category: "it".to_owned(),
+                scope_kind: "holding".to_owned(),
+                scope_node_id: "co1".to_owned(),
+            }],
+        };
+        for (id, body) in [
+            (
+                Some("team1"),
+                r#"{"data":{"previousVersion":2,"newVersion":3,"warnings":[],"effect":"stale"}}"#,
+            ),
+            (
+                Some("team1"),
+                r#"{"data":{"previousVersion":3,"newVersion":5,"warnings":[],"effect":"stale"}}"#,
+            ),
+            (
+                None,
+                r#"{"data":{"previousVersion":3,"newVersion":4,"warnings":[],"effect":"stale"}}"#,
+            ),
+        ] {
+            let port = http(Rec::new(200, body));
+            let err = run(port.preview_service_team(id, &input))
+                .expect_err("stale preview must fail");
+            assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        }
+        let port = http(Rec::new(
+            200,
+            r#"{"data":{"previousVersion":3,"newVersion":4,"warnings":[],"effect":"ok"}}"#,
+        ));
+        let preview = run(port.preview_service_team(Some("team1"), &input)).expect("fresh preview");
+        assert_eq!(preview.previous_version, 3);
+        assert_eq!(preview.new_version, 4);
+        let port = http(Rec::new(
+            200,
+            r#"{"data":{"previousVersion":0,"newVersion":1,"warnings":[],"effect":"ok"}}"#,
+        ));
+        let preview = run(port.preview_service_team(None, &input)).expect("create preview");
+        assert_eq!(preview.previous_version, 0);
+        assert_eq!(preview.new_version, 1);
+    }
+
+    #[test]
     fn service_team_revisions_fail_closed_without_http_port() {
         let bare = Bare;
         let err = run(bare.service_team_revisions("team1")).expect_err("revisions must fail closed");
@@ -7425,6 +8146,38 @@ mod tests {
             r#"{"error":{"code":"UNAUTHORIZED","message":"Sign in"}}"#,
         ));
         let err = run(anonymous.customer_portal_workspace()).expect_err("unauthorized must fail");
+        assert_eq!(err, SupportError::Unauthorized);
+    }
+
+    #[test]
+    fn http_auth_codes_map_unauthorized_on_any_status() {
+        for (status, code) in [
+            (401, "UNAUTHENTICATED"),
+            (403, "AUTH_REQUIRED"),
+            (409, "SESSION_EXPIRED"),
+            (503, "SESSION_REVOKED"),
+        ] {
+            let body = format!(r#"{{"error":{{"code":"{code}","message":"Sign in"}}}}"#);
+            let port = http(Rec::new(status, &body));
+            let err = run(port.ticket_workspace()).expect_err("expired session must fail");
+            assert_eq!(err, SupportError::Unauthorized, "{status} {code}");
+        }
+        let port = http(Rec::new(
+            409,
+            r#"{"error":{"code":"VERSION_CONFLICT","message":"Stale version."}}"#,
+        ));
+        let err = run(port.ticket_workspace()).expect_err("conflict must fail");
+        assert_eq!(err, SupportError::Conflict("Stale version.".to_owned()));
+        let port = http(Rec::new(
+            503,
+            r#"{"error":{"code":"SESSION_EXPIRED","message":"Sign in"}}"#,
+        ));
+        let err = run(port.acknowledge_customer_portal_with_key(
+            "pb1",
+            &ack_input(),
+            "support-customer-ack-001",
+        ))
+        .expect_err("expired session must fail");
         assert_eq!(err, SupportError::Unauthorized);
     }
 

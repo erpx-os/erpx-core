@@ -3,7 +3,8 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use erpx_client::wire::{error_message, escape};
+use erpx_client::legal_wire::scoped_headers;
+use erpx_client::wire::{error_message, escape, valid_command_key};
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
 
@@ -54,6 +55,113 @@ impl Access {
     pub fn can_review(&self) -> bool {
         self.review
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleOption {
+    pub assignment_id: String,
+    pub assignment_version: i64,
+    pub label: String,
+    pub role: String,
+    pub href: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleChoices {
+    pub company_id: String,
+    pub revision: i64,
+    pub selected_id: Option<String>,
+    pub selected_version: Option<i64>,
+    pub valid: bool,
+    pub options: Vec<WorkRoleOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleSelected {
+    pub assignment_id: String,
+    pub revision: i64,
+    pub href: String,
+    pub company_id: String,
+}
+
+fn work_role_id_ok(value: &str) -> bool {
+    !value.is_empty() && value.chars().count() <= 128
+}
+
+fn work_role_href_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.starts_with('/')
+        && !value.starts_with("//")
+        && value.chars().all(|ch| ch != ' ' && !ch.is_control())
+}
+
+pub fn work_role_visible(choices: &WorkRoleChoices, company_id: &str) -> Vec<WorkRoleOption> {
+    if !work_role_id_ok(company_id) || choices.company_id != company_id || choices.revision < 0 {
+        return Vec::new();
+    }
+    choices
+        .options
+        .iter()
+        .filter(|option| {
+            work_role_id_ok(&option.assignment_id)
+                && (1..=9_007_199_254_740_991).contains(&option.assignment_version)
+                && !option.label.trim().is_empty()
+                && work_role_href_ok(&option.href)
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn work_role_none_visible(
+    value: Option<&Result<WorkRoleChoices, ManufacturingError>>,
+    company_id: &str,
+) -> bool {
+    match value {
+        Some(Ok(choices)) => work_role_visible(choices, company_id).is_empty(),
+        Some(Err(ManufacturingError::Forbidden | ManufacturingError::NotFound)) => true,
+        _ => false,
+    }
+}
+
+pub fn work_role_pick_valid(
+    choices: &WorkRoleChoices,
+    company_id: &str,
+    assignment_id: &str,
+    assignment_version: i64,
+    revision: i64,
+) -> bool {
+    revision == choices.revision
+        && work_role_visible(choices, company_id).iter().any(|option| {
+            option.assignment_id == assignment_id
+                && option.assignment_version == assignment_version
+        })
+}
+
+pub fn work_role_selected_href(choices: &WorkRoleChoices, company_id: &str) -> Option<String> {
+    if !choices.valid {
+        return None;
+    }
+    let selected_id = choices.selected_id.as_deref()?;
+    let selected_version = choices.selected_version?;
+    work_role_visible(choices, company_id)
+        .iter()
+        .find(|option| {
+            option.assignment_id == selected_id
+                && option.assignment_version == selected_version
+        })
+        .map(|option| option.href.clone())
+}
+
+fn work_role_select_input_ok(
+    company_id: &str,
+    assignment_id: &str,
+    assignment_version: i64,
+    revision: i64,
+) -> bool {
+    work_role_id_ok(company_id)
+        && work_role_id_ok(assignment_id)
+        && (1..=9_007_199_254_740_991).contains(&assignment_version)
+        && (0..9_007_199_254_740_991).contains(&revision)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -292,6 +400,13 @@ pub struct Order {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OrderPage {
     pub items: Vec<Order>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderDetail {
+    pub order: Order,
+    pub events: Vec<OrderEvent>,
     pub access: Access,
 }
 
@@ -874,6 +989,28 @@ pub trait ManufacturingPort: Send + Sync {
         Box::pin(async { Ok(Access::none()) })
     }
 
+    fn work_role_choices<'a>(&'a self, _company_id: &'a str) -> Fut<'a, WorkRoleChoices> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "work role choices are unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn select_work_role<'a>(
+        &'a self,
+        _company_id: &'a str,
+        _assignment_id: &'a str,
+        _assignment_version: i64,
+        _revision: i64,
+    ) -> Fut<'a, WorkRoleSelected> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "work role selection is unavailable here".to_owned(),
+            ))
+        })
+    }
+
     fn list_specs<'a>(&'a self) -> Fut<'a, SpecPage>;
     fn get_spec<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Spec>>;
 
@@ -1006,6 +1143,14 @@ pub trait ManufacturingPort: Send + Sync {
         Box::pin(async {
             Err(ManufacturingError::Invalid(
                 "work order read is unavailable here".to_owned(),
+            ))
+        })
+    }
+
+    fn order_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, OrderDetail> {
+        Box::pin(async {
+            Err(ManufacturingError::Invalid(
+                "work order detail is unavailable here".to_owned(),
             ))
         })
     }
@@ -1554,13 +1699,13 @@ pub trait ManufacturingPort: Send + Sync {
     }
 }
 
-const CTX_HEADERS: [&str; 6] = [
-    "x-erpx-context-company",
-    "x-erpx-context-assignment",
-    "x-erpx-context-revision",
-    "x-erpx-context-assignment-version",
-    "x-erpx-workspace-branch",
-    "x-erpx-workspace-department",
+const STALE_HEADERS: [&str; 6] = [
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
+    "x-erpx-context-role",
+    "x-erpx-context-roles",
+    "x-erpx-requested-company",
 ];
 
 pub struct HttpManufacturingPort<T: Transport> {
@@ -1598,54 +1743,29 @@ impl<T: Transport> HttpManufacturingPort<T> {
 
     pub fn with_context_user(mut self, user_id: impl Into<String>) -> Self {
         let user_id = user_id.into();
-        if !user_id.is_empty()
-            && user_id.len() <= 256
-            && user_id.chars().all(|ch| (' '..='~').contains(&ch))
-        {
-            self.context_user = Some(user_id);
-        }
+        self.context_user =
+            if !user_id.is_empty()
+                && user_id.len() <= 256
+                && user_id.chars().all(|ch| (' '..='~').contains(&ch))
+            {
+                Some(user_id)
+            } else {
+                None
+            };
         self
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
-        if let Some(context) = &self.context {
-            out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
-            out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((
-                CTX_HEADERS[2].to_owned(),
-                context.revision().to_string(),
-            ));
-            out.push((
-                CTX_HEADERS[3].to_owned(),
-                context.assignment_version().to_string(),
-            ));
-            if let Some(branch) = context.branch() {
-                out.push((CTX_HEADERS[4].to_owned(), branch.to_owned()));
-            }
-            if let Some(department) = context.department() {
-                out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
-            }
-        }
-        if let Some(user_id) = &self.context_user {
-            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
-            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
-        }
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
-        }
+        let mut out = scoped_headers(
+            &self.headers,
+            self.context.as_ref(),
+            self.context_user.as_deref(),
+        );
+        out.retain(|(name, _)| {
+            !STALE_HEADERS
+                .iter()
+                .any(|seen| seen.eq_ignore_ascii_case(name))
+        });
         out
     }
 
@@ -1706,9 +1826,13 @@ impl<T: Transport> HttpManufacturingPort<T> {
 
     fn store_access(&self, body: &str) {
         if let Some(found) = access_of_body(body) {
-            if let Ok(mut slot) = self.seen.lock() {
-                *slot = found;
-            }
+            self.store_access_value(found);
+        }
+    }
+
+    fn store_access_value(&self, value: Access) {
+        if let Ok(mut slot) = self.seen.lock() {
+            *slot = value;
         }
     }
 
@@ -1723,14 +1847,100 @@ impl<T: Transport> HttpManufacturingPort<T> {
         }
         Ok(())
     }
+
+    fn role_headers(&self, company_id: &str) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .send_headers()
+            .into_iter()
+            .filter(|(name, _)| {
+                !name.to_ascii_lowercase().starts_with("x-erpx-context-")
+                    && !name.eq_ignore_ascii_case("x-erpx-requested-company")
+                    && !name.eq_ignore_ascii_case("content-type")
+                    && !name.eq_ignore_ascii_case("origin")
+            })
+            .collect();
+        out.push((
+            "x-erpx-context-company".to_owned(),
+            company_id.to_owned(),
+        ));
+        out.push((
+            "x-erpx-requested-company".to_owned(),
+            company_id.to_owned(),
+        ));
+        out
+    }
+
+    fn role_origin(&self) -> Option<String> {
+        let (scheme, rest) = self.base.split_once("://")?;
+        if scheme.is_empty() {
+            return None;
+        }
+        let authority = rest.split('/').next()?;
+        if authority.is_empty() {
+            None
+        } else {
+            Some(format!("{scheme}://{authority}"))
+        }
+    }
+
+    fn check_role_scope(&self, company_id: &str) -> Result<(), ManufacturingError> {
+        if self.slug.is_empty() {
+            return Err(ManufacturingError::Invalid(
+                "holding slug is required".into(),
+            ));
+        }
+        if !work_role_id_ok(company_id) {
+            return Err(ManufacturingError::Invalid(
+                "company id is required".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn get_work_roles(
+        &self,
+        company_id: &str,
+    ) -> Result<TransportResponse, ManufacturingError> {
+        self.check_role_scope(company_id)?;
+        let reply = self
+            .transport
+            .get(
+                &self.url("/assignments/active"),
+                &self.role_headers(company_id),
+            )
+            .map_err(ManufacturingError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(map_status(reply.status, &reply.body))
+    }
+
+    fn post_work_role(
+        &self,
+        company_id: &str,
+        body: &Value,
+    ) -> Result<TransportResponse, ManufacturingError> {
+        self.check_role_scope(company_id)?;
+        let mut headers = self.role_headers(company_id);
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        if let Some(origin) = self.role_origin() {
+            headers.push(("origin".to_owned(), origin));
+        }
+        let text = serde_json::to_string(body)
+            .map_err(|error| ManufacturingError::Unavailable(error.to_string()))?;
+        let reply = self
+            .transport
+            .post(&self.url("/assignments/active"), &headers, &text)
+            .map_err(ManufacturingError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(map_status(reply.status, &reply.body))
+    }
 }
 
 fn check_key(key: &str) -> Result<(), ManufacturingError> {
-    let valid = (8..=180).contains(&key.len())
-        && key
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte));
-    if valid {
+    if valid_command_key(key) {
         Ok(())
     } else {
         Err(ManufacturingError::Invalid(
@@ -2322,7 +2532,7 @@ fn resource_body(input: &ResourceInput) -> Value {
 }
 
 fn order_event_of(row: &Value) -> Option<OrderEvent> {
-    Some(OrderEvent {
+    let event = OrderEvent {
         id: row.get("id")?.as_str()?.to_owned(),
         order_id: row.get("order_id")?.as_str()?.to_owned(),
         version: row.get("version")?.as_i64()?,
@@ -2331,23 +2541,84 @@ fn order_event_of(row: &Value) -> Option<OrderEvent> {
         reason: row.get("reason")?.as_str()?.to_owned(),
         status: row.get("status")?.as_str()?.to_owned(),
         created_at: row.get("created_at")?.as_i64()?,
-    })
+    };
+    let action_ok = matches!(
+        event.action.as_str(),
+        "release"
+            | "reserve"
+            | "issue"
+            | "report"
+            | "pass-qc"
+            | "fail-qc"
+            | "rework"
+            | "cancel"
+            | "scrap"
+            | "complete-operation"
+    );
+    let status_ok = matches!(
+        event.status.as_str(),
+        "planned" | "reserved" | "in_progress" | "awaiting_qc" | "qc_failed" | "completed"
+            | "cancelled"
+    );
+    let numbers_ok = (1..=9_007_199_254_740_991).contains(&event.version)
+        && (0..=9_007_199_254_740_991).contains(&event.created_at);
+    let reason_len_ok = (3..=3000).contains(&event.reason.chars().count());
+    if !action_ok
+        || !status_ok
+        || !numbers_ok
+        || !reason_len_ok
+        || !order_id_ok(&event.id)
+        || !order_id_ok(&event.order_id)
+        || !order_id_ok(&event.actor_id)
+    {
+        return None;
+    }
+    Some(event)
 }
 
 fn order_events_of(rows: &[Value]) -> Result<Vec<OrderEvent>, ManufacturingError> {
-    rows.iter()
+    if rows.len() > 1000 {
+        return Err(ManufacturingError::Unavailable(
+            "malformed production event row".to_owned(),
+        ));
+    }
+    let items: Vec<OrderEvent> = rows
+        .iter()
         .map(|row| {
             order_event_of(row).ok_or_else(|| {
                 ManufacturingError::Unavailable("malformed production event row".to_owned())
             })
         })
-        .collect()
+        .collect::<Result<Vec<OrderEvent>, ManufacturingError>>()?;
+    let mut seen = HashSet::new();
+    if items.iter().any(|item| !seen.insert(item.id.clone())) {
+        return Err(ManufacturingError::Unavailable(
+            "duplicate production event record".to_owned(),
+        ));
+    }
+    let mut versions = HashSet::new();
+    if items.iter().any(|item| !versions.insert(item.version)) {
+        return Err(ManufacturingError::Unavailable(
+            "duplicate production event version".to_owned(),
+        ));
+    }
+    Ok(items)
 }
 
 fn order_id_ok(value: &str) -> bool {
     !value.trim().is_empty()
         && value.encode_utf16().count() <= 200
         && !value.chars().any(char::is_control)
+}
+
+fn check_order_read(id: &str) -> Result<(), ManufacturingError> {
+    if order_id_ok(id) {
+        Ok(())
+    } else {
+        Err(ManufacturingError::Invalid(
+            "use a bounded work order id".to_owned(),
+        ))
+    }
 }
 
 fn order_name_ok(value: &str) -> bool {
@@ -2407,13 +2678,21 @@ fn order_of(row: &Value) -> Option<Order> {
 }
 
 fn orders_of(rows: &[Value]) -> Result<Vec<Order>, ManufacturingError> {
-    rows.iter()
+    let items: Vec<Order> = rows
+        .iter()
         .map(|row| {
             order_of(row).ok_or_else(|| {
                 ManufacturingError::Unavailable("malformed work order row".to_owned())
             })
         })
-        .collect()
+        .collect::<Result<Vec<Order>, ManufacturingError>>()?;
+    let mut seen = HashSet::new();
+    if items.iter().any(|item| !seen.insert(item.id.clone())) {
+        return Err(ManufacturingError::Unavailable(
+            "duplicate work order record".to_owned(),
+        ));
+    }
+    Ok(items)
 }
 
 fn order_command_of(body: &str) -> Result<OrderCommand, ManufacturingError> {
@@ -4090,12 +4369,76 @@ fn access_of_body(body: &str) -> Option<Access> {
     })
 }
 
+fn merged_access(first: Option<Access>, second: Option<Access>) -> Option<Access> {
+    match (first, second) {
+        (Some(a), Some(b)) => Some(Access {
+            read: a.read && b.read,
+            write: a.write && b.write,
+            review: a.review && b.review,
+            role: if a.role == b.role { a.role } else { None },
+        }),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
 fn data_of(body: &str) -> Result<Value, ManufacturingError> {
     let root: Value = serde_json::from_str(body)
         .map_err(|error| ManufacturingError::Unavailable(error.to_string()))?;
     root.get("data")
         .cloned()
         .ok_or_else(|| ManufacturingError::Unavailable("missing data envelope".into()))
+}
+
+fn work_role_option_of(row: &Value) -> Option<WorkRoleOption> {
+    Some(WorkRoleOption {
+        assignment_id: text_req(row, &["id"])?,
+        assignment_version: num_req(row, &["version"])?,
+        label: text_req(row, &["label"])?,
+        role: text_req(row, &["role"])?,
+        href: text_req(row, &["href"])?,
+    })
+}
+
+fn work_role_choices_of(data: &Value, company_id: &str) -> Option<WorkRoleChoices> {
+    if data.get("companyId")?.as_str()? != company_id {
+        return None;
+    }
+    let rows = data.get("options")?.as_array()?;
+    let mut options = Vec::new();
+    for row in rows {
+        if let Some(seen) = row.get("companyId").and_then(Value::as_str) {
+            if seen != company_id {
+                continue;
+            }
+        }
+        options.push(work_role_option_of(row)?);
+    }
+    Some(WorkRoleChoices {
+        company_id: company_id.to_owned(),
+        revision: num_req(data, &["revision"])?,
+        selected_id: data
+            .get("assignmentId")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned),
+        selected_version: data.get("assignmentVersion").and_then(Value::as_i64),
+        valid: data.get("valid")?.as_bool()?,
+        options,
+    })
+}
+
+fn work_role_selected_of(data: &Value, company_id: &str) -> Option<WorkRoleSelected> {
+    if data.get("companyId")?.as_str()? != company_id {
+        return None;
+    }
+    Some(WorkRoleSelected {
+        assignment_id: text_req(data, &["assignmentId"])?,
+        revision: num_req(data, &["revision"])?,
+        href: text_req(data, &["href"])?,
+        company_id: company_id.to_owned(),
+    })
 }
 
 impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> {
@@ -4106,6 +4449,43 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
                 .lock()
                 .map(|slot| slot.clone())
                 .unwrap_or_default())
+        })
+    }
+
+    fn work_role_choices<'a>(&'a self, company_id: &'a str) -> Fut<'a, WorkRoleChoices> {
+        Box::pin(async move {
+            let reply = self.get_work_roles(company_id)?;
+            let data = data_of(&reply.body)?;
+            work_role_choices_of(&data, company_id).ok_or_else(|| {
+                ManufacturingError::Unavailable("malformed work role choices".to_owned())
+            })
+        })
+    }
+
+    fn select_work_role<'a>(
+        &'a self,
+        company_id: &'a str,
+        assignment_id: &'a str,
+        assignment_version: i64,
+        revision: i64,
+    ) -> Fut<'a, WorkRoleSelected> {
+        Box::pin(async move {
+            if !work_role_select_input_ok(company_id, assignment_id, assignment_version, revision)
+            {
+                return Err(ManufacturingError::Invalid(
+                    "invalid work role selection".to_owned(),
+                ));
+            }
+            let body = serde_json::json!({
+                "assignmentId": assignment_id,
+                "assignmentVersion": assignment_version,
+                "revision": revision,
+            });
+            let reply = self.post_work_role(company_id, &body)?;
+            let data = data_of(&reply.body)?;
+            work_role_selected_of(&data, company_id).ok_or_else(|| {
+                ManufacturingError::Unavailable("malformed work role selection".to_owned())
+            })
         })
     }
 
@@ -4249,7 +4629,13 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
                 "operations": operations,
             });
             let reply = self.post("/manufacturing/specifications", key, &body)?;
-            command_of(&reply.body)
+            let done = command_of(&reply.body)?;
+            if done.id != format!("mfg-spec-{key}") || done.status != "draft" || done.version != 1 {
+                return Err(ManufacturingError::Unavailable(
+                    "specification command result does not match the submitted change".to_owned(),
+                ));
+            }
+            Ok(done)
         })
     }
 
@@ -4286,7 +4672,20 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
             });
             let suffix = format!("/manufacturing/specifications/{}", escape(id));
             let reply = self.post(&suffix, key, &body)?;
-            command_of(&reply.body)
+            let done = command_of(&reply.body)?;
+            let status = match action {
+                "approve" => "approved",
+                "reject" => "rejected",
+                _ => "retired",
+            };
+            let version_ok = expected_version.checked_add(1) == Some(done.version);
+            if done.id != id || !version_ok || done.status != status {
+                return Err(ManufacturingError::Unavailable(
+                    "specification command result does not match the submitted change"
+                        .to_owned(),
+                ));
+            }
+            Ok(done)
         })
     }
 
@@ -4337,7 +4736,17 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
                 body["startDate"] = Value::String(start.clone());
             }
             let reply = self.post("/planning/scenarios", key, &body)?;
-            calculate_of(&reply.body)
+            let done = calculate_of(&reply.body)?;
+            if done.id != format!("plan-{key}")
+                || done.recommendation_id != format!("plan-recommendation-{key}")
+                || done.status != "calculated"
+                || done.version != 1
+            {
+                return Err(ManufacturingError::Unavailable(
+                    "planning command result does not match the submitted change".to_owned(),
+                ));
+            }
+            Ok(done)
         })
     }
 
@@ -4368,7 +4777,14 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
             });
             let suffix = format!("/planning/scenarios/{}", escape(id));
             let reply = self.post(&suffix, key, &body)?;
-            scenario_command_of(&reply.body)
+            let done = scenario_command_of(&reply.body)?;
+            let version_ok = expected_version.checked_add(1) == Some(done.version);
+            if done.id != id || !version_ok || done.status != "cancelled" {
+                return Err(ManufacturingError::Unavailable(
+                    "planning command result does not match the submitted change".to_owned(),
+                ));
+            }
+            Ok(done)
         })
     }
 
@@ -4459,13 +4875,27 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
             });
             let suffix = format!("/planning/recommendations/{}", escape(id));
             let reply = self.post(&suffix, key, &body)?;
-            rec_command_of(&reply.body)
+            let done = rec_command_of(&reply.body)?;
+            let status = if action == "approve" {
+                "approved"
+            } else {
+                "rejected"
+            };
+            let version_ok = expected_version.checked_add(1) == Some(done.version);
+            if done.id != id || !version_ok || done.status != status {
+                return Err(ManufacturingError::Unavailable(
+                    "recommendation command result does not match the submitted change"
+                        .to_owned(),
+                ));
+            }
+            Ok(done)
         })
     }
 
     fn list_order_events<'a>(&'a self, order_id: &'a str) -> Fut<'a, OrderEventPage> {
         Box::pin(async move {
             self.check_record(order_id, "work order id is required")?;
+            check_order_read(order_id)?;
             let suffix = format!("/production/orders/{}/events", escape(order_id));
             let reply = self.get(&suffix)?;
             let access = access_of_body(&reply.body).unwrap_or_default();
@@ -4499,6 +4929,7 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
     fn get_order<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Order>> {
         Box::pin(async move {
             self.check_record(id, "work order id is required")?;
+            check_order_read(id)?;
             let suffix = format!("/production/orders/{}", escape(id));
             let reply = match self.get(&suffix) {
                 Ok(reply) => reply,
@@ -4515,6 +4946,47 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
                 ));
             }
             Ok(Some(order))
+        })
+    }
+
+    fn order_detail<'a>(&'a self, id: &'a str) -> Fut<'a, OrderDetail> {
+        Box::pin(async move {
+            self.check_record(id, "work order id is required")?;
+            check_order_read(id)?;
+            let suffix = format!("/production/orders/{}", escape(id));
+            let reply = self.get(&suffix)?;
+            let order_access = access_of_body(&reply.body);
+            let data = data_of(&reply.body)?;
+            let order = order_of(&data).ok_or_else(|| {
+                ManufacturingError::Unavailable("malformed work order row".to_owned())
+            })?;
+            if order.id != id {
+                return Err(ManufacturingError::Unavailable(
+                    "work order id mismatch".to_owned(),
+                ));
+            }
+            let events_suffix = format!("/production/orders/{}/events", escape(id));
+            let events_reply = self.get(&events_suffix)?;
+            let merged = merged_access(order_access, access_of_body(&events_reply.body));
+            if let Some(value) = &merged {
+                self.store_access_value(value.clone());
+            }
+            let access = merged.unwrap_or_default();
+            let events_data = data_of(&events_reply.body)?;
+            let rows = events_data.as_array().ok_or_else(|| {
+                ManufacturingError::Unavailable("missing events list".to_owned())
+            })?;
+            let events = order_events_of(rows)?;
+            if events.iter().any(|event| event.order_id != id) {
+                return Err(ManufacturingError::Unavailable(
+                    "production event order mismatch".to_owned(),
+                ));
+            }
+            Ok(OrderDetail {
+                order,
+                events,
+                access,
+            })
         })
     }
 
@@ -5630,7 +6102,11 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
     fn get_resource<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Resource>> {
         Box::pin(async move {
             self.check_record(id, "planning resource id is required")?;
-            let page = self.list_resources().await?;
+            let page = match self.list_resources().await {
+                Ok(page) => page,
+                Err(ManufacturingError::NotFound) => return Ok(None),
+                Err(error) => return Err(error),
+            };
             let mut found = page.items.into_iter().filter(|item| item.id == id);
             let first = found.next();
             if found.next().is_some() {
@@ -5783,6 +6259,65 @@ mod tests {
         }
     }
 
+    struct Scripted {
+        replies: std::sync::Mutex<Vec<Result<TransportResponse, String>>>,
+        calls: std::sync::Mutex<Vec<(String, Vec<(String, String)>, String)>>,
+    }
+
+    impl Scripted {
+        fn new(replies: Vec<Result<TransportResponse, String>>) -> Self {
+            Self {
+                replies: std::sync::Mutex::new(replies),
+                calls: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn next(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.calls
+                .lock()
+                .expect("calls")
+                .push((url.to_owned(), headers.to_vec(), body.to_owned()));
+            let mut replies = self.replies.lock().expect("replies");
+            if replies.is_empty() {
+                return Err("no scripted reply".to_owned());
+            }
+            replies.remove(0)
+        }
+
+        fn calls(&self) -> Vec<(String, Vec<(String, String)>, String)> {
+            self.calls.lock().expect("calls").clone()
+        }
+    }
+
+    impl Transport for Scripted {
+        fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            self.next(url, headers, "")
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.next(url, headers, body)
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("unexpected patch".to_owned())
+        }
+    }
+
     fn run<T>(future: impl Future<Output = T>) -> T {
         let mut future = Box::pin(future);
         let waker = Waker::noop();
@@ -5804,6 +6339,214 @@ mod tests {
                 reply: (200, body.to_owned()),
             },
         )
+    }
+
+    fn values<'a>(out: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+        out.iter()
+            .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn send_headers_replaces_stale_authority_headers() {
+        let stale: Vec<(String, String)> = [
+            ("x-erpx-context-company", "stale-co"),
+            ("x-erpx-context-assignment", "stale-as"),
+            ("x-erpx-context-revision", "1"),
+            ("x-erpx-context-assignment-version", "1"),
+            ("x-erpx-workspace-branch", "stale-branch"),
+            ("x-erpx-workspace-department", "stale-dept"),
+            ("X-ERPX-CONTEXT-USER", "stale-user"),
+            ("x-erpx-context-role", "stale-role"),
+            ("x-erpx-context-roles", "stale-roles"),
+            ("x-erpx-context-module", "stale-mod"),
+            ("x-erpx-context-destination", "stale-dest"),
+            ("x-erpx-context-proof", "stale-proof"),
+            ("x-erpx-requested-company", "stale-req"),
+            ("X-ERPX-CONTEXT-RECORD", "stale-rec-1"),
+            ("x-erpx-context-record", "stale-rec-2"),
+            ("authorization", "Bearer kept"),
+            ("x-custom", "kept"),
+        ]
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+        let fixed = || Fixed {
+            reply: (200, "{}".to_owned()),
+        };
+        let context = Context::new("co1", "as1", 7, 3, Some("main".to_owned()), Some("ops".to_owned()))
+            .expect("context");
+        let scoped = HttpManufacturingPort::new(
+            "https://acme.example.test",
+            "acme",
+            stale.clone(),
+            fixed(),
+        )
+        .with_context(context)
+        .with_context_user("user-1")
+        .send_headers();
+        assert_eq!(values(&scoped, "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(values(&scoped, "x-erpx-context-assignment"), vec!["as1"]);
+        assert_eq!(values(&scoped, "x-erpx-context-revision"), vec!["7"]);
+        assert_eq!(values(&scoped, "x-erpx-workspace-branch"), vec!["main"]);
+        assert_eq!(values(&scoped, "x-erpx-workspace-department"), vec!["ops"]);
+        assert_eq!(values(&scoped, "x-erpx-context-user"), vec!["user-1"]);
+        for name in [
+            "x-erpx-context-role",
+            "x-erpx-context-roles",
+            "x-erpx-context-module",
+            "x-erpx-context-destination",
+            "x-erpx-context-proof",
+            "x-erpx-requested-company",
+            "x-erpx-context-record",
+        ] {
+            assert!(values(&scoped, name).is_empty(), "{name}");
+        }
+        assert_eq!(values(&scoped, "authorization"), vec!["Bearer kept"]);
+        assert_eq!(values(&scoped, "x-custom"), vec!["kept"]);
+        assert_eq!(values(&scoped, "accept"), vec!["application/json"]);
+        let bare =
+            HttpManufacturingPort::new("https://acme.example.test", "acme", stale, fixed())
+                .send_headers();
+        for name in [
+            "x-erpx-context-company",
+            "x-erpx-context-assignment",
+            "x-erpx-context-revision",
+            "x-erpx-context-assignment-version",
+            "x-erpx-workspace-branch",
+            "x-erpx-workspace-department",
+            "x-erpx-context-user",
+            "x-erpx-context-role",
+            "x-erpx-context-roles",
+            "x-erpx-context-module",
+            "x-erpx-context-destination",
+            "x-erpx-context-proof",
+            "x-erpx-requested-company",
+            "x-erpx-context-record",
+        ] {
+            assert!(values(&bare, name).is_empty(), "{name}");
+        }
+        assert_eq!(values(&bare, "authorization"), vec!["Bearer kept"]);
+        assert_eq!(values(&bare, "x-custom"), vec!["kept"]);
+    }
+
+    #[test]
+    fn sequential_context_user_invalid_clears_prior() {
+        let fixed = || Fixed {
+            reply: (200, "{}".to_owned()),
+        };
+        let stale = vec![
+            (
+                "X-ERPX-CONTEXT-USER".to_owned(),
+                "stale-user".to_owned(),
+            ),
+            (
+                "authorization".to_owned(),
+                "Bearer kept".to_owned(),
+            ),
+        ];
+        let cleared = HttpManufacturingPort::new(
+            "https://acme.example.test",
+            "acme",
+            stale.clone(),
+            fixed(),
+        )
+        .with_context_user("user-1")
+        .with_context_user("")
+        .send_headers();
+        assert!(values(&cleared, "x-erpx-context-user").is_empty());
+        assert_eq!(values(&cleared, "authorization"), vec!["Bearer kept"]);
+        let invalid = HttpManufacturingPort::new(
+            "https://acme.example.test",
+            "acme",
+            stale.clone(),
+            fixed(),
+        )
+        .with_context_user("user-1")
+        .with_context_user("bad\nuser")
+        .send_headers();
+        assert!(values(&invalid, "x-erpx-context-user").is_empty());
+        let too_long = HttpManufacturingPort::new(
+            "https://acme.example.test",
+            "acme",
+            stale.clone(),
+            fixed(),
+        )
+        .with_context_user("user-1")
+        .with_context_user("x".repeat(257))
+        .send_headers();
+        assert!(values(&too_long, "x-erpx-context-user").is_empty());
+        let max_user = "y".repeat(256);
+        let boundary = HttpManufacturingPort::new(
+            "https://acme.example.test",
+            "acme",
+            stale.clone(),
+            fixed(),
+        )
+        .with_context_user("user-1")
+        .with_context_user(max_user.clone())
+        .send_headers();
+        assert_eq!(
+            values(&boundary, "x-erpx-context-user"),
+            vec![max_user.as_str()]
+        );
+        let kept = HttpManufacturingPort::new(
+            "https://acme.example.test",
+            "acme",
+            stale.clone(),
+            fixed(),
+        )
+        .with_context_user("user-1")
+        .with_context(
+            Context::new(
+                "co1",
+                "as1",
+                7,
+                3,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+        )
+        .send_headers();
+        assert_eq!(values(&kept, "x-erpx-context-user"), vec!["user-1"]);
+        assert_eq!(values(&kept, "x-erpx-context-company"), vec!["co1"]);
+        let still_cleared = HttpManufacturingPort::new(
+            "https://acme.example.test",
+            "acme",
+            stale.clone(),
+            fixed(),
+        )
+        .with_context_user("user-1")
+        .with_context_user("")
+        .with_context(
+            Context::new(
+                "co1",
+                "as1",
+                7,
+                3,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+        )
+        .send_headers();
+        assert!(values(&still_cleared, "x-erpx-context-user").is_empty());
+        assert_eq!(
+            values(&still_cleared, "x-erpx-context-company"),
+            vec!["co1"]
+        );
+        let replaced = HttpManufacturingPort::new(
+            "https://acme.example.test",
+            "acme",
+            stale,
+            fixed(),
+        )
+        .with_context_user("user-1")
+        .with_context_user("user-2")
+        .send_headers();
+        assert_eq!(values(&replaced, "x-erpx-context-user"), vec!["user-2"]);
     }
 
     fn detail_body(lines: &str, operations: &str) -> String {
@@ -6523,5 +7266,1009 @@ mod tests {
             ManufacturingError::Unavailable("connection refused".to_owned())
         );
         assert_eq!(down.transport.get_calls().len(), 1);
+    }
+
+    fn resource_row(id: &str) -> String {
+        format!(
+            "{{\"id\":\"{id}\",\"company_id\":\"co1\",\"branch_id\":\"br1\",\"code\":\"LINE-1\",\"name\":\"Assembly line\",\"daily_minutes\":480,\"work_weekdays\":[1,2,3,4,5],\"status\":\"active\",\"version\":2,\"created_by\":\"u1\",\"created_at\":1,\"updated_at\":2}}"
+        )
+    }
+
+    fn recommendation_row(id: &str) -> String {
+        format!(
+            "{{\"id\":\"{id}\",\"company_id\":\"co1\",\"branch_id\":\"br1\",\"scenario_id\":\"scn1\",\"scenario_version\":2,\"recommended_quantity_milli\":25000,\"required_minutes\":440,\"feasible_date\":\"2026-09-01\",\"status\":\"pending\",\"reviewed_by\":null,\"version\":1,\"created_by\":\"u1\",\"created_at\":1,\"updated_at\":2}}"
+        )
+    }
+
+    fn planning_workspace_body(recommendations: &str, resources: &str, calendar: &str) -> String {
+        format!(
+            "{{\"data\":{{\"scenarios\":[],\"recommendations\":{recommendations},\"resources\":{resources},\"calendar\":{calendar},\"allocations\":[]}},\"context\":{{\"permissions\":[\"records.read\"],\"role\":\"planner\"}}}}"
+        )
+    }
+
+    fn order_row(id: &str) -> String {
+        format!(
+            "{{\"id\":\"{id}\",\"specification_id\":\"spec1\",\"specification_version\":3,\"specification_name\":\"Widget A\",\"planned_quantity_milli\":1000,\"status\":\"planned\",\"version\":1,\"warehouse_id\":\"wh1\",\"updated_at\":10}}"
+        )
+    }
+
+    #[test]
+    fn list_orders_rejects_duplicate_and_malformed_rows() {
+        let single = format!("{{\"data\":[{}]}}", order_row("ord1"));
+        assert_eq!(run(port(&single).list_orders()).expect("one order").items.len(), 1);
+        let duplicate = format!(
+            "{{\"data\":[{0},{0}]}}",
+            order_row("ord1")
+        );
+        assert!(matches!(
+            run(port(&duplicate).list_orders()),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+        let malformed = format!(
+            "{{\"data\":[{}]}}",
+            order_row("ord1").replace("\"planned\"", "\"bogus\"")
+        );
+        assert!(matches!(
+            run(port(&malformed).list_orders()),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn list_order_events_rejects_duplicate_rows() {
+        let row = "{\"id\":\"evt1\",\"order_id\":\"ord1\",\"version\":1,\"action\":\"release\",\"actor_id\":\"usr1\",\"reason\":\"started\",\"status\":\"planned\",\"created_at\":10}";
+        let duplicate = format!("{{\"data\":[{row},{row}]}}");
+        assert!(matches!(
+            run(port(&duplicate).list_order_events("ord1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn get_order_rejects_foreign_detail_and_surfaces_denied_detail() {
+        let foreign = format!("{{\"data\":{}}}", order_row("ord2"));
+        assert!(matches!(
+            run(port(&foreign).get_order("ord1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+        let denied = routed_port(Some((403, "no".to_owned())), None);
+        assert_eq!(
+            run(denied.get_order("ord1")).expect_err("403 order detail"),
+            ManufacturingError::Forbidden
+        );
+        assert_eq!(denied.transport.get_calls().len(), 1);
+    }
+
+    struct DetailRouted {
+        order: (u16, String),
+        events: (u16, String),
+        calls: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl DetailRouted {
+        fn get_calls(&self) -> Vec<String> {
+            self.calls.lock().expect("calls").clone()
+        }
+    }
+
+    impl Transport for DetailRouted {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.calls.lock().expect("calls").push(url.to_owned());
+            let (status, body) = if url.ends_with("/events") {
+                &self.events
+            } else {
+                &self.order
+            };
+            Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("unexpected post".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("unexpected patch".to_owned())
+        }
+    }
+
+    fn detail_port(
+        order: (u16, String),
+        events: (u16, String),
+    ) -> HttpManufacturingPort<DetailRouted> {
+        HttpManufacturingPort::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            DetailRouted {
+                order,
+                events,
+                calls: std::sync::Mutex::new(Vec::new()),
+            },
+        )
+    }
+
+    fn order_detail_bodies() -> (String, String) {
+        let order = format!(
+            "{{\"data\":{},\"context\":{{\"permissions\":[\"records.read\"],\"role\":\"planner\"}}}}",
+            order_row("ord1")
+        );
+        let events = "{\"data\":[{\"id\":\"evt1\",\"order_id\":\"ord1\",\"version\":1,\"action\":\"release\",\"actor_id\":\"usr1\",\"reason\":\"started\",\"status\":\"planned\",\"created_at\":10}]}".to_owned();
+        (order, events)
+    }
+
+    #[test]
+    fn order_detail_parses_order_and_events() {
+        let (order, events) = order_detail_bodies();
+        let got = run(detail_port((200, order), (200, events)).order_detail("ord1"))
+            .expect("order detail");
+        assert_eq!(got.order.id, "ord1");
+        assert_eq!(got.order.specification_name, "Widget A");
+        assert_eq!(got.order.status, "planned");
+        assert_eq!(got.events.len(), 1);
+        assert_eq!(got.events[0].id, "evt1");
+        assert_eq!(got.events[0].action, "release");
+        assert!(got.access.read);
+    }
+
+    #[test]
+    fn order_detail_rejects_foreign_order_events_and_malformed_rows() {
+        let (_, events) = order_detail_bodies();
+        let foreign_order = format!("{{\"data\":{}}}", order_row("ord2"));
+        assert!(matches!(
+            run(detail_port((200, foreign_order), (200, events.clone())).order_detail("ord1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+        let (order, _) = order_detail_bodies();
+        let foreign_events = events.replace("\"ord1\"", "\"ord2\"");
+        assert!(matches!(
+            run(detail_port((200, order.clone()), (200, foreign_events)).order_detail("ord1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+        let malformed = format!(
+            "{{\"data\":{}}}",
+            order_row("ord1").replace("\"planned\"", "\"bogus\"")
+        );
+        assert!(matches!(
+            run(detail_port((200, malformed), (200, events.clone())).order_detail("ord1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+        let duplicate_events = "{\"data\":[{\"id\":\"evt1\",\"order_id\":\"ord1\",\"version\":1,\"action\":\"release\",\"actor_id\":\"usr1\",\"reason\":\"started\",\"status\":\"planned\",\"created_at\":10},{\"id\":\"evt1\",\"order_id\":\"ord1\",\"version\":2,\"action\":\"reserve\",\"actor_id\":\"usr1\",\"reason\":\"started\",\"status\":\"reserved\",\"created_at\":11}]}".to_owned();
+        assert!(matches!(
+            run(detail_port((200, order), (200, duplicate_events)).order_detail("ord1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn order_detail_rejects_malformed_event_fields() {
+        let (order, _) = order_detail_bodies();
+        let event = |id: &str,
+                     version: i64,
+                     action: &str,
+                     actor: &str,
+                     reason: &str,
+                     status: &str,
+                     created: i64| {
+            format!(
+                r#"{{"data":[{{"id":"{id}","order_id":"ord1","version":{version},"action":"{action}","actor_id":"{actor}","reason":"{reason}","status":"{status}","created_at":{created}}}]}}"#
+            )
+        };
+        let long_reason = "x".repeat(3001);
+        let bad_bodies = [
+            event("evt1", 1, "release", "usr1", "started", "bogus", 10),
+            event("evt1", 1, "explode", "usr1", "started", "planned", 10),
+            event("evt1", 0, "release", "usr1", "started", "planned", 10),
+            event("evt1", 1, "release", "", "started", "planned", 10),
+            event("evt1", 1, "release", "usr1", "no", "planned", 10),
+            event("evt1", 1, "release", "usr1", &long_reason, "planned", 10),
+            event("evt1", 1, "release", "usr1", "started", "planned", -1),
+            event("", 1, "release", "usr1", "started", "planned", 10),
+            event(r"evt\u0001", 1, "release", "usr1", "started", "planned", 10),
+        ];
+        for body in bad_bodies {
+            assert!(matches!(
+                run(detail_port((200, order.clone()), (200, body)).order_detail("ord1")),
+                Err(ManufacturingError::Unavailable(_))
+            ));
+        }
+        let duplicate_version = "{\"data\":[{\"id\":\"evt1\",\"order_id\":\"ord1\",\"version\":1,\"action\":\"release\",\"actor_id\":\"usr1\",\"reason\":\"started\",\"status\":\"planned\",\"created_at\":10},{\"id\":\"evt2\",\"order_id\":\"ord1\",\"version\":1,\"action\":\"reserve\",\"actor_id\":\"usr1\",\"reason\":\"started\",\"status\":\"reserved\",\"created_at\":11}]}".to_owned();
+        assert!(matches!(
+            run(detail_port((200, order.clone()), (200, duplicate_version)).order_detail("ord1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+        let oversized_rows: Vec<String> = (1..=1001)
+            .map(|version| {
+                format!(
+                    r#"{{"id":"evt{version}","order_id":"ord1","version":{version},"action":"reserve","actor_id":"usr1","reason":"started","status":"reserved","created_at":10}}"#
+                )
+            })
+            .collect();
+        let oversized = format!("{{\"data\":[{}]}}", oversized_rows.join(","));
+        assert!(matches!(
+            run(detail_port((200, order), (200, oversized)).order_detail("ord1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn order_reads_reject_unbounded_ids_without_transport() {
+        let (order, events) = order_detail_bodies();
+        let bad_ids: Vec<String> =
+            vec![" ".to_owned(), "ord\u{1}".to_owned(), "x".repeat(201)];
+        for bad in &bad_ids {
+            let p = detail_port((200, order.clone()), (200, events.clone()));
+            assert!(matches!(
+                run(p.get_order(bad)),
+                Err(ManufacturingError::Invalid(_))
+            ));
+            assert!(matches!(
+                run(p.list_order_events(bad)),
+                Err(ManufacturingError::Invalid(_))
+            ));
+            assert!(matches!(
+                run(p.order_detail(bad)),
+                Err(ManufacturingError::Invalid(_))
+            ));
+            assert!(p.transport.get_calls().is_empty());
+        }
+    }
+
+    #[test]
+    fn order_detail_surfaces_denied_and_absent_without_fallback() {
+        let (order, events) = order_detail_bodies();
+        let denied_order = detail_port((403, "no".to_owned()), (200, events.clone()));
+        assert_eq!(
+            run(denied_order.order_detail("ord1")).expect_err("403 work order detail"),
+            ManufacturingError::Forbidden
+        );
+        assert_eq!(denied_order.transport.get_calls().len(), 1);
+        let denied_events = detail_port((200, order.clone()), (403, "no".to_owned()));
+        assert_eq!(
+            run(denied_events.order_detail("ord1")).expect_err("403 work order events"),
+            ManufacturingError::Forbidden
+        );
+        assert_eq!(denied_events.transport.get_calls().len(), 2);
+        let absent = detail_port((404, "gone".to_owned()), (200, events));
+        assert_eq!(
+            run(absent.order_detail("ord1")).expect_err("404 work order detail"),
+            ManufacturingError::NotFound
+        );
+        assert_eq!(absent.transport.get_calls().len(), 1);
+        let blank = detail_port((200, order), (200, "{\"data\":[]}".to_owned()));
+        assert!(matches!(
+            run(blank.order_detail("")),
+            Err(ManufacturingError::Invalid(_))
+        ));
+        assert_eq!(blank.transport.get_calls().len(), 0);
+        let broad_order = format!(
+            "{{\"data\":{},\"context\":{{\"permissions\":[\"records.read\",\"records.write\",\"records.review\"],\"role\":\"planner\"}}}}",
+            order_row("ord1")
+        );
+        let narrow_events = "{\"data\":[{\"id\":\"evt1\",\"order_id\":\"ord1\",\"version\":1,\"action\":\"release\",\"actor_id\":\"usr1\",\"reason\":\"started\",\"status\":\"planned\",\"created_at\":10}],\"context\":{\"permissions\":[\"records.read\"],\"role\":\"planner\"}}".to_owned();
+        let divergent = detail_port((200, broad_order), (200, narrow_events));
+        let got = run(divergent.order_detail("ord1")).expect("divergent work order detail");
+        let narrowed = Access {
+            read: true,
+            write: false,
+            review: false,
+            role: Some("planner".to_owned()),
+        };
+        assert_eq!(got.access, narrowed);
+        assert_eq!(run(divergent.access()).expect("divergent stamp"), narrowed);
+        let (narrow_order, _) = order_detail_bodies();
+        let broad_events = "{\"data\":[{\"id\":\"evt1\",\"order_id\":\"ord1\",\"version\":1,\"action\":\"release\",\"actor_id\":\"usr1\",\"reason\":\"started\",\"status\":\"planned\",\"created_at\":10}],\"context\":{\"permissions\":[\"records.read\",\"records.write\",\"records.review\"],\"role\":\"reviewer\"}}".to_owned();
+        let role_divergent = detail_port((200, narrow_order), (200, broad_events));
+        let got = run(role_divergent.order_detail("ord1"))
+            .expect("role divergent work order detail");
+        let roleless = Access {
+            read: true,
+            write: false,
+            review: false,
+            role: None,
+        };
+        assert_eq!(got.access, roleless);
+        assert_eq!(
+            run(role_divergent.access()).expect("role divergent stamp"),
+            roleless
+        );
+    }
+
+    #[test]
+    fn order_detail_default_port_is_unavailable() {
+        struct Bare;
+        impl ManufacturingPort for Bare {
+            fn list_specs<'a>(&'a self) -> Fut<'a, SpecPage> {
+                Box::pin(async { Ok(SpecPage { items: Vec::new(), access: Access::none() }) })
+            }
+
+            fn get_spec<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Spec>> {
+                Box::pin(async { Ok(None) })
+            }
+
+            fn list_scenarios<'a>(&'a self) -> Fut<'a, ScenarioPage> {
+                Box::pin(async { Ok(ScenarioPage { items: Vec::new(), access: Access::none() }) })
+            }
+
+            fn get_scenario<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Scenario>> {
+                Box::pin(async { Ok(None) })
+            }
+        }
+        assert!(matches!(
+            run(Bare.order_detail("ord1")),
+            Err(ManufacturingError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn spec_detail_rejects_foreign_parent_and_surfaces_denied_detail() {
+        let line = "[{\"id\":\"ln1\",\"specification_id\":\"spec2\",\"product_id\":\"mat1\",\"quantity_milli\":2000,\"substitution_group\":null,\"ordinal\":0}]";
+        let foreign_parent = detail_body(line, "[]");
+        assert_eq!(
+            run(port(&foreign_parent).spec_detail("spec2"))
+                .expect_err("foreign specification parent"),
+            ManufacturingError::Unavailable("specification id mismatch".to_owned())
+        );
+        let denied = routed_port(Some((403, "no".to_owned())), None);
+        assert_eq!(
+            run(denied.spec_detail("spec1")).expect_err("403 specification detail"),
+            ManufacturingError::Forbidden
+        );
+        assert_eq!(denied.transport.get_calls().len(), 1);
+    }
+
+    #[test]
+    fn scenario_detail_surfaces_denied_without_fallback() {
+        let denied = routed_port(Some((403, "no".to_owned())), None);
+        assert_eq!(
+            run(denied.scenario_detail("scn1"))
+                .expect_err("403 planning scenario detail"),
+            ManufacturingError::Forbidden
+        );
+        assert_eq!(denied.transport.get_calls().len(), 1);
+    }
+
+    #[test]
+    fn get_spec_scenario_and_recommendation_reject_foreign_and_surface_denied_detail() {
+        let line = "[{\"id\":\"ln1\",\"specification_id\":\"spec1\",\"product_id\":\"mat1\",\"quantity_milli\":2000,\"substitution_group\":null,\"ordinal\":0}]";
+        let foreign_spec = detail_body(line, "[]");
+        assert!(matches!(
+            run(port(&foreign_spec).get_spec("spec2")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+        assert_eq!(
+            run(port(&scenario_detail_body("[]")).get_scenario("gone")).expect("absent scenario"),
+            None
+        );
+        let denied_spec = routed_port(Some((403, "no".to_owned())), None);
+        assert_eq!(
+            run(denied_spec.get_spec("spec1")).expect_err("403 specification"),
+            ManufacturingError::Forbidden
+        );
+        assert_eq!(denied_spec.transport.get_calls().len(), 1);
+        let denied_scenario = routed_port(Some((403, "no".to_owned())), None);
+        assert_eq!(
+            run(denied_scenario.get_scenario("scn1")).expect_err("403 planning scenario"),
+            ManufacturingError::Forbidden
+        );
+        assert_eq!(denied_scenario.transport.get_calls().len(), 1);
+        let rec_body = planning_workspace_body(&format!("[{}]", recommendation_row("rec1")), "[]", "[]");
+        let got = run(port(&rec_body).get_recommendation("rec1"))
+            .expect("recommendation")
+            .expect("rec1 present");
+        assert_eq!(got.id, "rec1");
+        assert_eq!(got.scenario_id, "scn1");
+        assert_eq!(got.scenario_version, 2);
+        assert_eq!(got.recommended_quantity_milli, 25000);
+        assert_eq!(got.required_minutes, 440);
+        assert_eq!(got.feasible_date, "2026-09-01");
+        assert_eq!(got.state, "pending");
+        assert_eq!(got.version, 1);
+        assert_eq!(
+            run(port(&rec_body).get_recommendation("gone")).expect("absent recommendation"),
+            None
+        );
+        let dup_rec = planning_workspace_body(&format!("[{0},{0}]", recommendation_row("rec1")), "[]", "[]");
+        assert_eq!(
+            run(port(&dup_rec).get_recommendation("rec1")).expect_err("duplicate recommendation"),
+            ManufacturingError::Unavailable("duplicate recommendation record".to_owned())
+        );
+        let denied_rec = routed_port(Some((403, "no".to_owned())), None);
+        assert_eq!(
+            run(denied_rec.get_recommendation("rec1")).expect_err("403 recommendation"),
+            ManufacturingError::Forbidden
+        );
+        assert_eq!(denied_rec.transport.get_calls().len(), 1);
+        let missing_rec = routed_port(Some((404, "missing".to_owned())), None);
+        assert_eq!(
+            run(missing_rec.get_recommendation("rec1")).expect("404 workspace"),
+            None
+        );
+        assert_eq!(missing_rec.transport.get_calls().len(), 1);
+    }
+
+    #[test]
+    fn get_resource_parses_workspace_and_surfaces_denied_and_mismatched_rows() {
+        let calendar = "[{\"resource_id\":\"res1\",\"work_date\":\"2026-09-01\",\"available_minutes\":240,\"reason\":\"public holiday\",\"version\":3,\"updated_by\":\"u1\",\"updated_at\":5}]";
+        let body = planning_workspace_body(
+            "[]",
+            &format!("[{},{}]", resource_row("res1"), resource_row("res2")),
+            calendar,
+        );
+        let got = run(port(&body).get_resource("res1"))
+            .expect("resource")
+            .expect("res1 present");
+        assert_eq!(got.id, "res1");
+        assert_eq!(got.branch_id, "br1");
+        assert_eq!(got.code, "LINE-1");
+        assert_eq!(got.name, "Assembly line");
+        assert_eq!(got.daily_minutes, 480);
+        assert_eq!(got.work_weekdays, vec![1, 2, 3, 4, 5]);
+        assert_eq!(got.status, "active");
+        assert_eq!(got.version, 2);
+        assert_eq!(
+            run(port(&body).get_resource("gone")).expect("absent resource"),
+            None
+        );
+        assert_eq!(
+            run(port(&body).get_resource("")).expect_err("empty resource id"),
+            ManufacturingError::Invalid("planning resource id is required".to_owned())
+        );
+        let dup = planning_workspace_body("[]", &format!("[{0},{0}]", resource_row("res1")), "[]");
+        assert_eq!(
+            run(port(&dup).get_resource("res1")).expect_err("duplicate resource"),
+            ManufacturingError::Unavailable("duplicate planning resource record".to_owned())
+        );
+        let orphan = planning_workspace_body(
+            "[]",
+            &format!("[{}]", resource_row("res1")),
+            &calendar.replace("res1", "ghost"),
+        );
+        assert_eq!(
+            run(port(&orphan).get_resource("res1")).expect_err("orphan calendar"),
+            ManufacturingError::Unavailable("planning calendar resource mismatch".to_owned())
+        );
+        let denied = routed_port(Some((403, "no".to_owned())), None);
+        assert_eq!(
+            run(denied.get_resource("res1")).expect_err("403 resource"),
+            ManufacturingError::Forbidden
+        );
+        let calls = denied.transport.get_calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].ends_with("/planning/workspace"));
+        let missing = routed_port(Some((404, "missing".to_owned())), None);
+        assert_eq!(
+            run(missing.get_resource("res1")).expect("404 workspace"),
+            None
+        );
+        assert_eq!(missing.transport.get_calls().len(), 1);
+    }
+
+    #[test]
+    fn review_recommendation_pins_scoped_reply() {
+        let pin_error = ManufacturingError::Unavailable(
+            "recommendation command result does not match the submitted change".to_owned(),
+        );
+        let approved =
+            r#"{"data":{"id":"rec1","status":"approved","version":2,"orderId":"ord9"},"context":{}}"#;
+        let done = run(
+            port(approved).review_recommendation("rec1", "approve", 1, "looks sound", "key-review-2001"),
+        )
+        .expect("scoped approve");
+        assert_eq!(done.id, "rec1");
+        assert_eq!(done.status, "approved");
+        assert_eq!(done.version, 2);
+        assert_eq!(done.order_id.as_deref(), Some("ord9"));
+        let rejected =
+            r#"{"data":{"id":"rec1","status":"rejected","version":2,"orderId":null},"context":{}}"#;
+        let done = run(
+            port(rejected).review_recommendation("rec1", "reject", 1, "not feasible", "key-review-2002"),
+        )
+        .expect("scoped reject");
+        assert_eq!(done.status, "rejected");
+        assert_eq!(done.order_id, None);
+        let foreign =
+            r#"{"data":{"id":"rec2","status":"approved","version":2,"orderId":"ord9"},"context":{}}"#;
+        assert_eq!(
+            run(port(foreign).review_recommendation(
+                "rec1",
+                "approve",
+                1,
+                "looks sound",
+                "key-review-2003",
+            ))
+            .expect_err("foreign recommendation reply"),
+            pin_error
+        );
+        let stale =
+            r#"{"data":{"id":"rec1","status":"approved","version":1,"orderId":"ord9"},"context":{}}"#;
+        assert_eq!(
+            run(port(stale).review_recommendation(
+                "rec1",
+                "approve",
+                1,
+                "looks sound",
+                "key-review-2004",
+            ))
+            .expect_err("stale recommendation reply"),
+            pin_error
+        );
+        assert_eq!(
+            run(port(rejected).review_recommendation(
+                "rec1",
+                "approve",
+                1,
+                "looks sound",
+                "key-review-2005",
+            ))
+            .expect_err("approve reply with rejected status"),
+            pin_error
+        );
+        let no_order =
+            r#"{"data":{"id":"rec1","status":"approved","version":2,"orderId":null},"context":{}}"#;
+        assert!(matches!(
+            run(port(no_order).review_recommendation(
+                "rec1",
+                "approve",
+                1,
+                "looks sound",
+                "key-review-2006",
+            )),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn create_spec_pins_key_derived_reply() {
+        let pin_error = ManufacturingError::Unavailable(
+            "specification command result does not match the submitted change".to_owned(),
+        );
+        let input = CreateSpec {
+            name: "Widget".to_owned(),
+            mode: "make".to_owned(),
+            output_product_id: "prod-1".to_owned(),
+            batch_quantity: "10".to_owned(),
+            expected_yield_bps: 9000,
+            lines: Vec::new(),
+            operations: Vec::new(),
+        };
+        let good =
+            r#"{"data":{"id":"mfg-spec-key-create-1","status":"draft","version":1},"context":{}}"#;
+        let done = run(port(good).create_spec(&input, "key-create-1")).expect("key-derived create");
+        assert_eq!(done.id, "mfg-spec-key-create-1");
+        assert_eq!(done.status, "draft");
+        assert_eq!(done.version, 1);
+        for body in [
+            r#"{"data":{"id":"mfg-spec-other-key","status":"draft","version":1},"context":{}}"#,
+            r#"{"data":{"id":"mfg-spec-key-create-1","status":"approved","version":1},"context":{}}"#,
+            r#"{"data":{"id":"mfg-spec-key-create-1","status":"draft","version":2},"context":{}}"#,
+        ] {
+            assert_eq!(
+                run(port(body).create_spec(&input, "key-create-1"))
+                    .expect_err("create reply that does not match the submitted change"),
+                pin_error
+            );
+        }
+    }
+
+    #[test]
+    fn review_spec_pins_scoped_reply() {
+        let pin_error = ManufacturingError::Unavailable(
+            "specification command result does not match the submitted change".to_owned(),
+        );
+        for (action, status) in [
+            ("approve", "approved"),
+            ("reject", "rejected"),
+            ("retire", "retired"),
+        ] {
+            let body = format!(
+                r#"{{"data":{{"id":"spec1","status":"{status}","version":2}},"context":{{}}}}"#
+            );
+            let done = run(port(&body).review_spec(
+                "spec1",
+                action,
+                1,
+                "looks sound",
+                "key-review-3001",
+            ))
+            .expect("scoped review");
+            assert_eq!(done.id, "spec1");
+            assert_eq!(done.status, status);
+            assert_eq!(done.version, 2);
+            let other = if status == "approved" { "rejected" } else { "approved" };
+            let wrong_status = format!(
+                r#"{{"data":{{"id":"spec1","status":"{other}","version":2}},"context":{{}}}}"#
+            );
+            assert_eq!(
+                run(port(&wrong_status).review_spec(
+                    "spec1",
+                    action,
+                    1,
+                    "looks sound",
+                    "key-review-3002",
+                ))
+                .expect_err("review reply with wrong status"),
+                pin_error
+            );
+        }
+        let foreign = r#"{"data":{"id":"spec2","status":"approved","version":2},"context":{}}"#;
+        assert_eq!(
+            run(port(foreign).review_spec("spec1", "approve", 1, "looks sound", "key-review-3003"))
+                .expect_err("foreign specification reply"),
+            pin_error
+        );
+        let stale = r#"{"data":{"id":"spec1","status":"approved","version":1},"context":{}}"#;
+        assert_eq!(
+            run(port(stale).review_spec("spec1", "approve", 1, "looks sound", "key-review-3004"))
+                .expect_err("stale specification reply"),
+            pin_error
+        );
+    }
+
+    #[test]
+    fn cancel_scenario_pins_scoped_reply() {
+        let pin_error = ManufacturingError::Unavailable(
+            "planning command result does not match the submitted change".to_owned(),
+        );
+        let cancelled =
+            r#"{"data":{"id":"plan1","status":"cancelled","version":2},"context":{}}"#;
+        let done = run(port(cancelled).cancel_scenario(
+            "plan1",
+            1,
+            "no longer needed",
+            "key-cancel-4001",
+        ))
+        .expect("scoped cancel");
+        assert_eq!(done.id, "plan1");
+        assert_eq!(done.status, "cancelled");
+        assert_eq!(done.version, 2);
+        let foreign =
+            r#"{"data":{"id":"plan2","status":"cancelled","version":2},"context":{}}"#;
+        assert_eq!(
+            run(port(foreign).cancel_scenario("plan1", 1, "no longer needed", "key-cancel-4002"))
+                .expect_err("foreign scenario reply"),
+            pin_error
+        );
+        let stale = r#"{"data":{"id":"plan1","status":"cancelled","version":1},"context":{}}"#;
+        assert_eq!(
+            run(port(stale).cancel_scenario("plan1", 1, "no longer needed", "key-cancel-4003"))
+                .expect_err("stale scenario reply"),
+            pin_error
+        );
+        let calculated =
+            r#"{"data":{"id":"plan1","status":"calculated","version":2},"context":{}}"#;
+        assert_eq!(
+            run(port(calculated).cancel_scenario(
+                "plan1",
+                1,
+                "no longer needed",
+                "key-cancel-4004",
+            ))
+            .expect_err("cancel reply with calculated status"),
+            pin_error
+        );
+    }
+
+    #[test]
+    fn calculate_scenario_pins_scoped_reply() {
+        let pin_error = ManufacturingError::Unavailable(
+            "planning command result does not match the submitted change".to_owned(),
+        );
+        let input = CalculateScenario {
+            warehouse_id: "wh1".to_owned(),
+            specification_id: "spec1".to_owned(),
+            specification_version: 2,
+            demand_quantity: "10".to_owned(),
+            due_date: "2026-01-01".to_owned(),
+            start_date: None,
+            capacity_minutes: 480,
+        };
+        let body = r#"{"data":{"id":"plan-key-calc-5001","recommendationId":"plan-recommendation-key-calc-5001","status":"calculated","version":1,"feasibleDate":"2026-01-02","requiredMinutes":60,"shortages":[]},"context":{}}"#;
+        let done = run(port(body).calculate_scenario(&input, "key-calc-5001")).expect("scoped calculate");
+        assert_eq!(done.id, "plan-key-calc-5001");
+        assert_eq!(done.recommendation_id, "plan-recommendation-key-calc-5001");
+        assert_eq!(done.status, "calculated");
+        assert_eq!(done.version, 1);
+        let foreign = r#"{"data":{"id":"plan-key-calc-9999","recommendationId":"plan-recommendation-key-calc-5001","status":"calculated","version":1,"feasibleDate":"2026-01-02","requiredMinutes":60,"shortages":[]},"context":{}}"#;
+        assert_eq!(
+            run(port(foreign).calculate_scenario(&input, "key-calc-5001"))
+                .expect_err("foreign calculate reply"),
+            pin_error
+        );
+        let foreign_rec = r#"{"data":{"id":"plan-key-calc-5001","recommendationId":"plan-recommendation-key-calc-9999","status":"calculated","version":1,"feasibleDate":"2026-01-02","requiredMinutes":60,"shortages":[]},"context":{}}"#;
+        assert_eq!(
+            run(port(foreign_rec).calculate_scenario(&input, "key-calc-5001"))
+                .expect_err("foreign recommendation in calculate reply"),
+            pin_error
+        );
+        let stale = r#"{"data":{"id":"plan-key-calc-5001","recommendationId":"plan-recommendation-key-calc-5001","status":"calculated","version":2,"feasibleDate":"2026-01-02","requiredMinutes":60,"shortages":[]},"context":{}}"#;
+        assert_eq!(
+            run(port(stale).calculate_scenario(&input, "key-calc-5001"))
+                .expect_err("stale calculate reply"),
+            pin_error
+        );
+    }
+
+    #[test]
+    fn failed_reply_keeps_scope_stamp_and_replay_reuses_key() {
+        let ok = |status: u16, body: &str| {
+            Ok(TransportResponse {
+                status,
+                body: body.to_owned(),
+            })
+        };
+        let transport = Scripted::new(vec![
+            ok(
+                200,
+                r#"{"data":{"specifications":[]},"context":{"permissions":["records.write"],"role":"planner"}}"#,
+            ),
+            ok(
+                409,
+                r#"{"error":{"message":"specification spec1 changed"},"context":{"permissions":["records.review"],"role":"reviewer"}}"#,
+            ),
+            Err("connection refused".to_owned()),
+            ok(
+                200,
+                r#"{"data":{"id":"spec1","status":"approved","version":4},"context":{"permissions":["records.write"],"role":"planner"}}"#,
+            ),
+        ]);
+        let seeded = HttpManufacturingPort::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            transport,
+        )
+        .with_context(
+            Context::new("co1", "as1", 7, 3, Some("main".to_owned()), Some("ops".to_owned()))
+                .expect("context"),
+        )
+        .with_context_user("user-1");
+        let fresh = HttpManufacturingPort::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            Scripted::new(Vec::new()),
+        )
+        .with_context(
+            Context::new("co2", "as2", 1, 1, Some("east".to_owned()), None).expect("context"),
+        )
+        .with_context_user("user-2");
+        let stamp = Access {
+            read: false,
+            write: true,
+            review: false,
+            role: Some("planner".to_owned()),
+        };
+        assert!(run(seeded.list_specs()).expect("seed page").access.can_write());
+        assert_eq!(run(fresh.access()).expect("fresh stamp"), Access::none());
+        assert_eq!(run(seeded.access()).expect("seeded stamp"), stamp);
+        assert!(matches!(
+            run(seeded.review_spec("spec1", "approve", 3, "looks good", "key-review-5001"))
+                .expect_err("conflicted review"),
+            ManufacturingError::Conflict(_)
+        ));
+        assert_eq!(run(seeded.access()).expect("stamp after conflict"), stamp);
+        assert_eq!(
+            run(seeded.review_spec("spec1", "approve", 3, "looks good", "key-review-5001"))
+                .expect_err("down review"),
+            ManufacturingError::Unavailable("connection refused".to_owned())
+        );
+        assert_eq!(run(seeded.access()).expect("stamp after outage"), stamp);
+        let done = run(seeded.review_spec("spec1", "approve", 3, "looks good", "key-review-5001"))
+            .expect("replayed review");
+        assert_eq!(done.id, "spec1");
+        assert_eq!(done.status, "approved");
+        assert_eq!(done.version, 4);
+        let calls = seeded.transport.calls();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(calls[1], calls[2]);
+        assert_eq!(calls[2], calls[3]);
+        assert_eq!(values(&calls[1].1, "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(values(&calls[1].1, "x-erpx-context-user"), vec!["user-1"]);
+        assert_eq!(values(&calls[1].1, "idempotency-key"), vec!["key-review-5001"]);
+        assert_eq!(run(fresh.access()).expect("fresh stamp late"), Access::none());
+    }
+
+    fn role_port(
+        replies: Vec<Result<TransportResponse, String>>,
+    ) -> HttpManufacturingPort<Scripted> {
+        HttpManufacturingPort::new(
+            "https://acme.example.test",
+            "acme",
+            vec![
+                ("x-erpx-context-company".to_owned(), "co-old".to_owned()),
+                ("x-erpx-requested-company".to_owned(), "co-old".to_owned()),
+            ],
+            Scripted::new(replies),
+        )
+        .with_context(
+            Context::new("co-old", "as-old", 1, 1, None, None).expect("stale context"),
+        )
+    }
+
+    fn role_reply(status: u16, body: &str) -> Result<TransportResponse, String> {
+        Ok(TransportResponse {
+            status,
+            body: body.to_owned(),
+        })
+    }
+
+    #[test]
+    fn work_role_choices_scoped_to_requested_company() {
+        let body = r#"{"data":{"valid":true,"revision":7,"assignmentVersion":2,"assignmentId":"a1","companyId":"co1","userId":"u1","options":[{"id":"a1","version":2,"role":"manufacturing_manager","companyId":"co1","branchId":null,"modules":["manufacturing"],"scopeKind":"holding","scopeNodeId":null,"label":"Plant manager","validUntil":9999999999999,"branchSlug":null,"departmentSlug":null,"href":"/holdings/acme/home"},{"id":"a9","version":1,"role":"purchaser","companyId":"co2","branchId":null,"modules":[],"scopeKind":"holding","scopeNodeId":null,"label":"Foreign role","validUntil":9999999999999,"branchSlug":null,"departmentSlug":null,"href":"/holdings/acme/home"},{"id":"a2","version":1,"role":"operator","companyId":"co1","branchId":null,"modules":[],"scopeKind":"branch","scopeNodeId":null,"label":" ","validUntil":9999999999999,"branchSlug":"main","departmentSlug":null,"href":"https://evil.example/home"}]}}"#;
+        let port = role_port(vec![role_reply(200, body)]);
+        let choices = run(port.work_role_choices("co1")).expect("choices");
+        assert_eq!(choices.company_id, "co1");
+        assert_eq!(choices.revision, 7);
+        assert_eq!(choices.selected_id.as_deref(), Some("a1"));
+        assert_eq!(choices.selected_version, Some(2));
+        assert!(choices.valid);
+        let good = WorkRoleOption {
+            assignment_id: "a1".to_owned(),
+            assignment_version: 2,
+            label: "Plant manager".to_owned(),
+            role: "manufacturing_manager".to_owned(),
+            href: "/holdings/acme/home".to_owned(),
+        };
+        assert_eq!(work_role_visible(&choices, "co1"), vec![good]);
+        assert!(work_role_visible(&choices, "co-old").is_empty());
+        assert!(work_role_visible(&choices, "co2").is_empty());
+        assert!(work_role_pick_valid(&choices, "co1", "a1", 2, 7));
+        assert!(!work_role_pick_valid(&choices, "co1", "a1", 1, 7));
+        assert!(!work_role_pick_valid(&choices, "co1", "a1", 2, 6));
+        assert!(!work_role_pick_valid(&choices, "co1", "a9", 1, 7));
+        assert_eq!(
+            work_role_selected_href(&choices, "co1"),
+            Some("/holdings/acme/home".to_owned())
+        );
+        let revoked = WorkRoleChoices {
+            valid: false,
+            ..choices.clone()
+        };
+        assert_eq!(work_role_selected_href(&revoked, "co1"), None);
+        let ready = Ok(choices);
+        assert!(!work_role_none_visible(Some(&ready), "co1"));
+        assert!(work_role_none_visible(Some(&ready), "co-other"));
+        let calls = port.transport.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/api/v1/holdings/acme/assignments/active"));
+        assert_eq!(values(&calls[0].1, "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(
+            values(&calls[0].1, "x-erpx-requested-company"),
+            vec!["co1"]
+        );
+        assert_eq!(
+            values(&calls[0].1, "x-erpx-context-assignment"),
+            Vec::<&str>::new()
+        );
+    }
+
+    #[test]
+    fn work_role_choices_error_mapping_matches_chooser() {
+        let signed_out = role_port(vec![role_reply(
+            401,
+            r#"{"error":{"code":"UNAUTHENTICATED","message":"sign in"}}"#,
+        )]);
+        let out = run(signed_out.work_role_choices("co1"));
+        assert_eq!(out, Err(ManufacturingError::Unauthorized));
+        assert!(!work_role_none_visible(Some(&out), "co1"));
+        let denied = role_port(vec![role_reply(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"no role"}}"#,
+        )]);
+        let denied_out = run(denied.work_role_choices("co1"));
+        assert_eq!(denied_out, Err(ManufacturingError::Forbidden));
+        assert!(work_role_none_visible(Some(&denied_out), "co1"));
+        let missing = role_port(vec![role_reply(
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"missing"}}"#,
+        )]);
+        let missing_out = run(missing.work_role_choices("co1"));
+        assert_eq!(missing_out, Err(ManufacturingError::NotFound));
+        assert!(work_role_none_visible(Some(&missing_out), "co1"));
+        let foreign = role_port(vec![role_reply(
+            200,
+            r#"{"data":{"valid":true,"revision":1,"assignmentVersion":null,"assignmentId":null,"companyId":"co2","userId":"u1","options":[]}}"#,
+        )]);
+        assert!(matches!(
+            run(foreign.work_role_choices("co1")).expect_err("foreign company"),
+            ManufacturingError::Unavailable(_)
+        ));
+        let malformed = role_port(vec![role_reply(
+            200,
+            r#"{"data":{"valid":true,"revision":1,"assignmentVersion":null,"assignmentId":null,"companyId":"co1","userId":"u1","options":[{"id":"a1","version":1,"role":"operator","label":"Operator"}]}}"#,
+        )]);
+        assert!(matches!(
+            run(malformed.work_role_choices("co1")).expect_err("malformed option"),
+            ManufacturingError::Unavailable(_)
+        ));
+        let blank = role_port(vec![role_reply(200, "{}")]);
+        assert!(matches!(
+            run(blank.work_role_choices("")).expect_err("blank company"),
+            ManufacturingError::Invalid(_)
+        ));
+        assert!(blank.transport.calls().is_empty());
+    }
+
+    #[test]
+    fn select_work_role_posts_versioned_pick_and_maps_stale_conflict() {
+        let ok = role_port(vec![role_reply(
+            200,
+            r#"{"data":{"assignmentId":"a1","revision":8,"href":"/holdings/acme/home","companyId":"co1","userId":"u1","appliesToWorkspace":true}}"#,
+        )]);
+        let selected = run(ok.select_work_role("co1", "a1", 2, 7)).expect("selected");
+        assert_eq!(
+            selected,
+            WorkRoleSelected {
+                assignment_id: "a1".to_owned(),
+                revision: 8,
+                href: "/holdings/acme/home".to_owned(),
+                company_id: "co1".to_owned(),
+            }
+        );
+        let calls = ok.transport.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/api/v1/holdings/acme/assignments/active"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&calls[0].2).expect("body"),
+            serde_json::json!({"assignmentId":"a1","assignmentVersion":2,"revision":7})
+        );
+        assert_eq!(values(&calls[0].1, "content-type"), vec!["application/json"]);
+        assert_eq!(
+            values(&calls[0].1, "origin"),
+            vec!["https://acme.example.test"]
+        );
+        assert_eq!(values(&calls[0].1, "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(
+            values(&calls[0].1, "x-erpx-requested-company"),
+            vec!["co1"]
+        );
+        assert_eq!(values(&calls[0].1, "idempotency-key"), Vec::<&str>::new());
+        let stale = role_port(vec![role_reply(
+            409,
+            r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"changed"}}"#,
+        )]);
+        assert!(matches!(
+            run(stale.select_work_role("co1", "a1", 2, 7)).expect_err("stale pick"),
+            ManufacturingError::Conflict(_)
+        ));
+        let foreign = role_port(vec![role_reply(
+            200,
+            r#"{"data":{"assignmentId":"a1","revision":8,"href":"/holdings/acme/home","companyId":"co2","userId":"u1","appliesToWorkspace":true}}"#,
+        )]);
+        assert!(matches!(
+            run(foreign.select_work_role("co1", "a1", 2, 7)).expect_err("foreign select"),
+            ManufacturingError::Unavailable(_)
+        ));
+        for (company, assignment, version, revision) in [
+            ("", "a1", 2, 7),
+            ("co1", "", 2, 7),
+            ("co1", "a1", 0, 7),
+            ("co1", "a1", 2, -1),
+        ] {
+            let invalid = role_port(Vec::new());
+            assert!(matches!(
+                run(invalid.select_work_role(company, assignment, version, revision))
+                    .expect_err("invalid pick"),
+                ManufacturingError::Invalid(_)
+            ));
+            assert!(invalid.transport.calls().is_empty());
+        }
     }
 }

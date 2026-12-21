@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_client::wire::valid_command_key;
-use erpx_client::{Context, Transport};
+use erpx_client::{Context, ContextIdentity, Transport};
 
 use crate::port::{
     Config, Detail, Field, Hold, HttpQualityPort, InspectionInput, InspectionReceipt,
@@ -127,6 +127,14 @@ pub fn release_plan(view: &ReleaseView, same: bool) -> AttemptPlan {
         ReleaseView::Sending => AttemptPlan::Blocked,
         _ => AttemptPlan::Mint,
     }
+}
+
+pub fn retry_ready(pending: bool, uncertain: bool) -> bool {
+    !pending && uncertain
+}
+
+pub fn settle_ready(pending: bool, inspect: &View, release: &ReleaseView) -> bool {
+    pending && !matches!(inspect, View::Sending) && !matches!(release, ReleaseView::Sending)
 }
 
 pub fn same_release(left: &ReleaseAttempt, right: &ReleaseAttempt) -> bool {
@@ -273,6 +281,85 @@ pub fn route_config(base_url: &str, holding_slug: &str, origin: Option<&str>) ->
     Some(config)
 }
 
+pub fn context_scope(config: &Config, port: &Arc<dyn QualityPort>) -> String {
+    let ptr = Arc::as_ptr(port) as *const () as usize;
+    format!(
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{ptr:x}",
+        config.base_url,
+        config.holding_slug,
+        config.origin.as_deref().unwrap_or_default(),
+        port.scope_stamp()
+    )
+}
+
+pub fn flight_stamp(port: &Arc<dyn QualityPort>) -> String {
+    let ptr = Arc::as_ptr(port) as *const () as usize;
+    format!("{ptr:x}\u{1f}{}", port.scope_stamp())
+}
+
+fn route_stamp(
+    base_url: &str,
+    holding_slug: &str,
+    origin: Option<&str>,
+    headers: &[(String, String)],
+    context: &Option<Context>,
+    context_user: Option<&str>,
+) -> String {
+    fn push(out: &mut String, value: &str) {
+        out.push_str(&value.len().to_string());
+        out.push(':');
+        out.push_str(value);
+        out.push(';');
+    }
+    let mut out = format!("{}|", headers.len());
+    push(&mut out, base_url);
+    push(&mut out, holding_slug);
+    push(&mut out, origin.unwrap_or_default());
+    push(&mut out, &ContextIdentity::stamp_with_user(context, context_user));
+    for (name, value) in headers {
+        push(&mut out, name);
+        push(&mut out, value);
+    }
+    out
+}
+
+fn stale() -> QualityError {
+    QualityError::Unavailable(
+        "This result belongs to a previous selection. Reload to continue.".into(),
+    )
+}
+
+pub fn stamp_guard<T>(
+    stamp: &str,
+    now: &str,
+    outcome: Result<T, QualityError>,
+) -> Result<T, QualityError> {
+    if stamp != now {
+        Err(stale())
+    } else {
+        outcome
+    }
+}
+
+fn guard_none<T>(
+    current: bool,
+    outcome: Result<Option<T>, QualityError>,
+) -> Result<Option<T>, QualityError> {
+    if current {
+        outcome
+    } else {
+        Ok(None)
+    }
+}
+
+fn guard<T>(current: bool, outcome: Result<T, QualityError>) -> Result<T, QualityError> {
+    if current {
+        outcome
+    } else {
+        Err(stale())
+    }
+}
+
 fn unavailable_key() -> QualityError {
     QualityError::Unavailable(
         "Secure request key is unavailable. Reload the page, then try again.".into(),
@@ -295,6 +382,12 @@ pub fn passed_label(passed: bool) -> &'static str {
     }
 }
 
+pub const LOCAL_ERROR_ID: &str = "q-local-error";
+
+pub fn field_error(field: Option<Field>, target: Field) -> Option<&'static str> {
+    (field == Some(target)).then_some(LOCAL_ERROR_ID)
+}
+
 pub fn bound_hint(metric: &Metric) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(minimum) = &metric.minimum {
@@ -308,6 +401,28 @@ pub fn bound_hint(metric: &Metric) -> String {
 
 #[allow(non_snake_case)]
 pub fn QualityScreen(port: Arc<dyn QualityPort>, config: Config) -> Element {
+    let scope = context_scope(&config, &port);
+    rsx! {
+        QualityBodyView { key: "{scope}", port: ScreenPort(port), config: config }
+    }
+}
+
+#[derive(Clone)]
+struct ScreenPort(Arc<dyn QualityPort>);
+
+impl PartialEq for ScreenPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[component]
+fn QualityBodyView(port: ScreenPort, config: Config) -> Element {
+    QualityBody(port.0, config)
+}
+
+#[allow(non_snake_case)]
+fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
     let mut selected = use_signal(|| None::<String>);
     let mut evidence = use_signal(String::new);
     let mut reason = use_signal(String::new);
@@ -319,57 +434,92 @@ pub fn QualityScreen(port: Arc<dyn QualityPort>, config: Config) -> Element {
     let mut local_error = use_signal(|| None::<(Option<Field>, QualityError)>);
     let mut inspect_attempt = use_signal(|| None::<Attempt>);
     let mut release_attempt = use_signal(|| None::<ReleaseAttempt>);
-    let ws_port = port.clone();
+    let mut bound = use_signal(|| port.clone());
+    let bound_now = bound.read().clone();
+    if !Arc::ptr_eq(&bound_now, &port) || bound_now.scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+    }
     let ws_config = config.clone();
     let ws_res = use_resource(move || {
-        let p = ws_port.clone();
+        let p = bound.read().clone();
         let c = ws_config.clone();
-        async move { p.workspace(&c) }
+        async move {
+            let stamp = flight_stamp(&p);
+            let outcome = p.workspace(&c);
+            stamp_guard(&stamp, &flight_stamp(&bound.read()), outcome)
+        }
     });
-    let detail_port = port.clone();
     let detail_config = config.clone();
     let detail_res = use_resource(move || {
-        let p = detail_port.clone();
+        let p = bound.read().clone();
         let c = detail_config.clone();
         async move {
+            let stamp = flight_stamp(&p);
             match selected.read().clone() {
-                Some(id) => p.detail(&c, &id).map(Some),
+                Some(id) => {
+                    let outcome = p.detail(&c, &id).map(Some);
+                    let current = stamp == flight_stamp(&bound.read())
+                        && selected.read().as_deref() == Some(id.as_str());
+                    guard(current, outcome)
+                }
                 None => Ok(None),
             }
         }
     });
-    let inspect_port = port.clone();
     let inspect_res = use_resource(move || {
-        let p = inspect_port.clone();
+        let p = bound.read().clone();
         async move {
+            let stamp = flight_stamp(&p);
             match inspect_attempt.read().clone() {
-                Some(want) => p
-                    .inspect(&want.config, &want.hold_id, &want.input, &want.key)
-                    .map(Some),
+                Some(want) => {
+                    let key = want.key.clone();
+                    let outcome = p
+                        .inspect(&want.config, &want.hold_id, &want.input, &want.key)
+                        .map(Some);
+                    let current = stamp == flight_stamp(&bound.read())
+                        && inspect_attempt
+                            .read()
+                            .as_ref()
+                            .is_some_and(|now| now.key == key);
+                    guard_none(current, outcome)
+                }
                 None => Ok(None),
             }
         }
     });
-    let release_port = port.clone();
     let release_res = use_resource(move || {
-        let p = release_port.clone();
+        let p = bound.read().clone();
         async move {
+            let stamp = flight_stamp(&p);
             match release_attempt.read().clone() {
-                Some(want) => p
-                    .release(&want.config, &want.hold_id, &want.input, &want.key)
-                    .map(Some),
+                Some(want) => {
+                    let key = want.key.clone();
+                    let outcome = p
+                        .release(&want.config, &want.hold_id, &want.input, &want.key)
+                        .map(Some);
+                    let current = stamp == flight_stamp(&bound.read())
+                        && release_attempt
+                            .read()
+                            .as_ref()
+                            .is_some_and(|now| now.key == key);
+                    guard_none(current, outcome)
+                }
                 None => Ok(None),
             }
         }
     });
     use_effect(move || {
-        let settled =
-            matches!((*inspect_res.read()).as_ref(), Some(Ok(Some(_))) | Some(Err(_)))
-                || matches!(
-                    (*release_res.read()).as_ref(),
-                    Some(Ok(Some(_))) | Some(Err(_))
-                );
-        if settled && *pending.read() {
+        let inspect_now = view_for(
+            inspect_attempt.read().as_ref(),
+            (*inspect_res.read()).as_ref(),
+            *edits.read(),
+        );
+        let release_now = release_view_for(
+            release_attempt.read().as_ref(),
+            (*release_res.read()).as_ref(),
+            *redits.read(),
+        );
+        if settle_ready(*pending.read(), &inspect_now, &release_now) {
             pending.set(false);
         }
     });
@@ -559,7 +709,14 @@ pub fn QualityScreen(port: Arc<dyn QualityPort>, config: Config) -> Element {
         }
     });
     let on_retry_inspect = Callback::new(move |_: ()| {
-        if inspect_attempt.read().is_some() {
+        let view_now = view_for(
+            inspect_attempt.read().as_ref(),
+            (*inspect_res.read()).as_ref(),
+            *edits.read(),
+        );
+        if inspect_attempt.read().is_some()
+            && retry_ready(*pending.read(), matches!(view_now, View::Uncertain(_)))
+        {
             local_error.set(None);
             pending.set(true);
             let mut s = inspect_res;
@@ -567,7 +724,14 @@ pub fn QualityScreen(port: Arc<dyn QualityPort>, config: Config) -> Element {
         }
     });
     let on_retry_release = Callback::new(move |_: ()| {
-        if release_attempt.read().is_some() {
+        let view_now = release_view_for(
+            release_attempt.read().as_ref(),
+            (*release_res.read()).as_ref(),
+            *redits.read(),
+        );
+        if release_attempt.read().is_some()
+            && retry_ready(*pending.read(), matches!(view_now, ReleaseView::Uncertain(_)))
+        {
             local_error.set(None);
             pending.set(true);
             let mut s = release_res;
@@ -742,6 +906,11 @@ fn detail_element(
     on_retry_release: Callback<()>,
     on_reload: Callback<()>,
 ) -> Element {
+    let local_field = local_now.as_ref().and_then(|(field, _)| *field);
+    let evidence_by = field_error(local_field, Field::Evidence).unwrap_or("");
+    let measurements_by = field_error(local_field, Field::Measurements).unwrap_or("");
+    let result_by = field_error(local_field, Field::Result).unwrap_or("");
+    let reason_by = field_error(local_field, Field::Reason).unwrap_or("");
     rsx! {
         section { aria_label: "Quality hold detail",
             button {
@@ -774,7 +943,7 @@ fn detail_element(
             }
             p { class: "q-note", "{detail.hold.next_action}" }
             if let Some((_, error)) = &local_now {
-                p { class: "q-error", role: "alert", "{error.message()}" }
+                p { class: "q-error", id: "{LOCAL_ERROR_ID}", role: "alert", "{error.message()}" }
             }
             if detail.hold.decision.can_inspect {
                 section { class: "q-panel", aria_label: "Record inspection",
@@ -790,6 +959,8 @@ fn detail_element(
                                     class: "q-input",
                                     type: "number",
                                     step: "any",
+                                    aria_invalid: if measurements_by.is_empty() { "false" } else { "true" },
+                                    aria_describedby: "{measurements_by}",
                                     value: "{values_now.get(&metric.id).cloned().unwrap_or_default()}",
                                     oninput: move |event| {
                                         let mut next = values.read().clone();
@@ -815,6 +986,7 @@ fn detail_element(
                             button {
                                 class: "q-btn-ghost q-choice",
                                 type: "button",
+                                aria_describedby: "{result_by}",
                                 aria_pressed: if choice_now.as_deref() == Some("pass") { "true" } else { "false" },
                                 onclick: move |_| {
                                     choice.set(Some("pass".to_owned()));
@@ -826,6 +998,7 @@ fn detail_element(
                             button {
                                 class: "q-btn-ghost q-choice",
                                 type: "button",
+                                aria_describedby: "{result_by}",
                                 aria_pressed: if choice_now.as_deref() == Some("fail") { "true" } else { "false" },
                                 onclick: move |_| {
                                     choice.set(Some("fail".to_owned()));
@@ -840,6 +1013,8 @@ fn detail_element(
                         input {
                             class: "q-input",
                             type: "text",
+                            aria_invalid: if evidence_by.is_empty() { "false" } else { "true" },
+                            aria_describedby: "{evidence_by}",
                             value: "{evidence_now}",
                             oninput: move |event| {
                                 evidence.set(event.value());
@@ -898,6 +1073,8 @@ fn detail_element(
                         input {
                             class: "q-input",
                             type: "text",
+                            aria_invalid: if reason_by.is_empty() { "false" } else { "true" },
+                            aria_describedby: "{reason_by}",
                             value: "{reason_now}",
                             oninput: move |event| {
                                 reason.set(event.value());
@@ -988,16 +1165,33 @@ pub fn QualityRoute<T: Transport + Send + Sync + 'static>(
     context: Option<Context>,
     context_user: Option<String>,
 ) -> Element {
+    let mut memo = use_signal(|| None::<(String, Arc<dyn QualityPort>)>);
+    let stamp = route_stamp(
+        &base_url,
+        &holding_slug,
+        origin.as_deref(),
+        &headers,
+        &context,
+        context_user.as_deref(),
+    );
     match route_config(&base_url, &holding_slug, origin.as_deref()) {
         Some(config) => {
-            let mut http = HttpQualityPort::new(transport).with_headers(headers);
-            if let Some(context) = context {
-                http = http.with_context(context);
-            }
-            if let Some(user_id) = context_user {
-                http = http.with_context_user(user_id);
-            }
-            let port: Arc<dyn QualityPort> = Arc::new(http);
+            let held_port = memo.peek().clone();
+            let port = match held_port {
+                Some((held, port)) if held == stamp => port,
+                _ => {
+                    let mut http = HttpQualityPort::new(transport).with_headers(headers);
+                    if let Some(context) = context {
+                        http = http.with_context(context);
+                    }
+                    if let Some(user_id) = context_user {
+                        http = http.with_context_user(user_id);
+                    }
+                    let made: Arc<dyn QualityPort> = Arc::new(http);
+                    memo.set(Some((stamp.clone(), made.clone())));
+                    made
+                }
+            };
             QualityScreen(port, config)
         }
         None => rsx! {
@@ -1014,18 +1208,21 @@ pub fn QualityRoute<T: Transport + Send + Sync + 'static>(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::sync::Arc;
 
     use erpx_client::wire::valid_command_key;
 
     use super::{
-        Attempt, AttemptPlan, Field, ReleaseAttempt, View, attempt_plan, bound_hint,
-        build_inspection, build_release, derived_preview, mint_key, passed_label, quantity_text,
-        release_plan, release_view_for, result_label, route_config, same_inspection, same_release,
-        status_label, view_for,
+        Attempt, AttemptPlan, Field, LOCAL_ERROR_ID, ReleaseAttempt, ReleaseView, ScreenPort, View,
+        attempt_plan, bound_hint, build_inspection, build_release, context_scope, derived_preview,
+        field_error, flight_stamp, guard, guard_none, mint_key, passed_label, quantity_text,
+        release_plan, release_view_for, result_label, retry_ready, route_config, route_stamp,
+        same_inspection,
+        same_release, settle_ready, stamp_guard, status_label, view_for,
     };
     use crate::port::{
-        Config, Decision, Hold, InspectionInput, InspectionReceipt, MeasurementInput, Metric,
-        QualityError, ReleaseInput, ReleaseReceipt,
+        Config, Decision, Detail, Hold, InspectionInput, InspectionReceipt, MeasurementInput,
+        Metric, QualityError, QualityPort, ReleaseInput, ReleaseReceipt, Workspace,
     };
 
     fn hold(version: i64, can_inspect: bool, can_release: bool) -> Hold {
@@ -1414,5 +1611,313 @@ mod tests {
         );
         assert!(route_config("http://127.0.0.1.evil.test:3100", "acme", None).is_none());
         assert!(route_config("http://user@127.0.0.1:3100", "acme", None).is_none());
+    }
+
+    #[test]
+    fn retry_ready_only_when_uncertain_and_not_pending() {
+        assert!(retry_ready(false, true));
+        assert!(!retry_ready(true, true));
+        assert!(!retry_ready(false, false));
+        assert!(!retry_ready(true, false));
+    }
+
+    #[test]
+    fn settle_ready_waits_for_sending_mutation_despite_stale_other_result() {
+        let down = || QualityError::Unavailable("down".into());
+        assert!(!settle_ready(
+            true,
+            &View::Sending,
+            &ReleaseView::Uncertain(down())
+        ));
+        assert!(!settle_ready(
+            true,
+            &View::Uncertain(down()),
+            &ReleaseView::Sending
+        ));
+        assert!(settle_ready(
+            true,
+            &View::Uncertain(down()),
+            &ReleaseView::Ready
+        ));
+        assert!(settle_ready(
+            true,
+            &View::Ready,
+            &ReleaseView::Failed(down())
+        ));
+        assert!(!settle_ready(false, &View::Ready, &ReleaseView::Ready));
+    }
+
+    struct StubPort;
+
+    impl QualityPort for StubPort {
+        fn workspace(&self, _config: &Config) -> Result<Workspace, QualityError> {
+            Err(QualityError::Unavailable("stub".into()))
+        }
+
+        fn detail(&self, _config: &Config, _hold_id: &str) -> Result<Detail, QualityError> {
+            Err(QualityError::Unavailable("stub".into()))
+        }
+
+        fn inspect(
+            &self,
+            _config: &Config,
+            _hold_id: &str,
+            _input: &InspectionInput,
+            _key: &str,
+        ) -> Result<InspectionReceipt, QualityError> {
+            Err(QualityError::Unavailable("stub".into()))
+        }
+
+        fn release(
+            &self,
+            _config: &Config,
+            _hold_id: &str,
+            _input: &ReleaseInput,
+            _key: &str,
+        ) -> Result<ReleaseReceipt, QualityError> {
+            Err(QualityError::Unavailable("stub".into()))
+        }
+    }
+
+    #[test]
+    fn field_error_describedby_links_only_matching_field() {
+        for target in [
+            Field::Evidence,
+            Field::Result,
+            Field::Measurements,
+            Field::Reason,
+        ] {
+            assert_eq!(field_error(Some(target), target), Some(LOCAL_ERROR_ID));
+        }
+        assert_eq!(field_error(Some(Field::Evidence), Field::Reason), None);
+        assert_eq!(field_error(Some(Field::Measurements), Field::Evidence), None);
+        assert_eq!(field_error(Some(Field::Result), Field::Measurements), None);
+        assert_eq!(field_error(Some(Field::Version), Field::Evidence), None);
+        assert_eq!(field_error(None, Field::Evidence), None);
+        assert_eq!(field_error(None, Field::Reason), None);
+    }
+
+    struct StampPort(&'static str);
+
+    impl QualityPort for StampPort {
+        fn scope_stamp(&self) -> String {
+            self.0.to_owned()
+        }
+
+        fn workspace(&self, _config: &Config) -> Result<Workspace, QualityError> {
+            Err(QualityError::Unavailable("stub".into()))
+        }
+
+        fn detail(&self, _config: &Config, _hold_id: &str) -> Result<Detail, QualityError> {
+            Err(QualityError::Unavailable("stub".into()))
+        }
+
+        fn inspect(
+            &self,
+            _config: &Config,
+            _hold_id: &str,
+            _input: &InspectionInput,
+            _key: &str,
+        ) -> Result<InspectionReceipt, QualityError> {
+            Err(QualityError::Unavailable("stub".into()))
+        }
+
+        fn release(
+            &self,
+            _config: &Config,
+            _hold_id: &str,
+            _input: &ReleaseInput,
+            _key: &str,
+        ) -> Result<ReleaseReceipt, QualityError> {
+            Err(QualityError::Unavailable("stub".into()))
+        }
+    }
+
+    #[test]
+    fn stamp_guard_rejects_stale_success_and_error() {
+        let old: Arc<dyn QualityPort> = Arc::new(StampPort("co-1"));
+        let switched: Arc<dyn QualityPort> = Arc::new(StampPort("co-2"));
+        let config = Config::new("https://acme.example.test", "acme");
+        assert_ne!(flight_stamp(&old), flight_stamp(&switched));
+        assert_ne!(context_scope(&config, &old), context_scope(&config, &switched));
+        assert_eq!(flight_stamp(&old), flight_stamp(&old.clone()));
+        let started = flight_stamp(&old);
+        let stale_ok = stamp_guard(&started, &flight_stamp(&switched), Ok(receipt()));
+        assert!(matches!(stale_ok, Err(QualityError::Unavailable(_))));
+        let stale_err = stamp_guard(
+            &started,
+            &flight_stamp(&switched),
+            Err::<InspectionReceipt, _>(QualityError::Conflict("old".into())),
+        );
+        assert!(matches!(stale_err, Err(QualityError::Unavailable(_))));
+        assert_eq!(
+            stamp_guard(&started, &flight_stamp(&old), Ok(receipt())).expect("fresh"),
+            receipt()
+        );
+        let fresh_err = stamp_guard(
+            &started,
+            &flight_stamp(&old),
+            Err::<InspectionReceipt, _>(QualityError::Conflict("x".into())),
+        );
+        assert!(matches!(fresh_err, Err(QualityError::Conflict(_))));
+    }
+
+    #[test]
+    fn guard_discards_stale_detail_and_mutation_outcomes() {
+        assert!(matches!(
+            guard(false, Ok(Some(receipt()))),
+            Err(QualityError::Unavailable(_))
+        ));
+        assert!(matches!(
+            guard(
+                false,
+                Err::<Option<InspectionReceipt>, _>(QualityError::Conflict("old".into()))
+            ),
+            Err(QualityError::Unavailable(_))
+        ));
+        assert_eq!(
+            guard(true, Ok(Some(receipt()))).expect("fresh detail"),
+            Some(receipt())
+        );
+        assert_eq!(
+            guard_none(false, Ok(Some(receipt()))).expect("stale mutation discarded"),
+            None
+        );
+        assert_eq!(
+            guard_none(
+                false,
+                Err::<Option<InspectionReceipt>, _>(QualityError::Unavailable("down".into()))
+            )
+            .expect("stale mutation error discarded"),
+            None
+        );
+        assert_eq!(
+            guard_none(true, Ok(Some(receipt()))).expect("fresh mutation"),
+            Some(receipt())
+        );
+    }
+
+    #[test]
+    fn context_scope_changes_with_config_and_port() {
+        let port: Arc<dyn QualityPort> = Arc::new(StubPort);
+        let config = Config::new("https://acme.example.test", "acme");
+        let scope = context_scope(&config, &port);
+        assert_eq!(scope, context_scope(&config, &port.clone()));
+        let other_port: Arc<dyn QualityPort> = Arc::new(StubPort);
+        assert_ne!(scope, context_scope(&config, &other_port));
+        let other_slug = Config::new("https://acme.example.test", "northstar");
+        assert_ne!(scope, context_scope(&other_slug, &port));
+        let other_base = Config::new("https://northstar.example.test", "acme");
+        assert_ne!(scope, context_scope(&other_base, &port));
+        let other_origin = config.clone().with_origin("https://acme.example.test");
+        assert_ne!(scope, context_scope(&other_origin, &port));
+    }
+
+    #[test]
+    fn screen_port_clone_preserves_identity() {
+        let port: Arc<dyn QualityPort> = Arc::new(StubPort);
+        let screen = ScreenPort(port.clone());
+        let cloned = screen.clone();
+        assert!(screen == cloned);
+        assert!(Arc::ptr_eq(&screen.0, &port));
+        assert!(Arc::ptr_eq(&screen.0, &cloned.0));
+        assert!(screen != ScreenPort(Arc::new(StubPort)));
+    }
+
+    #[test]
+    fn route_stamp_tracks_company_user_and_headers() {
+        fn ctx(company: &str) -> erpx_client::Context {
+            erpx_client::Context::new(
+                company.to_owned(),
+                "asg-1".to_owned(),
+                7,
+                3,
+                Some("bkk".to_owned()),
+                None,
+            )
+            .expect("context")
+        }
+        let headers = vec![("x-erpx-requested-company".to_owned(), "co-1".to_owned())];
+        let held = Some(ctx("co-1"));
+        let stamp = route_stamp(
+            "https://acme.example.test",
+            "acme",
+            Some("https://acme.example.test"),
+            &headers,
+            &held,
+            Some("user-1"),
+        );
+        assert_eq!(
+            stamp,
+            route_stamp(
+                "https://acme.example.test",
+                "acme",
+                Some("https://acme.example.test"),
+                &headers,
+                &Some(ctx("co-1")),
+                Some("user-1"),
+            )
+        );
+        assert_ne!(
+            stamp,
+            route_stamp(
+                "https://acme.example.test",
+                "acme",
+                Some("https://acme.example.test"),
+                &headers,
+                &Some(ctx("co-2")),
+                Some("user-1"),
+            )
+        );
+        assert_ne!(
+            stamp,
+            route_stamp(
+                "https://acme.example.test",
+                "acme",
+                Some("https://acme.example.test"),
+                &headers,
+                &held,
+                Some("user-2"),
+            )
+        );
+        let other_selector =
+            vec![("x-erpx-requested-company".to_owned(), "co-2".to_owned())];
+        assert_ne!(
+            stamp,
+            route_stamp(
+                "https://acme.example.test",
+                "acme",
+                Some("https://acme.example.test"),
+                &other_selector,
+                &held,
+                Some("user-1"),
+            )
+        );
+        assert_ne!(
+            stamp,
+            route_stamp(
+                "https://acme.example.test",
+                "northstar",
+                Some("https://acme.example.test"),
+                &headers,
+                &held,
+                Some("user-1"),
+            )
+        );
+        assert_ne!(
+            stamp,
+            route_stamp(
+                "https://acme.example.test",
+                "acme",
+                None,
+                &headers,
+                &held,
+                Some("user-1"),
+            )
+        );
+        assert_ne!(
+            route_stamp("", "acme", None, &[("ab".to_owned(), "c".to_owned())], &None, None),
+            route_stamp("", "acme", None, &[("a".to_owned(), "bc".to_owned())], &None, None)
+        );
     }
 }

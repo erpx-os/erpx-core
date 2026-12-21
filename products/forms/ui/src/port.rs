@@ -1,7 +1,7 @@
 use std::fmt;
 
 use erpx_client::Transport;
-use erpx_client::wire::{error_fields, escape, valid_command_key};
+use erpx_client::wire::{data_envelope, error_fields, escape, valid_command_key};
 use serde_json::{Value, json};
 
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
@@ -127,6 +127,34 @@ impl Config {
                 "Form service address is invalid.".into(),
             ));
         }
+        let origin_authority = self
+            .origin
+            .as_deref()
+            .filter(|origin| valid_origin(origin))
+            .and_then(authority_of);
+        let scoped = match origin_authority {
+            Some(authority) => {
+                if !base.is_empty()
+                    && authority_of(&base).is_none_or(|base_authority| {
+                        !base_authority.eq_ignore_ascii_case(authority)
+                    })
+                {
+                    return Err(FormError::Invalid(
+                        "Form holding link does not match.".into(),
+                    ));
+                }
+                erpx_client::slug_for_host(authority)
+                    .is_none_or(|want| want == self.holding_slug)
+            }
+            None => authority_of(&base)
+                .and_then(erpx_client::slug_for_host)
+                .is_none_or(|want| want == self.holding_slug),
+        };
+        if !scoped {
+            return Err(FormError::Invalid(
+                "Form holding link does not match.".into(),
+            ));
+        }
         if for_submit {
             match self.origin.as_deref() {
                 Some(origin) if valid_origin(origin) => {}
@@ -142,11 +170,11 @@ impl Config {
 
     fn host_header(&self) -> Option<String> {
         if let Some(origin) = self.origin.as_deref()
-            && let Some(authority) = authority_of(origin)
+            && valid_origin(origin)
         {
-            return Some(authority.to_owned());
+            return exact_authority(origin);
         }
-        authority_of(&self.base()).map(|authority| authority.to_owned())
+        exact_authority(&self.base())
     }
 }
 
@@ -155,11 +183,7 @@ fn scalars(value: &str) -> usize {
 }
 
 pub fn valid_slug(slug: &str) -> bool {
-    !slug.is_empty()
-        && scalars(slug) <= 128
-        && slug.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
-        })
+    erpx_client::slug(slug)
 }
 
 pub fn valid_id(value: &str) -> bool {
@@ -218,6 +242,29 @@ fn valid_origin(origin: &str) -> bool {
     })
 }
 
+fn exact_authority(value: &str) -> Option<String> {
+    let port = if value.starts_with("https://") {
+        ":443"
+    } else if value.starts_with("http://") {
+        ":80"
+    } else {
+        return None;
+    };
+    let authority = authority_of(value)?.to_ascii_lowercase();
+    Some(authority.strip_suffix(port).unwrap_or(&authority).to_owned())
+}
+
+fn exact_origin(value: &str) -> Option<String> {
+    let scheme = if value.starts_with("https://") {
+        "https"
+    } else if value.starts_with("http://") {
+        "http"
+    } else {
+        return None;
+    };
+    Some(format!("{scheme}://{}", exact_authority(value)?))
+}
+
 pub fn usable_source(value: &str) -> Option<String> {
     let cut: String = value.chars().take(120).collect();
     bounded_text(&cut, 2, 120)
@@ -270,16 +317,25 @@ fn decode(value: &str) -> String {
 pub fn tracking_from_query(query: &str) -> (Option<String>, Option<String>) {
     let query = query.trim_start_matches('?');
     let query = query.split('#').next().unwrap_or_default();
-    let value_of = |name: &str| -> Option<String> {
-        query.split('&').find_map(|pair| {
-            let (key, value) = pair.split_once('=')?;
-            (key == name).then(|| decode(value))
-        })
+    let single = |name: &str, usable: fn(&str) -> Option<String>| -> Option<String> {
+        let mut found: Option<String> = None;
+        for pair in query.split('&') {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            if decode(key) == name
+                && let Some(value) = usable(&decode(value))
+            {
+                match &found {
+                    None => found = Some(value),
+                    Some(seen) if *seen == value => {}
+                    Some(_) => return None,
+                }
+            }
+        }
+        found
     };
-    let source = value_of("utm_source").and_then(|value| usable_source(&value));
-    let campaign = value_of("campaignId")
-        .and_then(|value| usable_campaign(&value))
-        .or_else(|| value_of("campaign_id").and_then(|value| usable_campaign(&value)));
+    let source = single("utm_source", usable_source);
+    let campaign = single("campaignId", usable_campaign)
+        .or_else(|| single("campaign_id", usable_campaign));
     (source, campaign)
 }
 
@@ -421,12 +477,11 @@ impl<T: Transport> HttpFormPort<T> {
 
     pub fn with_context_user(mut self, user_id: impl Into<String>) -> Self {
         let user_id = user_id.into();
-        if !user_id.is_empty()
-            && user_id.len() <= 256
-            && user_id.chars().all(|ch| (' '..='~').contains(&ch))
-        {
-            self.context_user = Some(user_id);
-        }
+        self.context_user =
+            (!user_id.is_empty()
+                && user_id.len() <= 256
+                && user_id.chars().all(|ch| ('!'..='~').contains(&ch)))
+            .then_some(user_id);
         self
     }
 
@@ -447,11 +502,11 @@ impl<T: Transport> HttpFormPort<T> {
         if let Some(host) = config.host_header() {
             headers.push(("host".to_owned(), host));
         }
-        if let Some(user_id) = &self.context_user {
-            headers.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
-            headers.push(("x-erpx-context-user".to_owned(), user_id.clone()));
-        }
-        headers
+        erpx_client::legal_wire::scoped_headers(
+            &headers,
+            None,
+            self.context_user.as_deref(),
+        )
     }
 }
 
@@ -470,6 +525,12 @@ fn map_status(status: u16, body: &str) -> FormError {
     }
     if status == 409 && code.as_deref() == Some("FORM_BRANCH_REQUIRED") {
         return FormError::NoBranch(text);
+    }
+    if status == 409 && code.as_deref() == Some("FORM_CHANGED") {
+        return FormError::Conflict(text);
+    }
+    if status == 409 && code.as_deref() == Some("IDEMPOTENCY_CONFLICT") {
+        return unavailable(&text);
     }
     if status == 404 && code.as_deref() == Some("FORM_NOT_READY") {
         return FormError::NotReady(text);
@@ -491,11 +552,7 @@ fn map_status(status: u16, body: &str) -> FormError {
 }
 
 fn data_of(body: &str) -> Result<Value, FormError> {
-    let root: Value =
-        serde_json::from_str(body).map_err(|_| unavailable("invalid form response"))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| unavailable("invalid form response"))
+    data_envelope(body).map_err(|_| unavailable("invalid form response"))
 }
 
 fn opt_text(value: &Value) -> Option<String> {
@@ -611,7 +668,17 @@ fn parse_presentation(body: &str, want_id: &str) -> Result<Presentation, FormErr
 }
 
 fn parse_receipt(body: &str) -> Result<Receipt, FormError> {
-    let data = data_of(body)?;
+    let root: Value =
+        serde_json::from_str(body).map_err(|_| unavailable("invalid form response"))?;
+    let root = root
+        .as_object()
+        .ok_or_else(|| unavailable("invalid form response"))?;
+    if root.len() != 1 {
+        return Err(unavailable("invalid form response"));
+    }
+    let data = root
+        .get("data")
+        .ok_or_else(|| unavailable("invalid form response"))?;
     let bad = || unavailable("invalid form acknowledgement");
     let object = data.as_object().ok_or_else(bad)?;
     if object.len() != 2 {
@@ -679,8 +746,10 @@ impl<T: Transport + Send + Sync> FormPort for HttpFormPort<T> {
         let mut headers = self.headers(config);
         headers.push(("content-type".to_owned(), "application/json".to_owned()));
         headers.push(("idempotency-key".to_owned(), key.to_owned()));
-        if let Some(origin) = &config.origin {
-            headers.push(("origin".to_owned(), origin.clone()));
+        if let Some(origin) = config.origin.as_deref()
+            && let Some(origin) = exact_origin(origin)
+        {
+            headers.push(("origin".to_owned(), origin));
         }
         let reply = self
             .transport
@@ -689,12 +758,16 @@ impl<T: Transport + Send + Sync> FormPort for HttpFormPort<T> {
         if !(200..300).contains(&reply.status) {
             return Err(map_status(reply.status, &reply.body));
         }
+        if reply.status != 201 {
+            return Err(unavailable("invalid form acknowledgement"));
+        }
         parse_receipt(&reply.body)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
     use erpx_client::{Transport, TransportResponse};
@@ -839,6 +912,34 @@ mod tests {
     }
 
     #[test]
+    fn tracking_rejects_conflicting_duplicate_values() {
+        let (source, campaign) =
+            tracking_from_query("utm_source=spring&utm_source=autumn&campaignId=camp-1");
+        assert_eq!(source, None);
+        assert_eq!(campaign.as_deref(), Some("camp-1"));
+        let (_, campaign) = tracking_from_query("campaignId=camp-1&campaignId=camp-2");
+        assert_eq!(campaign, None);
+        let (_, campaign) = tracking_from_query("campaign_id=camp-1&campaign_id=camp-2");
+        assert_eq!(campaign, None);
+        let (source, campaign) = tracking_from_query(
+            "campaignId=camp-1&campaignId=camp-1&utm_source=spring+sale&utm_source=spring%20sale",
+        );
+        assert_eq!(source.as_deref(), Some("spring sale"));
+        assert_eq!(campaign.as_deref(), Some("camp-1"));
+    }
+
+    #[test]
+    fn tracking_decodes_keys_so_encoded_duplicates_conflict() {
+        let (_, campaign) = tracking_from_query("campaign%49d=camp-1");
+        assert_eq!(campaign.as_deref(), Some("camp-1"));
+        let (_, campaign) = tracking_from_query("campaignId=camp-1&campaign%49d=camp-2");
+        assert_eq!(campaign, None);
+        let (_, campaign) =
+            tracking_from_query("campaignId=camp-1&campaign%49d=camp-2&campaign_id=snake");
+        assert_eq!(campaign.as_deref(), Some("snake"));
+    }
+
+    #[test]
     fn campaign_unknown_maps_to_campaign_error() {
         let body = r#"{"error":{"code":"CAMPAIGN_UNKNOWN","message":"Campaign ID is unavailable."}}"#;
         let error = map_status(422, body);
@@ -870,13 +971,34 @@ mod tests {
         assert_eq!(error.message(), "The form has no active receiving branch.");
         assert!(!error.retryable());
         assert!(!error.load_retryable());
-        for code in ["FORM_CHANGED", "IDEMPOTENCY_CONFLICT"] {
-            let body = format!(
-                r#"{{"error":{{"code":"{code}","message":"Changed."}}}}"#
-            );
-            let error = map_status(409, &body);
-            assert!(matches!(error, FormError::Conflict(_)), "{code}: {error:?}");
-        }
+        let body = r#"{"error":{"code":"FORM_CHANGED","message":"The approved form changed. Reload before submitting."}}"#;
+        let error = map_status(409, body);
+        assert!(matches!(error, FormError::Conflict(_)), "{error:?}");
+        assert_eq!(
+            error.message(),
+            "The approved form changed. Reload before submitting."
+        );
+        assert!(!error.retryable());
+        assert!(error.load_retryable());
+        let wrong_status = map_status(422, body);
+        assert!(matches!(wrong_status, FormError::Invalid(_)), "{wrong_status:?}");
+        assert!(!wrong_status.retryable());
+    }
+
+    #[test]
+    fn idempotency_conflict_maps_to_retryable_unavailable() {
+        let body =
+            r#"{"error":{"code":"IDEMPOTENCY_CONFLICT","message":"This submission key belongs to a different form."}}"#;
+        let error = map_status(409, body);
+        assert!(matches!(error, FormError::Unavailable(_)), "{error:?}");
+        assert!(error.retryable());
+        assert_eq!(
+            error.message(),
+            "This submission key belongs to a different form."
+        );
+        let wrong_status = map_status(422, body);
+        assert!(matches!(wrong_status, FormError::Invalid(_)), "{wrong_status:?}");
+        assert!(!wrong_status.retryable());
     }
 
     #[test]
@@ -998,6 +1120,326 @@ mod tests {
         assert!(!error.retryable());
         assert_eq!(error.message(), "Form not found.");
         assert_eq!(*calls.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn submit_idempotency_conflict_stays_replay_only_without_acknowledgement() {
+        let calls = Arc::new(Mutex::new(0usize));
+        let stub = Stub {
+            reply: (
+                409,
+                r#"{"error":{"code":"IDEMPOTENCY_CONFLICT","message":"This submission key belongs to a different form."}}"#.to_owned(),
+            ),
+            calls: calls.clone(),
+        };
+        let port = HttpFormPort::new(stub);
+        let config = Config::new("https://acme.example.test", "acme", "form-1")
+            .with_origin("https://acme.example.test");
+        let error = port
+            .submit(
+                &config,
+                2,
+                &Submission {
+                    contact_name: "Ada Lovelace".into(),
+                    contact_detail: "ada@example.invalid".into(),
+                    brief: "Please help with delivery".into(),
+                    consent: true,
+                    source: "Direct web form".into(),
+                    campaign_id: None,
+                },
+                "pubform-0123456789abcdef0123456789abcdef",
+            )
+            .unwrap_err();
+        assert!(matches!(error, FormError::Unavailable(_)), "{error:?}");
+        assert!(error.retryable());
+        assert_eq!(
+            error.message(),
+            "This submission key belongs to a different form."
+        );
+        assert_eq!(*calls.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn submit_form_changed_is_definitive_without_retry() {
+        let calls = Arc::new(Mutex::new(0usize));
+        let stub = Stub {
+            reply: (
+                409,
+                r#"{"error":{"code":"FORM_CHANGED","message":"The approved form changed. Reload before submitting."}}"#.to_owned(),
+            ),
+            calls: calls.clone(),
+        };
+        let port = HttpFormPort::new(stub);
+        let config = Config::new("https://acme.example.test", "acme", "form-1")
+            .with_origin("https://acme.example.test");
+        let error = port
+            .submit(
+                &config,
+                2,
+                &Submission {
+                    contact_name: "Ada Lovelace".into(),
+                    contact_detail: "ada@example.invalid".into(),
+                    brief: "Please help with delivery".into(),
+                    consent: true,
+                    source: "Direct web form".into(),
+                    campaign_id: None,
+                },
+                "pubform-0123456789abcdef0123456789abcdef",
+            )
+            .unwrap_err();
+        assert!(matches!(error, FormError::Conflict(_)), "{error:?}");
+        assert!(!error.retryable());
+        assert_eq!(
+            error.message(),
+            "The approved form changed. Reload before submitting."
+        );
+        assert_eq!(*calls.lock().unwrap(), 1);
+    }
+
+    struct Plan {
+        replies: Arc<Mutex<VecDeque<Result<TransportResponse, String>>>>,
+        bodies: Arc<Mutex<Vec<String>>>,
+        keys: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Transport for Plan {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            Err("unused".to_owned())
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.bodies.lock().unwrap().push(body.to_owned());
+            self.keys.lock().unwrap().push(
+                headers
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+                    .map(|(_, value)| value.clone())
+                    .unwrap_or_default(),
+            );
+            self.replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Err("no reply planned".to_owned()))
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("unused".to_owned())
+        }
+    }
+
+    fn receipt_reply(body: &str) -> Result<TransportResponse, String> {
+        Ok(TransportResponse {
+            status: 201,
+            body: body.to_owned(),
+        })
+    }
+
+    fn plan_port(
+        replies: Vec<Result<TransportResponse, String>>,
+    ) -> (HttpFormPort<Plan>, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<String>>>) {
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let keys = Arc::new(Mutex::new(Vec::new()));
+        let port = HttpFormPort::new(Plan {
+            replies: Arc::new(Mutex::new(replies.into_iter().collect())),
+            bodies: bodies.clone(),
+            keys: keys.clone(),
+        });
+        (port, bodies, keys)
+    }
+
+    fn recovery_submission() -> Submission {
+        Submission {
+            contact_name: "Ada Lovelace".into(),
+            contact_detail: "ada@example.invalid".into(),
+            brief: "Please help with delivery".into(),
+            consent: true,
+            source: "Direct web form".into(),
+            campaign_id: None,
+        }
+    }
+
+    #[test]
+    fn lost_response_stays_uncertain_then_exact_replay_recovers_receipt() {
+        let (port, bodies, keys) = plan_port(vec![
+            Err("lost response".to_owned()),
+            receipt_reply(r#"{"data":{"id":"lead-1","status":"pending"}}"#),
+        ]);
+        let config = Config::new("https://acme.example.test", "acme", "form-1")
+            .with_origin("https://acme.example.test");
+        let submission = recovery_submission();
+        let key = "pubform-0123456789abcdef0123456789abcdef";
+        let error = port.submit(&config, 2, &submission, key).unwrap_err();
+        assert!(matches!(error, FormError::Unavailable(_)), "{error:?}");
+        assert!(error.retryable());
+        assert_eq!(error.message(), "Form service is unavailable.");
+        assert_eq!(bodies.lock().unwrap().len(), 1);
+        let receipt = port.submit(&config, 2, &submission, key).unwrap();
+        assert_eq!(receipt.id, "lead-1");
+        assert_eq!(receipt.status, "pending");
+        let bodies = bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0], bodies[1]);
+        assert!(bodies[0].contains("\"formVersion\":2"), "{}", bodies[0]);
+        let keys = keys.lock().unwrap();
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0], key);
+        assert_eq!(keys[1], key);
+    }
+
+    #[test]
+    fn malformed_acknowledgement_recovers_by_exact_receipt_replay() {
+        let (port, bodies, _keys) = plan_port(vec![
+            receipt_reply(r#"{"data":{"id":"lead-1","status":"pending","extra":1}}"#),
+            receipt_reply(r#"{"data":{"id":"lead-1","status":"pending"}}"#),
+        ]);
+        let config = Config::new("https://acme.example.test", "acme", "form-1")
+            .with_origin("https://acme.example.test");
+        let submission = recovery_submission();
+        let key = "pubform-0123456789abcdef0123456789abcdef";
+        let error = port.submit(&config, 2, &submission, key).unwrap_err();
+        assert!(matches!(error, FormError::Unavailable(_)), "{error:?}");
+        assert!(error.retryable());
+        assert_eq!(error.message(), "invalid form acknowledgement");
+        assert_eq!(bodies.lock().unwrap().len(), 1);
+        let receipt = port.submit(&config, 2, &submission, key).unwrap();
+        assert_eq!(receipt.id, "lead-1");
+        assert_eq!(receipt.status, "pending");
+        let bodies = bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0], bodies[1]);
+    }
+
+    #[test]
+    fn submit_rejects_cross_holding_scope_before_transport() {
+        let calls = Arc::new(Mutex::new(0usize));
+        let stub = Stub {
+            reply: (
+                201,
+                r#"{"data":{"id":"lead-1","status":"pending"}}"#.to_owned(),
+            ),
+            calls: calls.clone(),
+        };
+        let port = HttpFormPort::new(stub);
+        let key = "pubform-0123456789abcdef0123456789abcdef";
+        for config in [
+            Config::new("https://acme.example.test", "acme", "form-1")
+                .with_origin("https://north.example.test"),
+            Config::new("", "acme", "form-1").with_origin("https://northstar.jesadakorn.com"),
+        ] {
+            let error = port
+                .submit(&config, 2, &recovery_submission(), key)
+                .unwrap_err();
+            assert!(matches!(error, FormError::Invalid(_)), "{error:?}");
+            assert_eq!(error.message(), "Form holding link does not match.");
+        }
+        let load_error = port
+            .load(&Config::new("https://acme.jesadakorn.com", "northstar", "form-1"))
+            .unwrap_err();
+        assert!(
+            matches!(load_error, FormError::Invalid(_)),
+            "{load_error:?}"
+        );
+        assert_eq!(load_error.message(), "Form holding link does not match.");
+        for origin in [
+            "https://acme.jesadakorn.com\r\nx-erpx-context-record: stale-record",
+            "http://acme.jesadakorn.com",
+        ] {
+            let error = port
+                .load(
+                    &Config::new("https://acme.jesadakorn.com", "northstar", "form-1")
+                        .with_origin(origin),
+                )
+                .unwrap_err();
+            assert!(matches!(error, FormError::Invalid(_)), "{origin:?}: {error:?}");
+            assert_eq!(
+                error.message(),
+                "Form holding link does not match.",
+                "{origin:?}"
+            );
+        }
+        assert_eq!(*calls.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn registered_holding_scope_submits_with_campaign_tracking() {
+        let (port, bodies, _keys) = plan_port(vec![receipt_reply(
+            r#"{"data":{"id":"lead-1","status":"pending"}}"#,
+        )]);
+        let config = Config::new("https://acme.jesadakorn.com", "acme", "form-1")
+            .with_origin("https://acme.jesadakorn.com");
+        let mut submission = recovery_submission();
+        submission.campaign_id = Some("camp-1".into());
+        let receipt = port
+            .submit(
+                &config,
+                2,
+                &submission,
+                "pubform-0123456789abcdef0123456789abcdef",
+            )
+            .unwrap();
+        assert_eq!(receipt.id, "lead-1");
+        let bodies = bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 1);
+        assert!(
+            bodies[0].contains("\"campaignId\":\"camp-1\""),
+            "{}",
+            bodies[0]
+        );
+    }
+
+    #[test]
+    fn receipt_rejects_envelope_siblings_of_the_exact_acknowledgement() {
+        for body in [
+            r#"{"data":{"id":"lead-1","status":"pending"},"extra":1}"#,
+            r#"{"data":{"id":"lead-1","status":"pending"},"error":{"code":"X","message":"y"}}"#,
+        ] {
+            let error = parse_receipt(body).unwrap_err();
+            assert!(
+                matches!(error, FormError::Unavailable(_)),
+                "{body}: {error:?}"
+            );
+            assert!(error.retryable(), "{body}");
+            assert_eq!(error.message(), "invalid form response", "{body}");
+        }
+    }
+
+    #[test]
+    fn non_created_acknowledgement_recovers_by_exact_receipt_replay() {
+        let (port, bodies, _keys) = plan_port(vec![
+            Ok(TransportResponse {
+                status: 200,
+                body: r#"{"data":{"id":"lead-1","status":"pending"}}"#.to_owned(),
+            }),
+            receipt_reply(r#"{"data":{"id":"lead-1","status":"pending"}}"#),
+        ]);
+        let config = Config::new("https://acme.example.test", "acme", "form-1")
+            .with_origin("https://acme.example.test");
+        let submission = recovery_submission();
+        let key = "pubform-0123456789abcdef0123456789abcdef";
+        let error = port.submit(&config, 2, &submission, key).unwrap_err();
+        assert!(matches!(error, FormError::Unavailable(_)), "{error:?}");
+        assert!(error.retryable());
+        assert_eq!(error.message(), "invalid form acknowledgement");
+        let receipt = port.submit(&config, 2, &submission, key).unwrap();
+        assert_eq!(receipt.id, "lead-1");
+        let bodies = bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0], bodies[1]);
     }
 
     fn presentation_body_full(
@@ -1272,5 +1714,199 @@ mod tests {
         let error = port.load(&remote).unwrap_err();
         assert!(matches!(error, FormError::Invalid(_)), "{error:?}");
         assert_eq!(*calls.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn invalid_context_user_replacement_clears_stale_actor() {
+        let config = Config::new("https://acme.example.test", "acme", "form-1");
+        let user = |port: &HttpFormPort<Stub>| {
+            port.headers(&config)
+                .into_iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                .map(|(_, value)| value)
+                .collect::<Vec<_>>()
+        };
+        let stub = || Stub {
+            reply: (200, String::new()),
+            calls: Arc::new(Mutex::new(0)),
+        };
+        for replacement in ["", "bad\nuser", "éser", " ", "bad user", " user-1", "user-1 "] {
+            let port = HttpFormPort::new(stub())
+                .with_context_user("stale-user")
+                .with_context_user(replacement);
+            assert_eq!(user(&port), Vec::<String>::new(), "{replacement:?}");
+        }
+        let overlong = "x".repeat(257);
+        let port = HttpFormPort::new(stub())
+            .with_context_user("stale-user")
+            .with_context_user(overlong.as_str());
+        assert_eq!(user(&port), Vec::<String>::new());
+        let port = HttpFormPort::new(stub())
+            .with_context_user("stale-user")
+            .with_context_user("u-1");
+        assert_eq!(user(&port), vec!["u-1".to_owned()]);
+    }
+
+    struct Capture {
+        sent: Arc<Mutex<Vec<Vec<(String, String)>>>>,
+        get_body: String,
+        post_body: String,
+    }
+
+    impl Transport for Capture {
+        fn get(
+            &self,
+            _url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.sent.lock().unwrap().push(headers.to_vec());
+            Ok(TransportResponse {
+                status: 200,
+                body: self.get_body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.sent.lock().unwrap().push(headers.to_vec());
+            Ok(TransportResponse {
+                status: 201,
+                body: self.post_body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.sent.lock().unwrap().push(headers.to_vec());
+            Ok(TransportResponse {
+                status: 200,
+                body: self.post_body.clone(),
+            })
+        }
+    }
+
+    fn header_values(sent: &[(String, String)], name: &str) -> Vec<String> {
+        sent.iter()
+            .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+            .collect()
+    }
+
+    #[test]
+    fn load_and_submit_never_send_stale_record_and_keep_fresh_user_once() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let capture = Capture {
+            sent: sent.clone(),
+            get_body: presentation_body(
+                json!({"id":"content-1","version":3,"headline":"Approved hi"}),
+            ),
+            post_body: r#"{"data":{"id":"lead-1","status":"pending"}}"#.to_owned(),
+        };
+        let port = HttpFormPort::new(capture).with_context_user("u-1");
+        let config = Config::new("https://acme.example.test", "acme", "form-1")
+            .with_origin("https://acme.example.test");
+        port.load(&config).unwrap();
+        port.submit(
+            &config,
+            2,
+            &Submission {
+                contact_name: "Ada Lovelace".into(),
+                contact_detail: "ada@example.invalid".into(),
+                brief: "Please help with delivery".into(),
+                consent: true,
+                source: "Direct web form".into(),
+                campaign_id: None,
+            },
+            "pubform-0123456789abcdef0123456789abcdef",
+        )
+        .unwrap();
+        let calls = sent.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        for headers in calls.iter() {
+            assert_eq!(
+                header_values(headers, "x-erpx-context-record"),
+                Vec::<String>::new()
+            );
+            assert_eq!(
+                header_values(headers, "x-erpx-context-user"),
+                vec!["u-1".to_owned()]
+            );
+        }
+        assert_eq!(
+            header_values(&calls[1], "content-type"),
+            vec!["application/json".to_owned()]
+        );
+        assert_eq!(header_values(&calls[1], "idempotency-key").len(), 1);
+        assert_eq!(
+            header_values(&calls[1], "origin"),
+            vec!["https://acme.example.test".to_owned()]
+        );
+    }
+
+    #[test]
+    fn load_ignores_crlf_origin_host_injection_and_uses_base_authority() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let capture = Capture {
+            sent: sent.clone(),
+            get_body: presentation_body(
+                json!({"id":"content-1","version":3,"headline":"Approved hi"}),
+            ),
+            post_body: String::new(),
+        };
+        let port = HttpFormPort::new(capture);
+        let config = Config::new("https://acme.example.test", "acme", "form-1")
+            .with_origin("https://acme.example.test\r\nx-erpx-context-record: stale-record");
+        port.load(&config).unwrap();
+        let calls = sent.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            header_values(&calls[0], "host"),
+            vec!["acme.example.test".to_owned()]
+        );
+        assert_eq!(
+            header_values(&calls[0], "x-erpx-context-record"),
+            Vec::<String>::new()
+        );
+        assert!(calls[0]
+            .iter()
+            .all(|(_, value)| !value.contains("stale-record")));
+    }
+
+    #[test]
+    fn load_and_submit_send_exact_registered_host_and_origin() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let capture = Capture {
+            sent: sent.clone(),
+            get_body: presentation_body(
+                json!({"id":"content-1","version":3,"headline":"Approved hi"}),
+            ),
+            post_body: r#"{"data":{"id":"lead-1","status":"pending"}}"#.to_owned(),
+        };
+        let port = HttpFormPort::new(capture);
+        let config = Config::new("https://acme.jesadakorn.com:443", "acme", "form-1")
+            .with_origin("https://ACME.JESADAKORN.COM:443");
+        port.load(&config).unwrap();
+        port.submit(&config, 2, &recovery_submission(), "pubform-0123456789abcdef0123456789abcdef")
+            .unwrap();
+        let calls = sent.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        for headers in calls.iter() {
+            assert_eq!(
+                header_values(headers, "host"),
+                vec!["acme.jesadakorn.com".to_owned()]
+            );
+        }
+        assert_eq!(
+            header_values(&calls[1], "origin"),
+            vec!["https://acme.jesadakorn.com".to_owned()]
+        );
     }
 }

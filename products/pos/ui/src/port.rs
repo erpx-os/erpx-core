@@ -2,8 +2,8 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use erpx_client::{Context, Transport, TransportResponse};
-use erpx_client::wire::{command_key, error_message, escape, valid_command_key};
+use erpx_client::{Context, ContextIdentity, Transport, TransportResponse};
+use erpx_client::wire::{command_key, error_message, escape, public_headers, valid_command_key};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +74,25 @@ pub struct Line {
     pub price_minor: i64,
     pub discount_minor: i64,
     pub subtotal_minor: i64,
+    pub note: String,
+    pub modifiers: Vec<LineModifier>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineModifier {
+    pub id: String,
+    pub name: String,
+    pub price_minor: i64,
+    pub quantity: i64,
+    pub group_id: Option<String>,
+    pub group_name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModifierSelection {
+    pub group_id: Option<String>,
+    pub choice_id: String,
+    pub quantity: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,6 +125,7 @@ pub struct Ticket {
     pub version: i64,
     pub can_sell: bool,
     pub can_approve: bool,
+    pub room_charge_enabled: bool,
     pub refunds: Vec<Refund>,
     pub refunds_known: bool,
 }
@@ -297,6 +317,15 @@ pub struct SettingsSave {
     pub expected_version: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BootstrapSetup {
+    pub register_id: Option<String>,
+    pub warehouse_id: Option<String>,
+    pub bank_account_id: Option<String>,
+    pub mode: String,
+    pub register_name: Option<String>,
+}
+
 pub const SETTINGS_ACCOUNT_KEYS: [&str; 18] = [
     "chartId",
     "cash",
@@ -426,7 +455,7 @@ pub struct StartupWorkspace {
     pub branches: Vec<(String, String)>,
     pub warehouses: Vec<StartupWarehouse>,
     pub products: Vec<StartupProduct>,
-    pub registers: Vec<(String, String, bool)>,
+    pub registers: Vec<(String, String, bool, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -919,6 +948,26 @@ pub struct CustomerHit {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushPreferences {
+    pub enabled: bool,
+    pub work_enabled: bool,
+    pub mention_enabled: bool,
+    pub system_enabled: bool,
+    pub calendar_enabled: bool,
+    pub notice_enabled: bool,
+    pub quiet_start_minute: Option<i64>,
+    pub quiet_end_minute: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushSettings {
+    pub available: bool,
+    pub public_key: Option<String>,
+    pub preferences: Option<PushPreferences>,
+    pub device_count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PosError {
     Unauthorized,
     Forbidden,
@@ -946,6 +995,9 @@ impl std::error::Error for PosError {}
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, PosError>> + Send + 'a>>;
 
 pub trait PosPort: Send + Sync {
+    fn scope_stamp(&self) -> String {
+        String::new()
+    }
     fn list_sales<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, SalePage>;
     fn get_sale<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Sale>>;
     fn list_shifts<'a>(&'a self) -> Fut<'a, ShiftPage>;
@@ -1022,6 +1074,52 @@ pub trait PosPort: Send + Sync {
         Box::pin(async move {
             Err(PosError::Unavailable(
                 "Quantity saving is not available on this connection.".to_owned(),
+            ))
+        })
+    }
+    fn add_line_with_modifiers<'a>(
+        &'a self,
+        sale: &'a str,
+        version: i64,
+        product: &'a str,
+        quantity_milli: i64,
+        discount_minor: i64,
+        note: &'a str,
+        modifiers: &'a [ModifierSelection],
+    ) -> Fut<'a, ()> {
+        let _ = (sale, version, product, quantity_milli, discount_minor, note, modifiers);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Adding a line with options is not available on this connection.".to_owned(),
+            ))
+        })
+    }
+    fn update_line<'a>(
+        &'a self,
+        sale: &'a str,
+        version: i64,
+        line: &'a str,
+        quantity_milli: i64,
+        discount_minor: i64,
+        note: &'a str,
+        modifiers: Option<&'a [ModifierSelection]>,
+        expected_price_minor: Option<i64>,
+        expected_catalog_version: Option<i64>,
+    ) -> Fut<'a, ()> {
+        let _ = (
+            sale,
+            version,
+            line,
+            quantity_milli,
+            discount_minor,
+            note,
+            modifiers,
+            expected_price_minor,
+            expected_catalog_version,
+        );
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Line option updates are not available on this connection.".to_owned(),
             ))
         })
     }
@@ -1168,6 +1266,27 @@ pub trait PosPort: Send + Sync {
         Box::pin(async move {
             Err(PosError::Unavailable(
                 "This payment method is not available on this connection.".to_owned(),
+            ))
+        })
+    }
+    fn retry_payment<'a>(
+        &'a self,
+        payment: &'a str,
+        version: i64,
+        payer_email: Option<&'a str>,
+    ) -> Fut<'a, ()> {
+        let _ = (payment, version, payer_email);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Retrying the payment is not available on this connection.".to_owned(),
+            ))
+        })
+    }
+    fn cancel_payment<'a>(&'a self, payment: &'a str, version: i64) -> Fut<'a, ()> {
+        let _ = (payment, version);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Cancelling the payment is not available on this connection.".to_owned(),
             ))
         })
     }
@@ -1434,6 +1553,13 @@ pub trait PosPort: Send + Sync {
             ))
         })
     }
+    fn bootstrap_settings<'a>(&'a self, _setup: &'a BootstrapSetup) -> Fut<'a, String> {
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Setting up POS is not available on this connection.".to_owned(),
+            ))
+        })
+    }
     fn get_initial_stock<'a>(
         &'a self,
         _warehouse: Option<&'a str>,
@@ -1529,6 +1655,21 @@ pub trait PosPort: Send + Sync {
             ))
         })
     }
+    fn submit_room_charge_with_operation<'a>(
+        &'a self,
+        request: &'a RoomChargeSubmit,
+        sale_operation_id: Option<&'a str>,
+    ) -> Fut<'a, RoomChargeSubmitReply> {
+        match sale_operation_id {
+            None => self.submit_room_charge(request),
+            Some(_) => Box::pin(async move {
+                Err(PosError::Unavailable(
+                    "Room-charge submission with a sale operation is unavailable in this port."
+                        .to_owned(),
+                ))
+            }),
+        }
+    }
     fn pair_status<'a>(&'a self, _pair_id: &'a str, _command_id: &'a str) -> Fut<'a, PairStatus> {
         Box::pin(async move {
             Err(PosError::Unavailable(
@@ -1574,6 +1715,13 @@ pub trait PosPort: Send + Sync {
         Box::pin(async move {
             Err(PosError::Unavailable(
                 "Package access is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+    fn get_push_settings<'a>(&'a self) -> Fut<'a, PushSettings> {
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Notification settings are unavailable in this port.".to_owned(),
             ))
         })
     }
@@ -1716,21 +1864,21 @@ impl<T: Transport> HttpPosPort<T> {
             && user_id.chars().all(|ch| (' '..='~').contains(&ch))
         {
             self.context_user = Some(user_id);
+        } else {
+            self.context_user = None;
         }
         self
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
+        let mut blocked: Vec<&str> = CTX_HEADERS.iter().copied().collect();
+        blocked.extend([
+            "x-erpx-context-user",
+            "x-erpx-requested-company",
+            "x-erpx-context-role",
+            "x-erpx-context-roles",
+        ]);
+        let mut out = public_headers(&self.headers, &blocked);
         if let Some(context) = &self.context {
             out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
             out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
@@ -1759,14 +1907,7 @@ impl<T: Transport> HttpPosPort<T> {
             }
         }
         if let Some(user_id) = &self.context_user {
-            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
             out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
-        }
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
         }
         out
     }
@@ -1859,6 +2000,115 @@ impl<T: Transport> HttpPosPort<T> {
             return Ok(reply);
         }
         Err(map_status(reply.status, &reply.body))
+    }
+
+    fn submit_room_charge_wire(
+        &self,
+        request: &RoomChargeSubmit,
+        operation: Option<&str>,
+    ) -> Result<RoomChargeSubmitReply, PosError> {
+        if !room_charge_submit_ok(request)
+            || operation.is_some_and(|value| !pair_text(value))
+        {
+            return Err(PosError::Invalid(
+                "Review the room charge and try again.".into(),
+            ));
+        }
+        if !pair_scope_ok(&self.send_headers()) {
+            return Err(PosError::Invalid(
+                "Select an authorized POS branch workspace.".into(),
+            ));
+        }
+        let mut body = serde_json::json!({
+            "command_id": request.command_id,
+            "pair_id": request.pair_id,
+            "amount_minor": request.amount_minor,
+            "property_id": request.property_id,
+            "stay_id": request.stay_id,
+            "account_id": request.account_id,
+        });
+        if let Some(operation) = operation {
+            body["sale_operation_id"] = Value::String(operation.to_owned());
+        }
+        let reply = match self.post_pair_submit(&body.to_string(), &request.command_id) {
+            Ok(reply) => reply,
+            Err(error) => {
+                let lost = matches!(
+                    &error,
+                    PosError::Unavailable(message)
+                        if message.starts_with("Room-charge outcome unknown")
+                );
+                if lost && operation.is_none() {
+                    if let Some(found) =
+                        self.room_charge_reply_of_status(request, &request.command_id, None)
+                    {
+                        return Ok(found);
+                    }
+                }
+                return Err(error);
+            }
+        };
+        let reply = room_charge_submit_of(&reply.body, request, operation)?;
+        if reply.status == PairCommandStatus::AwaitingOutcome {
+            let command_id = reply.command_id.clone();
+            let hash = reply.payload_hash.clone();
+            if let Some(found) =
+                self.room_charge_reply_of_status(request, &command_id, Some(&hash))
+            {
+                return Ok(found);
+            }
+        }
+        Ok(reply)
+    }
+
+    fn pair_status_wire(
+        &self,
+        pair_id: &str,
+        command_id: &str,
+    ) -> Result<PairStatus, PosError> {
+        let reply = self.get_pair_status(pair_id, command_id)?;
+        let company = self
+            .context
+            .as_ref()
+            .map(|context| context.company().to_owned());
+        pair_status_of(
+            &reply.body,
+            pair_id,
+            command_id,
+            company.as_deref(),
+            self.context_user.as_deref(),
+        )
+    }
+
+    fn room_charge_reply_of_status(
+        &self,
+        request: &RoomChargeSubmit,
+        command_id: &str,
+        payload_hash: Option<&str>,
+    ) -> Option<RoomChargeSubmitReply> {
+        let status = self.pair_status_wire(&request.pair_id, command_id).ok()?;
+        if payload_hash.is_some_and(|hash| hash != status.payload_hash) {
+            return None;
+        }
+        let receipt = status.receipt.as_ref().map(|found| RoomChargeReceipt {
+            command_id: status.command_id.clone(),
+            pair_id: status.pair_id.clone(),
+            package_id: "pos".to_owned(),
+            kind: "charge_to_room".to_owned(),
+            payload_hash: status.payload_hash.clone(),
+            outcome: found.outcome,
+            reason: found.reason.clone(),
+            recorded_at: found.recorded_at,
+            checked_at: found.checked_at,
+        });
+        Some(RoomChargeSubmitReply {
+            command_id: status.command_id,
+            status: status.status,
+            payload_hash: status.payload_hash,
+            held: status.held,
+            inbox_sync: status.inbox_sync,
+            receipt,
+        })
     }
 
     fn get_pair_status(
@@ -2011,6 +2261,28 @@ impl<T: Transport> HttpPosPort<T> {
         let reply = self
             .transport
             .get(&self.settings_url(), &self.send_headers())
+            .map_err(PosError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(map_status(reply.status, &reply.body))
+    }
+
+    fn push_url(&self) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/push",
+            self.base,
+            escape(&self.slug)
+        )
+    }
+
+    fn get_push_reply(&self) -> Result<TransportResponse, PosError> {
+        if self.slug.is_empty() {
+            return Err(PosError::Invalid("holding slug is required".into()));
+        }
+        let reply = self
+            .transport
+            .get(&self.push_url(), &self.send_headers())
             .map_err(PosError::Unavailable)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
@@ -2223,6 +2495,11 @@ impl<T: Transport> HttpPosPort<T> {
         let suffix = format!("?sale={}", escape(sale));
         let reply = self.get_front(&suffix)?;
         let data = data_of(&reply.body)?;
+        let company = self
+            .context
+            .as_ref()
+            .map(|context| context.company().to_owned());
+        scope_ok(&data, company.as_deref())?;
         let mut out = Vec::new();
         for row in rows_of(data.get("refunds"), "refunds")? {
             let refund = refund_of(row)
@@ -2261,6 +2538,12 @@ fn pair_hex64(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn canonical_room_charge_id(value: &str) -> bool {
+    value
+        .strip_prefix("pos-room-charge-")
+        .is_some_and(pair_hex64)
 }
 
 fn room_charge_submit_ok(request: &RoomChargeSubmit) -> bool {
@@ -2332,7 +2615,9 @@ fn pair_inbox_sync_of(root: &Value, command_id: &str) -> Option<PairInboxSync> {
 fn room_charge_receipt_of(
     row: &Value,
     request: &RoomChargeSubmit,
+    bound_id: &str,
     hash: &str,
+    operation: Option<&str>,
 ) -> Option<RoomChargeReceipt> {
     let command_id = req_text(row, "command_id")?;
     let pair_id = req_text(row, "pair_id")?;
@@ -2344,9 +2629,15 @@ fn room_charge_receipt_of(
     let reason = opt_reason(row)?;
     let recorded_at = present_minor(row, &["recorded_at"])?;
     let checked_at = present_minor(row, &["checked_at"])?;
-    if command_id != request.command_id
+    let receipt_echo = match row.get("sale_operation_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        _ => return None,
+    };
+    if command_id != bound_id
         || pair_id != request.pair_id
         || payload_hash != hash
+        || receipt_echo.is_some_and(|echo| Some(echo.as_str()) != operation)
         || recorded_at < 0
         || checked_at < 0
     {
@@ -2368,6 +2659,7 @@ fn room_charge_receipt_of(
 fn room_charge_submit_of(
     body: &str,
     request: &RoomChargeSubmit,
+    operation: Option<&str>,
 ) -> Result<RoomChargeSubmitReply, PosError> {
     let bad = || PosError::Unavailable("malformed room-charge reply".to_owned());
     let root: Value = serde_json::from_str(body).map_err(|_| bad())?;
@@ -2382,14 +2674,35 @@ fn room_charge_submit_of(
     let payload_hash = req_text(&root, "payload_hash")
         .filter(|value| pair_hex64(value))
         .ok_or_else(bad)?;
-    if command_id != request.command_id {
-        return Err(bad());
-    }
+    let echo = match root.get("sale_operation_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        _ => return Err(bad()),
+    };
+    let bound_id = match operation {
+        Some(operation) => {
+            if echo.as_deref() != Some(operation)
+                || !canonical_room_charge_id(&command_id)
+            {
+                return Err(bad());
+            }
+            command_id.clone()
+        }
+        None => {
+            if echo.is_some() || command_id != request.command_id {
+                return Err(bad());
+            }
+            command_id.clone()
+        }
+    };
     let held = pair_held_of(&root).ok_or_else(bad)?;
-    let inbox_sync = pair_inbox_sync_of(&root, &request.command_id).ok_or_else(bad)?;
+    let inbox_sync = pair_inbox_sync_of(&root, &bound_id).ok_or_else(bad)?;
     let receipt = match root.get("receipt") {
         Some(Value::Null) | None => None,
-        Some(row) => Some(room_charge_receipt_of(row, request, &payload_hash).ok_or_else(bad)?),
+        Some(row) => Some(
+            room_charge_receipt_of(row, request, &bound_id, &payload_hash, operation)
+                .ok_or_else(bad)?,
+        ),
     };
     if pair_terminal(status) != receipt.is_some()
         || receipt
@@ -2518,6 +2831,11 @@ fn line_of(row: &Value) -> Option<Line> {
         return None;
     }
     let name = text_of(row, &["name"]);
+    let note = match row.get("note") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) if text.chars().count() <= 500 => text.clone(),
+        Some(_) => return None,
+    };
     Some(Line {
         id: id.clone(),
         fulfillment_state: text_of(row, &["fulfillment_state", "fulfillmentState"]),
@@ -2531,7 +2849,103 @@ fn line_of(row: &Value) -> Option<Line> {
         price_minor: present_minor(row, &["price_minor", "priceMinor"])?,
         discount_minor: present_minor(row, &["discount_minor", "discountMinor"])?,
         subtotal_minor: present_minor(row, &["subtotal_minor", "subtotalMinor"])?,
+        note,
+        modifiers: line_modifiers_of(row)?,
     })
+}
+
+fn modifier_label_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.encode_utf16().count() <= 200
+        && !value.chars().any(char::is_control)
+}
+
+fn modifier_group_of(row: &Value, key: &str) -> Option<Option<String>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(text)) if modifier_label_ok(text) => Some(Some(text.clone())),
+        Some(_) => None,
+    }
+}
+
+fn line_modifiers_of(row: &Value) -> Option<Vec<LineModifier>> {
+    let raw = match row.get("modifiers_json").or_else(|| row.get("modifiersJson")) {
+        None | Some(Value::Null) => return Some(Vec::new()),
+        Some(Value::String(text)) if text.trim().is_empty() => return Some(Vec::new()),
+        Some(Value::String(text)) => serde_json::from_str::<Value>(text).ok()?,
+        Some(value @ Value::Array(_)) => value.clone(),
+        Some(_) => return None,
+    };
+    let rows = raw.as_array()?;
+    if rows.len() > 100 {
+        return None;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for entry in rows {
+        if !entry.is_object() {
+            return None;
+        }
+        let id = entry.get("id").and_then(Value::as_str)?;
+        let name = entry.get("name").and_then(Value::as_str)?;
+        if !modifier_label_ok(id) || !modifier_label_ok(name) || !seen.insert(id.to_owned()) {
+            return None;
+        }
+        let price_minor = present_minor(entry, &["priceMinor", "price_minor"])?;
+        if !(0..=9_007_199_254_740_991).contains(&price_minor) {
+            return None;
+        }
+        let quantity = match entry.get("quantity") {
+            None | Some(Value::Null) => 1,
+            Some(Value::Number(_)) => {
+                let found = entry.get("quantity").and_then(Value::as_i64)?;
+                if !(1..=99).contains(&found) {
+                    return None;
+                }
+                found
+            }
+            Some(_) => return None,
+        };
+        out.push(LineModifier {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            price_minor,
+            quantity,
+            group_id: modifier_group_of(entry, "groupId")?,
+            group_name: modifier_group_of(entry, "groupName")?,
+        });
+    }
+    Some(out)
+}
+
+fn modifier_selections_value(selections: &[ModifierSelection]) -> Result<Value, PosError> {
+    let invalid = || PosError::Invalid("Review the selected product options.".to_owned());
+    if selections.len() > 3000 {
+        return Err(invalid());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for selection in selections {
+        if !modifier_label_ok(&selection.choice_id)
+            || !(1..=99).contains(&selection.quantity)
+            || selection
+                .group_id
+                .as_ref()
+                .is_some_and(|group| !modifier_label_ok(group))
+            || !seen.insert(selection.choice_id.clone())
+        {
+            return Err(invalid());
+        }
+        let mut entry = serde_json::json!({
+            "choiceId": selection.choice_id,
+            "quantity": selection.quantity,
+        });
+        if let Some(group) = &selection.group_id {
+            entry["groupId"] = Value::String(group.clone());
+        }
+        out.push(entry);
+    }
+    Ok(Value::Array(out))
 }
 
 fn refund_of(row: &Value) -> Option<Refund> {
@@ -2615,6 +3029,13 @@ fn kitchen_of(row: &Value) -> Option<KitchenItem> {
 fn perm_of(data: &Value, key: &str) -> bool {
     data.get("permissions")
         .and_then(|permissions| permissions.get(key))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn room_charge_enabled_of(data: &Value) -> bool {
+    data.get("entitlements")
+        .and_then(|entitlements| entitlements.get("roomChargeEnabled"))
         .and_then(Value::as_bool)
         .unwrap_or(false)
 }
@@ -2747,6 +3168,97 @@ fn data_of(body: &str) -> Result<Value, PosError> {
     root.get("data")
         .cloned()
         .ok_or_else(|| PosError::Unavailable("missing data envelope".into()))
+}
+
+fn scope_ok(data: &Value, company: Option<&str>) -> Result<(), PosError> {
+    let found = data.get("companyId").and_then(Value::as_str);
+    if company.is_some_and(|want| found.is_some_and(|found| found != want)) {
+        return Err(PosError::Unavailable("workspace company mismatch".to_owned()));
+    }
+    Ok(())
+}
+
+fn push_bad() -> PosError {
+    PosError::Unavailable("invalid notification settings".into())
+}
+
+fn push_minute_of(row: &Value, key: &str) -> Option<Option<i64>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(value) => {
+            let minute = value.as_i64()?;
+            if (0..=1439).contains(&minute) {
+                Some(Some(minute))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn push_quiet_ok(start: Option<i64>, end: Option<i64>) -> bool {
+    match (start, end) {
+        (None, None) => true,
+        (Some(start), Some(end)) => {
+            (0..=1439).contains(&start) && (0..=1439).contains(&end) && start != end
+        }
+        _ => false,
+    }
+}
+
+fn push_preferences_of(row: &Value) -> Option<PushPreferences> {
+    let prefs = PushPreferences {
+        enabled: row.get("enabled")?.as_bool()?,
+        work_enabled: row.get("work_enabled")?.as_bool()?,
+        mention_enabled: row.get("mention_enabled")?.as_bool()?,
+        system_enabled: row.get("system_enabled")?.as_bool()?,
+        calendar_enabled: row.get("calendar_enabled")?.as_bool()?,
+        notice_enabled: row.get("notice_enabled")?.as_bool()?,
+        quiet_start_minute: push_minute_of(row, "quiet_start_minute")?,
+        quiet_end_minute: push_minute_of(row, "quiet_end_minute")?,
+    };
+    if push_quiet_ok(prefs.quiet_start_minute, prefs.quiet_end_minute) {
+        Some(prefs)
+    } else {
+        None
+    }
+}
+
+fn push_settings_of(body: &str) -> Result<PushSettings, PosError> {
+    let data = data_of(body)?;
+    let available = data
+        .get("available")
+        .and_then(Value::as_bool)
+        .ok_or_else(push_bad)?;
+    let public_key = match data.get("publicKey") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let key = value.as_str().ok_or_else(push_bad)?;
+            if key.is_empty() || key.len() > 512 || key.chars().any(char::is_control) {
+                return Err(push_bad());
+            }
+            Some(key.to_owned())
+        }
+    };
+    let preferences = match data.get("preferences") {
+        None | Some(Value::Null) => None,
+        Some(row) if row.is_object() => Some(push_preferences_of(row).ok_or_else(push_bad)?),
+        Some(_) => return Err(push_bad()),
+    };
+    let device_count = data
+        .get("deviceCount")
+        .and_then(Value::as_i64)
+        .filter(|count| (0..=1_000_000).contains(count))
+        .ok_or_else(push_bad)?;
+    if !available && (public_key.is_some() || preferences.is_some() || device_count != 0) {
+        return Err(push_bad());
+    }
+    Ok(PushSettings {
+        available,
+        public_key,
+        preferences,
+        device_count,
+    })
 }
 
 fn sale_receipt(body: &str, sale: &str, version: i64) -> Result<(), PosError> {
@@ -2900,29 +3412,167 @@ fn open_receipt(body: &str) -> Result<String, PosError> {
     Ok(id.to_owned())
 }
 
-fn complete_receipt(body: &str, sale: &str, version: i64) -> Result<(), PosError> {
+fn bootstrap_receipt(body: &str, setup: &BootstrapSetup, company: &str) -> Result<String, PosError> {
+    fn bad() -> PosError {
+        PosError::Unavailable("POS setup receipt mismatch".to_owned())
+    }
     let data = data_of(body)?;
+    let text = |key: &str| -> Result<String, PosError> {
+        data.get(key)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty() && value.chars().count() <= 200)
+            .map(str::to_owned)
+            .ok_or_else(bad)
+    };
+    if text("id")? != company || text("mode")? != setup.mode {
+        return Err(bad());
+    }
+    let register_id = text("registerId")?;
+    text("registerName")?;
+    let warehouse_id = text("warehouseId")?;
+    let bank_account_id = text("bankAccountId")?;
+    let reused = data
+        .get("registerReused")
+        .and_then(Value::as_bool)
+        .ok_or_else(bad)?;
+    let created = data
+        .get("accountsCreated")
+        .and_then(Value::as_array)
+        .ok_or_else(bad)?;
+    if created.len() > 11 {
+        return Err(bad());
+    }
+    for row in created {
+        let item = row.as_object().ok_or_else(bad)?;
+        if item.len() != 4 {
+            return Err(bad());
+        }
+        for key in ["id", "code", "name", "category"] {
+            if item
+                .get(key)
+                .and_then(Value::as_str)
+                .is_none_or(|value| value.is_empty() || value.chars().count() > 200)
+            {
+                return Err(bad());
+            }
+        }
+    }
+    if setup.register_id.as_deref().is_some_and(|id| id != register_id) {
+        return Err(bad());
+    }
+    if setup.register_id.is_some() && !reused {
+        return Err(bad());
+    }
+    if setup.warehouse_id.as_deref().is_some_and(|id| id != warehouse_id) {
+        return Err(bad());
+    }
+    if setup.bank_account_id.as_deref().is_some_and(|id| id != bank_account_id) {
+        return Err(bad());
+    }
+    Ok(register_id)
+}
+
+fn envelope_of(body: &str) -> Result<(Value, Value), PosError> {
+    let root: Value =
+        serde_json::from_str(body).map_err(|error| PosError::Unavailable(error.to_string()))?;
+    let data = root
+        .get("data")
+        .cloned()
+        .ok_or_else(|| PosError::Unavailable("missing data envelope".into()))?;
+    let context = root.get("context").cloned().unwrap_or(Value::Null);
+    Ok((data, context))
+}
+
+fn receipt_company_ok(data: &Value, context: &Value, company: Option<&str>) -> bool {
+    let Some(want) = company else {
+        return true;
+    };
+    [data, context].iter().all(|value| {
+        value
+            .get("companyId")
+            .and_then(Value::as_str)
+            .is_none_or(|found| found == want)
+    })
+}
+
+fn complete_receipt(
+    body: &str,
+    sale: &str,
+    version: i64,
+    company: Option<&str>,
+) -> Result<(), PosError> {
+    let (data, context) = envelope_of(body)?;
     let id = data.get("id").and_then(Value::as_str).unwrap_or_default();
     let state = data.get("state").and_then(Value::as_str).unwrap_or_default();
     let found = data.get("version").and_then(Value::as_i64);
     if id == sale
         && state == "completed"
         && (found == version.checked_add(1) || found == Some(version))
+        && receipt_company_ok(&data, &context, company)
     {
         return Ok(());
     }
     Err(PosError::Unavailable("completion receipt mismatch".to_owned()))
 }
 
-fn payment_receipt(body: &str, sale: &str, version: i64) -> Result<(), PosError> {
-    let data = data_of(body)?;
+fn payment_receipt(
+    body: &str,
+    sale: &str,
+    version: i64,
+    company: Option<&str>,
+) -> Result<(), PosError> {
+    let (data, context) = envelope_of(body)?;
     let id = data.get("id").and_then(Value::as_str).unwrap_or_default();
     let sale_id = data.get("saleId").and_then(Value::as_str).unwrap_or_default();
     let found = data.get("version").and_then(Value::as_i64);
-    if !id.is_empty() && sale_id == sale && found == version.checked_add(1) {
+    if !id.is_empty()
+        && sale_id == sale
+        && found == version.checked_add(1)
+        && receipt_company_ok(&data, &context, company)
+    {
         return Ok(());
     }
     Err(PosError::Unavailable("payment receipt mismatch".to_owned()))
+}
+
+fn stripe_payment_receipt(
+    body: &str,
+    payment: &str,
+    version: i64,
+    operation: &str,
+) -> Result<(), PosError> {
+    let mismatch = || PosError::Unavailable("payment receipt mismatch".to_owned());
+    let data = data_of(body)?;
+    let Some(obj) = data.as_object() else {
+        return Err(mismatch());
+    };
+    if obj.len() != 4
+        || !obj
+            .keys()
+            .all(|key| matches!(key.as_str(), "id" | "version" | "queued" | "operation"))
+    {
+        return Err(mismatch());
+    }
+    let Some(expected) = version
+        .checked_add(1)
+        .filter(|value| (1..=9_007_199_254_740_991).contains(value))
+    else {
+        return Err(mismatch());
+    };
+    let id_ok = !payment.is_empty()
+        && payment.chars().count() <= 200
+        && data.get("id").and_then(Value::as_str) == Some(payment);
+    let version_ok = data.get("version").is_some_and(|value| {
+        (value.is_i64() || value.is_u64()) && value.as_i64() == Some(expected)
+    });
+    if id_ok
+        && version_ok
+        && data.get("queued").and_then(Value::as_bool) == Some(true)
+        && data.get("operation").and_then(Value::as_str) == Some(operation)
+    {
+        return Ok(());
+    }
+    Err(mismatch())
 }
 
 fn refund_receipt(body: &str, sale: &str) -> Result<(), PosError> {
@@ -3957,7 +4607,12 @@ fn catalog_edit_body(edit: &CatalogEdit) -> Result<Value, PosError> {
         }
         let mut seen: Vec<&str> = Vec::new();
         for id in ids {
-            if id.is_empty() || id.chars().count() > 200 || seen.contains(&id.as_str()) {
+            if id.is_empty()
+                || id.chars().count() > 200
+                || id.contains(',')
+                || id.chars().any(char::is_control)
+                || seen.contains(&id.as_str())
+            {
                 return Err(PosError::Invalid(
                     "Review the register selections.".into(),
                 ));
@@ -3980,6 +4635,46 @@ fn valid_ctx_key(value: &Option<String>) -> bool {
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     })
+}
+
+fn vc(value: &str) -> bool {
+    value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+}
+
+fn ob<F: Fn() -> PosError>(row: &Value, key: &str, bad: &F) -> Result<Option<bool>, PosError> {
+    match row.get(key) {
+        None => Err(bad()),
+        Some(Value::Null) => Ok(None),
+        Some(Value::Bool(value)) => Ok(Some(*value)),
+        Some(_) => Err(bad()),
+    }
+}
+
+fn ot<F: Fn() -> PosError>(row: &Value, key: &str, bad: &F) -> Result<Option<String>, PosError> {
+    match row.get(key) {
+        None => Err(bad()),
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(bad()),
+    }
+}
+
+fn oi<F: Fn() -> PosError>(row: &Value, key: &str, bad: &F) -> Result<Option<i64>, PosError> {
+    match row.get(key) {
+        None => Err(bad()),
+        Some(Value::Null) => Ok(None),
+        Some(Value::Number(value)) => value.as_i64().map(Some).ok_or_else(bad),
+        Some(_) => Err(bad()),
+    }
+}
+
+fn oc<F: Fn() -> PosError>(row: &Value, key: &str, bad: &F) -> Result<Option<String>, PosError> {
+    let value = ot(row, key, bad)?;
+    if valid_ctx_key(&value) {
+        Ok(value)
+    } else {
+        Err(bad())
+    }
 }
 
 fn req_text(row: &Value, key: &str) -> Option<String> {
@@ -4045,69 +4740,184 @@ fn startup_page_of(body: &str) -> Result<StartupPage, PosError> {
             currency_per_usd: req_text(row, "currencyPerUsd").ok_or_else(bad)?,
         });
     }
-    let pre_company = req_text(pre, "companyId").ok_or_else(bad)?;
-    let pre_ctx = pre.get("contextKey").and_then(Value::as_str).map(str::to_owned);
-    if !valid_ctx_key(&pre_ctx) {
+    let pre_company = req_text(pre, "companyId")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(bad)?;
+    let pre_configured = ob(pre, "configured", &bad)?;
+    let pre_ctx = oc(pre, "contextKey", &bad)?;
+    let pre_reason = ot(pre, "unavailableReason", &bad)?;
+    let pre_available = req_bool(pre, "available").ok_or_else(bad)?;
+    let c_chart = req_bool(pre, "canCreateChart").ok_or_else(bad)?;
+    let c_account = req_bool(pre, "canCreateAccount").ok_or_else(bad)?;
+    let c_period = req_bool(pre, "canCreatePeriod").ok_or_else(bad)?;
+    let c_rate = req_bool(pre, "canConfirmRate").ok_or_else(bad)?;
+    let pre_unsupported = req_bool(pre, "unsupportedExistingMapping").ok_or_else(bad)?;
+    let pre_charts = startup_charts_of(pre)?;
+    let pre_accounts = startup_accounts_of(pre)?;
+    let pre_ok = if pre_available {
+        pre_configured.is_some()
+            && pre_ctx.is_some()
+            && match pre_reason.as_deref() {
+                None => true,
+                Some("history-requires-review") => pre_configured == Some(false),
+                Some(_) => false,
+            }
+    } else {
+        pre_configured.is_none()
+            && pre_ctx.is_none()
+            && !c_chart
+            && !c_account
+            && !c_period
+            && !c_rate
+            && !pre_unsupported
+            && pre_charts.is_empty()
+            && pre_accounts.is_empty()
+            && periods.is_empty()
+            && rates.is_empty()
+            && matches!(
+                pre_reason.as_deref(),
+                Some("authority-required" | "purchase-required" | "history-requires-review")
+            )
+    };
+    if !pre_ok {
         return Err(bad());
     }
     let prerequisites = StartupPrereq {
         company_id: pre_company.clone(),
-        available: req_bool(pre, "available").ok_or_else(bad)?,
-        configured: pre.get("configured").and_then(Value::as_bool),
+        available: pre_available,
+        configured: pre_configured,
         context_key: pre_ctx,
-        can_create_chart: req_bool(pre, "canCreateChart").unwrap_or(false),
-        can_create_account: req_bool(pre, "canCreateAccount").unwrap_or(false),
-        can_create_period: req_bool(pre, "canCreatePeriod").unwrap_or(false),
-        can_confirm_rate: req_bool(pre, "canConfirmRate").unwrap_or(false),
-        unsupported_existing_mapping: req_bool(pre, "unsupportedExistingMapping").unwrap_or(false),
-        unavailable_reason: req_text(pre, "unavailableReason").unwrap_or_default(),
-        charts: startup_charts_of(pre)?,
-        accounts: startup_accounts_of(pre)?,
+        can_create_chart: c_chart,
+        can_create_account: c_account,
+        can_create_period: c_period,
+        can_confirm_rate: c_rate,
+        unsupported_existing_mapping: pre_unsupported,
+        unavailable_reason: pre_reason.unwrap_or_default(),
+        charts: pre_charts,
+        accounts: pre_accounts,
         periods,
         rates,
     };
-    let map_company = req_text(map, "companyId").ok_or_else(bad)?;
-    let map_ctx = map.get("contextKey").and_then(Value::as_str).map(str::to_owned);
-    if !valid_ctx_key(&map_ctx) {
-        return Err(bad());
-    }
+    let map_company = req_text(map, "companyId")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(bad)?;
+    let map_configured = ob(map, "configured", &bad)?;
+    let map_version = oi(map, "version", &bad)?;
+    let map_ctx = oc(map, "contextKey", &bad)?;
+    let map_reason = ot(map, "unavailableReason", &bad)?;
+    let map_available = req_bool(map, "available").ok_or_else(bad)?;
+    let can_configure = req_bool(map, "canConfigure").ok_or_else(bad)?;
+    let requires_defaults = req_bool(map, "requiresApprovedDefaults").ok_or_else(bad)?;
+    let map_unsupported = req_bool(map, "unsupportedExistingMapping").ok_or_else(bad)?;
     let configuration = match map.get("configuration") {
-        None | Some(Value::Null) => None,
+        None => return Err(bad()),
+        Some(Value::Null) => None,
         Some(raw) => {
+            if !raw.is_object() {
+                return Err(bad());
+            }
             let mut pairs = Vec::new();
             for key in ["chartId", "currency", "receivableAccountId", "payableAccountId", "revenueAccountId", "inventoryAccountId", "clearingAccountId", "cogsAccountId", "inputTaxAccountId", "outputTaxAccountId", "cashAccountId"] {
-                pairs.push((key.to_owned(), req_text(raw, key).ok_or_else(bad)?));
+                let value = req_text(raw, key).ok_or_else(bad)?;
+                if key == "currency" {
+                    if !vc(&value) {
+                        return Err(bad());
+                    }
+                } else if value.is_empty() {
+                    return Err(bad());
+                }
+                pairs.push((key.to_owned(), value));
             }
             Some(pairs)
         }
     };
     let defaults = match map.get("expectedSalesDefaults") {
-        None | Some(Value::Null) => None,
+        None => return Err(bad()),
+        Some(Value::Null) => None,
         Some(raw) => Some((
-            req_text(raw, "id").ok_or_else(bad)?,
-            raw.get("version").and_then(Value::as_i64).ok_or_else(bad)?,
+            req_text(raw, "id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(bad)?,
+            raw.get("version")
+                .and_then(Value::as_i64)
+                .filter(|value| *value >= 1)
+                .ok_or_else(bad)?,
         )),
     };
-    let mapping = StartupMapping {
-        company_id: map_company.clone(),
-        available: req_bool(map, "available").ok_or_else(bad)?,
-        configured: map.get("configured").and_then(Value::as_bool),
-        version: map.get("version").and_then(Value::as_i64),
-        can_configure: req_bool(map, "canConfigure").unwrap_or(false),
-        context_key: map_ctx,
-        configuration,
-        charts: startup_charts_of(map)?,
-        accounts: startup_accounts_of(map)?,
-        expected_sales_defaults: defaults,
-        requires_approved_defaults: req_bool(map, "requiresApprovedDefaults").unwrap_or(false),
-        unsupported_existing_mapping: req_bool(map, "unsupportedExistingMapping").unwrap_or(false),
-        unavailable_reason: req_text(map, "unavailableReason").unwrap_or_default(),
+    let map_charts = startup_charts_of(map)?;
+    let map_accounts = startup_accounts_of(map)?;
+    let map_ok = if map_available {
+        let version_matches = match map_configured {
+            Some(true) => map_version == Some(1) && configuration.is_some(),
+            Some(false) => map_version == Some(0) && configuration.is_none(),
+            None => false,
+        };
+        version_matches
+            && map_ctx.is_some()
+            && matches!(
+                map_reason.as_deref(),
+                None | Some("history-requires-review" | "sales-defaults-required")
+            )
+            && (map_configured != Some(true) || map_reason.is_none())
+    } else {
+        map_configured.is_none()
+            && map_version.is_none()
+            && !can_configure
+            && map_ctx.is_none()
+            && configuration.is_none()
+            && map_charts.is_empty()
+            && map_accounts.is_empty()
+            && defaults.is_none()
+            && !requires_defaults
+            && !map_unsupported
+            && matches!(
+                map_reason.as_deref(),
+                Some(
+                    "authority-required"
+                        | "purchase-required"
+                        | "history-requires-review"
+                        | "sales-defaults-required"
+                )
+            )
     };
-    let work_company = req_text(work, "companyId").ok_or_else(bad)?;
-    let work_ctx = work.get("contextKey").and_then(Value::as_str).map(str::to_owned);
-    if !valid_ctx_key(&work_ctx) {
+    if !map_ok {
         return Err(bad());
     }
+    let mapping = StartupMapping {
+        company_id: map_company.clone(),
+        available: map_available,
+        configured: map_configured,
+        version: map_version,
+        can_configure,
+        context_key: map_ctx,
+        configuration,
+        charts: map_charts,
+        accounts: map_accounts,
+        expected_sales_defaults: defaults,
+        requires_approved_defaults: requires_defaults,
+        unsupported_existing_mapping: map_unsupported,
+        unavailable_reason: map_reason.unwrap_or_default(),
+    };
+    let work_company = req_text(work, "companyId")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(bad)?;
+    let work_configured = ob(work, "configured", &bad)?;
+    let work_settings = oi(work, "settingsVersion", &bad)?;
+    let work_ctx = oc(work, "contextKey", &bad)?;
+    let work_currency = ot(work, "documentCurrency", &bad)?;
+    if work_currency.as_deref().is_some_and(|value| !vc(value)) {
+        return Err(bad());
+    }
+    let work_reason = ot(work, "unavailableReason", &bad)?;
+    let work_available = req_bool(work, "available").ok_or_else(bad)?;
+    let w_warehouse = req_bool(work, "canCreateWarehouse").ok_or_else(bad)?;
+    let w_product = req_bool(work, "canCreateProduct").ok_or_else(bad)?;
+    let w_initial = req_bool(work, "canPrepareInitialStock").ok_or_else(bad)?;
+    let w_bootstrap = req_bool(work, "canBootstrap").ok_or_else(bad)?;
+    let w_catalogue = req_bool(work, "canConfigureCatalogue").ok_or_else(bad)?;
+    let w_accounting = req_bool(work, "canApproveAccounting").ok_or_else(bad)?;
+    let w_prepared = req_bool(work, "accountingPrepared").ok_or_else(bad)?;
+    let w_approved = req_bool(work, "accountingApproved").ok_or_else(bad)?;
     if pre_company != map_company || map_company != work_company {
         return Err(PosError::Unavailable("startup company mismatch".to_owned()));
     }
@@ -4145,24 +4955,70 @@ fn startup_page_of(body: &str) -> Result<StartupPage, PosError> {
             req_text(row, "id").ok_or_else(bad)?,
             req_text(row, "name").ok_or_else(bad)?,
             req_bool(row, "active").unwrap_or(false),
+            req_text(row, "mode").ok_or_else(bad)?,
         ));
+    }
+    let bank_accounts = pair_rows("bankAccounts", work)?;
+    let branches = pair_rows("branches", work)?;
+    let work_ok = if work_available {
+        let settings_matches = match work_configured {
+            Some(true) => work_settings.is_some(),
+            Some(false) => work_settings.is_none(),
+            None => false,
+        };
+        settings_matches
+            && work_ctx.is_some()
+            && matches!(
+                work_reason.as_deref(),
+                None | Some("posting-setup-required" | "unsupported-existing-mapping")
+            )
+    } else {
+        work_ctx.is_none()
+            && work_currency.is_none()
+            && !w_warehouse
+            && !w_product
+            && !w_initial
+            && !w_bootstrap
+            && !w_catalogue
+            && !w_accounting
+            && work_configured.is_none()
+            && work_settings.is_none()
+            && !w_prepared
+            && !w_approved
+            && bank_accounts.is_empty()
+            && branches.is_empty()
+            && warehouses.is_empty()
+            && products.is_empty()
+            && registers.is_empty()
+            && matches!(
+                work_reason.as_deref(),
+                Some(
+                    "authority-required"
+                        | "purchase-required"
+                        | "posting-setup-required"
+                        | "unsupported-existing-mapping"
+                )
+            )
+    };
+    if !work_ok {
+        return Err(bad());
     }
     let workspace = StartupWorkspace {
         company_id: work_company,
-        available: req_bool(work, "available").ok_or_else(bad)?,
+        available: work_available,
         context_key: work_ctx,
-        document_currency: req_text(work, "documentCurrency"),
-        can_create_warehouse: req_bool(work, "canCreateWarehouse").unwrap_or(false),
-        can_create_product: req_bool(work, "canCreateProduct").unwrap_or(false),
-        can_prepare_initial_stock: req_bool(work, "canPrepareInitialStock").unwrap_or(false),
-        can_bootstrap: req_bool(work, "canBootstrap").unwrap_or(false),
-        can_configure_catalogue: req_bool(work, "canConfigureCatalogue").unwrap_or(false),
-        can_approve_accounting: req_bool(work, "canApproveAccounting").unwrap_or(false),
-        accounting_prepared: req_bool(work, "accountingPrepared").unwrap_or(false),
-        accounting_approved: req_bool(work, "accountingApproved").unwrap_or(false),
-        unavailable_reason: req_text(work, "unavailableReason").unwrap_or_default(),
-        bank_accounts: pair_rows("bankAccounts", work)?,
-        branches: pair_rows("branches", work)?,
+        document_currency: work_currency,
+        can_create_warehouse: w_warehouse,
+        can_create_product: w_product,
+        can_prepare_initial_stock: w_initial,
+        can_bootstrap: w_bootstrap,
+        can_configure_catalogue: w_catalogue,
+        can_approve_accounting: w_accounting,
+        accounting_prepared: w_prepared,
+        accounting_approved: w_approved,
+        unavailable_reason: work_reason.unwrap_or_default(),
+        bank_accounts,
+        branches,
         warehouses,
         products,
         registers,
@@ -4188,30 +5044,34 @@ fn rows_of<'a>(value: Option<&'a Value>, label: &str) -> Result<&'a Vec<Value>, 
 fn initial_page_of(body: &str) -> Result<InitialPage, PosError> {
     let data = data_of(body)?;
     let bad = || PosError::Unavailable("malformed initial stock view".to_owned());
-    let company_id = req_text(&data, "companyId").ok_or_else(bad)?;
-    let context_key = data.get("contextKey").and_then(Value::as_str).map(str::to_owned);
-    if !valid_ctx_key(&context_key) {
-        return Err(bad());
-    }
+    let company_id = req_text(&data, "companyId")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(bad)?;
+    let context_key = oc(&data, "contextKey", &bad)?;
+    let currency = ot(&data, "currency", &bad)?;
+    let _doc_currency = ot(&data, "documentCurrency", &bad)?;
+    let reason = ot(&data, "unavailableReason", &bad)?;
+    let available = req_bool(&data, "available").ok_or_else(bad)?;
+    let can_prepare = req_bool(&data, "canPrepare").ok_or_else(bad)?;
     let selection = data.get("selection").ok_or_else(bad)?;
     let readiness = data.get("readiness").ok_or_else(bad)?;
     let mut warehouses = Vec::new();
     for row in rows_of(data.get("warehouses"), "warehouses")? {
         warehouses.push(InitialWarehouse {
-            id: req_text(row, "id").ok_or_else(bad)?,
+            id: req_text(row, "id").filter(|value| !value.is_empty()).ok_or_else(bad)?,
             name: req_text(row, "name").ok_or_else(bad)?,
             branch_id: req_text(row, "branchId").unwrap_or_default(),
         });
     }
     let mut branches = Vec::new();
     for row in rows_of(data.get("branches"), "branches")? {
-        branches.push((req_text(row, "id").ok_or_else(bad)?, req_text(row, "name").ok_or_else(bad)?));
+        branches.push((req_text(row, "id").filter(|value| !value.is_empty()).ok_or_else(bad)?, req_text(row, "name").ok_or_else(bad)?));
     }
     let mut products = Vec::new();
     for row in rows_of(data.get("products"), "products")? {
         products.push(InitialProduct {
-            id: req_text(row, "id").ok_or_else(bad)?,
-            sku: req_text(row, "sku").ok_or_else(bad)?,
+            id: req_text(row, "id").filter(|value| !value.is_empty()).ok_or_else(bad)?,
+            sku: req_text(row, "sku").filter(|value| !value.is_empty()).ok_or_else(bad)?,
             name: req_text(row, "name").ok_or_else(bad)?,
             unit: req_text(row, "unit").unwrap_or_default(),
             tracking_mode: req_text(row, "trackingMode").unwrap_or_default(),
@@ -4256,7 +5116,7 @@ fn initial_page_of(body: &str) -> Result<InitialPage, PosError> {
                 counted_quantity: req_text(raw, "countedQuantity").unwrap_or_default(),
                 counted_value: req_text(raw, "countedValue").unwrap_or_default(),
                 unit_cost: req_text(raw, "unitCost").unwrap_or_default(),
-                journal_id: req_text(raw, "journalId").unwrap_or_default(),
+                journal_id: ot(raw, "journalId", &bad)?.unwrap_or_default(),
                 can_submit: req_bool(raw, "canSubmit").unwrap_or(false),
                 can_approve: req_bool(raw, "canApprove").unwrap_or(false),
                 can_post: req_bool(raw, "canPost").unwrap_or(false),
@@ -4267,19 +5127,22 @@ fn initial_page_of(body: &str) -> Result<InitialPage, PosError> {
             })
         }
     };
+    if !available && (context_key.is_some() || can_prepare || record.is_some()) {
+        return Err(bad());
+    }
     Ok(InitialPage {
         company_id,
-        available: req_bool(&data, "available").ok_or_else(bad)?,
-        currency: req_text(&data, "currency").unwrap_or_default(),
+        available,
+        currency: currency.unwrap_or_default(),
         context_key,
-        unavailable_reason: req_text(&data, "unavailableReason").unwrap_or_default(),
-        can_prepare: req_bool(&data, "canPrepare").unwrap_or(false),
-        sel_warehouse: req_text(selection, "warehouseId").unwrap_or_default(),
-        sel_product: req_text(selection, "productId").unwrap_or_default(),
-        sel_date: req_text(selection, "countDate").unwrap_or_default(),
-        readiness_posting: req_bool(readiness, "postingConfigured").unwrap_or(false),
-        readiness_variance: req_bool(readiness, "varianceAccountAvailable").unwrap_or(false),
-        readiness_period: req_bool(readiness, "postingPeriodAvailable").unwrap_or(false),
+        unavailable_reason: reason.unwrap_or_default(),
+        can_prepare,
+        sel_warehouse: ot(selection, "warehouseId", &bad)?.unwrap_or_default(),
+        sel_product: ot(selection, "productId", &bad)?.unwrap_or_default(),
+        sel_date: ot(selection, "countDate", &bad)?.unwrap_or_default(),
+        readiness_posting: req_bool(readiness, "postingConfigured").ok_or_else(bad)?,
+        readiness_variance: req_bool(readiness, "varianceAccountAvailable").ok_or_else(bad)?,
+        readiness_period: req_bool(readiness, "postingPeriodAvailable").ok_or_else(bad)?,
         warehouses,
         branches,
         products,
@@ -4874,6 +5737,19 @@ fn shifts_of(rows: &[Value]) -> Result<Vec<Shift>, PosError> {
 }
 
 impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
+    fn scope_stamp(&self) -> String {
+        let base = if self.context.is_none() && self.context_user.is_none() {
+            self.slug.clone()
+        } else {
+            format!(
+                "{}\u{1f}{}",
+                self.slug,
+                ContextIdentity::stamp_with_user(&self.context, self.context_user.as_deref())
+            )
+        };
+        ContextIdentity::stamp_with_selector(&base, &self.send_headers())
+    }
+
     fn list_sales<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, SalePage> {
         Box::pin(async move {
             let suffix = match cursor {
@@ -4922,6 +5798,11 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             if sale.id != id {
                 return Err(PosError::Unavailable("sale id mismatch".to_owned()));
             }
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned());
+            scope_ok(&data, company.as_deref())?;
             Ok(Some(sale))
         })
     }
@@ -4953,6 +5834,11 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             };
             let data = data_of(&reply.body)?;
             let items = shifts_of(rows_of(data.get("shifts"), "shifts")?)?;
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned());
+            scope_ok(&data, company.as_deref())?;
             match items.as_slice() {
                 [shift] if shift.id == id => Ok(Some(shift.clone())),
                 [] => Err(PosError::Unavailable("missing shift".to_owned())),
@@ -5039,6 +5925,11 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             if sale.id != id {
                 return Err(PosError::Unavailable("sale id mismatch".to_owned()));
             }
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned());
+            scope_ok(&data, company.as_deref())?;
             let version = minor_of(raw, &["version"]);
             let mut lines = Vec::new();
             for row in rows_of(data.get("lines"), "lines")? {
@@ -5063,6 +5954,7 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             }
             let can_sell = perm_of(&data, "pos.sell");
             let can_approve = perm_of(&data, "pos.approve");
+            let room_charge_enabled = room_charge_enabled_of(&data);
             let (refunds, refunds_known) = match self.refunds_of(id) {
                 Ok(found) => (found, true),
                 Err(_) => (Vec::new(), false),
@@ -5075,6 +5967,7 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 version,
                 can_sell,
                 can_approve,
+                room_charge_enabled,
                 refunds,
                 refunds_known,
             }))
@@ -5270,6 +6163,171 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
         })
     }
 
+    fn add_line_with_modifiers<'a>(
+        &'a self,
+        sale: &'a str,
+        version: i64,
+        product: &'a str,
+        quantity_milli: i64,
+        discount_minor: i64,
+        note: &'a str,
+        modifiers: &'a [ModifierSelection],
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            if sale.is_empty() {
+                return Err(PosError::Invalid("sale id is required".into()));
+            }
+            if product.is_empty() || product.chars().count() > 200 {
+                return Err(PosError::Invalid("product id is required".into()));
+            }
+            if version < 1 {
+                return Err(PosError::Invalid("ticket version is required".into()));
+            }
+            if !(1..=999_999_999).contains(&quantity_milli) {
+                return Err(PosError::Invalid("Review the line quantity.".into()));
+            }
+            if !(0..=99_999_999_999).contains(&discount_minor) {
+                return Err(PosError::Invalid("Review the line discount.".into()));
+            }
+            if note.chars().count() > 500 {
+                return Err(PosError::Invalid("Review the line note.".into()));
+            }
+            let selections = modifier_selections_value(modifiers)?;
+            let mut body = serde_json::json!({
+                "id": sale,
+                "expectedVersion": version,
+                "productId": product,
+                "quantityMilli": quantity_milli,
+                "discountMinor": discount_minor,
+                "note": note
+            });
+            let version_text = version.to_string();
+            let quantity_text = quantity_milli.to_string();
+            let discount_text = discount_minor.to_string();
+            let mut parts: Vec<&str> = vec![
+                sale,
+                &version_text,
+                product,
+                &quantity_text,
+                &discount_text,
+                note,
+            ];
+            if !modifiers.is_empty() {
+                body["modifierSelections"] = selections.clone();
+            }
+            let selections_text = selections.to_string();
+            if !modifiers.is_empty() {
+                parts.push(&selections_text);
+            }
+            let key = command_key("pos.sale.add", &parts);
+            let reply = self.post_cmd("sale.add", &body, &key)?;
+            sale_receipt(&reply.body, sale, version)?;
+            Ok(())
+        })
+    }
+
+    fn update_line<'a>(
+        &'a self,
+        sale: &'a str,
+        version: i64,
+        line: &'a str,
+        quantity_milli: i64,
+        discount_minor: i64,
+        note: &'a str,
+        modifiers: Option<&'a [ModifierSelection]>,
+        expected_price_minor: Option<i64>,
+        expected_catalog_version: Option<i64>,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            if sale.is_empty() {
+                return Err(PosError::Invalid("sale id is required".into()));
+            }
+            if line.is_empty() {
+                return Err(PosError::Invalid("sale line id is required".into()));
+            }
+            if version < 1 {
+                return Err(PosError::Invalid("ticket version is required".into()));
+            }
+            if !(1..=999_999_999).contains(&quantity_milli) {
+                return Err(PosError::Invalid("Review the line quantity.".into()));
+            }
+            if !(0..=99_999_999_999).contains(&discount_minor) {
+                return Err(PosError::Invalid("Review the line discount.".into()));
+            }
+            if note.chars().count() > 500 {
+                return Err(PosError::Invalid("Review the line note.".into()));
+            }
+            let selections = match modifiers {
+                Some(rows) => Some(modifier_selections_value(rows)?),
+                None => None,
+            };
+            if modifiers.is_some() {
+                match expected_price_minor {
+                    None => {
+                        return Err(PosError::Invalid(
+                            "Review the current catalogue before changing options.".into(),
+                        ));
+                    }
+                    Some(price) if !(0..=99_999_999_999).contains(&price) => {
+                        return Err(PosError::Invalid(
+                            "Enter a valid POS money amount.".into(),
+                        ));
+                    }
+                    Some(_) => {}
+                }
+                if !expected_catalog_version.is_some_and(|found| found >= 1) {
+                    return Err(PosError::Invalid(
+                        "Review the current catalogue before changing options.".into(),
+                    ));
+                }
+            }
+            let mut body = serde_json::json!({
+                "id": sale,
+                "expectedVersion": version,
+                "lineId": line,
+                "quantityMilli": quantity_milli,
+                "discountMinor": discount_minor,
+                "note": note
+            });
+            let version_text = version.to_string();
+            let quantity_text = quantity_milli.to_string();
+            let discount_text = discount_minor.to_string();
+            let selections_text = selections.as_ref().map(Value::to_string);
+            let price_text = match (modifiers, expected_price_minor) {
+                (Some(_), Some(price)) => price.to_string(),
+                _ => String::new(),
+            };
+            let catalog_text = match (modifiers, expected_catalog_version) {
+                (Some(_), Some(found)) => found.to_string(),
+                _ => String::new(),
+            };
+            let mut parts: Vec<&str> = vec![
+                sale,
+                line,
+                &version_text,
+                &quantity_text,
+                &discount_text,
+                note,
+            ];
+            if let (Some(rows), Some(text)) = (&selections, &selections_text) {
+                body["modifierSelections"] = rows.clone();
+                parts.push(text);
+                if let (Some(price), Some(catalog)) =
+                    (expected_price_minor, expected_catalog_version)
+                {
+                    body["expectedPriceMinor"] = Value::from(price);
+                    body["expectedCatalogVersion"] = Value::from(catalog);
+                    parts.push(&price_text);
+                    parts.push(&catalog_text);
+                }
+            }
+            let key = command_key("pos.sale.update_line", &parts);
+            let reply = self.post_cmd("sale.update_line", &body, &key)?;
+            sale_receipt(&reply.body, sale, version)?;
+            Ok(())
+        })
+    }
+
     fn complete_sale<'a>(&'a self, sale: &'a str, version: i64) -> Fut<'a, ()> {
         Box::pin(async move {
             if sale.is_empty() {
@@ -5284,8 +6342,12 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             });
             let version_text = version.to_string();
             let key = command_key("pos.sale.complete", &[sale, &version_text]);
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned());
             let reply = self.post_cmd("sale.complete", &body, &key)?;
-            complete_receipt(&reply.body, sale, version)?;
+            complete_receipt(&reply.body, sale, version, company.as_deref())?;
             Ok(())
         })
     }
@@ -5608,8 +6670,12 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             let version_text = version.to_string();
             let amount_text = amount_minor.to_string();
             let key = command_key("pos.payment.create", &[sale, &version_text, &amount_text]);
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned());
             let reply = self.post_cmd("payment.create", &body, &key)?;
-            payment_receipt(&reply.body, sale, version)?;
+            payment_receipt(&reply.body, sale, version, company.as_deref())?;
             Ok(())
         })
     }
@@ -5661,9 +6727,62 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 "pos.payment.create",
                 &[sale, method, &version_text, &amount_text, reference, payer_email],
             );
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned());
             let reply = self.post_cmd("payment.create", &body, &key)?;
-            payment_receipt(&reply.body, sale, version)?;
+            payment_receipt(&reply.body, sale, version, company.as_deref())?;
             Ok(())
+        })
+    }
+
+    fn retry_payment<'a>(
+        &'a self,
+        payment: &'a str,
+        version: i64,
+        payer_email: Option<&'a str>,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            if payment.is_empty() || version < 1 {
+                return Err(PosError::Invalid("Review the payment.".into()));
+            }
+            let payer_email = payer_email
+                .map(|email| email.trim())
+                .filter(|email| !email.is_empty());
+            if payer_email.is_some_and(|email| !provider_email_ok(email)) {
+                return Err(PosError::Invalid("Enter a valid payer email.".into()));
+            }
+            let mut body = serde_json::json!({
+                "id": payment,
+                "expectedVersion": version
+            });
+            if let Some(email) = payer_email {
+                body["payerEmail"] = Value::String(email.to_owned());
+            }
+            let version_text = version.to_string();
+            let key = command_key(
+                "pos.payment.retry",
+                &[payment, &version_text, payer_email.unwrap_or("")],
+            );
+            let reply = self.post_cmd("payment.retry", &body, &key)?;
+            stripe_payment_receipt(&reply.body, payment, version, "payment.retry")
+        })
+    }
+
+    fn cancel_payment<'a>(&'a self, payment: &'a str, version: i64) -> Fut<'a, ()> {
+        Box::pin(async move {
+            if payment.is_empty() || version < 1 {
+                return Err(PosError::Invalid("Review the payment.".into()));
+            }
+            let body = serde_json::json!({
+                "id": payment,
+                "expectedVersion": version
+            });
+            let version_text = version.to_string();
+            let key = command_key("pos.payment.cancel", &[payment, &version_text]);
+            let reply = self.post_cmd("payment.cancel", &body, &key)?;
+            stripe_payment_receipt(&reply.body, payment, version, "payment.cancel")
         })
     }
 
@@ -6170,11 +7289,10 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             let tax_text = edit.tax_inclusive.to_string();
             let enabled_text = edit.enabled.to_string();
             let barcode = edit.barcode.trim();
-            let registers = edit
-                .register_ids
-                .as_ref()
-                .map(|ids| ids.join(","))
-                .unwrap_or_default();
+            let registers = match &edit.register_ids {
+                None => "\u{1}".to_owned(),
+                Some(ids) => ids.join(","),
+            };
             let key = command_key(
                 "pos.catalog.save",
                 &[
@@ -6405,6 +7523,80 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
         })
     }
 
+    fn bootstrap_settings<'a>(&'a self, setup: &'a BootstrapSetup) -> Fut<'a, String> {
+        Box::pin(async move {
+            if !matches!(setup.mode.as_str(), "retail" | "restaurant") {
+                return Err(PosError::Invalid("Review the retail setup choices.".into()));
+            }
+            for value in [&setup.register_id, &setup.warehouse_id, &setup.bank_account_id] {
+                if value.as_deref().is_some_and(|id| id.is_empty()) {
+                    return Err(PosError::Invalid("Choose an actual setup reference.".into()));
+                }
+            }
+            let register_name = match &setup.register_name {
+                Some(value) => {
+                    let trimmed = value.trim();
+                    if trimmed.is_empty() || trimmed.chars().count() > 200 {
+                        return Err(PosError::Invalid("Review the retail setup choices.".into()));
+                    }
+                    Some(trimmed)
+                }
+                None => None,
+            };
+            let mut body = serde_json::json!({"mode": setup.mode});
+            if let Some(value) = &setup.register_id {
+                body["registerId"] = Value::String(value.clone());
+            }
+            if let Some(value) = &setup.warehouse_id {
+                body["warehouseId"] = Value::String(value.clone());
+            }
+            if let Some(value) = &setup.bank_account_id {
+                body["bankAccountId"] = Value::String(value.clone());
+            }
+            if let Some(value) = register_name {
+                body["registerName"] = Value::String(value.to_owned());
+            }
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned())
+                .unwrap_or_default();
+            let assignment = self
+                .context
+                .as_ref()
+                .map(|context| context.assignment().to_owned())
+                .unwrap_or_default();
+            let branch = self
+                .context
+                .as_ref()
+                .and_then(|context| context.branch())
+                .map(|value| value.to_owned())
+                .unwrap_or_default();
+            let user = self.context_user.clone().unwrap_or_default();
+            if company.trim().is_empty() || assignment.trim().is_empty() || user.trim().is_empty() {
+                return Err(PosError::Invalid(
+                    "POS setup needs a signed-in Company, role and user.".into(),
+                ));
+            }
+            let key = command_key(
+                "pos.settings.bootstrap",
+                &[
+                    &company,
+                    &assignment,
+                    &branch,
+                    &user,
+                    setup.register_id.as_deref().unwrap_or_default(),
+                    setup.warehouse_id.as_deref().unwrap_or_default(),
+                    setup.bank_account_id.as_deref().unwrap_or_default(),
+                    &setup.mode,
+                    register_name.unwrap_or_default(),
+                ],
+            );
+            let reply = self.post_cmd("settings.bootstrap", &body, &key)?;
+            bootstrap_receipt(&reply.body, setup, &company)
+        })
+    }
+
     fn get_initial_stock<'a>(
         &'a self,
         warehouse: Option<&'a str>,
@@ -6448,6 +7640,13 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             }
             let reply = self.get_initial_reply(&format!("/{}", escape(id)))?;
             let page = initial_page_of(&reply.body)?;
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned());
+            if company.is_some_and(|want| page.company_id != want) {
+                return Err(PosError::Unavailable("workspace company mismatch".to_owned()));
+            }
             match &page.record {
                 Some(record) if record.id == id => Ok(page),
                 _ => Err(PosError::Unavailable("initial count mismatch".to_owned())),
@@ -6486,7 +7685,11 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             if action != "submit" && (trimmed.chars().count() < 3 || trimmed.chars().count() > 2000) {
                 return Err(PosError::Invalid("Enter a decision reason of 3 to 2000 characters.".into()));
             }
-            if attachments.len() > 10 || attachments.iter().any(|value| value.is_empty()) {
+            if attachments.len() > 10
+                || attachments.iter().any(|value| {
+                    value.is_empty() || value.contains(',') || value.chars().any(char::is_control)
+                })
+            {
                 return Err(PosError::Invalid("Review the evidence attachments.".into()));
             }
             let mut body = serde_json::json!({"expectedVersion": version});
@@ -6609,27 +7812,16 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
         &'a self,
         request: &'a RoomChargeSubmit,
     ) -> Fut<'a, RoomChargeSubmitReply> {
+        Box::pin(async move { self.submit_room_charge_wire(request, None) })
+    }
+
+    fn submit_room_charge_with_operation<'a>(
+        &'a self,
+        request: &'a RoomChargeSubmit,
+        sale_operation_id: Option<&'a str>,
+    ) -> Fut<'a, RoomChargeSubmitReply> {
         Box::pin(async move {
-            if !room_charge_submit_ok(request) {
-                return Err(PosError::Invalid(
-                    "Review the room charge and try again.".into(),
-                ));
-            }
-            if !pair_scope_ok(&self.send_headers()) {
-                return Err(PosError::Invalid(
-                    "Select an authorized POS branch workspace.".into(),
-                ));
-            }
-            let body = serde_json::json!({
-                "command_id": request.command_id,
-                "pair_id": request.pair_id,
-                "amount_minor": request.amount_minor,
-                "property_id": request.property_id,
-                "stay_id": request.stay_id,
-                "account_id": request.account_id,
-            });
-            let reply = self.post_pair_submit(&body.to_string(), &request.command_id)?;
-            room_charge_submit_of(&reply.body, request)
+            self.submit_room_charge_wire(request, sale_operation_id)
         })
     }
 
@@ -6640,18 +7832,7 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                     "Review the room charge and try again.".into(),
                 ));
             }
-            let reply = self.get_pair_status(pair_id, command_id)?;
-            let company = self
-                .context
-                .as_ref()
-                .map(|context| context.company().to_owned());
-            pair_status_of(
-                &reply.body,
-                pair_id,
-                command_id,
-                company.as_deref(),
-                self.context_user.as_deref(),
-            )
+            self.pair_status_wire(pair_id, command_id)
         })
     }
 
@@ -6662,6 +7843,11 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             }
             let reply = self.get_front(&format!("?sale={}", escape(sale)))?;
             let data = data_of(&reply.body)?;
+            let company = self
+                .context
+                .as_ref()
+                .map(|context| context.company().to_owned());
+            scope_ok(&data, company.as_deref())?;
             match data.get("receipt") {
                 None | Some(Value::Null) => Ok(None),
                 Some(raw) => {
@@ -6731,6 +7917,26 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             let reply = self.get_front("")?;
             let data = data_of(&reply.body)?;
             Ok(package_of(&data))
+        })
+    }
+
+    fn get_push_settings<'a>(&'a self) -> Fut<'a, PushSettings> {
+        Box::pin(async move {
+            if self.context.is_none() || self.context_user.is_none() {
+                return Err(PosError::Invalid(
+                    "Select an authorized POS workspace.".into(),
+                ));
+            }
+            let scoped = self.send_headers().iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("x-erpx-context-session") && pair_text(value)
+            });
+            if !scoped {
+                return Err(PosError::Invalid(
+                    "Select an authorized POS workspace.".into(),
+                ));
+            }
+            let reply = self.get_push_reply()?;
+            push_settings_of(&reply.body)
         })
     }
 
@@ -7027,6 +8233,325 @@ mod tests {
             partial.as_object_mut().expect("row object").remove(key);
             assert!(line_of(&partial).is_none(), "missing {key} must fail");
         }
+    }
+
+    #[test]
+    fn line_note_and_modifiers_parse_typed_snapshot() {
+        let full = json!({
+            "id": "line-1", "quantity_milli": 2000, "returned_milli": 0,
+            "price_minor": 5000, "discount_minor": 250, "subtotal_minor": 9500,
+            "note": "Less oil",
+            "modifiers_json": "[{\"id\":\"opt-1\",\"name\":\"Extra spicy\",\"priceMinor\":250,\"quantity\":2,\"groupId\":\"g1\",\"groupName\":\"Extras\"},{\"id\":\"opt-2\",\"name\":\"No sugar\",\"priceMinor\":0}]"
+        });
+        let line = line_of(&full).expect("complete line parses");
+        assert_eq!(line.note, "Less oil");
+        assert_eq!(
+            line.modifiers,
+            vec![
+                LineModifier {
+                    id: "opt-1".to_owned(),
+                    name: "Extra spicy".to_owned(),
+                    price_minor: 250,
+                    quantity: 2,
+                    group_id: Some("g1".to_owned()),
+                    group_name: Some("Extras".to_owned()),
+                },
+                LineModifier {
+                    id: "opt-2".to_owned(),
+                    name: "No sugar".to_owned(),
+                    price_minor: 0,
+                    quantity: 1,
+                    group_id: None,
+                    group_name: None,
+                },
+            ]
+        );
+        let bare = json!({
+            "id": "line-1", "quantity_milli": 2000, "returned_milli": 0,
+            "price_minor": 5000, "discount_minor": 250, "subtotal_minor": 9500
+        });
+        let line = line_of(&bare).expect("line without note parses");
+        assert_eq!(line.note, "");
+        assert!(line.modifiers.is_empty());
+        let array_form = json!({
+            "id": "line-1", "quantity_milli": 2000, "returned_milli": 0,
+            "price_minor": 5000, "discount_minor": 250, "subtotal_minor": 9500,
+            "modifiers_json": [{"id": "opt-1", "name": "Extra", "priceMinor": 10}]
+        });
+        let line = line_of(&array_form).expect("array modifiers parse");
+        assert_eq!(line.modifiers.len(), 1);
+        assert_eq!(line.modifiers[0].quantity, 1);
+    }
+
+    #[test]
+    fn line_note_and_modifiers_fail_closed_on_bad_response() {
+        let base = json!({
+            "id": "line-1", "quantity_milli": 2000, "returned_milli": 0,
+            "price_minor": 5000, "discount_minor": 250, "subtotal_minor": 9500,
+            "note": "ok", "modifiers_json": "[]"
+        });
+        let mut numeric_note = base.clone();
+        numeric_note["note"] = json!(42);
+        assert!(line_of(&numeric_note).is_none(), "numeric note must fail");
+        let mut long_note = base.clone();
+        long_note["note"] = json!("x".repeat(501));
+        assert!(line_of(&long_note).is_none(), "long note must fail");
+        for raw in [
+            "not json",
+            "{}",
+            "[{\"name\":\"X\",\"priceMinor\":1}]",
+            "[{\"id\":\"\",\"name\":\"X\",\"priceMinor\":1}]",
+            "[{\"id\":\"o1\",\"priceMinor\":1}]",
+            "[{\"id\":\"o1\",\"name\":\"X\"}]",
+            "[{\"id\":\"o1\",\"name\":\"X\",\"priceMinor\":-1}]",
+            "[{\"id\":\"o1\",\"name\":\"X\",\"priceMinor\":9007199254740992}]",
+            "[{\"id\":\"o1\",\"name\":\"X\",\"priceMinor\":1,\"quantity\":0}]",
+            "[{\"id\":\"o1\",\"name\":\"X\",\"priceMinor\":1,\"quantity\":100}]",
+            "[{\"id\":\"o1\",\"name\":\"X\",\"priceMinor\":1,\"quantity\":\"2\"}]",
+            "[{\"id\":\"o1\",\"name\":\"X\",\"priceMinor\":1,\"groupId\":7}]",
+            "[{\"id\":\"o1\",\"name\":\"X\",\"priceMinor\":1},{\"id\":\"o1\",\"name\":\"Y\",\"priceMinor\":2}]",
+            "[7]",
+        ] {
+            let mut bad = base.clone();
+            bad["modifiers_json"] = json!(raw);
+            assert!(line_of(&bad).is_none(), "bad modifiers must fail: {raw}");
+        }
+        let mut numeric_modifiers = base.clone();
+        numeric_modifiers["modifiers_json"] = json!(7);
+        assert!(
+            line_of(&numeric_modifiers).is_none(),
+            "numeric modifiers must fail"
+        );
+    }
+
+    #[test]
+    fn http_ticket_rejects_malformed_line_modifiers() {
+        let bad = r#"{"data":{"sale":{"id":"s1","number":"S-1","state":"open","total_minor":500,"currency":"THB","business_date":"2026-12-16","version":2},"lines":[{"id":"l1","quantity_milli":1000,"returned_milli":0,"price_minor":500,"discount_minor":0,"subtotal_minor":500,"note":"ok","modifiers_json":"[{\"id\":\"o1\",\"name\":\"X\",\"priceMinor\":-5}]"}],"payments":[],"shifts":[]},"context":{}}"#;
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            SeatRec::new(bad, "{}"),
+        );
+        assert_eq!(
+            run(port.get_ticket("s1")).expect_err("malformed line must fail"),
+            PosError::Unavailable("malformed sale line".to_owned())
+        );
+        let good = r#"{"data":{"sale":{"id":"s1","number":"S-1","state":"open","total_minor":500,"currency":"THB","business_date":"2026-12-16","version":2},"lines":[{"id":"l1","quantity_milli":1000,"returned_milli":0,"price_minor":500,"discount_minor":0,"subtotal_minor":500,"note":"Less oil","modifiers_json":"[{\"id\":\"o1\",\"name\":\"Extra\",\"priceMinor\":100}]"}],"payments":[],"shifts":[]},"context":{}}"#;
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            SeatRec::new(good, "{}"),
+        );
+        let ticket = run(port.get_ticket("s1"))
+            .expect("good ticket parses")
+            .expect("ticket present");
+        assert_eq!(ticket.lines[0].note, "Less oil");
+        assert_eq!(ticket.lines[0].modifiers.len(), 1);
+        assert_eq!(ticket.lines[0].modifiers[0].id, "o1");
+    }
+
+    fn opt(choice: &str, quantity: i64) -> ModifierSelection {
+        ModifierSelection {
+            group_id: None,
+            choice_id: choice.to_owned(),
+            quantity,
+        }
+    }
+
+    #[test]
+    fn http_add_line_with_modifiers_sends_selections_and_gates_bad_ones() {
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            SeatRec::new("", r#"{"data":{"id":"s1","version":3},"context":{}}"#),
+        );
+        run(port.add_line_with_modifiers(
+            "s1",
+            2,
+            "p1",
+            2000,
+            0,
+            "Less oil",
+            &[opt("opt-1", 2)],
+        ))
+        .expect("add line with options");
+        let posts = port.transport.posts();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].1.contains(r#""note":"Less oil""#));
+        assert!(posts[0].1.contains(r#""modifierSelections":"#));
+        assert!(posts[0].1.contains(r#""choiceId":"opt-1""#));
+        assert!(posts[0].1.contains(r#""quantity":2"#));
+        for rows in [
+            vec![opt("opt-1", 0)],
+            vec![opt("opt-1", 100)],
+            vec![opt("", 1)],
+            vec![opt("opt-1", 1), opt("opt-1", 1)],
+        ] {
+            let port = HttpPosPort::new(
+                "http://pos.test",
+                "acme",
+                Vec::new(),
+                SeatRec::new("", "{}"),
+            );
+            assert_eq!(
+                run(port.add_line_with_modifiers("s1", 2, "p1", 2000, 0, "", &rows))
+                    .expect_err("bad selections must fail"),
+                PosError::Invalid("Review the selected product options.".to_owned())
+            );
+            assert!(port.transport.posts().is_empty());
+        }
+        let long = "x".repeat(501);
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            SeatRec::new("", "{}"),
+        );
+        assert_eq!(
+            run(port.add_line_with_modifiers(
+                "s1",
+                2,
+                "p1",
+                2000,
+                0,
+                &long,
+                &[opt("opt-1", 1)],
+            ))
+            .expect_err("long note must fail"),
+            PosError::Invalid("Review the line note.".to_owned())
+        );
+        assert!(port.transport.posts().is_empty());
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            SeatRec::new("", r#"{"data":{"id":"s1","version":9},"context":{}}"#),
+        );
+        assert_eq!(
+            run(port.add_line_with_modifiers(
+                "s1",
+                2,
+                "p1",
+                2000,
+                0,
+                "",
+                &[opt("opt-1", 1)],
+            ))
+            .expect_err("mismatched receipt must fail"),
+            PosError::Unavailable("sale receipt mismatch".to_owned())
+        );
+    }
+
+    #[test]
+    fn http_update_line_note_and_modifiers_gate_catalogue_pair() {
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            SeatRec::new("", r#"{"data":{"id":"s1","version":3},"context":{}}"#),
+        );
+        run(port.update_line("s1", 2, "l1", 2000, 100, "Less oil", None, None, None))
+            .expect("note-only update");
+        let posts = port.transport.posts();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].1.contains(r#""note":"Less oil""#));
+        assert!(!posts[0].1.contains("modifierSelections"));
+        let rows = [opt("opt-1", 1)];
+        for (price, catalog) in [(None, None), (Some(5000), None), (None, Some(4)), (Some(5000), Some(0))] {
+            let port = HttpPosPort::new(
+                "http://pos.test",
+                "acme",
+                Vec::new(),
+                SeatRec::new("", "{}"),
+            );
+            assert_eq!(
+                run(port.update_line(
+                    "s1",
+                    2,
+                    "l1",
+                    2000,
+                    0,
+                    "",
+                    Some(&rows),
+                    price,
+                    catalog,
+                ))
+                .expect_err("missing catalogue pair must fail"),
+                PosError::Invalid(
+                    "Review the current catalogue before changing options.".to_owned()
+                )
+            );
+            assert!(port.transport.posts().is_empty());
+        }
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            SeatRec::new("", "{}"),
+        );
+        assert_eq!(
+            run(port.update_line(
+                "s1",
+                2,
+                "l1",
+                2000,
+                0,
+                "",
+                Some(&rows),
+                Some(-1),
+                Some(4),
+            ))
+            .expect_err("negative expected price must fail"),
+            PosError::Invalid("Enter a valid POS money amount.".to_owned())
+        );
+        assert!(port.transport.posts().is_empty());
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            SeatRec::new("", r#"{"data":{"id":"s1","version":3},"context":{}}"#),
+        );
+        run(port.update_line(
+            "s1",
+            2,
+            "l1",
+            2000,
+            0,
+            "Less oil",
+            Some(&rows),
+            Some(5000),
+            Some(4),
+        ))
+        .expect("options update");
+        let posts = port.transport.posts();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].1.contains(r#""modifierSelections":"#));
+        assert!(posts[0].1.contains(r#""expectedPriceMinor":5000"#));
+        assert!(posts[0].1.contains(r#""expectedCatalogVersion":4"#));
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            Vec::new(),
+            SeatRec::new("", r#"{"data":{"id":"s2","version":3},"context":{}}"#),
+        );
+        assert_eq!(
+            run(port.update_line(
+                "s1",
+                2,
+                "l1",
+                2000,
+                0,
+                "Less oil",
+                Some(&rows),
+                Some(5000),
+                Some(4),
+            ))
+            .expect_err("mismatched receipt must fail"),
+            PosError::Unavailable("sale receipt mismatch".to_owned())
+        );
     }
 
     #[test]
@@ -7401,13 +8926,196 @@ mod tests {
         let port = HttpPosPort::new(
             "http://pos.test",
             "acme",
-            vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+            vec![
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+                ("X-ERPX-REQUESTED-COMPANY".to_owned(), "stale-co".to_owned()),
+                ("x-erpx-context-role".to_owned(), "stale-role".to_owned()),
+                ("x-erpx-context-roles".to_owned(), "stale-roles".to_owned()),
+            ],
             PairRec::new(200, "", 200, "{}"),
         )
         .with_context(erpx_client::Context::new("co1", "asg1", 7, 3, None, None).expect("context"))
         .with_context_user("");
         let sent = port.send_headers();
-        assert_eq!(head(&sent, "x-erpx-context-user"), Some("stale-user"));
+        assert_eq!(head(&sent, "x-erpx-context-user"), None);
+        assert_eq!(head_count(&sent, "x-erpx-context-user"), 0);
+        assert_eq!(head(&sent, "x-erpx-requested-company"), None);
+        assert_eq!(head(&sent, "x-erpx-context-role"), None);
+        assert_eq!(head(&sent, "x-erpx-context-roles"), None);
+        assert_eq!(head(&sent, "x-erpx-context-company"), Some("co1"));
+        let cleared = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+            PairRec::new(200, "", 200, "{}"),
+        )
+        .with_context(erpx_client::Context::new("co1", "asg1", 7, 3, None, None).expect("context"))
+        .with_context_user("u-1")
+        .with_context_user("");
+        let sent = cleared.send_headers();
+        assert_eq!(head(&sent, "x-erpx-context-user"), None);
+        assert_eq!(head_count(&sent, "x-erpx-context-user"), 0);
+        assert_eq!(head(&sent, "x-erpx-context-company"), Some("co1"));
+        let cleared = cleared.with_context_user("bad\nuser");
+        let sent = cleared.send_headers();
+        assert_eq!(head(&sent, "x-erpx-context-user"), None);
+        let restamped = cleared.with_context_user("u-2");
+        let sent = restamped.send_headers();
+        assert_eq!(head_count(&sent, "x-erpx-context-user"), 1);
+        assert_eq!(head(&sent, "x-erpx-context-user"), Some("u-2"));
+    }
+
+    #[test]
+    fn rejected_context_user_replacement_clears_prior_actor() {
+        fn build(user: Option<&str>) -> HttpPosPort<PairRec> {
+            let port = HttpPosPort::new(
+                "http://pos.test",
+                "acme",
+                vec![
+                    ("authorization".to_owned(), "Bearer current".to_owned()),
+                    ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+                ],
+                PairRec::new(200, "", 200, "{}"),
+            )
+            .with_context(
+                erpx_client::Context::new("co1", "asg1", 7, 3, None, None).expect("context"),
+            );
+            match user {
+                Some(user) => port.with_context_user(user),
+                None => port,
+            }
+        }
+        for rejected in ["".to_owned(), "a".repeat(257), "bad\nuser".to_owned()] {
+            let port = build(Some("u-1")).with_context_user(rejected.clone());
+            let sent = port.send_headers();
+            assert_eq!(head_count(&sent, "x-erpx-context-user"), 0, "{rejected:?}");
+            assert_eq!(head(&sent, "x-erpx-context-user"), None, "{rejected:?}");
+            assert_eq!(head(&sent, "authorization"), Some("Bearer current"));
+            assert_eq!(head(&sent, "x-erpx-context-company"), Some("co1"));
+            assert_eq!(port.scope_stamp(), build(None).scope_stamp(), "{rejected:?}");
+            let restamped = port.with_context_user("u-2");
+            assert_eq!(head(&restamped.send_headers(), "x-erpx-context-user"), Some("u-2"));
+        }
+        let boundary = build(Some("u-1")).with_context_user("a".repeat(256));
+        let sent = boundary.send_headers();
+        assert_eq!(head_count(&sent, "x-erpx-context-user"), 1);
+        assert_eq!(head(&sent, "x-erpx-context-user").map(str::len), Some(256));
+        let unrelated = build(Some("u-1")).with_context(
+            erpx_client::Context::new("co2", "asg1", 7, 3, None, None).expect("context"),
+        );
+        let sent = unrelated.send_headers();
+        assert_eq!(head_count(&sent, "x-erpx-context-user"), 1);
+        assert_eq!(head(&sent, "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(head(&sent, "x-erpx-context-company"), Some("co2"));
+    }
+
+    #[test]
+    fn http_scope_stamp_tracks_actor_company_branch_assignment() {
+        let build = |company: &str, asg: &str, rev: u64, branch: Option<&str>, user: Option<&str>| {
+            let ctx = erpx_client::Context::new(company, asg, rev, 3, branch.map(str::to_owned), None)
+                .expect("context");
+            let port = HttpPosPort::new("http://pos.test", "acme", Vec::new(), PairRec::new(200, "", 200, "{}"))
+                .with_context(ctx);
+            match user {
+                Some(user) => port.with_context_user(user),
+                None => port,
+            }
+        };
+        let base = build("co1", "asg1", 7, None, Some("u-1"));
+        assert_eq!(base.scope_stamp(), build("co1", "asg1", 7, None, Some("u-1")).scope_stamp());
+        assert_ne!(base.scope_stamp(), build("co2", "asg1", 7, None, Some("u-1")).scope_stamp());
+        assert_ne!(base.scope_stamp(), build("co1", "asg2", 7, None, Some("u-1")).scope_stamp());
+        assert_ne!(base.scope_stamp(), build("co1", "asg1", 8, None, Some("u-1")).scope_stamp());
+        assert_ne!(base.scope_stamp(), build("co1", "asg1", 7, Some("bkk"), Some("u-1")).scope_stamp());
+        assert_ne!(base.scope_stamp(), build("co1", "asg1", 7, None, Some("u-2")).scope_stamp());
+        assert_ne!(base.scope_stamp(), build("co1", "asg1", 7, None, None).scope_stamp());
+        assert_eq!(
+            build("co1", "asg1", 7, None, Some("u-1")).with_context_user("").scope_stamp(),
+            build("co1", "asg1", 7, None, None).scope_stamp()
+        );
+        let plain = HttpPosPort::new("http://pos.test", "acme", Vec::new(), PairRec::new(200, "", 200, "{}"));
+        let plain_stamp = plain.scope_stamp();
+        assert_eq!(plain_stamp, "4:acme|0|");
+        assert_eq!(
+            plain.with_context_user("u-1").scope_stamp(),
+            "9:acme\u{1f}|u-1|0|"
+        );
+        let plain_selected = |selector: &str| {
+            HttpPosPort::new(
+                "http://pos.test",
+                "acme",
+                vec![("x-erpx-requested-company".to_owned(), selector.to_owned())],
+                PairRec::new(200, "", 200, "{}"),
+            )
+        };
+        assert_eq!(plain_selected("co1").scope_stamp(), plain_selected("co1").scope_stamp());
+        assert_eq!(plain_selected("co1").scope_stamp(), plain_stamp);
+        assert_eq!(
+            plain_selected("co1").scope_stamp(),
+            plain_selected("co2").scope_stamp()
+        );
+        for colliding in ["", "acme|0|", "4:acme|0|", "0|"] {
+            assert_eq!(plain_selected(colliding).scope_stamp(), "4:acme|0|", "{colliding}");
+        }
+        let colliding_slug = HttpPosPort::new(
+            "http://pos.test",
+            "acme|0|",
+            Vec::new(),
+            PairRec::new(200, "", 200, "{}"),
+        );
+        assert_eq!(colliding_slug.scope_stamp(), "7:acme|0||0|");
+        assert_ne!(colliding_slug.scope_stamp(), plain_stamp);
+        let guarded = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            vec![("x-erpx-requested-company".to_owned(), "co-other".to_owned())],
+            PairRec::new(200, "", 200, "{}"),
+        )
+        .with_context(
+            erpx_client::Context::new("co1", "asg1", 7, 3, None, None).expect("context"),
+        )
+        .with_context_user("u-1");
+        assert_eq!(guarded.scope_stamp(), base.scope_stamp());
+    }
+
+    #[test]
+    fn http_stale_context_record_never_reaches_wire() {
+        let port = HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            vec![
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                ("x-erpx-context-record".to_owned(), "stale-1".to_owned()),
+                ("X-ERPX-CONTEXT-RECORD".to_owned(), "stale-2".to_owned()),
+                ("x-erpx-context-record-extra".to_owned(), "keep-1".to_owned()),
+                ("x-erpx-context-records".to_owned(), "keep-2".to_owned()),
+            ],
+            PairRec::new(200, "", 200, "{}"),
+        )
+        .with_context(erpx_client::Context::new("co1", "asg1", 7, 3, None, None).expect("context"))
+        .with_context_user("u-1");
+        let sent = port.send_headers();
+        assert_eq!(head_count(&sent, "x-erpx-context-record"), 0);
+        assert_eq!(head_count(&sent, "x-erpx-context-company"), 1);
+        assert_eq!(head(&sent, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(head(&sent, "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(head(&sent, "x-erpx-context-record-extra"), Some("keep-1"));
+        assert_eq!(head(&sent, "x-erpx-context-records"), Some("keep-2"));
+        port.get("").expect("get");
+        let gets = port.transport.gets();
+        assert_eq!(gets.len(), 1);
+        assert_eq!(head_count(&gets[0].2, "x-erpx-context-record"), 0);
+        assert_eq!(head_count(&gets[0].2, "x-erpx-context-company"), 1);
+        assert_eq!(head(&gets[0].2, "x-erpx-context-record-extra"), Some("keep-1"));
+        port.post_cmd("sale.create", &json!({}), "idem-key-1")
+            .expect("post");
+        let posts = port.transport.posts();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(head_count(&posts[0].2, "x-erpx-context-record"), 0);
+        assert_eq!(head_count(&posts[0].2, "x-erpx-context-company"), 1);
+        assert_eq!(head(&posts[0].2, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(head(&posts[0].2, "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(head(&posts[0].2, "x-erpx-context-records"), Some("keep-2"));
     }
 
     fn submit_ok_body() -> String {
@@ -7540,6 +9248,108 @@ mod tests {
     }
 
     #[test]
+    fn submit_with_sale_operation_accepts_echo_bound_canonical_reply() {
+        let canonical = format!("pos-room-charge-{}", "b".repeat(64));
+        let h = pair_hash();
+        let body = format!(
+            r#"{{"command_id":"{canonical}","sale_operation_id":"sale-op-1","status":"confirmed","payload_hash":"{h}","held":null,"inboxSync":{{"outcome":"synced","code":"PAIR_INBOX_SYNCED","caseOpened":false,"commandId":"{canonical}"}},"receipt":{{"command_id":"{canonical}","pair_id":"pair-1","package_id":"pos","kind":"charge_to_room","payload_hash":"{h}","outcome":"confirmed","reason":null,"recorded_at":100,"checked_at":100}}}}"#
+        );
+        let port = pair_port(PairRec::new(200, "", 200, &body));
+        let reply = run(port.submit_room_charge_with_operation(
+            &room_submit(),
+            Some("sale-op-1"),
+        ))
+        .expect("canonical reply");
+        assert_eq!(reply.command_id, canonical);
+        assert_eq!(reply.inbox_sync.command_id, canonical);
+        assert_eq!(reply.receipt.expect("receipt").command_id, canonical);
+        let posts = port.transport.posts();
+        assert_eq!(posts.len(), 1);
+        assert!(
+            posts[0]
+                .2
+                .iter()
+                .any(|(name, value)| name == "idempotency-key" && value == "cmd-1")
+        );
+        let sent: Value = serde_json::from_str(&posts[0].3).expect("posted json");
+        let object = sent.as_object().expect("posted object");
+        assert_eq!(object.len(), 7);
+        assert_eq!(
+            object.get("sale_operation_id").and_then(Value::as_str),
+            Some("sale-op-1")
+        );
+    }
+
+    #[test]
+    fn submit_with_sale_operation_rejects_unbound_replies() {
+        let canonical = format!("pos-room-charge-{}", "b".repeat(64));
+        let h = pair_hash();
+        let cases = [
+            format!(
+                r#"{{"command_id":"{canonical}","status":"awaiting_outcome","payload_hash":"{h}","receipt":null}}"#
+            ),
+            format!(
+                r#"{{"command_id":"{canonical}","sale_operation_id":"sale-op-2","status":"awaiting_outcome","payload_hash":"{h}","receipt":null}}"#
+            ),
+            format!(
+                r#"{{"command_id":"cmd-1","sale_operation_id":"sale-op-1","status":"awaiting_outcome","payload_hash":"{h}","receipt":null}}"#
+            ),
+            format!(
+                r#"{{"command_id":"{canonical}","sale_operation_id":"sale-op-1","status":"confirmed","payload_hash":"{h}","receipt":{{"command_id":"cmd-1","pair_id":"pair-1","package_id":"pos","kind":"charge_to_room","payload_hash":"{h}","outcome":"confirmed","reason":null,"recorded_at":100,"checked_at":100}}}}"#
+            ),
+            format!(
+                r#"{{"command_id":"{canonical}","sale_operation_id":"sale-op-1","status":"confirmed","payload_hash":"{h}","inboxSync":{{"outcome":"synced","code":"PAIR_INBOX_SYNCED","caseOpened":false,"commandId":"cmd-1"}},"receipt":{{"command_id":"{canonical}","pair_id":"pair-1","package_id":"pos","kind":"charge_to_room","payload_hash":"{h}","outcome":"confirmed","reason":null,"recorded_at":100,"checked_at":100}}}}"#
+            ),
+            format!(
+                r#"{{"command_id":"{canonical}","sale_operation_id":"sale-op-1","status":"confirmed","payload_hash":"{h}","receipt":{{"command_id":"{canonical}","sale_operation_id":"sale-op-2","pair_id":"pair-1","package_id":"pos","kind":"charge_to_room","payload_hash":"{h}","outcome":"confirmed","reason":null,"recorded_at":100,"checked_at":100}}}}"#
+            ),
+        ];
+        for body in cases {
+            let port = pair_port(PairRec::new(200, "", 200, &body));
+            assert!(matches!(
+                run(port.submit_room_charge_with_operation(
+                    &room_submit(),
+                    Some("sale-op-1")
+                )),
+                Err(PosError::Unavailable(_))
+            ));
+            assert_eq!(port.transport.posts().len(), 1);
+            assert!(port.transport.gets().is_empty());
+        }
+    }
+
+    #[test]
+    fn submit_with_sale_operation_invalid_skips_transport() {
+        for operation in ["", "sale op 1"] {
+            let port = pair_port(PairRec::new(200, "", 200, &submit_ok_body()));
+            assert!(matches!(
+                run(port.submit_room_charge_with_operation(
+                    &room_submit(),
+                    Some(operation)
+                )),
+                Err(PosError::Invalid(_))
+            ));
+            assert!(port.transport.posts().is_empty());
+            assert!(port.transport.gets().is_empty());
+        }
+    }
+
+    #[test]
+    fn submit_legacy_rejects_canonical_echoed_reply() {
+        let canonical = format!("pos-room-charge-{}", "b".repeat(64));
+        let body = format!(
+            r#"{{"command_id":"{canonical}","sale_operation_id":"sale-op-1","status":"awaiting_outcome","payload_hash":"{}","receipt":null}}"#,
+            pair_hash()
+        );
+        let port = pair_port(PairRec::new(200, "", 200, &body));
+        assert!(matches!(
+            run(port.submit_room_charge(&room_submit())),
+            Err(PosError::Unavailable(_))
+        ));
+        assert_eq!(port.transport.posts().len(), 1);
+    }
+
+    #[test]
     fn submit_held_reply_parses_and_posts_once() {
         let body = format!(
             r#"{{"command_id":"cmd-1","status":"confirmed","payload_hash":"{h}","held":"PAIR_APP_GRANT_REVOKED","receipt":{{"command_id":"cmd-1","pair_id":"pair-1","package_id":"pos","kind":"charge_to_room","payload_hash":"{h}","outcome":"confirmed","reason":null,"recorded_at":100,"checked_at":100}}}}"#,
@@ -7599,30 +9409,105 @@ mod tests {
         assert_eq!(reply.status, PairCommandStatus::AwaitingOutcome);
         assert_eq!(reply.held, None);
         assert_eq!(port.transport.posts().len(), 1);
-        assert!(port.transport.gets().is_empty());
+        assert_eq!(port.transport.gets().len(), 1);
     }
 
     #[test]
-    fn submit_awaiting_posts_once_without_status_call() {
+    fn submit_awaiting_checks_status_once_without_repeat_post() {
         let body = format!(
             r#"{{"command_id":"cmd-1","status":"awaiting_outcome","payload_hash":"{}","receipt":null}}"#,
             pair_hash()
         );
-        let port = pair_port(PairRec::new(200, "", 200, &body));
+        let port = pair_port(PairRec::new(200, &status_ok_body(), 200, &body));
+        let reply = run(port.submit_room_charge(&room_submit())).expect("resolved reply");
+        assert_eq!(reply.status, PairCommandStatus::Confirmed);
+        assert!(reply.terminal());
+        assert!(reply.fully_confirmed());
+        let receipt = reply.receipt.expect("folded receipt");
+        assert_eq!(receipt.command_id, "cmd-1");
+        assert_eq!(receipt.pair_id, "pair-1");
+        assert_eq!(receipt.package_id, "pos");
+        assert_eq!(receipt.kind, "charge_to_room");
+        assert_eq!(receipt.payload_hash, pair_hash());
+        assert_eq!(receipt.outcome, PairReceiptOutcome::Confirmed);
+        assert_eq!(receipt.reason.as_deref(), Some("posted"));
+        assert_eq!(port.transport.posts().len(), 1);
+        let gets = port.transport.gets();
+        assert_eq!(gets.len(), 1);
+        assert_eq!(
+            gets[0].1,
+            "http://pos.test/api/v1/pos/pair-commands/pair-1/cmd-1/status"
+        );
+    }
+
+    #[test]
+    fn submit_awaiting_missing_status_state_stays_awaiting() {
+        let body = format!(
+            r#"{{"command_id":"cmd-1","status":"awaiting_outcome","payload_hash":"{}","receipt":null}}"#,
+            pair_hash()
+        );
+        let port = pair_port(PairRec::new(
+            404,
+            r#"{"error":{"code":"INSTALLATION_PAIR_NOT_FOUND","message":"missing"}}"#,
+            200,
+            &body,
+        ));
         let reply = run(port.submit_room_charge(&room_submit())).expect("awaiting reply");
         assert_eq!(reply.status, PairCommandStatus::AwaitingOutcome);
         assert!(!reply.terminal());
         assert_eq!(reply.receipt, None);
         assert_eq!(port.transport.posts().len(), 1);
-        assert!(port.transport.gets().is_empty());
+        assert_eq!(port.transport.gets().len(), 1);
     }
 
     #[test]
-    fn submit_transport_failure_posts_once() {
+    fn submit_awaiting_mismatched_status_hash_stays_awaiting() {
+        let body = format!(
+            r#"{{"command_id":"cmd-1","status":"awaiting_outcome","payload_hash":"{}","receipt":null}}"#,
+            pair_hash()
+        );
+        let status_body = status_ok_body().replace(&pair_hash(), &"b".repeat(64));
+        let port = pair_port(PairRec::new(200, &status_body, 200, &body));
+        let reply = run(port.submit_room_charge(&room_submit())).expect("awaiting reply");
+        assert_eq!(reply.status, PairCommandStatus::AwaitingOutcome);
+        assert!(!reply.terminal());
+        assert_eq!(reply.receipt, None);
+        assert_eq!(port.transport.posts().len(), 1);
+        assert_eq!(port.transport.gets().len(), 1);
+    }
+
+    #[test]
+    fn submit_lost_response_resolves_via_status_without_repeat_post() {
+        let mut rec = PairRec::new(200, &status_ok_body(), 200, "");
+        rec.fail_post = true;
+        let port = pair_port(rec);
+        let reply = run(port.submit_room_charge(&room_submit())).expect("resolved reply");
+        assert_eq!(reply.status, PairCommandStatus::Confirmed);
+        assert!(reply.terminal());
+        assert_eq!(port.transport.posts().len(), 1);
+        assert_eq!(port.transport.gets().len(), 1);
+    }
+
+    #[test]
+    fn submit_lost_response_without_status_stays_unknown() {
         let mut rec = PairRec::new(200, "", 200, &submit_ok_body());
         rec.fail_post = true;
         let port = pair_port(rec);
         let failed = run(port.submit_room_charge(&room_submit()));
+        assert!(matches!(failed, Err(PosError::Unavailable(_))));
+        assert_eq!(port.transport.posts().len(), 1);
+        assert_eq!(port.transport.gets().len(), 1);
+    }
+
+    #[test]
+    fn submit_lost_response_with_operation_does_not_fold_legacy_status() {
+        let mut rec = PairRec::new(200, &status_ok_body(), 200, "");
+        rec.fail_post = true;
+        let port = pair_port(rec);
+        let failed = run(port.submit_room_charge_with_operation(
+            &room_submit(),
+            Some("sale-op-1"),
+        ));
         assert!(matches!(failed, Err(PosError::Unavailable(_))));
         assert_eq!(port.transport.posts().len(), 1);
         assert!(port.transport.gets().is_empty());
@@ -8108,6 +9993,107 @@ mod tests {
     }
 
     #[test]
+    fn http_workspace_detail_company_scope() {
+        let wrong = r#"{"data":{"companyId":"company-9","sale":{"id":"sale-1","number":"S-1","state":"open","total_minor":500,"currency":"THB","business_date":"2026-12-16"},"lines":[],"payments":[],"shifts":[]},"context":{}}"#;
+        let port = pair_port(PairRec::new(200, wrong, 200, ""));
+        assert_eq!(
+            run(port.get_sale("sale-1")),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        let port = pair_port(PairRec::new(200, wrong, 200, ""));
+        assert_eq!(
+            run(port.get_ticket("sale-1")),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        assert_eq!(port.transport.gets().len(), 1);
+        let shift_wrong = r#"{"data":{"companyId":"company-9","shifts":[{"id":"sh-1","register_name":"Counter","business_date":"2026-12-16","state":"open","opening_minor":10000}]},"context":{}}"#;
+        let port = pair_port(PairRec::new(200, shift_wrong, 200, ""));
+        assert_eq!(
+            run(port.get_shift("sh-1")),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        let right = wrong.replace("company-9", "company-1");
+        let port = pair_port(PairRec::new(200, &right, 200, ""));
+        let sale = run(port.get_sale("sale-1"))
+            .expect("matching scope sale")
+            .expect("some sale");
+        assert_eq!(sale.id, "sale-1");
+        let port = pair_port(PairRec::new(403, wrong, 200, ""));
+        assert_eq!(run(port.get_sale("sale-1")), Err(PosError::Forbidden));
+    }
+
+    #[test]
+    fn http_front_desk_record_company_scope() {
+        let receipt = r#"{"schema":1,"saleId":"sale-1","number":"S-1","currency":"THB","lines":[],"payments":[],"discountMinor":0,"subtotalMinor":500,"taxMinor":0,"totalMinor":500}"#;
+        let wrong_receipt =
+            format!(r#"{{"data":{{"companyId":"company-9","receipt":{receipt}}}}}"#);
+        let port = pair_port(PairRec::new(200, &wrong_receipt, 200, ""));
+        assert_eq!(
+            run(port.get_receipt("sale-1")),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        let right_receipt =
+            format!(r#"{{"data":{{"companyId":"company-1","receipt":{receipt}}}}}"#);
+        let port = pair_port(PairRec::new(200, &right_receipt, 200, ""));
+        let snapshot = run(port.get_receipt("sale-1"))
+            .expect("matching scope receipt")
+            .expect("some receipt");
+        assert_eq!(snapshot.sale_id, "sale-1");
+        let refunds = r#"{"data":{"companyId":"company-9","refunds":[{"id":"r-1","sale_id":"sale-1","state":"requested","amount_minor":100,"version":1}]}}"#;
+        let port = pair_port(PairRec::new(200, refunds, 200, ""));
+        assert_eq!(
+            port.refunds_of("sale-1"),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        let refunds = refunds.replace("company-9", "company-1");
+        let port = pair_port(PairRec::new(200, &refunds, 200, ""));
+        assert_eq!(
+            port.refunds_of("sale-1")
+                .expect("matching scope refunds")
+                .len(),
+            1
+        );
+        let key = "b".repeat(64);
+        let initial = r#"{"data":{"companyId":"company-9","available":true,"currency":"THB","documentCurrency":"THB","contextKey":"KEY","unavailableReason":null,"canPrepare":true,"selection":{"warehouseId":null,"productId":null,"countDate":null},"readiness":{"postingConfigured":true,"varianceAccountAvailable":true,"postingPeriodAvailable":true},"warehouses":[],"branches":[],"products":[],"record":{"id":"cnt-1","number":"CNT-1","status":"draft","version":1,"countDate":"2026-12-18","journalId":null,"lots":[],"decisions":[]}}}"#
+            .replace("KEY", &key);
+        let context =
+            erpx_client::Context::new("company-1", "assign-1", 1, 1, None, None)
+                .expect("test context");
+        let port = seat_port(&initial, "{}").with_context(context.clone());
+        assert_eq!(
+            run(port.get_initial_record("cnt-1")),
+            Err(PosError::Unavailable("workspace company mismatch".to_owned()))
+        );
+        let initial = initial.replace("company-9", "company-1");
+        let port = seat_port(&initial, "{}").with_context(context);
+        let page = run(port.get_initial_record("cnt-1")).expect("matching scope initial");
+        assert_eq!(page.record.expect("some record").id, "cnt-1");
+    }
+
+    #[test]
+    fn http_ticket_room_charge_entitlement_fail_closed() {
+        let base = r#"{"data":{"companyId":"company-1","sale":{"id":"sale-1","number":"S-1","state":"open","total_minor":500,"currency":"THB","business_date":"2026-12-16"},"lines":[],"payments":[],"shifts":[],"permissions":{}"#;
+        let enabled = format!(r#"{base},"entitlements":{{"packageEnforced":true,"roomChargeEnabled":true}}}},"context":{{}}}}"#);
+        let port = pair_port(PairRec::new(200, &enabled, 200, ""));
+        let ticket = run(port.get_ticket("sale-1"))
+            .expect("enabled ticket")
+            .expect("some ticket");
+        assert!(ticket.room_charge_enabled);
+        let absent = format!(r#"{base}}},"context":{{}}}}"#);
+        let port = pair_port(PairRec::new(200, &absent, 200, ""));
+        let ticket = run(port.get_ticket("sale-1"))
+            .expect("absent ticket")
+            .expect("some ticket");
+        assert!(!ticket.room_charge_enabled);
+        let malformed = format!(r#"{base},"entitlements":{{"packageEnforced":true,"roomChargeEnabled":"yes"}}}},"context":{{}}}}"#);
+        let port = pair_port(PairRec::new(200, &malformed, 200, ""));
+        let ticket = run(port.get_ticket("sale-1"))
+            .expect("malformed ticket")
+            .expect("some ticket");
+        assert!(!ticket.room_charge_enabled);
+    }
+
+    #[test]
     fn http_set_sale_guests_wire_and_receipt() {
         let port = seat_port("", r#"{"data":{"id":"sale-1","version":4}}"#);
         assert_eq!(run(port.set_sale_guests("sale-1", 3, 4)), Ok(()));
@@ -8349,6 +10335,113 @@ mod tests {
         ));
     }
 
+    fn push_port(get_body: &str) -> HttpPosPort<SeatRec> {
+        let context =
+            erpx_client::Context::new("company-1", "assign-1", 1, 1, None, None).expect("context");
+        HttpPosPort::new(
+            "http://pos.test",
+            "acme",
+            vec![(
+                "x-erpx-context-session".to_owned(),
+                "session-1".to_owned(),
+            )],
+            SeatRec::new(get_body, "{}"),
+        )
+        .with_context(context)
+        .with_context_user("user-1")
+    }
+
+    #[test]
+    fn http_push_settings_wire_and_parse() {
+        let body = r#"{"data":{"available":true,"publicKey":"BPublicKey","preferences":{"enabled":true,"work_enabled":true,"mention_enabled":false,"system_enabled":true,"calendar_enabled":false,"notice_enabled":true,"quiet_start_minute":1320,"quiet_end_minute":420},"deviceCount":1}}"#;
+        let port = push_port(body);
+        let settings = run(port.get_push_settings()).expect("push settings parse");
+        assert!(settings.available);
+        assert_eq!(settings.public_key.as_deref(), Some("BPublicKey"));
+        assert_eq!(settings.device_count, 1);
+        let prefs = settings.preferences.clone().expect("preferences");
+        assert!(prefs.enabled);
+        assert!(prefs.work_enabled);
+        assert!(!prefs.mention_enabled);
+        assert!(!prefs.calendar_enabled);
+        assert_eq!(prefs.quiet_start_minute, Some(1320));
+        assert_eq!(prefs.quiet_end_minute, Some(420));
+        let calls = port.transport.calls.lock().expect("calls lock").clone();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(calls[0].1, "http://pos.test/api/v1/holdings/acme/push");
+        assert_eq!(
+            head(&calls[0].2, "x-erpx-context-company"),
+            Some("company-1")
+        );
+        assert_eq!(head(&calls[0].2, "x-erpx-context-user"), Some("user-1"));
+        assert_eq!(
+            head(&calls[0].2, "x-erpx-context-session"),
+            Some("session-1")
+        );
+        let port = push_port(
+            r#"{"data":{"available":false,"publicKey":null,"preferences":null,"deviceCount":0}}"#,
+        );
+        let settings = run(port.get_push_settings()).expect("unavailable push settings parse");
+        assert!(!settings.available);
+        assert_eq!(settings.public_key, None);
+        assert_eq!(settings.preferences, None);
+        assert_eq!(settings.device_count, 0);
+    }
+
+    #[test]
+    fn http_push_settings_malformed_fails_closed() {
+        let cases = [
+            "{}",
+            r#"{"data":{}}"#,
+            r#"{"data":{"available":true,"publicKey":"BKey","preferences":null,"deviceCount":-1}}"#,
+            r#"{"data":{"available":false,"publicKey":null,"preferences":null,"deviceCount":1}}"#,
+            r#"{"data":{"available":false,"publicKey":"BKey","preferences":null,"deviceCount":0}}"#,
+            r#"{"data":{"available":true,"publicKey":"BKey","preferences":{"enabled":true},"deviceCount":0}}"#,
+            r#"{"data":{"available":true,"publicKey":"BKey","preferences":{"enabled":true,"work_enabled":true,"mention_enabled":true,"system_enabled":true,"calendar_enabled":true,"notice_enabled":true,"quiet_start_minute":60,"quiet_end_minute":60},"deviceCount":0}}"#,
+            r#"{"data":{"available":true,"publicKey":"BKey","preferences":{"enabled":true,"work_enabled":true,"mention_enabled":true,"system_enabled":true,"calendar_enabled":true,"notice_enabled":true,"quiet_start_minute":1440,"quiet_end_minute":60},"deviceCount":0}}"#,
+            r#"{"data":{"available":true,"publicKey":"BKey","preferences":{"enabled":true,"work_enabled":true,"mention_enabled":true,"system_enabled":true,"calendar_enabled":true,"notice_enabled":true,"quiet_start_minute":60,"quiet_end_minute":null},"deviceCount":0}}"#,
+            r#"{"data":{"available":true,"publicKey":"","preferences":null,"deviceCount":0}}"#,
+        ];
+        for body in cases {
+            let port = push_port(body);
+            assert!(
+                matches!(run(port.get_push_settings()), Err(PosError::Unavailable(_))),
+                "malformed push settings must fail closed: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn http_push_settings_requires_scoped_context() {
+        let body = r#"{"data":{"available":false,"publicKey":null,"preferences":null,"deviceCount":0}}"#;
+        let port = seat_port(body, "{}");
+        assert!(matches!(
+            run(port.get_push_settings()),
+            Err(PosError::Invalid(_))
+        ));
+        assert!(port.transport.calls.lock().expect("calls lock").is_empty());
+        let context =
+            erpx_client::Context::new("company-1", "assign-1", 1, 1, None, None).expect("context");
+        let port = HttpPosPort::new("http://pos.test", "acme", Vec::new(), SeatRec::new(body, "{}"))
+            .with_context(context)
+            .with_context_user("user-1");
+        assert!(matches!(
+            run(port.get_push_settings()),
+            Err(PosError::Invalid(_))
+        ));
+        assert!(port.transport.calls.lock().expect("calls lock").is_empty());
+    }
+
+    #[test]
+    fn bare_port_push_settings_defaults_fail_closed() {
+        let port = BarePort;
+        assert!(matches!(
+            run(port.get_push_settings()),
+            Err(PosError::Unavailable(_))
+        ));
+    }
+
     #[test]
     fn http_create_sale_seated_wire_and_receipt() {
         let reply = r#"{"data":{"id":"11111111-1111-1111-1111-111111111111","version":1,"state":"open","tableId":"table-1"}}"#;
@@ -8424,6 +10517,115 @@ mod tests {
     }
 
     #[test]
+    fn http_retry_and_cancel_payment_wire_and_receipt() {
+        let refused = seat_port("", "{}");
+        assert!(matches!(
+            run(refused.retry_payment("pay-1", 2, Some("payer"))),
+            Err(PosError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(refused.retry_payment("pay-1", 0, None)),
+            Err(PosError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(refused.cancel_payment("", 2)),
+            Err(PosError::Invalid(_))
+        ));
+        assert!(refused.transport.posts().is_empty());
+        let port = seat_port(
+            "",
+            r#"{"data":{"id":"pay-1","version":3,"queued":true,"operation":"payment.retry"}}"#,
+        );
+        assert_eq!(run(port.retry_payment("pay-1", 2, None)), Ok(()));
+        let posts = port.transport.posts();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].1.starts_with("http://pos.test/api/v1/holdings/acme/pos/commands/payment.retry "));
+        let body: serde_json::Value = serde_json::from_str(&posts[0].1[posts[0].1.find('{').expect("body")..])
+            .expect("json body");
+        assert_eq!(body["id"], "pay-1");
+        assert_eq!(body["expectedVersion"], 2);
+        assert!(body.get("payerEmail").is_none());
+        let emailed = seat_port(
+            "",
+            r#"{"data":{"id":"pay-1","version":3,"queued":true,"operation":"payment.retry"}}"#,
+        );
+        assert_eq!(
+            run(emailed.retry_payment("pay-1", 2, Some(" nida@example.test "))),
+            Ok(())
+        );
+        let posts = emailed.transport.posts();
+        let body: serde_json::Value = serde_json::from_str(&posts[0].1[posts[0].1.find('{').expect("body")..])
+            .expect("json body");
+        assert_eq!(body["payerEmail"], "nida@example.test");
+        let cancelling = seat_port(
+            "",
+            r#"{"data":{"id":"pay-1","version":3,"queued":true,"operation":"payment.cancel"}}"#,
+        );
+        assert_eq!(run(cancelling.cancel_payment("pay-1", 2)), Ok(()));
+        let posts = cancelling.transport.posts();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].1.starts_with("http://pos.test/api/v1/holdings/acme/pos/commands/payment.cancel "));
+        let body: serde_json::Value = serde_json::from_str(&posts[0].1[posts[0].1.find('{').expect("body")..])
+            .expect("json body");
+        assert_eq!(body["id"], "pay-1");
+        assert_eq!(body["expectedVersion"], 2);
+        assert!(body.get("payerEmail").is_none());
+        let mismatched = seat_port(
+            "",
+            r#"{"data":{"id":"pay-9","version":3,"queued":true,"operation":"payment.cancel"}}"#,
+        );
+        assert!(matches!(
+            run(mismatched.cancel_payment("pay-1", 2)),
+            Err(PosError::Unavailable(_))
+        ));
+        assert_eq!(mismatched.transport.posts().len(), 1);
+        for body in [
+            r#"{"data":{"id":"pay-1","version":3,"operation":"payment.cancel"}}"#,
+            r#"{"data":{"id":"pay-1","version":3,"queued":false,"operation":"payment.cancel"}}"#,
+            r#"{"data":{"id":"pay-1","version":3,"queued":"true","operation":"payment.cancel"}}"#,
+            r#"{"data":{"id":"pay-1","queued":true,"operation":"payment.cancel"}}"#,
+            r#"{"data":{"id":"pay-1","version":2,"queued":true,"operation":"payment.cancel"}}"#,
+            r#"{"data":{"id":"pay-1","version":4,"queued":true,"operation":"payment.cancel"}}"#,
+            r#"{"data":{"id":"pay-1","version":3.0,"queued":true,"operation":"payment.cancel"}}"#,
+            r#"{"data":{"id":"pay-1","version":"3","queued":true,"operation":"payment.cancel"}}"#,
+            r#"{"data":{"id":"pay-1","version":3,"queued":true}}"#,
+            r#"{"data":{"id":"pay-1","version":3,"queued":true,"operation":"payment.retry"}}"#,
+            r#"{"data":{"id":"pay-1","version":3,"queued":true,"operation":"payment.cancel","paid":true}}"#,
+            r#"{"data":{"version":3,"queued":true,"operation":"payment.cancel"}}"#,
+            r#"{"data":{"id":7,"version":3,"queued":true,"operation":"payment.cancel"}}"#,
+            r#"{"data":{"id":"pay-1"}}"#,
+        ] {
+            let refused = seat_port("", body);
+            assert!(
+                matches!(
+                    run(refused.cancel_payment("pay-1", 2)),
+                    Err(PosError::Unavailable(_))
+                ),
+                "strict cancel receipt must fail: {body}"
+            );
+            assert_eq!(refused.transport.posts().len(), 1);
+        }
+        let refused_retry = seat_port(
+            "",
+            r#"{"data":{"id":"pay-1","version":3,"queued":true,"operation":"payment.cancel"}}"#,
+        );
+        assert!(matches!(
+            run(refused_retry.retry_payment("pay-1", 2, None)),
+            Err(PosError::Unavailable(_))
+        ));
+        assert_eq!(refused_retry.transport.posts().len(), 1);
+        let overflow = seat_port(
+            "",
+            r#"{"data":{"id":"pay-1","version":3,"queued":true,"operation":"payment.cancel"}}"#,
+        );
+        assert!(matches!(
+            run(overflow.cancel_payment("pay-1", i64::MAX)),
+            Err(PosError::Unavailable(_))
+        ));
+        assert_eq!(overflow.transport.posts().len(), 1);
+    }
+
+    #[test]
     fn http_list_tables_parses_floor_and_occupancy() {
         let body = r#"{"data":{"registers":[{"id":"reg-1","name":"Bar","mode":"restaurant","active":true}],"tables":[{"id":"t-1","name":"T01","register_id":"reg-1","seats":4},{"id":"t-2","name":"T02","register_id":"reg-1","seats":2}],"sales":[{"id":"sale-9","number":"POS-9","table_id":"t-2","state":"open"},{"id":"sale-77","number":"POS-77","table_id":"t-1","state":"completed"}]}}"#;
         let port = seat_port(body, "{}");
@@ -8446,7 +10648,7 @@ mod tests {
     fn http_startup_parses_views_and_rejects_company_mismatch() {
         let key = "a".repeat(64);
         let body = format!(
-            r#"{{"data":{{"prerequisites":{{"companyId":"co-1","available":true,"configured":false,"contextKey":"{key}","canCreateChart":true,"canCreateAccount":true,"canCreatePeriod":false,"canConfirmRate":false,"unsupportedExistingMapping":false,"unavailableReason":null,"charts":[{{"id":"chart-1","name":"Main","baseCurrency":"THB"}}],"accounts":[{{"id":"acc-1","chartId":"chart-1","code":"1000","name":"Cash","category":"asset","currency":"THB","controlKind":"bank"}}],"periods":[],"rates":[]}},"mapping":{{"companyId":"co-1","available":true,"configured":false,"version":0,"canConfigure":true,"contextKey":"{key}","configuration":null,"charts":[],"accounts":[],"expectedSalesDefaults":null,"requiresApprovedDefaults":false,"unsupportedExistingMapping":false,"unavailableReason":null}},"workspace":{{"companyId":"co-1","available":true,"contextKey":"{key}","documentCurrency":"THB","canCreateWarehouse":true,"canCreateProduct":true,"canPrepareInitialStock":false,"canBootstrap":false,"canConfigureCatalogue":false,"canApproveAccounting":false,"accountingPrepared":false,"accountingApproved":false,"unavailableReason":null,"bankAccounts":[],"branches":[{{"id":"br-1","name":"HQ"}}],"warehouses":[],"products":[],"registers":[]}}}}}}"#
+            r#"{{"data":{{"prerequisites":{{"companyId":"co-1","available":true,"configured":false,"contextKey":"{key}","canCreateChart":true,"canCreateAccount":true,"canCreatePeriod":false,"canConfirmRate":false,"unsupportedExistingMapping":false,"unavailableReason":null,"charts":[{{"id":"chart-1","name":"Main","baseCurrency":"THB"}}],"accounts":[{{"id":"acc-1","chartId":"chart-1","code":"1000","name":"Cash","category":"asset","currency":"THB","controlKind":"bank"}}],"periods":[],"rates":[]}},"mapping":{{"companyId":"co-1","available":true,"configured":false,"version":0,"canConfigure":true,"contextKey":"{key}","configuration":null,"charts":[],"accounts":[],"expectedSalesDefaults":null,"requiresApprovedDefaults":false,"unsupportedExistingMapping":false,"unavailableReason":null}},"workspace":{{"companyId":"co-1","available":true,"contextKey":"{key}","configured":false,"settingsVersion":null,"documentCurrency":"THB","canCreateWarehouse":true,"canCreateProduct":true,"canPrepareInitialStock":false,"canBootstrap":false,"canConfigureCatalogue":false,"canApproveAccounting":false,"accountingPrepared":false,"accountingApproved":false,"unavailableReason":null,"bankAccounts":[],"branches":[{{"id":"br-1","name":"HQ"}}],"warehouses":[],"products":[],"registers":[{{"id":"reg-1","name":"Front","mode":"retail","active":true}}]}}}}}}"#
         );
         let port = seat_port(&body, "{}");
         let page = run(port.get_startup()).expect("startup parses");
@@ -8454,9 +10656,56 @@ mod tests {
         assert_eq!(page.prerequisites.accounts[0].code, "1000");
         assert_eq!(page.mapping.context_key.as_deref(), Some(key.as_str()));
         assert_eq!(page.workspace.branches[0].1, "HQ");
+        assert_eq!(
+            page.workspace.registers,
+            vec![(
+                "reg-1".to_owned(),
+                "Front".to_owned(),
+                true,
+                "retail".to_owned()
+            )]
+        );
         let wrong = body.replace("\"companyId\":\"co-1\",\"available\":true,\"contextKey\"", "\"companyId\":\"co-9\",\"available\":true,\"contextKey\"");
         let refused = seat_port(&wrong, "{}");
         assert!(matches!(run(refused.get_startup()), Err(PosError::Unavailable(_))));
+        let no_mode = body.replace("\"mode\":\"retail\",", "");
+        let refused_mode = seat_port(&no_mode, "{}");
+        assert!(matches!(run(refused_mode.get_startup()), Err(PosError::Unavailable(_))));
+        let restaurant = body.replace("\"mode\":\"retail\"", "\"mode\":\"restaurant\"");
+        let other = seat_port(&restaurant, "{}");
+        let page = run(other.get_startup()).expect("restaurant startup parses");
+        assert_eq!(page.workspace.registers[0].3, "restaurant");
+        let numeric_mode = body.replace("\"mode\":\"retail\"", "\"mode\":1");
+        let refused_numeric = seat_port(&numeric_mode, "{}");
+        assert!(matches!(
+            run(refused_numeric.get_startup()),
+            Err(PosError::Unavailable(_))
+        ));
+        let wrong_map = body.replace("\"mapping\":{\"companyId\":\"co-1\"", "\"mapping\":{\"companyId\":\"co-9\"");
+        let refused_map = seat_port(&wrong_map, "{}");
+        assert!(matches!(run(refused_map.get_startup()), Err(PosError::Unavailable(_))));
+        let numeric_key = body.replace(&format!("\"contextKey\":\"{key}\""), "\"contextKey\":7");
+        let refused_key = seat_port(&numeric_key, "{}");
+        assert!(matches!(run(refused_key.get_startup()), Err(PosError::Unavailable(_))));
+        let missing_key = body.replace(&format!("\"contextKey\":\"{key}\","), "");
+        let refused_missing = seat_port(&missing_key, "{}");
+        assert!(matches!(run(refused_missing.get_startup()), Err(PosError::Unavailable(_))));
+        let null_key = body.replace(&format!("\"contextKey\":\"{key}\""), "\"contextKey\":null");
+        let refused_null = seat_port(&null_key, "{}");
+        assert!(matches!(run(refused_null.get_startup()), Err(PosError::Unavailable(_))));
+        let short_key = body.replace(&format!("\"contextKey\":\"{key}\""), "\"contextKey\":\"abc\"");
+        let refused_short = seat_port(&short_key, "{}");
+        assert!(matches!(run(refused_short.get_startup()), Err(PosError::Unavailable(_))));
+        let absent = r#"{"data":{"prerequisites":{"companyId":"co-1","available":false,"configured":null,"contextKey":null,"canCreateChart":false,"canCreateAccount":false,"canCreatePeriod":false,"canConfirmRate":false,"unsupportedExistingMapping":false,"unavailableReason":"purchase-required","charts":[],"accounts":[],"periods":[],"rates":[]},"mapping":{"companyId":"co-1","available":false,"configured":null,"version":null,"canConfigure":false,"contextKey":null,"configuration":null,"charts":[],"accounts":[],"expectedSalesDefaults":null,"requiresApprovedDefaults":false,"unsupportedExistingMapping":false,"unavailableReason":"authority-required"},"workspace":{"companyId":"co-1","available":false,"contextKey":null,"documentCurrency":null,"canCreateWarehouse":false,"canCreateProduct":false,"canPrepareInitialStock":false,"canBootstrap":false,"canConfigureCatalogue":false,"canApproveAccounting":false,"configured":null,"settingsVersion":null,"accountingPrepared":false,"accountingApproved":false,"unavailableReason":"posting-setup-required","bankAccounts":[],"branches":[],"warehouses":[],"products":[],"registers":[]}}}"#;
+        let absent_port = seat_port(absent, "{}");
+        let view = run(absent_port.get_startup()).expect("absent startup parses");
+        assert_eq!(view.prerequisites.context_key, None);
+        assert_eq!(view.prerequisites.unavailable_reason, "purchase-required");
+        assert_eq!(view.mapping.unavailable_reason, "authority-required");
+        assert_eq!(view.workspace.unavailable_reason, "posting-setup-required");
+        let promised = absent.replace("\"contextKey\":null", &format!("\"contextKey\":\"{key}\""));
+        let refused_promised = seat_port(&promised, "{}");
+        assert!(matches!(run(refused_promised.get_startup()), Err(PosError::Unavailable(_))));
     }
 
     #[test]
@@ -8472,6 +10721,727 @@ mod tests {
         let bad_kind = seat_port("", "{}");
         assert!(matches!(run(bad_kind.create_startup("nope", &body)), Err(PosError::Invalid(_))));
         assert!(bad_kind.transport.posts().is_empty());
+    }
+
+    #[test]
+    fn http_bootstrap_settings_posts_operation_and_binds_register_receipt() {
+        fn boot_port(body: &str) -> HttpPosPort<SeatRec> {
+            seat_port("", body)
+                .with_context(
+                    erpx_client::Context::new("co-1", "asg-1", 1, 1, None, None)
+                        .expect("context"),
+                )
+                .with_context_user("user-1")
+        }
+        let receipt = r#"{"data":{"id":"co-1","mode":"retail","registerId":"reg-1","registerName":"Main retail register","warehouseId":"wh-1","bankAccountId":"bank-9","registerReused":false,"accountsCreated":[]}}"#;
+        let setup = BootstrapSetup {
+            register_id: None,
+            warehouse_id: Some("wh-1".to_owned()),
+            bank_account_id: Some("bank-9".to_owned()),
+            mode: "retail".to_owned(),
+            register_name: None,
+        };
+        let port = boot_port(receipt);
+        assert_eq!(run(port.bootstrap_settings(&setup)), Ok("reg-1".to_owned()));
+        let posts = port.transport.posts();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].1.starts_with("http://pos.test/api/v1/holdings/acme/pos/commands/settings.bootstrap "));
+        assert!(posts[0].1.contains("\"warehouseId\":\"wh-1\""));
+        assert!(posts[0].1.contains("\"bankAccountId\":\"bank-9\""));
+        assert!(!posts[0].1.contains("\"registerId\""));
+        let wrong_mode = boot_port(receipt);
+        let restaurant = BootstrapSetup { mode: "restaurant".to_owned(), ..setup.clone() };
+        assert!(matches!(run(wrong_mode.bootstrap_settings(&restaurant)), Err(PosError::Unavailable(_))));
+        let bad_mode = boot_port("{}");
+        let invalid = BootstrapSetup { mode: "kiosk".to_owned(), ..setup.clone() };
+        assert!(matches!(run(bad_mode.bootstrap_settings(&invalid)), Err(PosError::Invalid(_))));
+        assert!(bad_mode.transport.posts().is_empty());
+        let blank_ref = boot_port("{}");
+        let blank = BootstrapSetup { warehouse_id: Some(String::new()), ..setup.clone() };
+        assert!(matches!(run(blank_ref.bootstrap_settings(&blank)), Err(PosError::Invalid(_))));
+        assert!(blank_ref.transport.posts().is_empty());
+        let bare = seat_port("", receipt);
+        assert!(matches!(run(bare.bootstrap_settings(&setup)), Err(PosError::Invalid(_))));
+        assert!(bare.transport.posts().is_empty());
+        let no_user = seat_port("", receipt).with_context(
+            erpx_client::Context::new("co-1", "asg-1", 1, 1, None, None).expect("context"),
+        );
+        assert!(matches!(run(no_user.bootstrap_settings(&setup)), Err(PosError::Invalid(_))));
+        assert!(no_user.transport.posts().is_empty());
+        let bad_user = seat_port("", receipt)
+            .with_context(
+                erpx_client::Context::new("co-1", "asg-1", 1, 1, None, None).expect("context"),
+            )
+            .with_context_user("");
+        assert!(matches!(run(bad_user.bootstrap_settings(&setup)), Err(PosError::Invalid(_))));
+        assert!(bad_user.transport.posts().is_empty());
+        let minimal = boot_port(r#"{"data":{"id":"x","registerId":"r"}}"#);
+        assert!(matches!(run(minimal.bootstrap_settings(&setup)), Err(PosError::Unavailable(_))));
+        assert_eq!(minimal.transport.posts().len(), 1);
+        for body in [
+            receipt.replace("\"id\":\"co-1\"", "\"id\":\"co-9\""),
+            receipt.replace("\"bankAccountId\":\"bank-9\",", ""),
+            receipt.replace(",\"accountsCreated\":[]", ""),
+            receipt.replace("\"warehouseId\":\"wh-1\"", "\"warehouseId\":\"wh-9\""),
+            receipt.replace("\"bankAccountId\":\"bank-9\"", "\"bankAccountId\":\"bank-8\""),
+            receipt.replace(
+                "\"accountsCreated\":[]",
+                "\"accountsCreated\":[{\"id\":\"a-1\",\"code\":\"POS-BANK\"}]",
+            ),
+        ] {
+            let refused = boot_port(&body);
+            assert!(matches!(
+                run(refused.bootstrap_settings(&setup)),
+                Err(PosError::Unavailable(_))
+            ));
+        }
+        let reused = receipt.replace("\"registerReused\":false", "\"registerReused\":true");
+        let reuse_setup = BootstrapSetup {
+            register_id: Some("reg-1".to_owned()),
+            warehouse_id: None,
+            ..setup.clone()
+        };
+        let reused_port = boot_port(&reused);
+        assert_eq!(
+            run(reused_port.bootstrap_settings(&reuse_setup)),
+            Ok("reg-1".to_owned())
+        );
+        let fresh_port = boot_port(receipt);
+        assert!(matches!(
+            run(fresh_port.bootstrap_settings(&reuse_setup)),
+            Err(PosError::Unavailable(_))
+        ));
+        let other_setup = BootstrapSetup {
+            register_id: Some("reg-2".to_owned()),
+            ..reuse_setup.clone()
+        };
+        let other_port = boot_port(&reused);
+        assert!(matches!(
+            run(other_port.bootstrap_settings(&other_setup)),
+            Err(PosError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn http_bootstrap_key_scopes_actor_and_replays() {
+        let setup = BootstrapSetup {
+            register_id: None,
+            warehouse_id: Some("wh-1".to_owned()),
+            bank_account_id: Some("bank-9".to_owned()),
+            mode: "retail".to_owned(),
+            register_name: None,
+        };
+        fn scoped(
+            company: &str,
+            assignment: &str,
+            branch: Option<&str>,
+            user: &str,
+            warehouse: &str,
+        ) -> HttpPosPort<SeatRec> {
+            let receipt = format!(
+                r#"{{"data":{{"id":"{company}","mode":"retail","registerId":"reg-1","registerName":"Main","warehouseId":"{warehouse}","bankAccountId":"bank-9","registerReused":false,"accountsCreated":[]}}}}"#
+            );
+            seat_port("", &receipt)
+                .with_context(
+                    erpx_client::Context::new(
+                        company,
+                        assignment,
+                        1,
+                        1,
+                        branch.map(|value| value.to_owned()),
+                        None,
+                    )
+                    .expect("context"),
+                )
+                .with_context_user(user)
+        }
+        fn key_of(port: &HttpPosPort<SeatRec>, setup: &BootstrapSetup) -> String {
+            assert_eq!(
+                run(port.bootstrap_settings(setup)),
+                Ok("reg-1".to_owned())
+            );
+            let posts = port.transport.posts();
+            assert_eq!(posts.len(), 1);
+            head(&posts[0].2, "idempotency-key")
+                .expect("key")
+                .to_owned()
+        }
+        let first = key_of(
+            &scoped("co-1", "asg-1", Some("br-1"), "user-1", "wh-1"),
+            &setup,
+        );
+        assert_eq!(
+            first,
+            key_of(
+                &scoped("co-1", "asg-1", Some("br-1"), "user-1", "wh-1"),
+                &setup
+            )
+        );
+        assert_ne!(
+            first,
+            key_of(
+                &scoped("co-2", "asg-1", Some("br-1"), "user-1", "wh-1"),
+                &setup
+            )
+        );
+        assert_ne!(
+            first,
+            key_of(
+                &scoped("co-1", "asg-2", Some("br-1"), "user-1", "wh-1"),
+                &setup
+            )
+        );
+        assert_ne!(
+            first,
+            key_of(
+                &scoped("co-1", "asg-1", Some("br-2"), "user-1", "wh-1"),
+                &setup
+            )
+        );
+        assert_ne!(
+            first,
+            key_of(&scoped("co-1", "asg-1", None, "user-1", "wh-1"), &setup)
+        );
+        assert_ne!(
+            first,
+            key_of(
+                &scoped("co-1", "asg-1", Some("br-1"), "user-2", "wh-1"),
+                &setup
+            )
+        );
+        let other = BootstrapSetup {
+            warehouse_id: Some("wh-2".to_owned()),
+            ..setup.clone()
+        };
+        assert_ne!(
+            first,
+            key_of(
+                &scoped("co-1", "asg-1", Some("br-1"), "user-1", "wh-2"),
+                &other
+            )
+        );
+    }
+
+    #[test]
+    fn bootstrap_receipt_binds_every_field_and_created_bound() {
+        let setup = BootstrapSetup {
+            register_id: None,
+            warehouse_id: Some("wh-1".to_owned()),
+            bank_account_id: Some("bank-9".to_owned()),
+            mode: "retail".to_owned(),
+            register_name: None,
+        };
+        let ok = r#"{"data":{"id":"co-1","mode":"retail","registerId":"reg-1","registerName":"Main","warehouseId":"wh-1","bankAccountId":"bank-9","registerReused":false,"accountsCreated":[]}}"#;
+        assert_eq!(
+            bootstrap_receipt(ok, &setup, "co-1"),
+            Ok("reg-1".to_owned())
+        );
+        let one = ok.replace(
+            "\"accountsCreated\":[]",
+            "\"accountsCreated\":[{\"id\":\"a-1\",\"code\":\"POS-BANK\",\"name\":\"Bank\",\"category\":\"asset\"}]",
+        );
+        assert_eq!(
+            bootstrap_receipt(&one, &setup, "co-1"),
+            Ok("reg-1".to_owned())
+        );
+        let exact_name = ok.replace(
+            "\"registerName\":\"Main\"",
+            &format!("\"registerName\":\"{}\"", "n".repeat(200)),
+        );
+        assert!(bootstrap_receipt(&exact_name, &setup, "co-1").is_ok());
+        for body in [
+            ok.replace(",\"registerName\":\"Main\"", ""),
+            ok.replace("\"registerName\":\"Main\"", "\"registerName\":\"\""),
+            ok.replace(
+                "\"registerName\":\"Main\"",
+                &format!("\"registerName\":\"{}\"", "n".repeat(201)),
+            ),
+            ok.replace(",\"warehouseId\":\"wh-1\"", ""),
+            ok.replace("\"registerId\":\"reg-1\"", "\"registerId\":\"\""),
+            ok.replace("\"mode\":\"retail\"", "\"mode\":1"),
+            ok.replace(",\"registerReused\":false", ""),
+            ok.replace("\"registerReused\":false", "\"registerReused\":\"yes\""),
+            ok.replace("\"accountsCreated\":[]", "\"accountsCreated\":{}"),
+            ok.replace("\"accountsCreated\":[]", "\"accountsCreated\":[\"a-1\"]"),
+            ok.replace(
+                "\"accountsCreated\":[]",
+                "\"accountsCreated\":[{\"id\":\"a-1\",\"code\":\"POS-BANK\",\"name\":\"Bank\",\"category\":\"asset\",\"extra\":1}]",
+            ),
+            ok.replace(
+                "\"accountsCreated\":[]",
+                "\"accountsCreated\":[{\"id\":\"a-1\",\"code\":\"\",\"name\":\"Bank\",\"category\":\"asset\"}]",
+            ),
+            ok.replace(
+                "\"accountsCreated\":[]",
+                "\"accountsCreated\":[{\"id\":7,\"code\":\"POS-BANK\",\"name\":\"Bank\",\"category\":\"asset\"}]",
+            ),
+        ] {
+            assert_eq!(
+                bootstrap_receipt(&body, &setup, "co-1"),
+                Err(PosError::Unavailable(
+                    "POS setup receipt mismatch".to_owned()
+                )),
+                "{body}"
+            );
+        }
+        let rows = |count: usize| {
+            let created = (0..count)
+                .map(|i| {
+                    format!(
+                        r#"{{"id":"a-{i}","code":"C{i}","name":"N{i}","category":"asset"}}"#
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            ok.replace(
+                "\"accountsCreated\":[]",
+                &format!("\"accountsCreated\":[{created}]"),
+            )
+        };
+        assert!(bootstrap_receipt(&rows(11), &setup, "co-1").is_ok());
+        assert!(bootstrap_receipt(&rows(12), &setup, "co-1").is_err());
+    }
+
+    #[test]
+    fn http_bootstrap_mode_selection_and_setup_gates_skip_post() {
+        fn boot_port(body: &str) -> HttpPosPort<SeatRec> {
+            seat_port("", body)
+                .with_context(
+                    erpx_client::Context::new("co-1", "asg-1", 1, 1, None, None)
+                        .expect("context"),
+                )
+                .with_context_user("user-1")
+        }
+        let setup = BootstrapSetup {
+            register_id: None,
+            warehouse_id: Some("wh-1".to_owned()),
+            bank_account_id: Some("bank-9".to_owned()),
+            mode: "retail".to_owned(),
+            register_name: None,
+        };
+        for mode in ["", "Retail", " retail", "restaurant ", "dine_in", "takeaway"] {
+            let port = boot_port("{}");
+            let bad = BootstrapSetup {
+                mode: mode.to_owned(),
+                ..setup.clone()
+            };
+            assert!(
+                matches!(run(port.bootstrap_settings(&bad)), Err(PosError::Invalid(_))),
+                "{mode}"
+            );
+            assert!(port.transport.posts().is_empty(), "{mode}");
+        }
+        for bad in [
+            BootstrapSetup {
+                register_id: Some(String::new()),
+                ..setup.clone()
+            },
+            BootstrapSetup {
+                bank_account_id: Some(String::new()),
+                ..setup.clone()
+            },
+            BootstrapSetup {
+                register_name: Some("   ".to_owned()),
+                ..setup.clone()
+            },
+            BootstrapSetup {
+                register_name: Some("n".repeat(201)),
+                ..setup.clone()
+            },
+        ] {
+            let port = boot_port("{}");
+            assert!(matches!(
+                run(port.bootstrap_settings(&bad)),
+                Err(PosError::Invalid(_))
+            ));
+            assert!(port.transport.posts().is_empty());
+        }
+        let restaurant_receipt = r#"{"data":{"id":"co-1","mode":"restaurant","registerId":"reg-7","registerName":"Main restaurant register","warehouseId":"wh-1","bankAccountId":"bank-9","registerReused":false,"accountsCreated":[]}}"#;
+        let port = boot_port(restaurant_receipt);
+        let restaurant = BootstrapSetup {
+            mode: "restaurant".to_owned(),
+            ..setup.clone()
+        };
+        assert_eq!(
+            run(port.bootstrap_settings(&restaurant)),
+            Ok("reg-7".to_owned())
+        );
+        let posts = port.transport.posts();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].1.contains("\"mode\":\"restaurant\""));
+    }
+
+    #[test]
+    fn http_bootstrap_key_scopes_mode_and_setup_choices() {
+        fn key_of(setup: &BootstrapSetup) -> String {
+            let register = setup.register_id.as_deref().unwrap_or("reg-1");
+            let warehouse = setup.warehouse_id.as_deref().unwrap_or("wh-1");
+            let bank = setup.bank_account_id.as_deref().unwrap_or("bank-9");
+            let reused = setup.register_id.is_some();
+            let mode = setup.mode.as_str();
+            let receipt = format!(
+                r#"{{"data":{{"id":"co-1","mode":"{mode}","registerId":"{register}","registerName":"Main","warehouseId":"{warehouse}","bankAccountId":"{bank}","registerReused":{reused},"accountsCreated":[]}}}}"#
+            );
+            let port = seat_port("", &receipt)
+                .with_context(
+                    erpx_client::Context::new(
+                        "co-1",
+                        "asg-1",
+                        1,
+                        1,
+                        Some("br-1".to_owned()),
+                        None,
+                    )
+                    .expect("context"),
+                )
+                .with_context_user("user-1");
+            assert_eq!(
+                run(port.bootstrap_settings(setup)),
+                Ok(register.to_owned())
+            );
+            let posts = port.transport.posts();
+            assert_eq!(posts.len(), 1);
+            head(&posts[0].2, "idempotency-key")
+                .expect("key")
+                .to_owned()
+        }
+        let base = BootstrapSetup {
+            register_id: None,
+            warehouse_id: Some("wh-1".to_owned()),
+            bank_account_id: Some("bank-9".to_owned()),
+            mode: "retail".to_owned(),
+            register_name: None,
+        };
+        let first = key_of(&base);
+        assert!(valid_command_key(&first));
+        assert_eq!(first, key_of(&base));
+        let named = BootstrapSetup {
+            register_name: Some("Main".to_owned()),
+            ..base.clone()
+        };
+        let named_key = key_of(&named);
+        assert_ne!(first, named_key);
+        assert_eq!(
+            named_key,
+            key_of(&BootstrapSetup {
+                register_name: Some("  Main  ".to_owned()),
+                ..base.clone()
+            })
+        );
+        assert_ne!(
+            first,
+            key_of(&BootstrapSetup {
+                mode: "restaurant".to_owned(),
+                ..base.clone()
+            })
+        );
+        assert_ne!(
+            first,
+            key_of(&BootstrapSetup {
+                register_id: Some("reg-9".to_owned()),
+                ..base.clone()
+            })
+        );
+        assert_ne!(
+            first,
+            key_of(&BootstrapSetup {
+                bank_account_id: Some("bank-8".to_owned()),
+                ..base.clone()
+            })
+        );
+    }
+
+    #[test]
+    fn http_create_sale_modes_wire_nonce_and_receipt_binding() {
+        fn reply(mode: &str) -> String {
+            format!(
+                r#"{{"data":{{"id":"11111111-1111-1111-1111-111111111111","version":1,"state":"open","shiftId":"shift-1","guests":2,"serviceMode":"{mode}","currency":"THB","idempotencyKey":"nonce-01"}}}}"#
+            )
+        }
+        for mode in ["retail", "dine_in", "takeaway"] {
+            let port = seat_port("", &reply(mode));
+            assert_eq!(
+                run(port.create_sale("shift-1", 2, mode, Some("THB"), "nonce-01")),
+                Ok("11111111-1111-1111-1111-111111111111".to_owned())
+            );
+            let posts = port.transport.posts();
+            assert_eq!(posts.len(), 1);
+            assert!(posts[0]
+                .1
+                .starts_with("http://pos.test/api/v1/holdings/acme/pos/commands/sale.create "));
+            let body: serde_json::Value =
+                serde_json::from_str(&posts[0].1[posts[0].1.find('{').expect("body")..])
+                    .expect("json body");
+            assert_eq!(
+                body,
+                json!({"shiftId": "shift-1", "guests": 2, "serviceMode": mode, "currency": "THB"})
+            );
+            assert_eq!(head(&posts[0].2, "idempotency-key"), Some("nonce-01"));
+        }
+        for mode in ["restaurant", "dine-in", "", "Retail"] {
+            let refused = seat_port("", "{}");
+            assert!(
+                matches!(
+                    run(refused.create_sale("shift-1", 2, mode, Some("THB"), "nonce-01")),
+                    Err(PosError::Invalid(_))
+                ),
+                "{mode}"
+            );
+            assert!(refused.transport.posts().is_empty(), "{mode}");
+        }
+        let ok = reply("retail");
+        for body in [
+            ok.replace("\"serviceMode\":\"retail\"", "\"serviceMode\":\"dine_in\""),
+            ok.replace("\"serviceMode\":\"retail\"", "\"service_mode\":\"takeaway\""),
+            ok.replace("\"shiftId\":\"shift-1\"", "\"shiftId\":\"shift-9\""),
+            ok.replace("\"shiftId\":\"shift-1\"", "\"shift_id\":\"shift-9\""),
+            ok.replace("\"guests\":2", "\"guests\":3"),
+            ok.replace("\"state\":\"open\"", "\"state\":\"completed\""),
+            ok.replace("\"state\":\"open\"", "\"status\":\"held\""),
+            ok.replace("\"version\":1", "\"version\":2"),
+            ok.replace("\"currency\":\"THB\"", "\"currency\":\"USD\""),
+            ok.replace(
+                "\"idempotencyKey\":\"nonce-01\"",
+                "\"idempotencyKey\":\"nonce-09\"",
+            ),
+            ok.replace(
+                "\"idempotencyKey\":\"nonce-01\"",
+                "\"idempotency-key\":\"nonce-09\"",
+            ),
+            ok.replace("\"idempotencyKey\":\"nonce-01\"", "\"saleId\":\"sale-9\""),
+            ok.replace("\"idempotencyKey\":\"nonce-01\"", "\"sale_id\":\"sale-9\""),
+            ok.replace(
+                "11111111-1111-1111-1111-111111111111",
+                "sale-1",
+            ),
+            "{\"data\":\"sale-1\"}".to_owned(),
+        ] {
+            let refused = seat_port("", &body);
+            assert!(
+                matches!(
+                    run(refused.create_sale("shift-1", 2, "retail", Some("THB"), "nonce-01")),
+                    Err(PosError::Unavailable(_))
+                ),
+                "{body}"
+            );
+            assert_eq!(refused.transport.posts().len(), 1, "{body}");
+        }
+        let no_currency = seat_port("", &reply("takeaway"));
+        assert_eq!(
+            run(no_currency.create_sale("shift-1", 2, "takeaway", None, "nonce-01")),
+            Ok("11111111-1111-1111-1111-111111111111".to_owned())
+        );
+        let lower = seat_port(
+            "",
+            &reply("takeaway").replace("\"currency\":\"THB\"", "\"currency\":\"thb\""),
+        );
+        assert!(matches!(
+            run(lower.create_sale("shift-1", 2, "takeaway", None, "nonce-01")),
+            Err(PosError::Unavailable(_))
+        ));
+        let short = seat_port("", &reply("retail"));
+        assert!(matches!(
+            run(short.create_sale("shift-1", 2, "retail", Some("THB"), "nonce-1")),
+            Err(PosError::Invalid(_))
+        ));
+        assert!(short.transport.posts().is_empty());
+    }
+
+    #[test]
+    fn http_save_register_modes_receipt_and_key_scope() {
+        fn key_of(
+            reply: &str,
+            id: Option<&str>,
+            warehouse: &str,
+            name: &str,
+            mode: &str,
+            active: bool,
+            version: i64,
+        ) -> String {
+            let port = seat_port("", reply);
+            assert!(
+                run(port.save_register(id, warehouse, name, mode, active, version)).is_ok()
+            );
+            let posts = port.transport.posts();
+            assert_eq!(posts.len(), 1);
+            head(&posts[0].2, "idempotency-key")
+                .expect("key")
+                .to_owned()
+        }
+        let created = r#"{"data":{"id":"reg-1","version":1}}"#;
+        let port = seat_port("", created);
+        assert_eq!(
+            run(port.save_register(None, "wh-1", "Front", "retail", true, 0)),
+            Ok("reg-1".to_owned())
+        );
+        let posts = port.transport.posts();
+        assert_eq!(posts.len(), 1);
+        let body: serde_json::Value =
+            serde_json::from_str(&posts[0].1[posts[0].1.find('{').expect("body")..])
+                .expect("json body");
+        assert_eq!(
+            body,
+            json!({"warehouseId": "wh-1", "name": "Front", "mode": "retail", "active": true, "expectedVersion": 0})
+        );
+        let create_key = head(&posts[0].2, "idempotency-key")
+            .expect("key")
+            .to_owned();
+        assert!(valid_command_key(&create_key));
+        assert_eq!(
+            create_key,
+            key_of(created, None, "wh-1", "Front", "retail", true, 0)
+        );
+        let edited = r#"{"data":{"id":"reg-1","version":3}}"#;
+        let edit_key = key_of(edited, Some("reg-1"), "wh-1", "Front", "retail", true, 2);
+        assert_ne!(create_key, edit_key);
+        assert_eq!(
+            edit_key,
+            key_of(edited, Some("reg-1"), "wh-1", "  Front  ", "retail", true, 2)
+        );
+        assert_ne!(
+            edit_key,
+            key_of(edited, Some("reg-1"), "wh-1", "Front", "restaurant", true, 2)
+        );
+        assert_ne!(
+            edit_key,
+            key_of(edited, Some("reg-1"), "wh-2", "Front", "retail", true, 2)
+        );
+        assert_ne!(
+            edit_key,
+            key_of(edited, Some("reg-1"), "wh-1", "Counter", "retail", true, 2)
+        );
+        assert_ne!(
+            edit_key,
+            key_of(edited, Some("reg-1"), "wh-1", "Front", "retail", false, 2)
+        );
+        for mode in ["dine_in", "takeaway", "", "Retail", " retail"] {
+            let refused = seat_port("", "{}");
+            assert!(
+                matches!(
+                    run(refused.save_register(None, "wh-1", "Front", mode, true, 0)),
+                    Err(PosError::Invalid(_))
+                ),
+                "{mode}"
+            );
+            assert!(refused.transport.posts().is_empty(), "{mode}");
+        }
+        for (reply, id, version) in [
+            (r#"{"data":{"id":"reg-9","version":3}}"#, Some("reg-1"), 2),
+            (r#"{"data":{"id":"reg-1","version":2}}"#, Some("reg-1"), 2),
+            (r#"{"data":{"id":"reg-1","version":4}}"#, Some("reg-1"), 2),
+            (r#"{"data":{"id":"","version":1}}"#, None, 0),
+            (r#"{"data":{"id":"reg-1"}}"#, None, 0),
+        ] {
+            let refused = seat_port("", reply);
+            assert!(
+                matches!(
+                    run(refused.save_register(id, "wh-1", "Front", "retail", true, version)),
+                    Err(PosError::Unavailable(_))
+                ),
+                "{reply}"
+            );
+            assert_eq!(refused.transport.posts().len(), 1, "{reply}");
+        }
+    }
+
+    #[test]
+    fn settings_register_mode_vocabulary_is_enforced() {
+        let row = json!({"id": "reg-1", "name": "Front", "mode": "retail", "active": true, "warehouseId": "wh-1", "version": 1});
+        assert_eq!(
+            settings_register_of(&row).map(|register| register.mode),
+            Some("retail".to_owned())
+        );
+        let mut restaurant = row.clone();
+        restaurant["mode"] = json!("restaurant");
+        assert_eq!(
+            settings_register_of(&restaurant).map(|register| register.mode),
+            Some("restaurant".to_owned())
+        );
+        for mode in ["dine_in", "takeaway", "", "Retail", " retail"] {
+            let mut bad = row.clone();
+            bad["mode"] = json!(mode);
+            assert!(settings_register_of(&bad).is_none(), "{mode}");
+        }
+        let mut missing = row.clone();
+        missing
+            .as_object_mut()
+            .expect("row object")
+            .remove("mode");
+        assert!(settings_register_of(&missing).is_none());
+    }
+
+    #[test]
+    fn catalog_key_separates_absent_and_empty_registers() {
+        fn edit(register_ids: Option<Vec<String>>) -> CatalogEdit {
+            CatalogEdit {
+                product_id: "p1".to_owned(),
+                expected_version: 2,
+                kind: "service".to_owned(),
+                station: "Bar".to_owned(),
+                category: String::new(),
+                barcode: String::new(),
+                tax_inclusive: true,
+                enabled: true,
+                register_ids,
+                recipe_json: "[]".to_owned(),
+                modifiers_json: "[]".to_owned(),
+            }
+        }
+        let reply = r#"{"data":{"id":"p1","version":3}}"#;
+        let absent_edit = edit(None);
+        let absent = seat_port("", reply);
+        assert_eq!(run(absent.save_catalog(&absent_edit)), Ok(()));
+        let absent_key = head(&absent.transport.posts()[0].2, "idempotency-key")
+            .expect("key")
+            .to_owned();
+        let empty_edit = edit(Some(Vec::new()));
+        let empty = seat_port("", reply);
+        assert_eq!(run(empty.save_catalog(&empty_edit)), Ok(()));
+        let empty_key = head(&empty.transport.posts()[0].2, "idempotency-key")
+            .expect("key")
+            .to_owned();
+        assert_ne!(absent_key, empty_key);
+        assert!(
+            absent.transport.posts()[0]
+                .1
+                .contains(r#""productId":"p1""#)
+                && !absent.transport.posts()[0].1.contains("registerIds")
+        );
+        assert!(empty.transport.posts()[0].1.contains(r#""registerIds":[]"#));
+        let retry_edit = edit(None);
+        let retry = seat_port("", reply);
+        assert_eq!(run(retry.save_catalog(&retry_edit)), Ok(()));
+        assert_eq!(
+            head(&retry.transport.posts()[0].2, "idempotency-key"),
+            Some(absent_key.as_str())
+        );
+        let joined_edit = edit(Some(vec!["a,b".to_owned(), "c".to_owned()]));
+        let joined = seat_port("", reply);
+        assert_eq!(
+            run(joined.save_catalog(&joined_edit)),
+            Err(PosError::Invalid(
+                "Review the register selections.".to_owned()
+            ))
+        );
+        assert!(joined.transport.posts().is_empty());
+    }
+
+    #[test]
+    fn initial_transition_refuses_separator_attachment_ids() {
+        let port = seat_port("", r#"{"data":{"id":"cnt-1","version":3}}"#);
+        assert_eq!(
+            run(port.transition_initial_stock(
+                "cnt-1",
+                "submit",
+                2,
+                "",
+                &["a,b".to_owned()]
+            )),
+            Err(PosError::Invalid(
+                "Review the evidence attachments.".to_owned()
+            ))
+        );
+        assert!(port.transport.posts().is_empty());
     }
 
     #[test]
@@ -8492,6 +11462,23 @@ mod tests {
         let bad_reason = seat_port("", "{}");
         assert!(matches!(run(bad_reason.transition_initial_stock("cnt-1", "approve", 2, "x", &[])), Err(PosError::Invalid(_))));
         assert!(bad_reason.transport.posts().is_empty());
+        let wrong_id = seat_port(&body, "{}");
+        assert!(matches!(run(wrong_id.get_initial_record("cnt-9")), Err(PosError::Unavailable(_))));
+        let numeric_key = body.replace(&format!("\"contextKey\":\"{key}\""), "\"contextKey\":7");
+        let refused_key = seat_port(&numeric_key, "{}");
+        assert!(matches!(run(refused_key.get_initial_record("cnt-1")), Err(PosError::Unavailable(_))));
+        let absent = r#"{"data":{"companyId":"co-1","available":false,"currency":null,"documentCurrency":null,"contextKey":null,"unavailableReason":"purchase-required","canPrepare":false,"canCreateWarehouse":false,"canCreateProduct":false,"selection":{"warehouseId":null,"productId":null,"countDate":null},"readiness":{"schemaAvailable":false,"postingConfigured":false,"accountingApproved":false,"varianceAccountAvailable":false,"postingPeriodAvailable":false},"warehouses":[],"branches":[],"products":[],"record":null}}"#;
+        let absent_port = seat_port(absent, "{}");
+        let view = run(absent_port.get_initial_stock(None, None, None)).expect("absent initial parses");
+        assert_eq!(view.context_key, None);
+        assert_eq!(view.unavailable_reason, "purchase-required");
+        assert!(view.record.is_none());
+        let promised = absent.replace("\"contextKey\":null", &format!("\"contextKey\":\"{key}\""));
+        let refused_promised = seat_port(&promised, "{}");
+        assert!(matches!(run(refused_promised.get_initial_stock(None, None, None)), Err(PosError::Unavailable(_))));
+        let missing_key = absent.replace("\"contextKey\":null,", "");
+        let refused_missing = seat_port(&missing_key, "{}");
+        assert!(matches!(run(refused_missing.get_initial_stock(None, None, None)), Err(PosError::Unavailable(_))));
     }
 
     #[test]

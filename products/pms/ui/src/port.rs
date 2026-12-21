@@ -4,8 +4,11 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
 
-use erpx_client::{Context, Transport, TransportResponse};
-use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
+use erpx_client::legal_wire::scoped_headers;
+use erpx_client::wire::{
+    data_envelope, error_code, error_message, escape, public_headers, valid_command_key,
+};
+use erpx_client::{Context, ContextIdentity, Transport, TransportResponse, WorkContext, slug};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -251,6 +254,19 @@ pub struct Refund {
     pub state: String,
     pub requested_by: String,
     pub approved_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CounterRefund {
+    pub id: String,
+    pub property_id: String,
+    pub guest_account_id: String,
+    pub amount_minor: i64,
+    pub refund_amount_minor: Option<i64>,
+    pub refund_state: String,
+    pub last_error: Option<String>,
+    pub refund_reason: Option<String>,
+    pub payer_email: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -617,6 +633,15 @@ pub struct Document {
     pub kind: String,
     pub finance_id: Option<String>,
     pub snapshot_json: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentSummary {
+    pub id: String,
+    pub property_id: String,
+    pub guest_account_id: String,
+    pub kind: String,
     pub created_at: i64,
 }
 
@@ -1583,6 +1608,13 @@ pub fn can_shift_close(state: &str) -> bool {
 
 pub fn can_shift_review(state: &str, user_id: &str, current_user_id: &str) -> bool {
     state == "closed" && !current_user_id.is_empty() && user_id != current_user_id
+}
+
+pub fn can_shift_operate(shift: &Shift, user_id: &str, business_date: &str) -> bool {
+    !user_id.is_empty()
+        && shift.state == "open"
+        && shift.user_id == user_id
+        && shift.date == business_date
 }
 
 pub const MAX_CREDIT_LIMIT_MINOR: i64 = 99_999_999_999;
@@ -4528,7 +4560,98 @@ pub fn import_apply_receipt(
     Ok(())
 }
 
+pub fn scoped_front_access(
+    choices: &[crate::screens::FrontCompanyChoice],
+    allowed_ids: &[String],
+    remembered: Option<&str>,
+    location_paths: &[&str],
+    choose: bool,
+) -> crate::screens::FrontAccess {
+    let complete: Vec<crate::screens::FrontCompanyChoice> = choices
+        .iter()
+        .filter(|choice| {
+            !choice.id.trim().is_empty()
+                && !choice.label.trim().is_empty()
+                && !choice.holding.trim().is_empty()
+                && !choice.slug.trim().is_empty()
+        })
+        .cloned()
+        .collect();
+    let authorized = crate::screens::authorized_front_companies(&complete, allowed_ids);
+    if authorized.is_empty()
+        || !location_paths
+            .iter()
+            .any(|path| !path.trim().is_empty())
+    {
+        return crate::screens::FrontAccess::Denied;
+    }
+    if choose {
+        return crate::screens::FrontAccess::Picker(authorized);
+    }
+    if let Some(target) = remembered {
+        if !crate::screens::front_remembered_allowed(target, &authorized, location_paths) {
+            return crate::screens::FrontAccess::Picker(authorized);
+        }
+    }
+    crate::screens::front_access_decision(
+        authorized,
+        remembered.map(str::to_owned),
+        location_paths,
+        choose,
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionFrontChoice {
+    pub choice: crate::screens::FrontCompanyChoice,
+    pub location: String,
+}
+
+pub fn session_front_choice(
+    work: Option<&WorkContext>,
+    holding: &str,
+) -> Option<SessionFrontChoice> {
+    let work = work?;
+    if !work.valid() || !slug(holding) {
+        return None;
+    }
+    if work.lease_expired(erpx_client::now_ms()) {
+        return None;
+    }
+    let id = work.company_id()?.trim();
+    if id.is_empty() || id.chars().count() > 256 || id.chars().any(char::is_control) {
+        return None;
+    }
+    let company_slug = work.company_slug()?;
+    if !slug(company_slug) {
+        return None;
+    }
+    let branch = work.branch_slug()?;
+    if !slug(branch) {
+        return None;
+    }
+    let label = work
+        .company_name()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| company_slug.to_owned());
+    Some(SessionFrontChoice {
+        choice: crate::screens::FrontCompanyChoice {
+            id: id.to_owned(),
+            label,
+            holding: holding.to_owned(),
+            slug: company_slug.to_owned(),
+        },
+        location: format!("branches/{branch}"),
+    })
+}
+
 pub trait PmsPort: Send + Sync {
+    fn scope_stamp(&self) -> String {
+        String::new()
+    }
+
     fn list_rooms<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, RoomPage>;
     fn get_room<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Room>>;
     fn list_stays<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, StayPage>;
@@ -4694,6 +4817,13 @@ pub trait PmsPort: Send + Sync {
             ))
         })
     }
+    fn get_entry<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Entry>> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "guest account entries are not supported by this port".to_owned(),
+            ))
+        })
+    }
     fn list_charge_corrections<'a>(&'a self) -> Fut<'a, ChargeCorrectionPage> {
         Box::pin(async move {
             Err(PmsError::Invalid(
@@ -4705,6 +4835,13 @@ pub trait PmsPort: Send + Sync {
         Box::pin(async move {
             Err(PmsError::Invalid(
                 "refunds are not supported by this port".to_owned(),
+            ))
+        })
+    }
+    fn get_counter_refund<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<CounterRefund>> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "counter refunds are not supported by this port".to_owned(),
             ))
         })
     }
@@ -4782,6 +4919,13 @@ pub trait PmsPort: Send + Sync {
             ))
         })
     }
+    fn list_documents<'a>(&'a self, _property_id: &'a str) -> Fut<'a, Vec<DocumentSummary>> {
+        Box::pin(async move {
+            Err(PmsError::Invalid(
+                "documents are not supported by this port".to_owned(),
+            ))
+        })
+    }
     fn list_document_postings<'a>(
         &'a self,
         _property_id: &'a str,
@@ -4834,24 +4978,40 @@ pub trait PmsPort: Send + Sync {
             ))
         })
     }
+    fn front_access<'a>(
+        &'a self,
+        remembered: Option<&'a str>,
+        choose: bool,
+    ) -> Fut<'a, crate::screens::FrontAccess> {
+        Box::pin(async move {
+            let _ = (remembered, choose);
+            Ok(crate::screens::FrontAccess::Denied)
+        })
+    }
 }
 
-const CTX_HEADERS: [&str; 6] = [
-    "x-erpx-context-company",
-    "x-erpx-context-assignment",
-    "x-erpx-context-revision",
-    "x-erpx-context-assignment-version",
-    "x-erpx-workspace-branch",
-    "x-erpx-workspace-department",
+const STALE_IDENTITY_HEADERS: [&str; 6] = [
+    "x-erpx-context-role",
+    "x-erpx-context-roles",
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
+    "x-erpx-requested-company",
 ];
 
 #[derive(Clone, PartialEq)]
-struct SectionPin {
-    action: SectionAction,
-    target_id: String,
-    property_id: String,
-    property_version: i64,
-    record_version: Option<i64>,
+enum PendingIntent {
+    Stay(StayIntent),
+    Section(SectionIntent),
+    Import(ImportIntent),
+    Reservation(crate::booking::ChangeCommand),
+}
+
+#[derive(Clone, PartialEq)]
+struct PendingPin {
+    intent: PendingIntent,
+    body: String,
+    facts: Option<(String, i64, Option<i64>)>,
 }
 
 pub struct HttpPmsPort<T: Transport> {
@@ -4860,8 +5020,9 @@ pub struct HttpPmsPort<T: Transport> {
     headers: Vec<(String, String)>,
     context: Option<Context>,
     context_user: Option<String>,
+    work: Option<WorkContext>,
     transport: T,
-    pins: Mutex<HashMap<String, SectionPin>>,
+    pins: Mutex<HashMap<String, PendingPin>>,
 }
 
 impl<T: Transport> HttpPmsPort<T> {
@@ -4877,6 +5038,7 @@ impl<T: Transport> HttpPmsPort<T> {
             headers,
             context: None,
             context_user: None,
+            work: None,
             transport,
             pins: Mutex::new(HashMap::new()),
         }
@@ -4889,55 +5051,22 @@ impl<T: Transport> HttpPmsPort<T> {
 
     pub fn with_context_user(mut self, user_id: impl Into<String>) -> Self {
         let user_id = user_id.into();
-        if !user_id.is_empty()
-            && user_id.len() <= 256
-            && user_id.chars().all(|ch| (' '..='~').contains(&ch))
-        {
-            self.context_user = Some(user_id);
-        }
+        self.context_user =
+            (!user_id.is_empty()
+                && user_id.len() <= 256
+                && user_id.chars().all(|ch| (' '..='~').contains(&ch)))
+            .then_some(user_id);
+        self
+    }
+
+    pub fn with_work_context(mut self, work: WorkContext) -> Self {
+        self.work = Some(work);
         self
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
-        if let Some(context) = &self.context {
-            out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
-            out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((
-                CTX_HEADERS[2].to_owned(),
-                context.revision().to_string(),
-            ));
-            out.push((
-                CTX_HEADERS[3].to_owned(),
-                context.assignment_version().to_string(),
-            ));
-            if let Some(branch) = context.branch() {
-                out.push((CTX_HEADERS[4].to_owned(), branch.to_owned()));
-            }
-            if let Some(department) = context.department() {
-                out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
-            }
-        }
-        if let Some(user_id) = &self.context_user {
-            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
-            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
-        }
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
-        }
-        out
+        let base = public_headers(&self.headers, &STALE_IDENTITY_HEADERS);
+        scoped_headers(&base, self.context.as_ref(), self.context_user.as_deref())
     }
 
     fn url(&self, suffix: &str) -> String {
@@ -5086,47 +5215,40 @@ impl<T: Transport> HttpPmsPort<T> {
         property_id_version(snapshot)
     }
 
-    fn pinned_facts(
+    fn pending_pin(
         &self,
-        intent: &SectionIntent,
-    ) -> Option<(String, i64, Option<i64>)> {
-        if !pin_applies(&intent.action) {
-            return None;
-        }
-        let pins = self.pins.lock().expect("section pins lock");
-        let pin = pins.get(&intent.key)?;
-        if pin.action == intent.action && pin.target_id == intent.target_id {
-            Some((
-                pin.property_id.clone(),
-                pin.property_version,
-                pin.record_version,
-            ))
-        } else {
-            None
+        key: &str,
+        intent: &PendingIntent,
+    ) -> Result<Option<PendingPin>, PmsError> {
+        let pins = self.pins.lock().expect("pending command pins lock");
+        match pins.get(key) {
+            None => Ok(None),
+            Some(pin) if pin.intent == *intent => Ok(Some(pin.clone())),
+            Some(_) => Err(PmsError::Conflict(
+                "this key already belongs to the original action; nothing was sent. Reload the page, then try again."
+                    .to_owned(),
+            )),
         }
     }
 
-    fn store_pin(
+    fn store_pending(
         &self,
-        intent: &SectionIntent,
-        property_id: &str,
-        property_version: i64,
-        record_version: Option<i64>,
+        key: &str,
+        intent: PendingIntent,
+        body: String,
+        facts: Option<(String, i64, Option<i64>)>,
     ) {
-        if !pin_applies(&intent.action) {
-            return;
-        }
-        let pin = SectionPin {
-            action: intent.action.clone(),
-            target_id: intent.target_id.clone(),
-            property_id: property_id.to_owned(),
-            property_version,
-            record_version,
-        };
         self.pins
             .lock()
-            .expect("section pins lock")
-            .insert(intent.key.clone(), pin);
+            .expect("pending command pins lock")
+            .insert(
+                key.to_owned(),
+                PendingPin {
+                    intent,
+                    body,
+                    facts,
+                },
+            );
     }
 
     fn drop_pin(&self, key: &str) {
@@ -5134,13 +5256,23 @@ impl<T: Transport> HttpPmsPort<T> {
             pins.remove(key);
         }
     }
-}
 
-fn pin_applies(action: &SectionAction) -> bool {
-    matches!(
-        action,
-        SectionAction::NightStart | SectionAction::NightResume { .. }
-    )
+    fn post_settled(
+        &self,
+        suffix: &str,
+        body: &str,
+        key: &str,
+    ) -> Result<TransportResponse, PmsError> {
+        match self.post(suffix, body, key) {
+            Ok(reply) => Ok(reply),
+            Err(err) => {
+                if !matches!(err, PmsError::Unavailable(_)) {
+                    self.drop_pin(key);
+                }
+                Err(err)
+            }
+        }
+    }
 }
 
 enum FetchError {
@@ -5186,11 +5318,7 @@ fn conflict_text(code: Option<String>, message: String) -> String {
 }
 
 fn data_of(body: &str) -> Result<Value, PmsError> {
-    let root: Value =
-        serde_json::from_str(body).map_err(|error| PmsError::Unavailable(error.to_string()))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| PmsError::Unavailable("missing data envelope".into()))
+    data_envelope(body).map_err(PmsError::Unavailable)
 }
 
 struct Meta {
@@ -6102,6 +6230,22 @@ fn entries_of(snapshot: &Value) -> Result<Vec<Entry>, PmsError> {
     Ok(entries)
 }
 
+fn entry_detail_of(snapshot: &Value, id: &str) -> Result<Option<Entry>, PmsError> {
+    let Some(row) = row_by_id(snapshot, id)? else {
+        return Ok(None);
+    };
+    if row_kind(row)? != "entry" {
+        return Ok(None);
+    }
+    let currency =
+        currency_of(snapshot).ok_or_else(|| bad("missing currency in PMS response"))?;
+    let entry = entry_of(row, &currency)?;
+    if entry.id != id {
+        return Err(bad("entry id mismatch in PMS response"));
+    }
+    Ok(Some(entry))
+}
+
 fn refund_of(row: &Value) -> Result<Refund, PmsError> {
     let id = req_id(row)?;
     let data = req_data(row)?;
@@ -6126,6 +6270,73 @@ fn refunds_of(snapshot: &Value) -> Result<Vec<Refund>, PmsError> {
         }
     }
     Ok(refunds)
+}
+
+fn counter_refund_of(data: &Value, id: &str) -> Result<CounterRefund, PmsError> {
+    if data.get("kind").and_then(Value::as_str) == Some("pms_booking_refund")
+        || data.get("refundKind").and_then(Value::as_str) == Some("booking")
+    {
+        return Err(bad("booking refund is not a counter refund"));
+    }
+    if let Some(kind) = data.get("kind").and_then(Value::as_str) {
+        if kind != "pms_counter_refund" {
+            return Err(bad("malformed counter refund in PMS response"));
+        }
+    }
+    if let Some(kind) = data.get("refundKind").and_then(Value::as_str) {
+        if kind != "counter" {
+            return Err(bad("booking refund is not a counter refund"));
+        }
+    }
+    let row = data
+        .get("row")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| bad("missing counter refund in PMS response"))?;
+    let got = req_id(row)?;
+    if got != id {
+        return Err(bad("counter refund id mismatch in PMS response"));
+    }
+    let opt = |key: &str| -> Result<Option<String>, PmsError> {
+        match row.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => value
+                .as_str()
+                .map(|text| Some(text.to_owned()))
+                .ok_or_else(|| bad("malformed counter refund in PMS response")),
+        }
+    };
+    let amount_minor = req_int_of(row, "amount_minor", "counter refund amount")?;
+    if amount_minor < 0 {
+        return Err(bad("malformed counter refund in PMS response"));
+    }
+    let refund_amount_minor = match row.get("refund_amount_minor") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_i64()
+                .filter(|amount| *amount >= 0)
+                .ok_or_else(|| bad("malformed counter refund in PMS response"))?,
+        ),
+    };
+    Ok(CounterRefund {
+        id: got,
+        property_id: req_text(row, &["property_id"], true, "counter refund property")?
+            .to_owned(),
+        guest_account_id: req_text(
+            row,
+            &["guest_account_id"],
+            true,
+            "counter refund guest account",
+        )?
+        .to_owned(),
+        amount_minor,
+        refund_amount_minor,
+        refund_state: req_text(row, &["refund_state"], true, "counter refund state")?
+            .to_owned(),
+        last_error: opt("last_error")?,
+        refund_reason: opt("refund_reason")?,
+        payer_email: opt("payer_email")?,
+    })
 }
 
 fn request_of(row: &Value) -> Result<ServiceRequest, PmsError> {
@@ -7812,27 +8023,37 @@ fn report_entries_of(body: &str) -> Result<ReportEntries, PmsError> {
     })
 }
 
-fn document_of(body: &str) -> Result<Option<Document>, PmsError> {
+fn document_of(body: &str, want: &str) -> Result<Option<Document>, PmsError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| PmsError::Unavailable(error.to_string()))?;
     match root.get("document") {
         None => Err(bad("missing document in PMS response")),
         Some(Value::Null) => Ok(None),
         Some(row) if !row.is_object() => Err(bad("malformed document in PMS response")),
-        Some(row) => Ok(Some(Document {
-            id: req_text(row, &["id"], true, "document id")?.to_owned(),
-            property_id: req_text(row, &["property_id"], true, "document hotel")?.to_owned(),
-            guest_account_id: req_text(row, &["guest_account_id"], true, "document account")?
-                .to_owned(),
-            kind: req_text(row, &["kind"], true, "document type")?.to_owned(),
-            finance_id: opt_string_of(row, "finance_id", "document finance link")?,
-            snapshot_json: row
-                .get("snapshot_json")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .ok_or_else(|| bad("missing document snapshot in PMS response"))?,
-            created_at: req_int_of(row, "created_at", "document created time")?,
-        })),
+        Some(row) => {
+            let id = req_text(row, &["id"], true, "document id")?;
+            if id != want {
+                return Err(bad("mismatched document id in PMS response"));
+            }
+            let created_at = req_int_of(row, "created_at", "document created time")?;
+            if created_at < 0 {
+                return Err(bad("malformed document in PMS response"));
+            }
+            Ok(Some(Document {
+                id: id.to_owned(),
+                property_id: req_text(row, &["property_id"], true, "document hotel")?.to_owned(),
+                guest_account_id: req_text(row, &["guest_account_id"], true, "document account")?
+                    .to_owned(),
+                kind: req_text(row, &["kind"], true, "document type")?.to_owned(),
+                finance_id: opt_string_of(row, "finance_id", "document finance link")?,
+                snapshot_json: row
+                    .get("snapshot_json")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| bad("missing document snapshot in PMS response"))?,
+                created_at,
+            }))
+        }
     }
 }
 
@@ -7856,7 +8077,70 @@ fn postings_of(body: &str) -> Result<Option<Vec<String>>, PmsError> {
     }
 }
 
+fn documents_of(body: &str, property_id: &str) -> Result<Vec<DocumentSummary>, PmsError> {
+    let data = data_of(body)?;
+    let permissions = permissions_of(&data)?;
+    if !can_document_view(&permissions) {
+        return Err(PmsError::Forbidden);
+    }
+    let Some(snapshot) = snapshot_of(&data)? else {
+        return Err(bad("missing property in PMS response"));
+    };
+    let (pinned_id, _) = property_id_version(snapshot)?;
+    if pinned_id != property_id {
+        return Err(bad("mismatched document hotel in PMS response"));
+    }
+    match data.get("documents") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(list)) => {
+            if list.len() > 200 {
+                return Err(bad("malformed documents in PMS response"));
+            }
+            let mut out = Vec::with_capacity(list.len());
+            for row in list {
+                if !row.is_object() {
+                    return Err(bad("malformed document in PMS response"));
+                }
+                let id = req_text(row, &["id"], true, "document id")?;
+                let guest_account_id =
+                    req_text(row, &["guest_account_id"], true, "document account")?;
+                let kind = req_text(row, &["kind"], true, "document type")?;
+                let created_at = req_int_of(row, "created_at", "document created time")?;
+                if !valid_document_id(id)
+                    || !valid_document_id(guest_account_id)
+                    || kind.chars().count() > 200
+                    || created_at < 0
+                    || out.iter().any(|item: &DocumentSummary| item.id == id)
+                {
+                    return Err(bad("malformed document in PMS response"));
+                }
+                out.push(DocumentSummary {
+                    id: id.to_owned(),
+                    property_id: property_id.to_owned(),
+                    guest_account_id: guest_account_id.to_owned(),
+                    kind: kind.to_owned(),
+                    created_at,
+                });
+            }
+            Ok(out)
+        }
+        Some(_) => Err(bad("malformed documents in PMS response")),
+    }
+}
+
 impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
+    fn scope_stamp(&self) -> String {
+        ContextIdentity::stamp_with_selector(
+            &format!(
+                "{}:{};{}",
+                self.slug.len(),
+                self.slug,
+                ContextIdentity::stamp_with_user(&self.context, self.context_user.as_deref())
+            ),
+            &self.send_headers(),
+        )
+    }
+
     fn list_rooms<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, RoomPage> {
         Box::pin(async move {
             let suffix = page_suffix("/rooms", cursor)?;
@@ -7997,12 +8281,32 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
 
     fn stay_action<'a>(&'a self, intent: &'a StayIntent) -> Fut<'a, Value> {
         Box::pin(async move {
-            let (property_id, property_version, stay_version) =
-                self.stay_facts(&intent.stay_id)?;
-            let command =
-                build_stay_command(&property_id, property_version, Some(stay_version), intent)?;
-            let reply = self.post("", &command.to_string(), &intent.key)?;
-            data_of(&reply.body)
+            let want = PendingIntent::Stay(intent.clone());
+            let body = match self.pending_pin(&intent.key, &want)? {
+                Some(pin) => pin.body,
+                None => {
+                    let (property_id, property_version, stay_version) =
+                        self.stay_facts(&intent.stay_id)?;
+                    let command = build_stay_command(
+                        &property_id,
+                        property_version,
+                        Some(stay_version),
+                        intent,
+                    )?;
+                    let body = command.to_string();
+                    self.store_pending(
+                        &intent.key,
+                        want,
+                        body.clone(),
+                        Some((property_id, property_version, Some(stay_version))),
+                    );
+                    body
+                }
+            };
+            let reply = self.post_settled("", &body, &intent.key)?;
+            let data = data_of(&reply.body)?;
+            self.drop_pin(&intent.key);
+            Ok(data)
         })
     }
 
@@ -8085,7 +8389,7 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
 
     fn get_shift<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Shift>> {
         Box::pin(async move {
-            if id.is_empty() {
+            if !valid_id(id) {
                 return Err(PmsError::Invalid("shift id is required".into()));
             }
             let Some(data) = self.detail_opt(id)? else {
@@ -8183,14 +8487,24 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                     "this change cannot start safely on this device".to_owned(),
                 ));
             }
-            let body = crate::booking::change_body(command).to_string();
-            let reply = self.post("/reservation", &body, key)?;
+            let want = PendingIntent::Reservation(command.clone());
+            let body = match self.pending_pin(key, &want)? {
+                Some(pin) => pin.body,
+                None => {
+                    let body = crate::booking::change_body(command).to_string();
+                    self.store_pending(key, want, body.clone(), None);
+                    body
+                }
+            };
+            let reply = self.post_settled("/reservation", &body, key)?;
             let data = data_of(&reply.body)?;
-            crate::booking::receipt_of(
+            let receipt = crate::booking::receipt_of(
                 &data,
                 &command.request.reservation_id,
                 &command.property_id,
-            )
+            )?;
+            self.drop_pin(key);
+            Ok(receipt)
         })
     }
 
@@ -8243,6 +8557,21 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
         })
     }
 
+    fn get_entry<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Entry>> {
+        Box::pin(async move {
+            if !valid_id(id) {
+                return Err(PmsError::Invalid("entry id is required".into()));
+            }
+            let Some(data) = self.detail_opt(id)? else {
+                return Ok(None);
+            };
+            let Some(snapshot) = snapshot_of(&data)? else {
+                return Ok(None);
+            };
+            entry_detail_of(snapshot, id)
+        })
+    }
+
     fn list_charge_corrections<'a>(&'a self) -> Fut<'a, ChargeCorrectionPage> {
         Box::pin(async move {
             let suffix = section_suffix("guest-accounts", None, &[])?;
@@ -8260,6 +8589,54 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                 return Ok(Vec::new());
             };
             refunds_of(snapshot)
+        })
+    }
+
+    fn get_counter_refund<'a>(&'a self, id: &'a str) -> Fut<'a, Option<CounterRefund>> {
+        Box::pin(async move {
+            if !valid_id(id) {
+                return Err(PmsError::Invalid("counter refund id is required".into()));
+            }
+            if self.slug.is_empty() {
+                return Err(PmsError::Invalid("holding slug is required".into()));
+            }
+            if self
+                .context
+                .as_ref()
+                .is_some_and(|context| context.branch().is_some() || context.department().is_some())
+            {
+                return Err(PmsError::Forbidden);
+            }
+            let url = format!(
+                "{}/api/v1/holdings/{}/record-details?kind=pms_counter_refund&id={}",
+                self.base,
+                escape(&self.slug),
+                escape(id)
+            );
+            let reply = self
+                .transport
+                .get(&url, &self.send_headers())
+                .map_err(PmsError::Unavailable)?;
+            if (200..300).contains(&reply.status) {
+                let data = data_of(&reply.body)?;
+                return Ok(Some(counter_refund_of(&data, id)?));
+            }
+            let status = reply.status;
+            let code = error_code(&reply.body);
+            if status == 404
+                && code.as_deref().is_some_and(|code| {
+                    matches!(code, "REFUND_NOT_FOUND" | "NOT_FOUND" | "PMS_RECORD_NOT_FOUND")
+                })
+            {
+                return Ok(None);
+            }
+            Err(FetchError::Http {
+                status,
+                code,
+                message: error_message(&reply.body)
+                    .unwrap_or_else(|| format!("http {status}")),
+            }
+            .into_error())
         })
     }
 
@@ -8306,89 +8683,107 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
 
     fn section_action<'a>(&'a self, intent: &'a SectionIntent) -> Fut<'a, Value> {
         Box::pin(async move {
-            if matches!(intent.action, SectionAction::PropertyCreate { .. }) {
-                let command = build_section_command("", 0, None, intent)?;
-                let reply = self.post("", &command.to_string(), &intent.key)?;
-                let data = data_of(&reply.body)?;
-                property_receipt(&data, None)?;
-                return Ok(data);
-            }
-            let (property_id, property_version, record_version) =
-                match self.pinned_facts(intent) {
-                    Some(facts) => facts,
-                    None => match intent.action.target_kind() {
-                    Some(kind) => {
-                        let target = intent.action.target_id().unwrap_or_default();
-                        self.record_facts(target, kind)?
-                    }
-                    None => {
-                        let suffix = match &intent.action {
-                            SectionAction::NightStart => {
-                                section_suffix("night-audit", None, &["dayControls=1"])?
+            let want = PendingIntent::Section(intent.clone());
+            let pinned = self.pending_pin(&intent.key, &want)?;
+            let (property_id, property_version, record_version, body) = match pinned {
+                Some(pin) => {
+                    let (property_id, property_version, record_version) =
+                        pin.facts.unwrap_or_default();
+                    (property_id, property_version, record_version, pin.body)
+                }
+                None => {
+                    let (property_id, property_version, record_version) =
+                        if matches!(intent.action, SectionAction::PropertyCreate { .. }) {
+                            (String::new(), 0, None)
+                        } else {
+                            match intent.action.target_kind() {
+                                Some(kind) => {
+                                    let target =
+                                        intent.action.target_id().unwrap_or_default();
+                                    self.record_facts(target, kind)?
+                                }
+                                None => {
+                                    let suffix = match &intent.action {
+                                        SectionAction::NightStart => {
+                                            section_suffix(
+                                                "night-audit",
+                                                None,
+                                                &["dayControls=1"],
+                                            )?
+                                        }
+                                        SectionAction::ShiftOpen { .. }
+                                        | SectionAction::CreditRequest { .. } => {
+                                            section_suffix("cashier", None, &[])?
+                                        }
+                                        SectionAction::GuestSave { id: None, .. } => {
+                                            section_suffix("guests", None, &[])?
+                                        }
+                                        SectionAction::GuestAccountCreate { .. }
+                                        | SectionAction::ChargeCorrectionRequest { .. }
+                                        | SectionAction::ChargeCorrectionReview { .. }
+                                        | SectionAction::PaymentTransferCancel { .. }
+                                        | SectionAction::PaymentTransferVerify { .. } => {
+                                            section_suffix("guest-accounts", None, &[])?
+                                        }
+                                        SectionAction::RoomSave { id: None, .. } => {
+                                            section_suffix("rooms", None, &[])?
+                                        }
+                                        SectionAction::RoomTypeSave { id: None, .. }
+                                        | SectionAction::RateSave { id: None, .. } => {
+                                            "?view=setup".to_owned()
+                                        }
+                                        SectionAction::ItemSave { id: None, .. }
+                                        | SectionAction::LostSave { id: None, .. } => {
+                                            section_suffix("inventory", None, &[])?
+                                        }
+                                        SectionAction::PropertySave { .. }
+                                        | SectionAction::PropertyEnable
+                                        | SectionAction::AccountingSave { .. }
+                                        | SectionAction::AccountingApprove
+                                        | SectionAction::AccountingBootstrap { .. }
+                                        | SectionAction::BookingFeesPrepare { .. }
+                                        | SectionAction::BookingFeesApprove
+                                        | SectionAction::OnlineAccountingPrepare { .. }
+                                        | SectionAction::OnlineAccountingApprove
+                                        | SectionAction::BookingSave { .. }
+                                        | SectionAction::BookingRetryEmail { .. } => {
+                                            "?view=setup".to_owned()
+                                        }
+                                        _ => section_suffix("reservations", None, &[])?,
+                                    };
+                                    let (property_id, property_version) =
+                                        self.property_facts(&suffix)?;
+                                    (property_id, property_version, None)
+                                }
                             }
-                            SectionAction::ShiftOpen { .. }
-                            | SectionAction::CreditRequest { .. } => {
-                                section_suffix("cashier", None, &[])?
-                            }
-                            SectionAction::GuestSave { id: None, .. } => {
-                                section_suffix("guests", None, &[])?
-                            }
-                            SectionAction::GuestAccountCreate { .. }
-                            | SectionAction::ChargeCorrectionRequest { .. }
-                            | SectionAction::ChargeCorrectionReview { .. }
-                            | SectionAction::PaymentTransferCancel { .. }
-                            | SectionAction::PaymentTransferVerify { .. } => {
-                                section_suffix("guest-accounts", None, &[])?
-                            }
-                            SectionAction::RoomSave { id: None, .. } => {
-                                section_suffix("rooms", None, &[])?
-                            }
-                            SectionAction::RoomTypeSave { id: None, .. }
-                            | SectionAction::RateSave { id: None, .. } => {
-                                "?view=setup".to_owned()
-                            }
-                            SectionAction::ItemSave { id: None, .. }
-                            | SectionAction::LostSave { id: None, .. } => {
-                                section_suffix("inventory", None, &[])?
-                            }
-                            SectionAction::PropertySave { .. }
-                            | SectionAction::PropertyEnable
-                            | SectionAction::AccountingSave { .. }
-                            | SectionAction::AccountingApprove
-                            | SectionAction::AccountingBootstrap { .. }
-                            | SectionAction::BookingFeesPrepare { .. }
-                            | SectionAction::BookingFeesApprove
-                            | SectionAction::OnlineAccountingPrepare { .. }
-                            | SectionAction::OnlineAccountingApprove
-                            | SectionAction::BookingSave { .. }
-                            | SectionAction::BookingRetryEmail { .. } => {
-                                "?view=setup".to_owned()
-                            }
-                            _ => section_suffix("reservations", None, &[])?,
                         };
-                        let (property_id, property_version) =
-                            self.property_facts(&suffix)?;
-                        (property_id, property_version, None)
-                    }
-                    },
-                };
-            let command = build_section_command(
-                &property_id,
-                property_version,
-                record_version,
-                intent,
-            )?;
-            self.store_pin(intent, &property_id, property_version, record_version);
-            let reply = match self.post("", &command.to_string(), &intent.key) {
-                Ok(reply) => reply,
-                Err(error) => {
-                    if !matches!(error, PmsError::Unavailable(_)) {
-                        self.drop_pin(&intent.key);
-                    }
-                    return Err(error);
+                    let command = build_section_command(
+                        &property_id,
+                        property_version,
+                        record_version,
+                        intent,
+                    )?;
+                    let body = command.to_string();
+                    self.store_pending(
+                        &intent.key,
+                        want,
+                        body.clone(),
+                        Some((
+                            property_id.clone(),
+                            property_version,
+                            record_version,
+                        )),
+                    );
+                    (property_id, property_version, record_version, body)
                 }
             };
+            let reply = self.post_settled("", &body, &intent.key)?;
             let data = data_of(&reply.body)?;
+            if matches!(intent.action, SectionAction::PropertyCreate { .. }) {
+                property_receipt(&data, None)?;
+                self.drop_pin(&intent.key);
+                return Ok(data);
+            }
             if matches!(
                 intent.action,
                 SectionAction::PropertySave { .. }
@@ -8578,7 +8973,20 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
             }
             let suffix = format!("/native-documents/document?id={}", escape(id));
             let reply = self.get(&suffix)?;
-            document_of(&reply.body)
+            document_of(&reply.body, id)
+        })
+    }
+
+    fn list_documents<'a>(&'a self, property_id: &'a str) -> Fut<'a, Vec<DocumentSummary>> {
+        Box::pin(async move {
+            if !valid_document_id(property_id) {
+                return Err(PmsError::Invalid(
+                    "choose a valid hotel for documents".into(),
+                ));
+            }
+            let suffix = format!("?property={}", escape(property_id));
+            let reply = self.get(&suffix)?;
+            documents_of(&reply.body, property_id)
         })
     }
 
@@ -8645,8 +9053,17 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
 
     fn import_action<'a>(&'a self, intent: &'a ImportIntent) -> Fut<'a, Value> {
         Box::pin(async move {
-            let command = build_import_body(intent)?;
-            let reply = self.post("/imports", &command.to_string(), &intent.key)?;
+            let want = PendingIntent::Import(intent.clone());
+            let body = match self.pending_pin(&intent.key, &want)? {
+                Some(pin) => pin.body,
+                None => {
+                    let command = build_import_body(intent)?;
+                    let body = command.to_string();
+                    self.store_pending(&intent.key, want, body.clone(), None);
+                    body
+                }
+            };
+            let reply = self.post_settled("/imports", &body, &intent.key)?;
             let data = data_of(&reply.body)?;
             match &intent.action {
                 ImportAction::Preview { definition } => {
@@ -8674,7 +9091,1289 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                     )?;
                 }
             }
+            self.drop_pin(&intent.key);
             Ok(data)
         })
+    }
+
+    fn front_access<'a>(
+        &'a self,
+        remembered: Option<&'a str>,
+        choose: bool,
+    ) -> Fut<'a, crate::screens::FrontAccess> {
+        Box::pin(async move {
+            let Some(session) = session_front_choice(self.work.as_ref(), &self.slug) else {
+                return Ok(crate::screens::FrontAccess::Denied);
+            };
+            let location = session.location.as_str();
+            Ok(scoped_front_access(
+                std::slice::from_ref(&session.choice),
+                std::slice::from_ref(&session.choice.id),
+                remembered,
+                &[location],
+                choose,
+            ))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct Rec {
+        calls: Arc<Mutex<Vec<Vec<(String, String)>>>>,
+    }
+
+    impl Rec {
+        fn record(&self, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            self.calls
+                .lock()
+                .expect("calls lock")
+                .push(headers.to_vec());
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+    }
+
+    impl Transport for Rec {
+        fn get(&self, _url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            self.record(headers)
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.record(headers)
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.record(headers)
+        }
+    }
+
+    fn values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+        headers
+            .iter()
+            .filter(|(held, _)| held.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+
+    fn stale_headers() -> Vec<(String, String)> {
+        [
+            ("authorization", "Bearer test"),
+            ("host", "acme.jesadakorn.com"),
+            ("x-custom", "kept"),
+            ("X-ERPX-CONTEXT-COMPANY", "stale-co"),
+            ("x-erpx-context-company", "stale-co-2"),
+            ("x-erpx-context-assignment", "stale-asg"),
+            ("x-erpx-context-revision", "1"),
+            ("x-erpx-context-assignment-version", "1"),
+            ("x-erpx-workspace-branch", "stale-branch"),
+            ("x-erpx-workspace-department", "stale-dept"),
+            ("x-erpx-context-role", "stale-role"),
+            ("x-erpx-context-roles", "stale-roles"),
+            ("x-erpx-context-module", "stale-module"),
+            ("x-erpx-context-destination", "stale-dest"),
+            ("x-erpx-context-proof", "stale-proof"),
+            ("x-erpx-requested-company", "stale-req"),
+            ("x-erpx-context-user", "stale-user"),
+            ("x-erpx-context-user", "stale-user-2"),
+            ("X-ERPX-CONTEXT-RECORD", "stale-record"),
+            ("x-erpx-context-record", "stale-record-2"),
+        ]
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect()
+    }
+
+    #[test]
+    fn send_headers_replaces_stale_authority_and_preserves_auth() {
+        let rec = Rec::default();
+        let context = Context::new("co2", "asg2", 11, 5, None, Some("ops".to_owned()))
+            .expect("context");
+        let port = HttpPmsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale_headers(),
+            rec.clone(),
+        )
+        .with_context(context)
+        .with_context_user("u-1");
+        let reply = port.send("/rooms").ok().expect("send");
+        assert_eq!(reply.status, 200);
+        let calls = rec.calls.lock().expect("calls lock");
+        assert_eq!(calls.len(), 1);
+        let sent = &calls[0];
+        assert_eq!(values(sent, "x-erpx-context-company"), vec!["co2"]);
+        assert_eq!(values(sent, "x-erpx-context-assignment"), vec!["asg2"]);
+        assert_eq!(values(sent, "x-erpx-context-revision"), vec!["11"]);
+        assert_eq!(
+            values(sent, "x-erpx-context-assignment-version"),
+            vec!["5"]
+        );
+        assert!(values(sent, "x-erpx-workspace-branch").is_empty());
+        assert_eq!(values(sent, "x-erpx-workspace-department"), vec!["ops"]);
+        assert!(values(sent, "x-erpx-context-role").is_empty());
+        assert!(values(sent, "x-erpx-context-roles").is_empty());
+        assert!(values(sent, "x-erpx-context-module").is_empty());
+        assert!(values(sent, "x-erpx-context-destination").is_empty());
+        assert!(values(sent, "x-erpx-context-proof").is_empty());
+        assert!(values(sent, "x-erpx-requested-company").is_empty());
+        assert!(values(sent, "x-erpx-context-record").is_empty());
+        assert_eq!(values(sent, "x-erpx-context-user"), vec!["u-1"]);
+        assert_eq!(values(sent, "authorization"), vec!["Bearer test"]);
+        assert_eq!(values(sent, "host"), vec!["acme.jesadakorn.com"]);
+        assert_eq!(values(sent, "x-custom"), vec!["kept"]);
+        assert_eq!(values(sent, "accept"), vec!["application/json"]);
+
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", stale_headers(), Rec::default());
+        let sent = port.send_headers();
+        assert!(values(&sent, "x-erpx-context-company").is_empty());
+        assert!(values(&sent, "x-erpx-workspace-branch").is_empty());
+        assert!(values(&sent, "x-erpx-workspace-department").is_empty());
+        assert!(values(&sent, "x-erpx-context-role").is_empty());
+        assert!(values(&sent, "x-erpx-requested-company").is_empty());
+        assert!(values(&sent, "x-erpx-context-module").is_empty());
+        assert!(values(&sent, "x-erpx-context-record").is_empty());
+        assert_eq!(values(&sent, "authorization"), vec!["Bearer test"]);
+    }
+
+    #[test]
+    fn post_strips_stale_record_and_identity_and_appends_fresh() {
+        let rec = Rec::default();
+        let context = Context::new("co2", "asg2", 11, 5, None, Some("ops".to_owned()))
+            .expect("context");
+        let mut headers = stale_headers();
+        headers.push(("content-type".to_owned(), "text/plain".to_owned()));
+        headers.push(("Idempotency-Key".to_owned(), "stale-key".to_owned()));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", headers, rec.clone())
+            .with_context(context)
+            .with_context_user("u-1");
+        let reply = port.post("/rooms", "{}", "fresh-key").expect("post");
+        assert_eq!(reply.status, 200);
+        let calls = rec.calls.lock().expect("calls lock");
+        assert_eq!(calls.len(), 1);
+        let sent = &calls[0];
+        assert!(values(sent, "x-erpx-context-record").is_empty());
+        assert!(values(sent, "x-erpx-context-role").is_empty());
+        assert!(values(sent, "x-erpx-context-roles").is_empty());
+        assert!(values(sent, "x-erpx-context-module").is_empty());
+        assert!(values(sent, "x-erpx-context-destination").is_empty());
+        assert!(values(sent, "x-erpx-context-proof").is_empty());
+        assert!(values(sent, "x-erpx-requested-company").is_empty());
+        assert_eq!(values(sent, "x-erpx-context-company"), vec!["co2"]);
+        assert_eq!(values(sent, "x-erpx-context-user"), vec!["u-1"]);
+        assert_eq!(values(sent, "authorization"), vec!["Bearer test"]);
+        assert_eq!(values(sent, "content-type"), vec!["application/json"]);
+        assert_eq!(values(sent, "idempotency-key"), vec!["fresh-key"]);
+    }
+
+    #[test]
+    fn context_user_rejected_replacement_clears_prior_actor() {
+        fn ctx() -> Context {
+            Context::new("co2", "asg2", 11, 5, None, Some("ops".to_owned())).expect("context")
+        }
+        fn build() -> HttpPmsPort<Rec> {
+            HttpPmsPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                stale_headers(),
+                Rec::default(),
+            )
+            .with_context(ctx())
+            .with_context_user("u-1")
+        }
+        let anonymous = HttpPmsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale_headers(),
+            Rec::default(),
+        )
+        .with_context(ctx());
+        for rejected in ["", "bad\nuser", "bad\u{7f}user", "éser"] {
+            let cleared = build().with_context_user(rejected);
+            let sent = cleared.send_headers();
+            assert!(
+                values(&sent, "x-erpx-context-user").is_empty(),
+                "{rejected:?}"
+            );
+            assert_eq!(values(&sent, "authorization"), vec!["Bearer test"]);
+            assert_eq!(cleared.scope_stamp(), anonymous.scope_stamp());
+            assert_ne!(cleared.scope_stamp(), build().scope_stamp());
+        }
+        let overlong = build().with_context_user("x".repeat(257));
+        assert!(values(&overlong.send_headers(), "x-erpx-context-user").is_empty());
+        assert_eq!(overlong.scope_stamp(), anonymous.scope_stamp());
+        let max_ok = "x".repeat(256);
+        let maxed = build().with_context_user(max_ok.clone());
+        assert_eq!(
+            values(&maxed.send_headers(), "x-erpx-context-user"),
+            vec![max_ok.as_str()]
+        );
+        let preserved = build().with_context(
+            Context::new("co3", "asg2", 11, 5, None, Some("ops".to_owned())).expect("context"),
+        );
+        let sent = preserved.send_headers();
+        assert_eq!(values(&sent, "x-erpx-context-user"), vec!["u-1"]);
+        assert_eq!(values(&sent, "x-erpx-context-company"), vec!["co3"]);
+        let replaced = build().with_context_user("u-2");
+        assert_eq!(
+            values(&replaced.send_headers(), "x-erpx-context-user"),
+            vec!["u-2"]
+        );
+    }
+
+    #[test]
+    fn scope_stamp_tracks_actor_company_assignment_branch_and_slug() {
+        fn ctx(
+            company: &str,
+            assignment: &str,
+            revision: u64,
+            version: u64,
+            branch: Option<String>,
+        ) -> Context {
+            Context::new(company, assignment, revision, version, branch, None).expect("context")
+        }
+
+        fn build(slug: &str, context: Context, user: Option<&str>) -> HttpPmsPort<Rec> {
+            let port = HttpPmsPort::new("http://127.0.0.1:4100", slug, Vec::new(), Rec::default())
+                .with_context(context);
+            match user {
+                Some(user) => port.with_context_user(user),
+                None => port,
+            }
+        }
+
+        let plain = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), Rec::default());
+        assert_eq!(plain.scope_stamp(), "8:4:acme;||0|");
+        let plain_selected = |selector: &str| {
+            HttpPmsPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![("x-erpx-requested-company".to_owned(), selector.to_owned())],
+                Rec::default(),
+            )
+        };
+        for selector in ["co-acme", "co-beacon", "", "a|1:b;", "a;1:b"] {
+            let selected = plain_selected(selector);
+            assert!(
+                selected
+                    .send_headers()
+                    .iter()
+                    .all(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-requested-company")),
+                "{selector}"
+            );
+            assert_eq!(selected.scope_stamp(), plain.scope_stamp(), "{selector}");
+        }
+        let multi_selected = HttpPmsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("x-erpx-requested-company".to_owned(), "a".to_owned()),
+                ("x-erpx-requested-company".to_owned(), "b".to_owned()),
+            ],
+            Rec::default(),
+        );
+        assert_eq!(multi_selected.scope_stamp(), plain.scope_stamp());
+        let slug_mimic = HttpPmsPort::new(
+            "http://127.0.0.1:4100",
+            "x|1|1:a;",
+            Vec::new(),
+            Rec::default(),
+        );
+        let selector_a = HttpPmsPort::new(
+            "http://127.0.0.1:4100",
+            "x",
+            vec![("x-erpx-requested-company".to_owned(), "a".to_owned())],
+            Rec::default(),
+        );
+        assert_ne!(slug_mimic.scope_stamp(), selector_a.scope_stamp());
+        let plain_x =
+            HttpPmsPort::new("http://127.0.0.1:4100", "x", Vec::new(), Rec::default());
+        assert_eq!(selector_a.scope_stamp(), plain_x.scope_stamp());
+        let base = build("acme", ctx("co1", "asg1", 3, 1, None), Some("u-1"));
+        let stamp = base.scope_stamp();
+        assert!(stamp.ends_with("|0|"));
+        let with_raw_selector = HttpPmsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("x-erpx-requested-company".to_owned(), "co-other".to_owned())],
+            Rec::default(),
+        )
+        .with_context(ctx("co1", "asg1", 3, 1, None))
+        .with_context_user("u-1");
+        assert_eq!(stamp, with_raw_selector.scope_stamp());
+        assert_eq!(
+            stamp,
+            build("acme", ctx("co1", "asg1", 3, 1, None), Some("u-1")).scope_stamp()
+        );
+        assert_ne!(
+            stamp,
+            build("northstar", ctx("co1", "asg1", 3, 1, None), Some("u-1")).scope_stamp()
+        );
+        assert_ne!(
+            stamp,
+            build("acme", ctx("co2", "asg1", 3, 1, None), Some("u-1")).scope_stamp()
+        );
+        assert_ne!(
+            stamp,
+            build("acme", ctx("co1", "asg2", 3, 1, None), Some("u-1")).scope_stamp()
+        );
+        assert_ne!(
+            stamp,
+            build("acme", ctx("co1", "asg1", 4, 1, None), Some("u-1")).scope_stamp()
+        );
+        assert_ne!(
+            stamp,
+            build("acme", ctx("co1", "asg1", 3, 2, None), Some("u-1")).scope_stamp()
+        );
+        assert_ne!(
+            stamp,
+            build(
+                "acme",
+                ctx("co1", "asg1", 3, 1, Some("br1".to_owned())),
+                Some("u-1")
+            )
+            .scope_stamp()
+        );
+        assert_ne!(
+            stamp,
+            build("acme", ctx("co1", "asg1", 3, 1, None), Some("u-2")).scope_stamp()
+        );
+        assert_ne!(
+            stamp,
+            build("acme", ctx("co1", "asg1", 3, 1, None), None).scope_stamp()
+        );
+        assert_ne!(
+            stamp,
+            build(
+                "acme",
+                ctx("co1", "asg1", 3, 1, None).with_module("ops"),
+                Some("u-1")
+            )
+            .scope_stamp()
+        );
+    }
+
+    #[test]
+    fn document_reply_pinned_to_requested_id() {
+        let body = r##"{"document":{"id":"doc1","property_id":"prop1","guest_account_id":"ga1","kind":"receipt","finance_id":"finance-1","snapshot_json":"{\"total\":1500}","created_at":1767225600000}}"##;
+        let doc = document_of(body, "doc1").expect("document").expect("some");
+        assert_eq!(doc.id, "doc1");
+        let foreign = body.replace("\"doc1\"", "\"doc-other\"");
+        assert!(matches!(
+            document_of(&foreign, "doc1"),
+            Err(PmsError::Unavailable(_))
+        ));
+        assert_eq!(
+            document_of(r#"{"document":null}"#, "doc1").expect("absent"),
+            None
+        );
+        let negative = body.replace("\"created_at\":1767225600000", "\"created_at\":-1");
+        assert!(matches!(
+            document_of(&negative, "doc1"),
+            Err(PmsError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn documents_reply_pinned_to_property_and_permission() {
+        let body = r##"{"data":{"snapshot":{"property":{"id":"prop1","version":1},"records":[]},"permissions":["pms.cashier"],"documents":[{"id":"doc1","guest_account_id":"ga1","kind":"receipt","created_at":1767225600000},{"id":"doc2","guest_account_id":"ga2","kind":"invoice","created_at":1767225600001}]},"context":{}}"##;
+        let docs = documents_of(body, "prop1").expect("documents");
+        assert_eq!(docs.len(), 2);
+        assert_eq!(docs[0].id, "doc1");
+        assert_eq!(docs[0].property_id, "prop1");
+        assert_eq!(docs[0].guest_account_id, "ga1");
+        assert_eq!(docs[1].kind, "invoice");
+        assert!(matches!(
+            documents_of(body, "prop-other"),
+            Err(PmsError::Unavailable(_))
+        ));
+        let denied = body.replace("\"pms.cashier\"", "\"pms.frontdesk\"");
+        assert_eq!(
+            documents_of(&denied, "prop1"),
+            Err(PmsError::Forbidden)
+        );
+        let foreign = body.replace("\"doc1\"", "\"bad id!\"");
+        assert!(matches!(
+            documents_of(&foreign, "prop1"),
+            Err(PmsError::Unavailable(_))
+        ));
+        let duplicate = body.replace("\"doc2\"", "\"doc1\"");
+        assert!(matches!(
+            documents_of(&duplicate, "prop1"),
+            Err(PmsError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn documents_reply_rejects_malformed_records_and_stale_context() {
+        let body = r##"{"data":{"snapshot":{"property":{"id":"prop1","version":1},"records":[]},"permissions":["pms.cashier"],"documents":[{"id":"doc1","guest_account_id":"ga1","kind":"receipt","created_at":1767225600000},{"id":"doc2","guest_account_id":"ga2","kind":"invoice","created_at":1767225600001}]},"context":{}}"##;
+        let row = r#"{"id":"doc1","guest_account_id":"ga1","kind":"receipt","created_at":1767225600000}"#;
+        let docs = r#""documents":[{"id":"doc1","guest_account_id":"ga1","kind":"receipt","created_at":1767225600000},{"id":"doc2","guest_account_id":"ga2","kind":"invoice","created_at":1767225600001}]"#;
+        let rejected = |variant: String| {
+            assert!(matches!(
+                documents_of(&variant, "prop1"),
+                Err(PmsError::Unavailable(_))
+            ));
+        };
+        rejected(body.replace(row, "42"));
+        rejected(body.replace(
+            row,
+            r#"{"id":"doc1","kind":"receipt","created_at":1767225600000}"#,
+        ));
+        rejected(body.replace(r#""ga1""#, r#""bad ga!""#));
+        rejected(body.replace(r#""receipt""#, r#"" ""#));
+        rejected(body.replace(r#""kind":"receipt""#, r#""kind":7"#));
+        rejected(body.replace(",\"created_at\":1767225600000", ""));
+        rejected(
+            body.replace(
+                "\"created_at\":1767225600000",
+                "\"created_at\":\"1767225600000\"",
+            ),
+        );
+        rejected(
+            body.replace(
+                "\"created_at\":1767225600000",
+                "\"created_at\":1767225600000.5",
+            ),
+        );
+        rejected(body.replace("\"created_at\":1767225600000", "\"created_at\":-1"));
+        rejected(body.replace(docs, "\"documents\":{}"));
+        rejected(
+            body.replace(
+                "\"snapshot\":{\"property\":{\"id\":\"prop1\",\"version\":1},\"records\":[]},",
+                "",
+            ),
+        );
+        rejected(body.replace(
+            "\"snapshot\":{\"property\":{\"id\":\"prop1\",\"version\":1},\"records\":[]}",
+            "\"snapshot\":null",
+        ));
+        rejected(body.replace("\"property\":{\"id\":\"prop1\",\"version\":1}", "\"property\":null"));
+        rejected(body.replace("\"version\":1", "\"version\":0"));
+        rejected(body.replace(",\"version\":1", ""));
+        rejected(body.replace("\"version\":1", "\"version\":\"1\""));
+        let rows = |count: usize| {
+            (0..count)
+                .map(|index| {
+                    format!(
+                        r#"{{"id":"doc{index}","guest_account_id":"ga1","kind":"receipt","created_at":1767225600000}}"#
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let page = |count: usize| {
+            format!(
+                r##"{{"data":{{"snapshot":{{"property":{{"id":"prop1","version":1}},"records":[]}},"permissions":["pms.cashier"],"documents":[{}]}},"context":{{}}}}"##,
+                rows(count)
+            )
+        };
+        rejected(page(201));
+        assert_eq!(documents_of(&page(200), "prop1").expect("200 rows").len(), 200);
+        assert_eq!(
+            documents_of(&body.replace(docs, "\"documents\":[]"), "prop1").expect("empty"),
+            Vec::new()
+        );
+        assert_eq!(
+            documents_of(&body.replace(&format!(",{docs}"), ""), "prop1").expect("absent"),
+            Vec::new()
+        );
+        assert_eq!(
+            documents_of(&body.replace(docs, "\"documents\":null"), "prop1").expect("null"),
+            Vec::new()
+        );
+        let reports = body.replace("\"pms.cashier\"", "\"pms.reports\"");
+        assert_eq!(documents_of(&reports, "prop1").expect("reports").len(), 2);
+    }
+
+    use std::future::Future;
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct Script {
+        gets: Arc<Mutex<usize>>,
+        posts: Arc<Mutex<Vec<(Vec<(String, String)>, String)>>>,
+        property_version: Arc<Mutex<i64>>,
+        stay_version: Arc<Mutex<i64>>,
+        night_version: Arc<Mutex<i64>>,
+    }
+
+    impl Script {
+        fn new() -> Self {
+            Self {
+                gets: Arc::new(Mutex::new(0)),
+                posts: Arc::new(Mutex::new(Vec::new())),
+                property_version: Arc::new(Mutex::new(3)),
+                stay_version: Arc::new(Mutex::new(2)),
+                night_version: Arc::new(Mutex::new(2)),
+            }
+        }
+
+        fn bump(&self) {
+            *self.property_version.lock().expect("versions lock") += 1;
+            *self.stay_version.lock().expect("versions lock") += 1;
+            *self.night_version.lock().expect("versions lock") += 1;
+        }
+    }
+
+    impl Transport for Script {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            *self.gets.lock().expect("gets lock") += 1;
+            let body = format!(
+                r##"{{"data":{{"snapshot":{{"property":{{"id":"prop1","version":{}}},"records":[{{"kind":"stay","id":"stay1","version":{}}},{{"kind":"night","id":"night1","version":{}}}]}}}}}}"##,
+                self.property_version.lock().expect("versions lock"),
+                self.stay_version.lock().expect("versions lock"),
+                self.night_version.lock().expect("versions lock")
+            );
+            Ok(TransportResponse { status: 200, body })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            let mut posts = self.posts.lock().expect("posts lock");
+            posts.push((headers.to_vec(), body.to_owned()));
+            if posts.len() == 1 {
+                drop(posts);
+                self.bump();
+                return Err("response lost".to_owned());
+            }
+            Ok(TransportResponse {
+                status: 200,
+                body: r#"{"data":{"ok":true}}"#.to_owned(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+    }
+
+    fn script_port(script: Script) -> HttpPmsPort<Script> {
+        HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), script)
+    }
+
+    #[test]
+    fn stay_retry_replays_pinned_body_after_lost_response() {
+        let script = Script::new();
+        let port = script_port(script.clone());
+        let intent = StayIntent {
+            stay_id: "stay1".to_owned(),
+            action: StayAction::CheckIn,
+            key: "stay-key-0001".to_owned(),
+        };
+        let first = run(port.stay_action(&intent));
+        assert!(matches!(first, Err(PmsError::Unavailable(_))));
+        let retry = run(port.stay_action(&intent)).expect("retry");
+        assert_eq!(retry.get("ok"), Some(&Value::Bool(true)));
+        let posts = script.posts.lock().expect("posts lock");
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0].1, posts[1].1);
+        assert!(posts[0].1.contains("\"expectedStayVersion\":2"));
+        assert_eq!(
+            values(&posts[0].0, "idempotency-key"),
+            vec!["stay-key-0001"]
+        );
+        assert_eq!(values(&posts[1].0, "idempotency-key"), vec!["stay-key-0001"]);
+        drop(posts);
+        assert_eq!(*script.gets.lock().expect("gets lock"), 1);
+        let again = run(port.stay_action(&intent)).expect("fresh attempt");
+        assert_eq!(again.get("ok"), Some(&Value::Bool(true)));
+        let posts = script.posts.lock().expect("posts lock");
+        assert_eq!(posts.len(), 3);
+        assert!(posts[2].1.contains("\"expectedStayVersion\":3"));
+        drop(posts);
+        assert_eq!(*script.gets.lock().expect("gets lock"), 2);
+    }
+
+    #[test]
+    fn pinned_key_rejects_different_payload_without_sending() {
+        let script = Script::new();
+        let port = script_port(script.clone());
+        let intent = StayIntent {
+            stay_id: "stay1".to_owned(),
+            action: StayAction::CheckIn,
+            key: "stay-key-0002".to_owned(),
+        };
+        let first = run(port.stay_action(&intent));
+        assert!(matches!(first, Err(PmsError::Unavailable(_))));
+        let changed = StayIntent {
+            stay_id: "stay1".to_owned(),
+            action: StayAction::CheckOut {
+                late_fee_minor: 100,
+                reason: "late".to_owned(),
+            },
+            key: "stay-key-0002".to_owned(),
+        };
+        let blocked = run(port.stay_action(&changed));
+        assert!(matches!(blocked, Err(PmsError::Conflict(_))));
+        assert_eq!(script.posts.lock().expect("posts lock").len(), 1);
+        assert_eq!(*script.gets.lock().expect("gets lock"), 1);
+        let retry = run(port.stay_action(&intent)).expect("retry");
+        assert_eq!(retry.get("ok"), Some(&Value::Bool(true)));
+        let posts = script.posts.lock().expect("posts lock");
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0].1, posts[1].1);
+    }
+
+    #[test]
+    fn night_resume_key_reuse_blocked_and_retry_replays_pinned_body() {
+        let script = Script::new();
+        let port = script_port(script.clone());
+        let intent = SectionIntent {
+            target_id: "night1".to_owned(),
+            action: SectionAction::NightResume {
+                night_id: "night1".to_owned(),
+            },
+            key: "night-key-0001".to_owned(),
+        };
+        let first = run(port.section_action(&intent));
+        assert!(matches!(first, Err(PmsError::Unavailable(_))));
+        let changed = SectionIntent {
+            target_id: "night1".to_owned(),
+            action: SectionAction::NightResume {
+                night_id: "night2".to_owned(),
+            },
+            key: "night-key-0001".to_owned(),
+        };
+        let blocked = run(port.section_action(&changed));
+        assert!(matches!(blocked, Err(PmsError::Conflict(_))));
+        assert_eq!(script.posts.lock().expect("posts lock").len(), 1);
+        let retry = run(port.section_action(&intent));
+        assert!(retry.is_err());
+        let posts = script.posts.lock().expect("posts lock");
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0].1, posts[1].1);
+        drop(posts);
+        assert_eq!(*script.gets.lock().expect("gets lock"), 1);
+    }
+
+    #[test]
+    fn scoped_front_access_fails_closed_without_authorized_choice() {
+        use crate::screens::{FrontAccess, FrontCompanyChoice};
+        let north = FrontCompanyChoice {
+            id: "company:acme:north".to_owned(),
+            label: "North".to_owned(),
+            holding: "acme".to_owned(),
+            slug: "north".to_owned(),
+        };
+        assert_eq!(
+            scoped_front_access(&[north.clone()], &[], None, &[], false),
+            FrontAccess::Denied
+        );
+        assert_eq!(
+            scoped_front_access(
+                &[north.clone()],
+                &["company:acme:other".to_owned()],
+                Some("/acme/north/branches/main/"),
+                &["branches/main"],
+                false
+            ),
+            FrontAccess::Denied
+        );
+        let blank = FrontCompanyChoice {
+            label: String::new(),
+            ..north
+        };
+        assert_eq!(
+            scoped_front_access(
+                &[blank],
+                &["company:acme:north".to_owned()],
+                None,
+                &[],
+                false
+            ),
+            FrontAccess::Denied
+        );
+    }
+
+    #[test]
+    fn scoped_front_access_redirects_remembered_authorized_location() {
+        use crate::screens::{FrontAccess, FrontCompanyChoice};
+        let north = FrontCompanyChoice {
+            id: "company:acme:north".to_owned(),
+            label: "North".to_owned(),
+            holding: "acme".to_owned(),
+            slug: "north".to_owned(),
+        };
+        let south = FrontCompanyChoice {
+            id: "company:acme:south".to_owned(),
+            label: "South".to_owned(),
+            holding: "acme".to_owned(),
+            slug: "south".to_owned(),
+        };
+        assert_eq!(
+            scoped_front_access(
+                &[north, south],
+                &["company:acme:north".to_owned()],
+                Some("/acme/north/branches/main/"),
+                &["branches/main"],
+                false
+            ),
+            FrontAccess::Redirect("/acme/north/branches/main/".to_owned())
+        );
+    }
+
+    #[test]
+    fn scoped_front_access_picker_when_remembered_outside_scope_and_denied_without_location() {
+        use crate::screens::{FrontAccess, FrontCompanyChoice};
+        let north = FrontCompanyChoice {
+            id: "company:acme:north".to_owned(),
+            label: "North".to_owned(),
+            holding: "acme".to_owned(),
+            slug: "north".to_owned(),
+        };
+        let south = FrontCompanyChoice {
+            id: "company:acme:south".to_owned(),
+            label: "South".to_owned(),
+            holding: "acme".to_owned(),
+            slug: "south".to_owned(),
+        };
+        let allowed_north = ["company:acme:north".to_owned()];
+        assert_eq!(
+            scoped_front_access(
+                &[north.clone(), south.clone()],
+                &allowed_north,
+                Some("/acme/south/branches/main/"),
+                &["branches/main"],
+                false
+            ),
+            FrontAccess::Picker(vec![north.clone()])
+        );
+        assert_eq!(
+            scoped_front_access(
+                &[north.clone()],
+                &allowed_north,
+                Some("/acme/north/branches/other/"),
+                &["branches/main"],
+                false
+            ),
+            FrontAccess::Picker(vec![north.clone()])
+        );
+        assert_eq!(
+            scoped_front_access(
+                &[north.clone()],
+                &allowed_north,
+                Some("/acme/north/branches/main/"),
+                &[],
+                false
+            ),
+            FrontAccess::Denied
+        );
+        assert_eq!(
+            scoped_front_access(
+                &[north.clone()],
+                &allowed_north,
+                None,
+                &["  "],
+                false
+            ),
+            FrontAccess::Denied
+        );
+        assert_eq!(
+            scoped_front_access(
+                &[north.clone()],
+                &allowed_north,
+                None,
+                &[],
+                true
+            ),
+            FrontAccess::Denied
+        );
+        assert_eq!(
+            scoped_front_access(
+                &[north.clone(), south.clone()],
+                &allowed_north,
+                Some("/acme/south/branches/main/"),
+                &["branches/main"],
+                true
+            ),
+            FrontAccess::Picker(vec![north.clone()])
+        );
+        let allowed_both = [
+            "company:acme:north".to_owned(),
+            "company:acme:south".to_owned(),
+        ];
+        assert_eq!(
+            scoped_front_access(
+                &[north.clone(), south.clone()],
+                &allowed_both,
+                Some("/acme/south/branches/main/"),
+                &["branches/main"],
+                false
+            ),
+            FrontAccess::Redirect("/acme/south/branches/main/".to_owned())
+        );
+        assert_eq!(
+            scoped_front_access(
+                &[north, south],
+                &allowed_both,
+                Some("/acme/east/branches/main/"),
+                &["branches/main"],
+                false
+            ),
+            FrontAccess::Picker(vec![
+                FrontCompanyChoice {
+                    id: "company:acme:north".to_owned(),
+                    label: "North".to_owned(),
+                    holding: "acme".to_owned(),
+                    slug: "north".to_owned(),
+                },
+                FrontCompanyChoice {
+                    id: "company:acme:south".to_owned(),
+                    label: "South".to_owned(),
+                    holding: "acme".to_owned(),
+                    slug: "south".to_owned(),
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn session_front_choice_reads_only_the_authenticated_workspace() {
+        let work = WorkContext::new(
+            true,
+            vec!["pms.read".to_owned()],
+            vec!["pms".to_owned()],
+            None,
+            Some("main".to_owned()),
+            None,
+            None,
+        )
+        .with_company(
+            Some("company:acme:north".to_owned()),
+            Some("north".to_owned()),
+            Some("North".to_owned()),
+        );
+        let got = session_front_choice(Some(&work), "acme").expect("session choice");
+        assert_eq!(got.choice.id, "company:acme:north");
+        assert_eq!(got.choice.label, "North");
+        assert_eq!(got.choice.holding, "acme");
+        assert_eq!(got.choice.slug, "north");
+        assert_eq!(got.location, "branches/main");
+        assert_eq!(session_front_choice(None, "acme"), None);
+        assert_eq!(session_front_choice(Some(&work), ""), None);
+        assert_eq!(session_front_choice(Some(&work), "Bad Slug"), None);
+        let invalid = WorkContext::new(
+            false,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some("main".to_owned()),
+            None,
+            None,
+        )
+        .with_company(
+            Some("company:acme:north".to_owned()),
+            Some("north".to_owned()),
+            None,
+        );
+        assert_eq!(session_front_choice(Some(&invalid), "acme"), None);
+        let expired = WorkContext::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some("main".to_owned()),
+            None,
+            Some(1),
+        )
+        .with_company(
+            Some("company:acme:north".to_owned()),
+            Some("north".to_owned()),
+            None,
+        );
+        assert_eq!(session_front_choice(Some(&expired), "acme"), None);
+        let no_branch = WorkContext::new(true, Vec::new(), Vec::new(), None, None, None, None)
+            .with_company(
+                Some("company:acme:north".to_owned()),
+                Some("north".to_owned()),
+                None,
+            );
+        assert_eq!(session_front_choice(Some(&no_branch), "acme"), None);
+        let bad_slug = WorkContext::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some("main".to_owned()),
+            None,
+            None,
+        )
+        .with_company(
+            Some("company:acme:north".to_owned()),
+            Some("North HQ".to_owned()),
+            None,
+        );
+        assert_eq!(session_front_choice(Some(&bad_slug), "acme"), None);
+        let bad_branch = WorkContext::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some("Main Branch".to_owned()),
+            None,
+            None,
+        )
+        .with_company(
+            Some("company:acme:north".to_owned()),
+            Some("north".to_owned()),
+            None,
+        );
+        assert_eq!(session_front_choice(Some(&bad_branch), "acme"), None);
+        let blank_id = WorkContext::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some("main".to_owned()),
+            None,
+            None,
+        )
+        .with_company(Some("  ".to_owned()), Some("north".to_owned()), None);
+        assert_eq!(session_front_choice(Some(&blank_id), "acme"), None);
+        let no_name = WorkContext::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some("main".to_owned()),
+            None,
+            None,
+        )
+        .with_company(
+            Some("company:acme:north".to_owned()),
+            Some("north".to_owned()),
+            Some("  ".to_owned()),
+        );
+        assert_eq!(
+            session_front_choice(Some(&no_name), "acme")
+                .expect("label falls back")
+                .choice
+                .label,
+            "north"
+        );
+    }
+
+    #[test]
+    fn session_front_choice_denies_expired_lease() {
+        let expired = WorkContext::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some("main".to_owned()),
+            None,
+            Some(1),
+        )
+        .with_company(
+            Some("company:acme:north".to_owned()),
+            Some("north".to_owned()),
+            None,
+        );
+        assert!(expired.lease_expired(erpx_client::now_ms()));
+        assert_eq!(session_front_choice(Some(&expired), "acme"), None);
+        if let Some(now) = erpx_client::now_ms() {
+            let leased = WorkContext::new(
+                true,
+                Vec::new(),
+                Vec::new(),
+                None,
+                Some("main".to_owned()),
+                None,
+                Some(now + 60_000),
+            )
+            .with_company(
+                Some("company:acme:north".to_owned()),
+                Some("north".to_owned()),
+                None,
+            );
+            assert!(!leased.lease_expired(Some(now)));
+            assert!(session_front_choice(Some(&leased), "acme").is_some());
+        }
+    }
+
+    #[test]
+    fn http_front_access_denies_without_session_workspace() {
+        use crate::screens::FrontAccess;
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), Rec::default());
+        assert_eq!(
+            run(port.front_access(Some("/acme/north/branches/main/"), false))
+                .expect("front access"),
+            FrontAccess::Denied
+        );
+        assert_eq!(
+            run(port.front_access(None, false)).expect("front access"),
+            FrontAccess::Denied
+        );
+    }
+
+    #[test]
+    fn http_front_access_redirects_only_the_session_choice() {
+        use crate::screens::FrontAccess;
+        let work = WorkContext::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some("main".to_owned()),
+            None,
+            None,
+        )
+        .with_company(
+            Some("company:acme:north".to_owned()),
+            Some("north".to_owned()),
+            Some("North".to_owned()),
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), Rec::default())
+            .with_work_context(work);
+        assert_eq!(
+            run(port.front_access(None, false)).expect("front access"),
+            FrontAccess::Redirect("/acme/north".to_owned())
+        );
+        assert_eq!(
+            run(port.front_access(Some("/acme/north/branches/main/"), false))
+                .expect("front access"),
+            FrontAccess::Redirect("/acme/north/branches/main/".to_owned())
+        );
+        let choice = crate::screens::FrontCompanyChoice {
+            id: "company:acme:north".to_owned(),
+            label: "North".to_owned(),
+            holding: "acme".to_owned(),
+            slug: "north".to_owned(),
+        };
+        assert_eq!(
+            run(port.front_access(Some("/acme/south/branches/main/"), false))
+                .expect("front access"),
+            FrontAccess::Picker(vec![choice.clone()])
+        );
+        assert_eq!(
+            run(port.front_access(None, true)).expect("front access"),
+            FrontAccess::Picker(vec![choice.clone()])
+        );
+        assert_eq!(
+            run(port.front_access(Some("/acme/north/branches/main/"), true))
+                .expect("front access"),
+            FrontAccess::Picker(vec![choice])
+        );
+    }
+
+    #[test]
+    fn http_front_access_denies_session_without_branch() {
+        use crate::screens::FrontAccess;
+        let work = WorkContext::new(true, Vec::new(), Vec::new(), None, None, None, None)
+            .with_company(
+                Some("company:acme:north".to_owned()),
+                Some("north".to_owned()),
+                None,
+            );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), Rec::default())
+            .with_work_context(work);
+        assert_eq!(
+            run(port.front_access(None, false)).expect("front access"),
+            FrontAccess::Denied
+        );
+    }
+
+    #[test]
+    fn shift_operate_requires_open_owner_and_business_date() {
+        let shift = Shift {
+            id: "sh1".to_owned(),
+            name: "Front till".to_owned(),
+            user_id: "u1".to_owned(),
+            date: "2026-01-01".to_owned(),
+            state: "open".to_owned(),
+            opening_minor: 0,
+            cash_minor: 0,
+            counted_minor: 0,
+            variance_minor: 0,
+            handover: String::new(),
+            reviewed_by: String::new(),
+        };
+        assert!(can_shift_operate(&shift, "u1", "2026-01-01"));
+        assert!(!can_shift_operate(&shift, "u2", "2026-01-01"));
+        assert!(!can_shift_operate(&shift, "u1", "2026-01-02"));
+        assert!(!can_shift_operate(&shift, "", "2026-01-01"));
+        let closed = Shift { state: "closed".to_owned(), ..shift.clone() };
+        assert!(!can_shift_operate(&closed, "u1", "2026-01-01"));
+    }
+
+    #[test]
+    fn http_get_shift_rejects_malformed_id_without_transport() {
+        let rec = Rec::default();
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let long = "x".repeat(129);
+        for id in ["", "sh\u{1}1", long.as_str()] {
+            assert!(
+                matches!(run(port.get_shift(id)), Err(PmsError::Invalid(_))),
+                "must be invalid: {id:?}"
+            );
+        }
+        assert_eq!(rec.calls.lock().expect("calls lock").len(), 0);
+    }
+
+    #[derive(Clone, Default)]
+    struct EntryRec {
+        status: u16,
+        body: String,
+        urls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl EntryRec {
+        fn reply(status: u16, body: &str) -> Self {
+            Self {
+                status,
+                body: body.to_owned(),
+                urls: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+        fn urls(&self) -> Vec<String> {
+            self.urls.lock().expect("urls lock").clone()
+        }
+    }
+
+    impl Transport for EntryRec {
+        fn get(&self, url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            self.urls.lock().expect("urls lock").push(url.to_owned());
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+    }
+
+    fn entry_body(records: &str) -> String {
+        format!(
+            r#"{{"data":{{"snapshot":{{"property":{{"id":"prop1","companyId":"co1","branchId":"b1","name":"Hotel","businessDate":"2026-01-01","state":"open","version":1,"config":{{"currency":"THB"}}}},"records":[{records}]}},"defaultDate":"2026-01-01","permissions":["pms.cashier"],"userId":"u1"}},"context":{{}}}}"#
+        )
+    }
+
+    fn entry_row(kind: &str, total: i64) -> String {
+        format!(
+            r#"{{"id":"e1","kind":"{kind}","version":1,"data":{{"guestAccountId":"ga1","date":"2026-01-01","description":"Minibar","kind":"charge","reference":"r1","net":900,"service":100,"tax":53,"total":{total},"method":"cash","originalId":""}}}}"#
+        )
+    }
+
+    #[test]
+    fn http_get_entry_pins_entry_and_maps_errors() {
+        let rec = EntryRec::reply(200, &entry_body(&entry_row("entry", 1053)));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let entry = run(port.get_entry("e1")).expect("entry").expect("pinned entry");
+        assert_eq!(entry.id, "e1");
+        assert_eq!(entry.account_id, "ga1");
+        assert_eq!(entry.total_minor, 1053);
+        assert_eq!(entry.currency, "THB");
+        assert_eq!(rec.urls().len(), 1);
+        assert!(rec.urls()[0].contains("view=detail&id=e1"), "{}", rec.urls()[0]);
+
+        let rec = EntryRec::reply(200, &entry_body(&entry_row("guest_account", 1053)));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(run(port.get_entry("e1")).expect("foreign kind"), None);
+
+        let rec = EntryRec::reply(200, &entry_body(""));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(run(port.get_entry("e1")).expect("filtered entry"), None);
+
+        let rec = EntryRec::reply(200, &entry_body(&entry_row("entry", 1000)));
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert!(matches!(
+            run(port.get_entry("e1")),
+            Err(PmsError::Unavailable(_))
+        ));
+
+        let rec = EntryRec::reply(
+            404,
+            r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"gone"}}"#,
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(run(port.get_entry("e1")).expect("missing entry"), None);
+
+        let rec = EntryRec::reply(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"no"}}"#,
+        );
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec);
+        assert_eq!(run(port.get_entry("e1")), Err(PmsError::Forbidden));
+    }
+
+    #[test]
+    fn http_get_entry_rejects_malformed_id_without_transport() {
+        let rec = Rec::default();
+        let port = HttpPmsPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone());
+        let long = "x".repeat(129);
+        for id in ["", "e\u{1}1", long.as_str()] {
+            assert!(
+                matches!(run(port.get_entry(id)), Err(PmsError::Invalid(_))),
+                "must be invalid: {id:?}"
+            );
+        }
+        assert_eq!(rec.calls.lock().expect("calls lock").len(), 0);
     }
 }

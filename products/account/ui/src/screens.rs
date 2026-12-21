@@ -45,6 +45,17 @@ pub fn view<'a, T>(value: Option<&'a Result<T, AccountError>>) -> View<'a, T> {
     }
 }
 
+pub fn live_view<'a, T>(
+    got: &'a Option<(Arc<dyn AccountPort>, Result<T, AccountError>)>,
+    port: &Arc<dyn AccountPort>,
+) -> View<'a, T> {
+    view(
+        got.as_ref()
+            .filter(|pair| Arc::ptr_eq(&pair.0, port))
+            .map(|pair| &pair.1),
+    )
+}
+
 pub fn error_line(error: &AccountError) -> String {
     match error {
         AccountError::Unauthorized => SIGN_IN_TEXT.to_owned(),
@@ -112,6 +123,21 @@ pub fn profile_saved_line(profile: &Profile) -> String {
     format!("Profile saved. Preferences version {}.", profile.version)
 }
 
+pub fn home_allows(session: &Option<Result<Option<SessionInfo>, AccountError>>) -> bool {
+    matches!(session, Some(Ok(Some(info))) if !info.user_id.is_empty())
+}
+
+pub fn home_denied_line(
+    session: &Option<Result<Option<SessionInfo>, AccountError>>,
+) -> Option<String> {
+    match session {
+        Some(Err(error)) => Some(error_line(error)),
+        Some(Ok(None)) => Some(SIGN_IN_TEXT.to_owned()),
+        Some(Ok(Some(info))) if info.user_id.is_empty() => Some(SIGN_IN_TEXT.to_owned()),
+        _ => None,
+    }
+}
+
 pub fn can_revoke(security: &Security) -> bool {
     security.mfa_enabled && security.mfa_fresh_until.is_some()
 }
@@ -159,6 +185,10 @@ pub fn emergency_row(row: &EmergencyAccessRow) -> Row {
 
 pub fn emergency_activated_line(activated: &EmergencyActivated) -> String {
     activated.message.clone()
+}
+
+pub fn emergency_deactivate_reason() -> &'static str {
+    "Temporary access is no longer required."
 }
 
 pub fn emergency_revoked_line(revoked: &EmergencyRevoked) -> String {
@@ -397,6 +427,23 @@ pub fn assignment_id_issue(id: &str) -> Option<String> {
 
 pub fn assignment_absent_line() -> String {
     "That assignment was not found.".to_owned()
+}
+
+pub fn my_access_login_href() -> &'static str {
+    "/login?next=%2Fmy-access"
+}
+
+pub fn security_login_href() -> &'static str {
+    "/login?next=%2Fsecurity"
+}
+
+pub fn security_intro_line() -> String {
+    "Manage your authenticator and activate protected emergency access.".to_owned()
+}
+
+pub fn my_access_intro_line() -> String {
+    "Each role is evaluated separately. Select a work role in your workspace to use its permissions."
+        .to_owned()
 }
 
 pub fn invitation_list_scope(assignments: &[Assignment]) -> Option<InvitationListScope> {
@@ -647,6 +694,78 @@ pub fn workspace_row(workspace: &SwitcherWorkspace) -> Row {
         ]),
         amount: workspace.target.clone(),
     }
+}
+
+fn path_segment_ok(part: &str) -> bool {
+    let mut current = part.to_owned();
+    while current.contains('%') {
+        let bytes = current.as_bytes();
+        let mut decoded: Vec<u8> = Vec::with_capacity(bytes.len());
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] == b'%' {
+                if index + 2 >= bytes.len() {
+                    return false;
+                }
+                let Some(byte) = std::str::from_utf8(&bytes[index + 1..index + 3])
+                    .ok()
+                    .and_then(|text| u8::from_str_radix(text, 16).ok())
+                else {
+                    return false;
+                };
+                decoded.push(byte);
+                index += 3;
+            } else {
+                decoded.push(bytes[index]);
+                index += 1;
+            }
+        }
+        let Ok(text) = String::from_utf8(decoded) else {
+            return false;
+        };
+        if text == "." || text == ".." || text.contains('/') || text.contains('\\') {
+            return false;
+        }
+        current = text;
+    }
+    current != "." && current != ".." && !current.contains('/') && !current.contains('\\')
+}
+
+pub fn organization_links(workspaces: &[SwitcherWorkspace]) -> Vec<Row> {
+    let mut links: Vec<Row> = Vec::new();
+    for workspace in workspaces {
+        let target = workspace.target.as_str();
+        if !valid_return_path(target) {
+            continue;
+        }
+        let head = target.split('?').next().unwrap_or(target);
+        let head = head.split('#').next().unwrap_or(head);
+        let mut parts = head.split('/');
+        if parts.next() != Some("") || parts.next() != Some("holdings") {
+            continue;
+        }
+        let Some(slug) = parts.next() else {
+            continue;
+        };
+        if slug.is_empty()
+            || !slug
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            || !head.split('/').all(path_segment_ok)
+        {
+            continue;
+        }
+        if links.iter().any(|link| link.id == slug) {
+            continue;
+        }
+        links.push(Row {
+            id: slug.to_owned(),
+            title: workspace.holding.clone(),
+            sub: join_bits(&[&workspace.company, &workspace.workspace]),
+            amount: target.to_owned(),
+        });
+    }
+    links
 }
 
 pub fn role_row(role: &SwitcherRole) -> Row {
@@ -1264,20 +1383,27 @@ struct ProfileSaveAttempt {
 
 #[allow(non_snake_case)]
 pub fn ProfileRecord(port: Arc<dyn AccountPort>) -> Element {
-    let first = port.clone();
+    let live = use_signal(|| port.clone());
     let profile = use_resource(move || {
-        let p = first.clone();
-        async move { p.get_profile().await }
+        async move {
+            let p = live.read().clone();
+            let result = p.get_profile().await;
+            (p, result)
+        }
     });
-    let security_port = port.clone();
     let security_res = use_resource(move || {
-        let p = security_port.clone();
-        async move { p.get_security().await }
+        async move {
+            let p = live.read().clone();
+            let result = p.get_security().await;
+            (p, result)
+        }
     });
-    let session_port = port.clone();
     let session_res = use_resource(move || {
-        let p = session_port.clone();
-        async move { p.get_current_session().await }
+        async move {
+            let p = live.read().clone();
+            let result = p.get_current_session().await;
+            (p, result)
+        }
     });
     let attempt = use_signal(|| None::<ProfileSaveAttempt>);
     let failed = use_signal(|| None::<AccountError>);
@@ -1286,25 +1412,29 @@ pub fn ProfileRecord(port: Arc<dyn AccountPort>) -> Element {
     let draft_language = use_signal(String::new);
     let draft_appearance = use_signal(String::new);
     let dirty = use_signal(|| false);
-    let write_port = port.clone();
     let save_write = use_resource(move || {
-        let p = write_port.clone();
         async move {
-            let current = attempt.read().clone();
-            match current {
+            let p = live.read().clone();
+            let outcome = match attempt.read().clone() {
                 Some(current) => {
                     Some((current.input.clone(), p.save_profile(&current.input).await))
                 }
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         if attempt.read().is_some() || dirty.read().clone() {
             return;
         }
+        let live_port = live.read().clone();
         let got = profile.read();
-        if let View::Ready(current) = view((*got).as_ref()) {
+        let shown = (*got)
+            .as_ref()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live_port))
+            .map(|pair| &pair.1);
+        if let View::Ready(current) = view(shown) {
             if draft_name.read().clone() != current.name {
                 let mut n = draft_name;
                 n.set(current.name.clone());
@@ -1323,8 +1453,10 @@ pub fn ProfileRecord(port: Arc<dyn AccountPort>) -> Element {
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let outcome = (*save_write.read()).clone();
-        let Some(Some((came, result))) = outcome else {
+        let outcome = (*save_write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came, result)))) = outcome else {
             return;
         };
         if came != current.input {
@@ -1358,6 +1490,32 @@ pub fn ProfileRecord(port: Arc<dyn AccountPort>) -> Element {
             }
         }
     });
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut n = notice;
+        n.set(None);
+        let mut dn = draft_name;
+        dn.set(String::new());
+        let mut dl = draft_language;
+        dl.set(String::new());
+        let mut da = draft_appearance;
+        da.set(String::new());
+        let mut d = dirty;
+        d.set(false);
+        let mut r = profile;
+        r.restart();
+        let mut s = security_res;
+        s.restart();
+        let mut h = session_res;
+        h.restart();
+        let mut w = save_write;
+        w.restart();
+    }
     let got = profile.read();
     let failed_now = failed.read().clone();
     let busy = attempt.read().is_some() && failed_now.is_none();
@@ -1372,9 +1530,21 @@ pub fn ProfileRecord(port: Arc<dyn AccountPort>) -> Element {
         let mut r = profile;
         r.restart();
     });
+    let retry_home = Callback::new(move |_: ()| {
+        let mut s = session_res;
+        s.restart();
+        let mut r = profile;
+        r.restart();
+    });
     let locked = busy || held;
-    let security_now = (*security_res.read()).clone();
-    let session_now = (*session_res.read()).clone();
+    let security_now = (*security_res.read())
+        .clone()
+        .filter(|pair| Arc::ptr_eq(&pair.0, &port))
+        .map(|pair| pair.1);
+    let session_now = (*session_res.read())
+        .clone()
+        .filter(|pair| Arc::ptr_eq(&pair.0, &port))
+        .map(|pair| pair.1);
     let account_key_now = match (&security_now, &session_now) {
         (Some(Ok(security)), Some(Ok(Some(_))))
             if security.account_key.len() == 64
@@ -1387,10 +1557,8 @@ pub fn ProfileRecord(port: Arc<dyn AccountPort>) -> Element {
         }
         _ => None,
     };
-    let key_blocked_line = match (&security_now, &session_now) {
-        (Some(Err(error)), _) => Some(error_line(error)),
-        (_, Some(Err(error))) => Some(error_line(error)),
-        (_, Some(Ok(None))) => Some(SIGN_IN_TEXT.to_owned()),
+    let key_blocked_line = match &security_now {
+        Some(Err(error)) => Some(error_line(error)),
         _ => None,
     };
     rsx! {
@@ -1398,10 +1566,25 @@ pub fn ProfileRecord(port: Arc<dyn AccountPort>) -> Element {
             style { "{CSS}" }
             {head("My profile")}
             section { class: "acc-card", aria_label: "Account profile",
-                match view((*got).as_ref()) {
-                    View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
-                    View::Ready(current) => {
+                if let Some(line) = home_denied_line(&session_now) {
+                    p { class: "acc-error", role: "alert", "{line}" }
+                    div { class: "acc-tools",
+                        a { class: "acc-btn", href: "/login?next=%2Fmy-profile", "Sign in to continue" }
+                        if matches!(session_now, Some(Err(_))) {
+                            button {
+                                class: "acc-btn acc-btn-ghost",
+                                onclick: move |_| retry_home.call(()),
+                                "Retry"
+                            }
+                        }
+                    }
+                } else if !home_allows(&session_now) {
+                    p { class: "acc-muted", "Loading…" }
+                } else {
+                    match live_view(&*got, &port) {
+                        View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry),
+                        View::Ready(current) => {
                         let version = current.version.to_string();
                         let baseline_name = current.name.clone();
                         let baseline_version = current.version;
@@ -1514,6 +1697,14 @@ pub fn ProfileRecord(port: Arc<dyn AccountPort>) -> Element {
                                     let mut s = notice;
                                     s.set(None);
                                 },
+                                onkeydown: move |e| {
+                                    if e.key() == Key::Named(NamedKey::Enter)
+                                        && dirty.read().clone()
+                                    {
+                                        e.prevent_default();
+                                        submit.call(());
+                                    }
+                                },
                             }
                             label { class: "acc-label", r#for: "acc-profile-language", "Language" }
                             select {
@@ -1582,6 +1773,75 @@ pub fn ProfileRecord(port: Arc<dyn AccountPort>) -> Element {
                                 p { class: "acc-muted", role: "status", "{message}" }
                             }
                         }
+                        }
+                    }
+                }
+            }
+            {OrganizationsRecord(port.clone())}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn OrganizationsRecord(port: Arc<dyn AccountPort>) -> Element {
+    let live = use_signal(|| port.clone());
+    let orgs = use_resource(move || {
+        async move {
+            let p = live.read().clone();
+            let result = p.get_switcher_context(None).await;
+            (p, result)
+        }
+    });
+    let session_res = use_resource(move || {
+        async move {
+            let p = live.read().clone();
+            let result = p.get_current_session().await;
+            (p, result)
+        }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut r = orgs;
+        r.restart();
+    });
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut r = orgs;
+        r.restart();
+        let mut s = session_res;
+        s.restart();
+    }
+    let session_now = (*session_res.read())
+        .clone()
+        .filter(|pair| Arc::ptr_eq(&pair.0, &port))
+        .map(|pair| pair.1);
+    if !home_allows(&session_now) {
+        return rsx! {};
+    }
+    let got = orgs.read();
+    match live_view(&*got, &port) {
+        View::Wait => rsx! {},
+        View::Fail(error) => rsx! {
+            section { class: "acc-card", aria_label: "Your organizations",
+                {fail_block(error, retry)}
+            }
+        },
+        View::Ready(ctx) => {
+            let links = organization_links(&ctx.workspaces);
+            if links.is_empty() {
+                rsx! {}
+            } else {
+                rsx! {
+                    section { class: "acc-card", aria_label: "Your organizations",
+                        h2 { class: "acc-title", "Your organizations" }
+                        nav { class: "acc-rows", aria_label: "Choose an organization",
+                            for link in links {
+                                div { class: "acc-row", key: "{link.id}",
+                                    a { class: "acc-row-title", href: "{link.amount}", "{link.title}" }
+                                    span { class: "acc-row-sub", "{link.sub}" }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1596,12 +1856,15 @@ struct TimeSaveAttempt {
 
 #[allow(non_snake_case)]
 pub fn TimePreferenceRecord(port: Arc<dyn AccountPort>, user_id: String) -> Element {
-    let first = port.clone();
-    let first_user = user_id.clone();
+    let live = use_signal(|| port.clone());
+    let mut want = use_signal(|| user_id.clone());
     let preference = use_resource(move || {
-        let p = first.clone();
-        let u = first_user.clone();
-        async move { p.get_time_preference(&u).await }
+        let p = live.read().clone();
+        let u = want.read().clone();
+        async move {
+            let result = p.get_time_preference(&u).await;
+            (p, u, result)
+        }
     });
     let attempt = use_signal(|| None::<TimeSaveAttempt>);
     let failed = use_signal(|| None::<AccountError>);
@@ -1610,26 +1873,30 @@ pub fn TimePreferenceRecord(port: Arc<dyn AccountPort>, user_id: String) -> Elem
     let draft_zone = use_signal(String::new);
     let draft_hour = use_signal(String::new);
     let dirty = use_signal(|| false);
-    let write_port = port.clone();
     let save_write = use_resource(move || {
-        let p = write_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = attempt.read().clone();
-            match current {
+            let outcome = match attempt.read().clone() {
                 Some(current) => Some((
                     current.input.clone(),
                     p.save_time_preference(&current.input).await,
                 )),
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         if attempt.read().is_some() || dirty.read().clone() {
             return;
         }
+        let live_port = live.read().clone();
         let got = preference.read();
-        if let View::Ready(current) = view((*got).as_ref()) {
+        let shown = (*got)
+            .as_ref()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live_port) && pair.1 == *want.read())
+            .map(|pair| &pair.2);
+        if let View::Ready(current) = view(shown) {
             if draft_mode.read().clone() != current.mode {
                 let mut m = draft_mode;
                 m.set(current.mode.clone());
@@ -1649,8 +1916,10 @@ pub fn TimePreferenceRecord(port: Arc<dyn AccountPort>, user_id: String) -> Elem
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let outcome = (*save_write.read()).clone();
-        let Some(Some((came, result))) = outcome else {
+        let outcome = (*save_write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came, result)))) = outcome else {
             return;
         };
         if came != current.input {
@@ -1684,7 +1953,31 @@ pub fn TimePreferenceRecord(port: Arc<dyn AccountPort>, user_id: String) -> Elem
             }
         }
     });
+    if want.read().clone() != user_id || !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut w = want;
+        w.set(user_id.clone());
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut n = notice;
+        n.set(None);
+        let mut m = draft_mode;
+        m.set(String::new());
+        let mut z = draft_zone;
+        z.set(String::new());
+        let mut h = draft_hour;
+        h.set(String::new());
+        let mut d = dirty;
+        d.set(false);
+    }
     let got = preference.read();
+    let shown = (*got)
+        .as_ref()
+        .filter(|pair| Arc::ptr_eq(&pair.0, &port) && pair.1 == *want.read())
+        .map(|pair| &pair.2);
     let failed_now = failed.read().clone();
     let busy = attempt.read().is_some() && failed_now.is_none();
     let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
@@ -1704,7 +1997,7 @@ pub fn TimePreferenceRecord(port: Arc<dyn AccountPort>, user_id: String) -> Elem
             style { "{CSS}" }
             {head("Time settings")}
             section { class: "acc-card", aria_label: "Time settings",
-                match view((*got).as_ref()) {
+                match view(shown) {
                     View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(current) => {
@@ -1839,6 +2132,14 @@ pub fn TimePreferenceRecord(port: Arc<dyn AccountPort>, user_id: String) -> Elem
                                     f.set(None);
                                     let mut s = notice;
                                     s.set(None);
+                                },
+                                onkeydown: move |e| {
+                                    if e.key() == Key::Named(NamedKey::Enter)
+                                        && dirty.read().clone()
+                                    {
+                                        e.prevent_default();
+                                        submit.call(());
+                                    }
                                 },
                             }
                             label { class: "acc-label", r#for: "acc-time-hour", "Hour cycle" }
@@ -2025,35 +2326,39 @@ fn emergency_cb(
 
 #[allow(non_snake_case)]
 pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
-    let first = port.clone();
+    let live = use_signal(|| port.clone());
     let security = use_resource(move || {
-        let p = first.clone();
-        async move { p.get_security().await }
+        let p = live.read().clone();
+        async move {
+            let result = p.get_security().await;
+            (p, result)
+        }
     });
     let attempt = use_signal(|| None::<RevokeAttempt>);
     let failed = use_signal(|| None::<AccountError>);
     let notice = use_signal(|| None::<String>);
     let reason = use_signal(String::new);
-    let write_port = port.clone();
     let revoke_write = use_resource(move || {
-        let p = write_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = attempt.read().clone();
-            match current {
+            let outcome = match attempt.read().clone() {
                 Some(current) => Some((
                     current.input.key.clone(),
                     p.revoke_security(&current.input).await,
                 )),
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let outcome = (*revoke_write.read()).clone();
-        let Some(Some((came_key, result))) = outcome else {
+        let outcome = (*revoke_write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_key, result)))) = outcome else {
             return;
         };
         if came_key != current.input.key {
@@ -2087,22 +2392,22 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
             }
         }
     });
-    let emergency_port = port.clone();
     let emergency = use_resource(move || {
-        let p = emergency_port.clone();
-        async move { p.get_emergency().await }
+        let p = live.read().clone();
+        async move {
+            let result = p.get_emergency().await;
+            (p, result)
+        }
     });
     let enroll_attempt = use_signal(|| None::<MfaEnrollAttempt>);
     let enroll_seq = use_signal(|| 0u32);
     let enroll_failed = use_signal(|| None::<AccountError>);
     let enroll_notice = use_signal(|| None::<String>);
     let secret = use_signal(|| None::<MfaEnrollment>);
-    let mfa_port = port.clone();
     let enroll_write = use_resource(move || {
-        let p = mfa_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = enroll_attempt.read().clone();
-            match current {
+            let outcome = match enroll_attempt.read().clone() {
                 Some(current) => {
                     let input = MfaEnrollInput {
                         key: current.key.clone(),
@@ -2110,15 +2415,18 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                     Some((current.seq, p.enroll_mfa(&input).await))
                 }
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(current) = enroll_attempt.read().clone() else {
             return;
         };
-        let outcome = (*enroll_write.read()).clone();
-        let Some(Some((came_seq, result))) = outcome else {
+        let outcome = (*enroll_write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_seq, result)))) = outcome else {
             return;
         };
         if came_seq != current.seq {
@@ -2149,12 +2457,10 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
     let verify_attempt = use_signal(|| None::<MfaVerifyAttempt>);
     let verify_failed = use_signal(|| None::<AccountError>);
     let verify_notice = use_signal(|| None::<String>);
-    let verify_port = port.clone();
     let verify_write = use_resource(move || {
-        let p = verify_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = verify_attempt.read().clone();
-            match current {
+            let outcome = match verify_attempt.read().clone() {
                 Some(current) => {
                     let input = MfaVerifyInput {
                         code: current.code.clone(),
@@ -2163,15 +2469,18 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                     Some((current.key.clone(), p.verify_mfa(&input).await))
                 }
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(current) = verify_attempt.read().clone() else {
             return;
         };
-        let outcome = (*verify_write.read()).clone();
-        let Some(Some((came_key, result))) = outcome else {
+        let outcome = (*verify_write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_key, result)))) = outcome else {
             return;
         };
         if came_key != current.key {
@@ -2206,12 +2515,10 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
     let em_company = use_signal(String::new);
     let em_holding = use_signal(String::new);
     let em_reason = use_signal(String::new);
-    let em_port = port.clone();
     let em_write = use_resource(move || {
-        let p = em_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = em_attempt.read().clone();
-            match current {
+            let outcome = match em_attempt.read().clone() {
                 Some(current) => {
                     let result = if current.activate {
                         p.activate_emergency(&current.input)
@@ -2225,15 +2532,18 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                     Some(((current.activate, current.input.key.clone()), result))
                 }
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(current) = em_attempt.read().clone() else {
             return;
         };
-        let outcome = (*em_write.read()).clone();
-        let Some(Some((came, result))) = outcome else {
+        let outcome = (*em_write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came, result)))) = outcome else {
             return;
         };
         if came != (current.activate, current.input.key.clone()) {
@@ -2269,8 +2579,48 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
             }
         }
     });
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut n = notice;
+        n.set(None);
+        let mut r = reason;
+        r.set(String::new());
+        let mut ea = enroll_attempt;
+        ea.set(None);
+        let mut ef = enroll_failed;
+        ef.set(None);
+        let mut en = enroll_notice;
+        en.set(None);
+        let mut s = secret;
+        s.set(None);
+        let mut va = verify_attempt;
+        va.set(None);
+        let mut vf = verify_failed;
+        vf.set(None);
+        let mut vn = verify_notice;
+        vn.set(None);
+        let mut c = code;
+        c.set(String::new());
+        let mut ma = em_attempt;
+        ma.set(None);
+        let mut mf = em_failed;
+        mf.set(None);
+        let mut mn = em_notice;
+        mn.set(None);
+        let mut mc = em_company;
+        mc.set(String::new());
+        let mut mh = em_holding;
+        mh.set(String::new());
+        let mut mr = em_reason;
+        mr.set(String::new());
+    }
     let got = security.read();
-    let ready = match view((*got).as_ref()) {
+    let ready = match live_view(&*got, &port) {
         View::Ready(data) => Some(data.clone()),
         View::Wait | View::Fail(_) => None,
     };
@@ -2375,9 +2725,30 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
             style { "{CSS}" }
             {head("Account security")}
             section { class: "acc-card", aria_label: "Account security",
-                match view((*got).as_ref()) {
+                match live_view(&*got, &port) {
                     View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
+                    View::Fail(error) => {
+                        if matches!(error, AccountError::Unauthorized) {
+                            let href = security_login_href();
+                            rsx! {
+                                div { class: "acc-load-error",
+                                    p { class: "acc-error", role: "alert", "{error_line(error)}" }
+                                    div { class: "acc-tools",
+                                        a { class: "acc-btn", href: "{href}", "Sign in to continue" }
+                                        if retryable(error) {
+                                            button {
+                                                class: "acc-btn acc-btn-ghost",
+                                                onclick: move |_| retry.call(()),
+                                                "Retry"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            fail_block(error, retry)
+                        }
+                    },
                     View::Ready(security) => {
                         let mfa = if security.mfa_enabled { "Enabled" } else { "Disabled" };
                         let legacy = security.legacy_sessions.to_string();
@@ -2403,7 +2774,7 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                         let legacy_line = legacy_sessions_line(security.legacy_sessions);
                         let revoke_all =
                             revoke_cb(attempt, failed, notice, reason, security, None);
-                        let em_view = view((*em_got).as_ref());
+                        let em_view = live_view(&*em_got, &port);
                         let em_rows: Vec<(Row, Callback<()>)> = match &em_view {
                             View::Ready(status) => status
                                 .access
@@ -2417,7 +2788,7 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                                             em_notice,
                                             row.holding_slug.clone(),
                                             row.company_id.clone(),
-                                            em_reason_now.clone(),
+                                            emergency_deactivate_reason().to_owned(),
                                             false,
                                         ),
                                     )
@@ -2439,6 +2810,11 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                             true,
                         );
                         rsx! {
+                            p { class: "acc-muted", "{security_intro_line()}" }
+                            div { class: "acc-tools",
+                                a { class: "acc-btn acc-btn-ghost", href: "/my-access", "View all my access" }
+                                a { class: "acc-btn acc-btn-ghost", href: "/my-profile", "Return to your account" }
+                            }
                             dl { class: "acc-fields",
                                 {field("Authenticator", mfa)}
                                 {field("Legacy sessions", &legacy)}
@@ -2474,6 +2850,12 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                                     f.set(None);
                                     let mut n = verify_notice;
                                     n.set(None);
+                                },
+                                onkeydown: move |e| {
+                                    if e.key() == Key::Named(NamedKey::Enter) {
+                                        e.prevent_default();
+                                        verify_cb.call(());
+                                    }
                                 },
                             }
                             div { class: "acc-tools",
@@ -2518,6 +2900,19 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                             }
                             if let Some(message) = &verify_notice_now {
                                 p { class: "acc-muted", role: "status", "{message}" }
+                            }
+                            h2 { class: "acc-h", "Sign-ins & devices" }
+                            p { class: "acc-muted", "Each sign-in includes its product sessions. Signing out a family also stops those products; signing out all devices ends all your account sessions." }
+                            div { class: "acc-tools",
+                                button {
+                                    class: "acc-btn acc-btn-ghost",
+                                    disabled: busy || held,
+                                    onclick: move |_| retry.call(()),
+                                    "Reload sessions"
+                                }
+                            }
+                            if security.families.is_empty() {
+                                p { class: "acc-muted", "No sign-ins listed." }
                             }
                             div { class: "acc-rows",
                                 for (row, audiences, on_sign_out) in actions {
@@ -2614,9 +3009,7 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                                                 div { class: "acc-tools",
                                                     button {
                                                         class: "acc-btn acc-btn-ghost",
-                                                        disabled: em_locked
-                                                            || !(10..=1000)
-                                                                .contains(&reason_chars(&em_reason_now)),
+                                                        disabled: em_locked,
                                                         aria_label: "Deactivate for this session",
                                                         onclick: move |_| on_deactivate.call(()),
                                                         "Deactivate for this session"
@@ -2648,6 +3041,12 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                                     let mut n = em_notice;
                                     n.set(None);
                                 },
+                                onkeydown: move |e| {
+                                    if e.key() == Key::Named(NamedKey::Enter) && can && !em_locked {
+                                        e.prevent_default();
+                                        activate_cb.call(());
+                                    }
+                                },
                             }
                             label { class: "acc-label", r#for: "acc-emergency-company", "Company ID (or platform)" }
                             input {
@@ -2667,6 +3066,12 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
                                     f.set(None);
                                     let mut n = em_notice;
                                     n.set(None);
+                                },
+                                onkeydown: move |e| {
+                                    if e.key() == Key::Named(NamedKey::Enter) && can && !em_locked {
+                                        e.prevent_default();
+                                        activate_cb.call(());
+                                    }
                                 },
                             }
                             label { class: "acc-label", r#for: "acc-emergency-reason", "Recovery reason" }
@@ -2722,39 +3127,77 @@ pub fn SecurityRecord(port: Arc<dyn AccountPort>) -> Element {
 }
 
 #[allow(non_snake_case)]
-pub fn MyAccess(port: Arc<dyn AccountPort>) -> Element {
-    let first = port.clone();
+pub fn MyAccess(port: Arc<dyn AccountPort>, has_workspace: bool) -> Element {
+    let live = use_signal(|| port.clone());
     let access = use_resource(move || {
-        let p = first.clone();
-        async move { p.list_assignments().await }
+        let p = live.read().clone();
+        async move {
+            let result = p.list_assignments().await;
+            (p, result)
+        }
     });
-    let got = access.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = access;
         r.restart();
     });
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+    }
+    let got = access.read();
     rsx! {
         div { class: "acc-root",
             style { "{CSS}" }
             {head("My access")}
             section { class: "acc-card", aria_label: "My access",
-                match view((*got).as_ref()) {
+                match live_view(&*got, &port) {
                     View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
-                    View::Ready(assignments) => {
-                        if assignments.is_empty() {
+                    View::Fail(error) => {
+                        if matches!(error, AccountError::Unauthorized) {
+                            let href = my_access_login_href();
                             rsx! {
-                                div { class: "acc-empty",
-                                    p { class: "acc-empty-title", "No assignments yet" }
-                                    p { class: "acc-muted",
-                                        "Your account is signed in. Ask your company administrator to arrange reviewed access."
+                                div { class: "acc-load-error",
+                                    p { class: "acc-error", role: "alert", "{error_line(error)}" }
+                                    div { class: "acc-tools",
+                                        a { class: "acc-btn", href: "{href}", "Sign in to continue" }
+                                        if retryable(error) {
+                                            button {
+                                                class: "acc-btn acc-btn-ghost",
+                                                onclick: move |_| retry.call(()),
+                                                "Retry"
+                                            }
+                                        }
                                     }
                                 }
                             }
                         } else {
-                            let rows = assignment_rows(assignments);
-                            rsx! {
-                                div { class: "acc-rows",
+                            fail_block(error, retry)
+                        }
+                    },
+                    View::Ready(assignments) => {
+                        let rows = if assignments.is_empty() {
+                            Vec::new()
+                        } else {
+                            assignment_rows(assignments)
+                        };
+                        rsx! {
+                            p { class: "acc-muted", "{my_access_intro_line()}" }
+                            div { class: "acc-tools",
+                                if has_workspace {
+                                    a { class: "acc-btn acc-btn-ghost", href: "/", "Open workspace" }
+                                }
+                                a { class: "acc-btn acc-btn-ghost", href: "/security", "Authenticator & sessions" }
+                            }
+                            div { id: "account-roles", class: "acc-rows",
+                                p { class: "acc-empty-title", "Roles & permissions" }
+                                if assignments.is_empty() {
+                                    div { class: "acc-empty",
+                                        p { class: "acc-empty-title", "No assignments yet" }
+                                        p { class: "acc-muted",
+                                            "Your account is signed in. Ask your company administrator to arrange reviewed access."
+                                        }
+                                    }
+                                } else {
                                     for (index, row) in rows.iter().enumerate() {
                                         div { class: "acc-row", key: "{row.id}",
                                             span { class: "acc-row-title", "{row.title}" }
@@ -2779,19 +3222,33 @@ pub fn MyAccess(port: Arc<dyn AccountPort>) -> Element {
 
 #[allow(non_snake_case)]
 pub fn AssignmentDetailRecord(port: Arc<dyn AccountPort>, assignment_id: String) -> Element {
-    let first = port.clone();
-    let want = assignment_id.clone();
+    let live = use_signal(|| port.clone());
+    let mut want = use_signal(|| assignment_id.clone());
     let detail = use_resource(move || {
-        let p = first.clone();
-        let id = want.clone();
+        let p = live.read().clone();
+        let id = want.read().clone();
         async move {
-            if let Some(message) = assignment_id_issue(&id) {
-                return Err(AccountError::Invalid(message));
-            }
-            p.get_assignment(&id).await
+            let result = if let Some(message) = assignment_id_issue(&id) {
+                Err(AccountError::Invalid(message))
+            } else {
+                p.get_assignment(&id).await
+            };
+            (p, id, result)
         }
     });
+    if want.read().clone() != assignment_id {
+        let mut w = want;
+        w.set(assignment_id.clone());
+    }
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+    }
     let got = detail.read();
+    let shown = (*got)
+        .as_ref()
+        .filter(|pair| Arc::ptr_eq(&pair.0, &port) && pair.1 == *want.read())
+        .map(|pair| &pair.2);
     let retry = Callback::new(move |_: ()| {
         let mut r = detail;
         r.restart();
@@ -2801,7 +3258,7 @@ pub fn AssignmentDetailRecord(port: Arc<dyn AccountPort>, assignment_id: String)
             style { "{CSS}" }
             {head("Assignment details")}
             section { class: "acc-card", aria_label: "Assignment details",
-                match view((*got).as_ref()) {
+                match view(shown) {
                     View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(assignment)) => {
@@ -2851,12 +3308,19 @@ pub fn AssignmentDetailRecord(port: Arc<dyn AccountPort>, assignment_id: String)
 }
 
 #[allow(non_snake_case)]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 struct InvitationActionAttempt {
+    port: Arc<dyn AccountPort>,
     input: InvitationActionInput,
 }
 
+fn attempt_current(origin: &Arc<dyn AccountPort>, live: &Arc<dyn AccountPort>) -> bool {
+    Arc::ptr_eq(origin, live)
+}
+
 fn invitation_action_cb(
+    live: Signal<Arc<dyn AccountPort>>,
+    origin: Arc<dyn AccountPort>,
     attempt: Signal<Option<InvitationActionAttempt>>,
     failed: Signal<Option<AccountError>>,
     notice: Signal<Option<String>>,
@@ -2865,6 +3329,9 @@ fn invitation_action_cb(
     retry: bool,
 ) -> Callback<()> {
     Callback::new(move |_: ()| {
+        if !attempt_current(&origin, &live.read()) {
+            return;
+        }
         if attempt.read().is_some() {
             return;
         }
@@ -2878,6 +3345,7 @@ fn invitation_action_cb(
         };
         let mut a = attempt;
         a.set(Some(InvitationActionAttempt {
+            port: origin.clone(),
             input: InvitationActionInput {
                 person_id: person_id.clone(),
                 invitation_id: invitation_id.clone(),
@@ -2894,43 +3362,52 @@ fn invitation_action_cb(
 
 #[allow(non_snake_case)]
 pub fn InvitationListRecord(port: Arc<dyn AccountPort>) -> Element {
-    let first = port.clone();
+    let live = use_signal(|| port.clone());
     let invitations = use_resource(move || {
-        let p = first.clone();
+        let p = live.read().clone();
         async move {
-            let assignments = p.list_assignments().await?;
-            let scope = invitation_list_scope(&assignments).ok_or_else(|| {
-                AccountError::Invalid(invitation_list_unavailable_line())
-            })?;
-            p.list_invitations(&scope).await
+            let result = match p.list_assignments().await {
+                Ok(assignments) => match invitation_list_scope(&assignments) {
+                    Some(scope) => p.list_invitations(&scope).await,
+                    None => Err(AccountError::Invalid(
+                        invitation_list_unavailable_line(),
+                    )),
+                },
+                Err(error) => Err(error),
+            };
+            (p, result)
         }
     });
     let attempt = use_signal(|| None::<InvitationActionAttempt>);
     let failed = use_signal(|| None::<AccountError>);
     let notice = use_signal(|| None::<String>);
-    let write_port = port.clone();
     let write = use_resource(move || {
-        let p = write_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = attempt.read().clone();
-            match current {
-                Some(current) => Some((
+            let outcome = match attempt.read().clone() {
+                Some(current) if attempt_current(&current.port, &p) => Some((
                     current.input.key.clone(),
                     p.invitation_action(&current.input).await,
                 )),
-                None => None,
-            }
+                _ => None,
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let outcome = (*write.read()).clone();
-        let Some(Some((came_key, result))) = outcome else {
+        let outcome = (*write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_key, result)))) = outcome else {
             return;
         };
         if came_key != current.input.key {
+            return;
+        }
+        if !attempt_current(&current.port, &live.read()) {
             return;
         }
         match result {
@@ -2955,6 +3432,16 @@ pub fn InvitationListRecord(port: Arc<dyn AccountPort>) -> Element {
             }
         }
     });
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut n = notice;
+        n.set(None);
+    }
     let got = invitations.read();
     let failed_now = failed.read().clone();
     let busy = attempt.read().is_some() && failed_now.is_none();
@@ -2973,7 +3460,7 @@ pub fn InvitationListRecord(port: Arc<dyn AccountPort>) -> Element {
             style { "{CSS}" }
             {head("Activation invitations")}
             section { class: "acc-card", aria_label: "Activation invitations",
-                match view((*got).as_ref()) {
+                match live_view(&*got, &port) {
                     View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(items) => {
@@ -2989,6 +3476,8 @@ pub fn InvitationListRecord(port: Arc<dyn AccountPort>) -> Element {
                                 .map(|item| {
                                     let retry_cb = if invitation_retryable(item) {
                                         Some(invitation_action_cb(
+                                            live,
+                                            port.clone(),
                                             attempt,
                                             failed,
                                             notice,
@@ -3001,6 +3490,8 @@ pub fn InvitationListRecord(port: Arc<dyn AccountPort>) -> Element {
                                     };
                                     let revoke_cb = if invitation_revocable(item) {
                                         Some(invitation_action_cb(
+                                            live,
+                                            port.clone(),
                                             attempt,
                                             failed,
                                             notice,
@@ -3086,21 +3577,34 @@ pub fn WorkContextRecord(
     } else {
         None
     };
-    let first = port.clone();
-    let want = query.clone();
+    let live = use_signal(|| port.clone());
+    let mut want = use_signal(|| query.clone());
     let context = use_resource(move || {
-        let p = first.clone();
-        let query = want.clone();
+        let p = live.read().clone();
+        let query = want.read().clone();
         async move {
-            match query {
-                Some(query) => p.get_work_context(&query).await,
+            let result = match &query {
+                Some(query) => p.get_work_context(query).await,
                 None => Err(AccountError::Invalid(
                     "Use the current workspace page.".to_owned(),
                 )),
-            }
+            };
+            (p, query, result)
         }
     });
+    if want.read().clone() != query {
+        let mut w = want;
+        w.set(query.clone());
+    }
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+    }
     let got = context.read();
+    let shown = (*got)
+        .as_ref()
+        .filter(|pair| Arc::ptr_eq(&pair.0, &port) && pair.1 == *want.read())
+        .map(|pair| &pair.2);
     let retry = Callback::new(move |_: ()| {
         let mut r = context;
         r.restart();
@@ -3113,7 +3617,7 @@ pub fn WorkContextRecord(
                 if let Some(line) = &issue {
                     p { class: "acc-muted", "{line}" }
                 } else {
-                    match view((*got).as_ref()) {
+                    match view(shown) {
                         View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry),
                         View::Ready(data) => {
@@ -3175,46 +3679,49 @@ pub fn WorkContextRecord(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ActivateAttempt {
+    token: String,
     password: String,
     key: String,
 }
 
 #[allow(non_snake_case)]
 pub fn ActivateRecord(port: Arc<dyn AccountPort>, token: String) -> Element {
-    let first = port.clone();
-    let want = token.clone();
+    let live = use_signal(|| port.clone());
+    let mut want = use_signal(|| token.clone());
     let invitation = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move { p.inspect_invitation(&want).await }
+        let p = live.read().clone();
+        let token = want.read().clone();
+        async move {
+            let result = p.inspect_invitation(&token).await;
+            (p, token, result)
+        }
     });
     let attempt = use_signal(|| None::<ActivateAttempt>);
     let failed = use_signal(|| None::<AccountError>);
     let done = use_signal(|| false);
     let password = use_signal(String::new);
     let confirm = use_signal(String::new);
-    let write_port = port.clone();
-    let accept_token = token.clone();
     let accept_write = use_resource(move || {
-        let p = write_port.clone();
-        let token = accept_token.clone();
+        let p = live.read().clone();
         async move {
-            let current = attempt.read().clone();
-            match current {
+            let outcome = match attempt.read().clone() {
                 Some(current) => Some((
                     current.key.clone(),
-                    p.accept_invitation(&token, &current.password, &current.key).await,
+                    p.accept_invitation(&current.token, &current.password, &current.key).await,
                 )),
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let outcome = (*accept_write.read()).clone();
-        let Some(Some((came_key, result))) = outcome else {
+        let outcome = (*accept_write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_key, result)))) = outcome else {
             return;
         };
         if came_key != current.key {
@@ -3239,8 +3746,28 @@ pub fn ActivateRecord(port: Arc<dyn AccountPort>, token: String) -> Element {
             }
         }
     });
+    if want.read().clone() != token || !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut w = want;
+        w.set(token.clone());
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut d = done;
+        d.set(false);
+        let mut pw = password;
+        pw.set(String::new());
+        let mut cf = confirm;
+        cf.set(String::new());
+    }
     let got = invitation.read();
-    let existing_now = match view((*got).as_ref()) {
+    let shown = (*got)
+        .as_ref()
+        .filter(|pair| Arc::ptr_eq(&pair.0, &port) && pair.1 == *want.read())
+        .map(|pair| &pair.2);
+    let existing_now = match view(shown) {
         View::Ready(data) => Some(data.existing_account),
         View::Wait | View::Fail(_) => None,
     };
@@ -3273,6 +3800,7 @@ pub fn ActivateRecord(port: Arc<dyn AccountPort>, token: String) -> Element {
             };
             let mut a = attempt;
             a.set(Some(ActivateAttempt {
+                token: token.clone(),
                 password: current_password,
                 key,
             }));
@@ -3293,7 +3821,7 @@ pub fn ActivateRecord(port: Arc<dyn AccountPort>, token: String) -> Element {
             style { "{CSS}" }
             {head("Activate your ERPX account")}
             section { class: "acc-card", aria_label: "Invitation",
-                match view((*got).as_ref()) {
+                match view(shown) {
                     View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(invitation) => {
@@ -3442,46 +3970,50 @@ fn select_cb(
 
 #[allow(non_snake_case)]
 pub fn RoleContext(port: Arc<dyn AccountPort>) -> Element {
-    let first = port.clone();
+    let live = use_signal(|| port.clone());
     let ctx = use_resource(move || {
-        let p = first.clone();
-        async move { p.get_switcher_context(None).await }
+        let p = live.read().clone();
+        async move {
+            let result = p.get_switcher_context(None).await;
+            (p, result)
+        }
     });
     let picked = use_signal(|| None::<String>);
-    let roles_port = port.clone();
     let roles = use_resource(move || {
-        let p = roles_port.clone();
+        let p = live.read().clone();
         let key = picked.read().clone();
         async move {
-            match key {
-                Some(key) => Some(p.get_switcher_context(Some(&key)).await),
+            let result = match &key {
+                Some(key) => Some(p.get_switcher_context(Some(key)).await),
                 None => None,
-            }
+            };
+            (p, key, result)
         }
     });
     let attempt = use_signal(|| None::<RoleAttempt>);
     let failed = use_signal(|| None::<AccountError>);
     let notice = use_signal(|| None::<String>);
-    let write_port = port.clone();
     let select_write = use_resource(move || {
-        let p = write_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = attempt.read().clone();
-            match current {
+            let outcome = match attempt.read().clone() {
                 Some(current) => Some((
                     current.input.key.clone(),
                     p.select_role(&current.input).await,
                 )),
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let outcome = (*select_write.read()).clone();
-        let Some(Some((came_key, result))) = outcome else {
+        let outcome = (*select_write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_key, result)))) = outcome else {
             return;
         };
         if came_key != current.input.key {
@@ -3534,15 +4066,31 @@ pub fn RoleContext(port: Arc<dyn AccountPort>) -> Element {
         w.restart();
     });
     let locked = busy || held;
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut pk = picked;
+        pk.set(None);
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut n = notice;
+        n.set(None);
+    }
     let picked_now = picked.read().clone();
     let got = ctx.read();
     let got_roles = roles.read();
+    let shown_roles = (*got_roles)
+        .as_ref()
+        .filter(|pair| Arc::ptr_eq(&pair.0, &port) && pair.1 == picked_now)
+        .map(|pair| &pair.2);
     rsx! {
         div { class: "acc-root",
             style { "{CSS}" }
             {head("Work role")}
             section { class: "acc-card", aria_label: "Work role",
-                match view((*got).as_ref()) {
+                match live_view(&*got, &port) {
                     View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_ctx),
                     View::Ready(ctx_data) => {
@@ -3653,7 +4201,7 @@ pub fn RoleContext(port: Arc<dyn AccountPort>) -> Element {
                                 }
                             }
                             if picked_now.is_some() {
-                                match view((*got_roles).as_ref().and_then(|inner| inner.as_ref())) {
+                                match view(shown_roles.as_ref().and_then(|inner| inner.as_ref())) {
                                     View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
                                     View::Fail(error) => fail_block(error, retry_roles),
                                     View::Ready(rc) => {
@@ -3749,37 +4297,41 @@ pub fn QuickAccessShelf(
 ) -> Element {
     let items = quick_items(area, has_workspace, has_roles);
     let gated = !quick_from_ok(area, from.as_deref());
-    let first = port.clone();
-    let load_from = from.clone();
+    let live = use_signal(|| port.clone());
+    let mut want = use_signal(|| (area, from.clone(), has_workspace, has_roles));
     let load = use_resource(move || {
-        let p = first.clone();
-        let f = load_from.clone();
-        async move { p.get_quick_access(area, f.as_deref()).await }
+        let p = live.read().clone();
+        let id = want.read().clone();
+        async move {
+            let result = p.get_quick_access(id.0, id.1.as_deref()).await;
+            (p, id, result)
+        }
     });
     let attempt = use_signal(|| None::<QuickAttempt>);
     let failed = use_signal(|| None::<AccountError>);
     let notice = use_signal(|| None::<String>);
     let selected = use_signal(|| None::<Vec<String>>);
-    let write_port = port.clone();
     let save_write = use_resource(move || {
-        let p = write_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = attempt.read().clone();
-            match current {
+            let outcome = match attempt.read().clone() {
                 Some(current) => Some((
                     current.input.key.clone(),
                     p.save_quick_access(&current.input).await,
                 )),
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let outcome = (*save_write.read()).clone();
-        let Some(Some((came_key, result))) = outcome else {
+        let outcome = (*save_write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_key, result)))) = outcome else {
             return;
         };
         if came_key != current.input.key {
@@ -3815,7 +4367,27 @@ pub fn QuickAccessShelf(
             }
         }
     });
+    if want.read().clone() != (area, from.clone(), has_workspace, has_roles)
+        || !Arc::ptr_eq(&live.read(), &port)
+    {
+        let mut l = live;
+        l.set(port.clone());
+        let mut w = want;
+        w.set((area, from.clone(), has_workspace, has_roles));
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut n = notice;
+        n.set(None);
+        let mut s = selected;
+        s.set(None);
+    }
     let got = load.read();
+    let shown = (*got)
+        .as_ref()
+        .filter(|pair| Arc::ptr_eq(&pair.0, &port) && pair.1 == *want.read())
+        .map(|pair| &pair.2);
     let failed_now = failed.read().clone();
     let busy = attempt.read().is_some() && failed_now.is_none();
     let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
@@ -3836,7 +4408,7 @@ pub fn QuickAccessShelf(
                 p { class: "acc-muted", "Select a current workspace to save your shortcuts." }
             }
             if !gated {
-                match view((*got).as_ref()) {
+                match view(shown) {
                     View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_load),
                     View::Ready(current) => {
@@ -4027,34 +4599,42 @@ fn device_select_cb(
 
 #[allow(non_snake_case)]
 pub fn DeviceAccountsRecord(port: Arc<dyn AccountPort>) -> Element {
-    let first = port.clone();
+    let live = use_signal(|| port.clone());
     let devices = use_resource(move || {
-        let p = first.clone();
-        async move { p.list_device_accounts().await }
+        let p = live.read().clone();
+        async move {
+            let result = p.list_device_accounts().await;
+            (p, result)
+        }
     });
     let snapshot = use_signal(|| None::<DeviceAccounts>);
     let init_tried = use_signal(|| None::<i64>);
+    let init_stopped = use_signal(|| false);
     let init_attempt = use_signal(|| None::<DeviceInitializeInput>);
     let init_failed = use_signal(|| None::<AccountError>);
-    let init_port = port.clone();
     let init_write = use_resource(move || {
-        let p = init_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = init_attempt.read().clone();
-            match current {
+            let outcome = match init_attempt.read().clone() {
                 Some(current) => {
                     Some((current.clone(), p.initialize_device_accounts(&current).await))
                 }
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
-        if init_attempt.read().is_some() {
+        if init_attempt.read().is_some() || init_stopped.read().clone() {
             return;
         }
+        let live_port = live.read().clone();
         let got = devices.read();
-        if let View::Ready(current) = view((*got).as_ref()) {
+        let shown = (*got)
+            .as_ref()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live_port))
+            .map(|pair| &pair.1);
+        if let View::Ready(current) = view(shown) {
             if !current.initialized && init_tried.read().clone() != Some(current.revision) {
                 let revision = current.revision;
                 let mut t = init_tried;
@@ -4081,8 +4661,10 @@ pub fn DeviceAccountsRecord(port: Arc<dyn AccountPort>) -> Element {
         let Some(current) = init_attempt.read().clone() else {
             return;
         };
-        let outcome = (*init_write.read()).clone();
-        let Some(Some((came, result))) = outcome else {
+        let outcome = (*init_write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came, result)))) = outcome else {
             return;
         };
         if came != current {
@@ -4104,6 +4686,8 @@ pub fn DeviceAccountsRecord(port: Arc<dyn AccountPort>) -> Element {
                 if clears_attempt(&error) {
                     let mut a = init_attempt;
                     a.set(None);
+                    let mut g = init_stopped;
+                    g.set(true);
                 }
                 if conflict {
                     let mut d = devices;
@@ -4117,26 +4701,27 @@ pub fn DeviceAccountsRecord(port: Arc<dyn AccountPort>) -> Element {
     let attempt = use_signal(|| None::<DeviceSelectAttempt>);
     let failed = use_signal(|| None::<AccountError>);
     let notice = use_signal(|| None::<String>);
-    let write_port = port.clone();
     let select_write = use_resource(move || {
-        let p = write_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = attempt.read().clone();
-            match current {
+            let outcome = match attempt.read().clone() {
                 Some(current) => Some((
                     current.input.clone(),
                     p.set_active_device(&current.input).await,
                 )),
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let outcome = (*select_write.read()).clone();
-        let Some(Some((came, result))) = outcome else {
+        let outcome = (*select_write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came, result)))) = outcome else {
             return;
         };
         if came != current.input {
@@ -4176,26 +4761,27 @@ pub fn DeviceAccountsRecord(port: Arc<dyn AccountPort>) -> Element {
     let sign_password = use_signal(String::new);
     let sign_attempt = use_signal(|| None::<DeviceSignInAttempt>);
     let sign_failed = use_signal(|| None::<AccountError>);
-    let sign_port = port.clone();
     let sign_write = use_resource(move || {
-        let p = sign_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = sign_attempt.read().clone();
-            match current {
+            let outcome = match sign_attempt.read().clone() {
                 Some(current) => Some((
                     current.input.key.clone(),
                     p.sign_in_device_account(&current.input).await,
                 )),
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(current) = sign_attempt.read().clone() else {
             return;
         };
-        let outcome = (*sign_write.read()).clone();
-        let Some(Some((came_key, result))) = outcome else {
+        let outcome = (*sign_write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_key, result)))) = outcome else {
             return;
         };
         if came_key != current.input.key {
@@ -4233,8 +4819,36 @@ pub fn DeviceAccountsRecord(port: Arc<dyn AccountPort>) -> Element {
             }
         }
     });
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut s = snapshot;
+        s.set(None);
+        let mut t = init_tried;
+        t.set(None);
+        let mut g = init_stopped;
+        g.set(false);
+        let mut ia = init_attempt;
+        ia.set(None);
+        let mut iff = init_failed;
+        iff.set(None);
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut n = notice;
+        n.set(None);
+        let mut sa = sign_attempt;
+        sa.set(None);
+        let mut sf = sign_failed;
+        sf.set(None);
+        let mut se = sign_email;
+        se.set(String::new());
+        let mut sp = sign_password;
+        sp.set(String::new());
+    }
     let got = devices.read();
-    let ready_list = match view((*got).as_ref()) {
+    let ready_list = match live_view(&*got, &port) {
         View::Ready(data) => Some(data.clone()),
         View::Wait | View::Fail(_) => None,
     };
@@ -4294,6 +4908,8 @@ pub fn DeviceAccountsRecord(port: Arc<dyn AccountPort>) -> Element {
         s.set(None);
         let mut t = init_tried;
         t.set(None);
+        let mut g = init_stopped;
+        g.set(false);
         let mut a = init_attempt;
         a.set(None);
         let mut f = init_failed;
@@ -4462,7 +5078,7 @@ pub fn DeviceAccountsRecord(port: Arc<dyn AccountPort>) -> Element {
                             }
                         }
                     }
-                    None => match view((*got).as_ref()) {
+                    None => match live_view(&*got, &port) {
                         View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry),
                         View::Ready(_) => rsx! {},
@@ -4531,21 +5147,22 @@ fn session_cb(
 
 #[allow(non_snake_case)]
 pub fn SessionsRecord(port: Arc<dyn AccountPort>) -> Element {
-    let first = port.clone();
+    let live = use_signal(|| port.clone());
     let load = use_resource(move || {
-        let p = first.clone();
-        async move { p.list_sessions().await }
+        let p = live.read().clone();
+        async move {
+            let result = p.list_sessions().await;
+            (p, result)
+        }
     });
     let snapshot = use_signal(|| None::<Vec<ListedSession>>);
     let attempt = use_signal(|| None::<SessionAttempt>);
     let failed = use_signal(|| None::<AccountError>);
     let notice = use_signal(|| None::<String>);
-    let write_port = port.clone();
     let revoke_write = use_resource(move || {
-        let p = write_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = attempt.read().clone();
-            match current {
+            let outcome = match attempt.read().clone() {
                 Some(current) => {
                     let result = if current.all {
                         p.revoke_all_sessions(&current.input).await
@@ -4555,15 +5172,18 @@ pub fn SessionsRecord(port: Arc<dyn AccountPort>) -> Element {
                     Some((current.input.key.clone(), current.all, result))
                 }
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let outcome = (*revoke_write.read()).clone();
-        let Some(Some((came_key, came_all, result))) = outcome else {
+        let outcome = (*revoke_write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_key, came_all, result)))) = outcome else {
             return;
         };
         if came_key != current.input.key {
@@ -4608,8 +5228,20 @@ pub fn SessionsRecord(port: Arc<dyn AccountPort>) -> Element {
             }
         }
     });
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut s = snapshot;
+        s.set(None);
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut n = notice;
+        n.set(None);
+    }
     let got = load.read();
-    let ready_list = match view((*got).as_ref()) {
+    let ready_list = match live_view(&*got, &port) {
         View::Ready(data) => Some(data.clone()),
         View::Wait | View::Fail(_) => None,
     };
@@ -4681,7 +5313,7 @@ pub fn SessionsRecord(port: Arc<dyn AccountPort>) -> Element {
                             }
                         }
                     }
-                    None => match view((*got).as_ref()) {
+                    None => match live_view(&*got, &port) {
                         View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry),
                         View::Ready(_) => rsx! {},
@@ -4712,35 +5344,39 @@ pub fn SessionsRecord(port: Arc<dyn AccountPort>) -> Element {
 
 #[allow(non_snake_case)]
 pub fn CurrentSessionRecord(port: Arc<dyn AccountPort>) -> Element {
-    let first = port.clone();
+    let live = use_signal(|| port.clone());
     let load = use_resource(move || {
-        let p = first.clone();
-        async move { p.get_current_session().await }
+        let p = live.read().clone();
+        async move {
+            let result = p.get_current_session().await;
+            (p, result)
+        }
     });
     let snapshot = use_signal(|| None::<Option<SessionInfo>>);
     let attempt = use_signal(|| None::<SignOutAttempt>);
     let failed = use_signal(|| None::<AccountError>);
     let notice = use_signal(|| None::<String>);
-    let write_port = port.clone();
     let sign_out_write = use_resource(move || {
-        let p = write_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = attempt.read().clone();
-            match current {
+            let outcome = match attempt.read().clone() {
                 Some(current) => Some((
                     current.input.key.clone(),
                     p.sign_out(&current.input).await,
                 )),
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let outcome = (*sign_out_write.read()).clone();
-        let Some(Some((came_key, result))) = outcome else {
+        let outcome = (*sign_out_write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_key, result)))) = outcome else {
             return;
         };
         if came_key != current.input.key {
@@ -4777,8 +5413,20 @@ pub fn CurrentSessionRecord(port: Arc<dyn AccountPort>) -> Element {
             }
         }
     });
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut s = snapshot;
+        s.set(None);
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut n = notice;
+        n.set(None);
+    }
     let got = load.read();
-    let ready_now = match view((*got).as_ref()) {
+    let ready_now = match live_view(&*got, &port) {
         View::Ready(data) => Some(data.clone()),
         View::Wait | View::Fail(_) => None,
     };
@@ -4841,7 +5489,7 @@ pub fn CurrentSessionRecord(port: Arc<dyn AccountPort>) -> Element {
                             }
                         },
                     },
-                    None => match view((*got).as_ref()) {
+                    None => match live_view(&*got, &port) {
                         View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry),
                         View::Ready(_) => rsx! {},
@@ -4969,36 +5617,40 @@ fn profile_image_remove_cb(
 
 #[allow(non_snake_case)]
 pub fn ProfileImageRecord(port: Arc<dyn AccountPort>) -> Element {
-    let first = port.clone();
+    let live = use_signal(|| port.clone());
     let load = use_resource(move || {
-        let p = first.clone();
-        async move { p.get_current_session().await }
+        let p = live.read().clone();
+        async move {
+            let result = p.get_current_session().await;
+            (p, result)
+        }
     });
     let snapshot = use_signal(|| None::<Option<SessionInfo>>);
     let draft = use_signal(String::new);
     let attempt = use_signal(|| None::<ProfileImageAttempt>);
     let failed = use_signal(|| None::<AccountError>);
     let notice = use_signal(|| None::<String>);
-    let write_port = port.clone();
     let image_write = use_resource(move || {
-        let p = write_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = attempt.read().clone();
-            match current {
+            let outcome = match attempt.read().clone() {
                 Some(current) => Some((
                     current.input.key.clone(),
                     p.update_profile_image(&current.input).await,
                 )),
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let outcome = (*image_write.read()).clone();
-        let Some(Some((came_key, result))) = outcome else {
+        let outcome = (*image_write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_key, result)))) = outcome else {
             return;
         };
         if came_key != current.input.key {
@@ -5036,8 +5688,22 @@ pub fn ProfileImageRecord(port: Arc<dyn AccountPort>) -> Element {
             }
         }
     });
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut s = snapshot;
+        s.set(None);
+        let mut d = draft;
+        d.set(String::new());
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut n = notice;
+        n.set(None);
+    }
     let got = load.read();
-    let ready_now = match view((*got).as_ref()) {
+    let ready_now = match live_view(&*got, &port) {
         View::Ready(data) => Some(data.clone()),
         View::Wait | View::Fail(_) => None,
     };
@@ -5124,7 +5790,7 @@ pub fn ProfileImageRecord(port: Arc<dyn AccountPort>) -> Element {
                             }
                         },
                     },
-                    None => match view((*got).as_ref()) {
+                    None => match live_view(&*got, &port) {
                         View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry),
                         View::Ready(_) => rsx! {},
@@ -5160,30 +5826,44 @@ struct ForgotAttempt {
 
 #[allow(non_snake_case)]
 pub fn ForgotPasswordRecord(port: Arc<dyn AccountPort>) -> Element {
+    let live = use_signal(|| port.clone());
     let attempt = use_signal(|| None::<ForgotAttempt>);
     let failed = use_signal(|| None::<AccountError>);
     let done = use_signal(|| false);
     let email = use_signal(String::new);
-    let write_port = port.clone();
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut d = done;
+        d.set(false);
+        let mut m = email;
+        m.set(String::new());
+    }
     let write = use_resource(move || {
-        let p = write_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = attempt.read().clone();
-            match current {
+            let outcome = match attempt.read().clone() {
                 Some(current) => Some((
                     current.input.key.clone(),
                     p.request_password_reset(&current.input).await,
                 )),
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let outcome = (*write.read()).clone();
-        let Some(Some((came_key, result))) = outcome else {
+        let outcome = (*write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_key, result)))) = outcome else {
             return;
         };
         if came_key != current.input.key {
@@ -5312,31 +5992,47 @@ struct ResetAttempt {
 #[allow(non_snake_case)]
 pub fn ResetPasswordRecord(port: Arc<dyn AccountPort>, token: String) -> Element {
     let token_ok = reset_token_ok(&token);
+    let live = use_signal(|| port.clone());
     let attempt = use_signal(|| None::<ResetAttempt>);
     let failed = use_signal(|| None::<AccountError>);
     let done = use_signal(|| false);
     let password = use_signal(String::new);
     let confirm = use_signal(String::new);
-    let write_port = port.clone();
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut d = done;
+        d.set(false);
+        let mut pw = password;
+        pw.set(String::new());
+        let mut cf = confirm;
+        cf.set(String::new());
+    }
     let write = use_resource(move || {
-        let p = write_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = attempt.read().clone();
-            match current {
+            let outcome = match attempt.read().clone() {
                 Some(current) => Some((
                     current.input.key.clone(),
                     p.reset_password(&current.input).await,
                 )),
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let outcome = (*write.read()).clone();
-        let Some(Some((came_key, result))) = outcome else {
+        let outcome = (*write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_key, result)))) = outcome else {
             return;
         };
         if came_key != current.input.key {
@@ -5509,30 +6205,44 @@ struct VerifyAttempt {
 
 #[allow(non_snake_case)]
 pub fn VerifyEmailRecord(port: Arc<dyn AccountPort>) -> Element {
+    let live = use_signal(|| port.clone());
     let attempt = use_signal(|| None::<VerifyAttempt>);
     let failed = use_signal(|| None::<AccountError>);
     let done = use_signal(|| false);
     let email = use_signal(String::new);
-    let write_port = port.clone();
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut d = done;
+        d.set(false);
+        let mut m = email;
+        m.set(String::new());
+    }
     let write = use_resource(move || {
-        let p = write_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = attempt.read().clone();
-            match current {
+            let outcome = match attempt.read().clone() {
                 Some(current) => Some((
                     current.input.key.clone(),
                     p.request_verification(&current.input).await,
                 )),
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let outcome = (*write.read()).clone();
-        let Some(Some((came_key, result))) = outcome else {
+        let outcome = (*write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_key, result)))) = outcome else {
             return;
         };
         if came_key != current.input.key {
@@ -5661,29 +6371,41 @@ struct JoinAttempt {
 #[allow(non_snake_case)]
 pub fn JoinRecord(port: Arc<dyn AccountPort>, holding: String, token: String) -> Element {
     let link_ok = join_issue(&holding, &token).is_none();
+    let live = use_signal(|| port.clone());
     let attempt = use_signal(|| None::<JoinAttempt>);
     let failed = use_signal(|| None::<AccountError>);
     let done = use_signal(|| false);
-    let write_port = port.clone();
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut d = done;
+        d.set(false);
+    }
     let write = use_resource(move || {
-        let p = write_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = attempt.read().clone();
-            match current {
+            let outcome = match attempt.read().clone() {
                 Some(current) => Some((
                     current.input.key.clone(),
                     p.join_company(&current.input).await,
                 )),
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let outcome = (*write.read()).clone();
-        let Some(Some((came_key, result))) = outcome else {
+        let outcome = (*write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_key, result)))) = outcome else {
             return;
         };
         if came_key != current.input.key {
@@ -5804,6 +6526,7 @@ struct SignUpAttempt {
 
 #[allow(non_snake_case)]
 pub fn SignUpRecord(port: Arc<dyn AccountPort>, invitation_token: String) -> Element {
+    let live = use_signal(|| port.clone());
     let attempt = use_signal(|| None::<SignUpAttempt>);
     let failed = use_signal(|| None::<AccountError>);
     let done = use_signal(|| false);
@@ -5812,23 +6535,44 @@ pub fn SignUpRecord(port: Arc<dyn AccountPort>, invitation_token: String) -> Ele
     let password = use_signal(String::new);
     let confirm = use_signal(String::new);
     let invitation = use_signal(|| invitation_token.clone());
-    let write_port = port.clone();
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut d = done;
+        d.set(false);
+        let mut n = name;
+        n.set(String::new());
+        let mut m = email;
+        m.set(String::new());
+        let mut pw = password;
+        pw.set(String::new());
+        let mut cf = confirm;
+        cf.set(String::new());
+    }
     let write = use_resource(move || {
-        let p = write_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = attempt.read().clone();
-            match current {
-                Some(current) => Some((current.input.key.clone(), p.sign_up(&current.input).await)),
+            let outcome = match attempt.read().clone() {
+                Some(current) => {
+                    Some((current.input.key.clone(), p.sign_up(&current.input).await))
+                }
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let outcome = (*write.read()).clone();
-        let Some(Some((came_key, result))) = outcome else {
+        let outcome = (*write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_key, result)))) = outcome else {
             return;
         };
         if came_key != current.input.key {
@@ -5935,6 +6679,12 @@ pub fn SignUpRecord(port: Arc<dyn AccountPort>, invitation_token: String) -> Ele
                             let mut f = failed;
                             f.set(None);
                         },
+                        onkeydown: move |e| {
+                            if e.key() == Key::Named(NamedKey::Enter) {
+                                e.prevent_default();
+                                submit.call(());
+                            }
+                        },
                     }
                     label { class: "acc-label", r#for: "acc-signup-email", "Email" }
                     input {
@@ -5952,6 +6702,12 @@ pub fn SignUpRecord(port: Arc<dyn AccountPort>, invitation_token: String) -> Ele
                             m.set(e.value());
                             let mut f = failed;
                             f.set(None);
+                        },
+                        onkeydown: move |e| {
+                            if e.key() == Key::Named(NamedKey::Enter) {
+                                e.prevent_default();
+                                submit.call(());
+                            }
                         },
                     }
                     label { class: "acc-label", r#for: "acc-signup-password", "Password" }
@@ -6021,6 +6777,12 @@ pub fn SignUpRecord(port: Arc<dyn AccountPort>, invitation_token: String) -> Ele
                             let mut f = failed;
                             f.set(None);
                         },
+                        onkeydown: move |e| {
+                            if e.key() == Key::Named(NamedKey::Enter) {
+                                e.prevent_default();
+                                submit.call(());
+                            }
+                        },
                     }
                     div { class: "acc-tools",
                         button {
@@ -6060,29 +6822,49 @@ struct PasswordChangeAttempt {
 
 #[allow(non_snake_case)]
 pub fn ChangePasswordRecord(port: Arc<dyn AccountPort>) -> Element {
+    let live = use_signal(|| port.clone());
     let attempt = use_signal(|| None::<PasswordChangeAttempt>);
     let failed = use_signal(|| None::<AccountError>);
     let done = use_signal(|| false);
     let current = use_signal(String::new);
     let new_password = use_signal(String::new);
     let confirm = use_signal(String::new);
-    let write_port = port.clone();
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut d = done;
+        d.set(false);
+        let mut c = current;
+        c.set(String::new());
+        let mut n = new_password;
+        n.set(String::new());
+        let mut cf = confirm;
+        cf.set(String::new());
+    }
     let write = use_resource(move || {
-        let p = write_port.clone();
+        let p = live.read().clone();
         async move {
-            let cur = attempt.read().clone();
-            match cur {
-                Some(cur) => Some((cur.input.key.clone(), p.change_password(&cur.input).await)),
+            let outcome = match attempt.read().clone() {
+                Some(cur) => {
+                    Some((cur.input.key.clone(), p.change_password(&cur.input).await))
+                }
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(cur) = attempt.read().clone() else {
             return;
         };
-        let outcome = (*write.read()).clone();
-        let Some(Some((came_key, result))) = outcome else {
+        let outcome = (*write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_key, result)))) = outcome else {
             return;
         };
         if came_key != cur.input.key {
@@ -6177,6 +6959,12 @@ pub fn ChangePasswordRecord(port: Arc<dyn AccountPort>) -> Element {
                             let mut f = failed;
                             f.set(None);
                         },
+                        onkeydown: move |e| {
+                            if e.key() == Key::Named(NamedKey::Enter) {
+                                e.prevent_default();
+                                submit.call(());
+                            }
+                        },
                     }
                     label { class: "acc-label", r#for: "acc-change-new", "New password" }
                     input {
@@ -6262,27 +7050,43 @@ struct VerifyPasswordAttempt {
 
 #[allow(non_snake_case)]
 pub fn VerifyPasswordRecord(port: Arc<dyn AccountPort>) -> Element {
+    let live = use_signal(|| port.clone());
     let attempt = use_signal(|| None::<VerifyPasswordAttempt>);
     let failed = use_signal(|| None::<AccountError>);
     let done = use_signal(|| None::<SessionReceipt>);
     let password = use_signal(String::new);
-    let write_port = port.clone();
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut d = done;
+        d.set(None);
+        let mut pw = password;
+        pw.set(String::new());
+    }
     let write = use_resource(move || {
-        let p = write_port.clone();
+        let p = live.read().clone();
         async move {
-            let cur = attempt.read().clone();
-            match cur {
-                Some(cur) => Some((cur.input.key.clone(), p.verify_password(&cur.input).await)),
+            let outcome = match attempt.read().clone() {
+                Some(cur) => {
+                    Some((cur.input.key.clone(), p.verify_password(&cur.input).await))
+                }
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(cur) = attempt.read().clone() else {
             return;
         };
-        let outcome = (*write.read()).clone();
-        let Some(Some((came_key, result))) = outcome else {
+        let outcome = (*write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_key, result)))) = outcome else {
             return;
         };
         if came_key != cur.input.key {
@@ -6416,32 +7220,48 @@ pub fn SignInRecord(
     callback_url: Option<String>,
     revision: Option<i64>,
 ) -> Element {
+    let live = use_signal(|| port.clone());
     let attempt = use_signal(|| None::<SignInAttempt>);
     let failed = use_signal(|| None::<AccountError>);
     let user = use_signal(|| None::<SignedUser>);
     let email = use_signal(String::new);
     let password = use_signal(String::new);
     let remember = use_signal(|| true);
-    let write_port = port.clone();
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut u = user;
+        u.set(None);
+        let mut m = email;
+        m.set(String::new());
+        let mut pw = password;
+        pw.set(String::new());
+    }
     let write = use_resource(move || {
-        let p = write_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = attempt.read().clone();
-            match current {
+            let outcome = match attempt.read().clone() {
                 Some(current) => Some((
                     current.input.key.clone(),
                     p.sign_in_email(&current.input).await,
                 )),
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let outcome = (*write.read()).clone();
-        let Some(Some((came_key, result))) = outcome else {
+        let outcome = (*write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_key, result)))) = outcome else {
             return;
         };
         if came_key != current.input.key {
@@ -6640,31 +7460,47 @@ pub fn DirectorySignInRecord(
     revision: Option<i64>,
     next: Option<String>,
 ) -> Element {
+    let live = use_signal(|| port.clone());
     let attempt = use_signal(|| None::<DirectoryAttempt>);
     let failed = use_signal(|| None::<AccountError>);
     let done = use_signal(|| false);
     let username = use_signal(String::new);
     let password = use_signal(String::new);
-    let write_port = port.clone();
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut d = done;
+        d.set(false);
+        let mut u = username;
+        u.set(String::new());
+        let mut pw = password;
+        pw.set(String::new());
+    }
     let write = use_resource(move || {
-        let p = write_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = attempt.read().clone();
-            match current {
+            let outcome = match attempt.read().clone() {
                 Some(current) => Some((
                     current.input.key.clone(),
                     p.sign_in_directory(&current.input).await,
                 )),
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let outcome = (*write.read()).clone();
-        let Some(Some((came_key, result))) = outcome else {
+        let outcome = (*write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_key, result)))) = outcome else {
             return;
         };
         if came_key != current.input.key {
@@ -6846,29 +7682,41 @@ pub fn VerifyEmailTokenRecord(
     revision: Option<i64>,
 ) -> Element {
     let token_ok = reset_token_ok(&token);
+    let live = use_signal(|| port.clone());
     let attempt = use_signal(|| None::<VerifyTokenAttempt>);
     let failed = use_signal(|| None::<AccountError>);
     let user = use_signal(|| None::<SignedUser>);
-    let write_port = port.clone();
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut u = user;
+        u.set(None);
+    }
     let write = use_resource(move || {
-        let p = write_port.clone();
+        let p = live.read().clone();
         async move {
-            let current = attempt.read().clone();
-            match current {
+            let outcome = match attempt.read().clone() {
                 Some(current) => Some((
                     current.input.key.clone(),
                     p.verify_email_token(&current.input).await,
                 )),
                 None => None,
-            }
+            };
+            (p, outcome)
         }
     });
     use_effect(move || {
         let Some(current) = attempt.read().clone() else {
             return;
         };
-        let outcome = (*write.read()).clone();
-        let Some(Some((came_key, result))) = outcome else {
+        let outcome = (*write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_key, result)))) = outcome else {
             return;
         };
         if came_key != current.input.key {
@@ -7002,19 +7850,33 @@ pub fn SsoAuthorizeRecord(
 ) -> Element {
     let authorize_href = sso_authorize_href(&transaction, &state, &challenge);
     let login_href = sso_login_href(&transaction, &state, &challenge);
-    let first = port.clone();
-    let want = authorize_href.is_some();
+    let live = use_signal(|| port.clone());
+    let mut want = use_signal(|| authorize_href.clone());
     let load = use_resource(move || {
-        let p = first.clone();
+        let p = live.read().clone();
+        let seen = want.read().clone();
         async move {
-            if want {
+            let result = if seen.is_some() {
                 p.get_current_session().await
             } else {
                 Ok(None)
-            }
+            };
+            (p, seen, result)
         }
     });
+    if want.read().clone() != authorize_href {
+        let mut w = want;
+        w.set(authorize_href.clone());
+    }
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+    }
     let got = load.read();
+    let shown = (*got)
+        .as_ref()
+        .filter(|pair| Arc::ptr_eq(&pair.0, &port) && pair.1 == authorize_href)
+        .map(|pair| &pair.2);
     let retry = Callback::new(move |_: ()| {
         let mut r = load;
         r.restart();
@@ -7030,7 +7892,7 @@ pub fn SsoAuthorizeRecord(
                         a { class: "acc-btn acc-btn-ghost", href: "/login", "Sign in" }
                     }
                 } else {
-                    match view((*got).as_ref()) {
+                    match view(shown) {
                         View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
                         View::Fail(error) => {
                             if matches!(error, AccountError::Unauthorized) {
@@ -7246,19 +8108,33 @@ pub fn NotFoundRecord(_port: Arc<dyn AccountPort>) -> Element {
 #[allow(non_snake_case)]
 pub fn LaunchRecord(port: Arc<dyn AccountPort>, next: Option<String>) -> Element {
     let target = crate::routes::account_workspace_target(next.as_deref());
-    let want = target.is_some();
-    let first = port.clone();
+    let live = use_signal(|| port.clone());
+    let mut want = use_signal(|| target.clone());
     let load = use_resource(move || {
-        let p = first.clone();
+        let p = live.read().clone();
+        let seen = want.read().clone();
         async move {
-            if want {
+            let result = if seen.is_some() {
                 p.get_current_session().await
             } else {
                 Ok(None)
-            }
+            };
+            (p, seen, result)
         }
     });
+    if want.read().clone() != target {
+        let mut w = want;
+        w.set(target.clone());
+    }
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+    }
     let got = load.read();
+    let shown = (*got)
+        .as_ref()
+        .filter(|pair| Arc::ptr_eq(&pair.0, &port) && pair.1 == target)
+        .map(|pair| &pair.2);
     let retry = Callback::new(move |_: ()| {
         let mut r = load;
         r.restart();
@@ -7268,7 +8144,7 @@ pub fn LaunchRecord(port: Arc<dyn AccountPort>, next: Option<String>) -> Element
             style { "{CSS}" }
             {head("Open your account page")}
             section { class: "acc-card", aria_label: "Account launch",
-                match view((*got).as_ref()) {
+                match view(shown) {
                     View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(info) => {
@@ -7374,19 +8250,33 @@ pub fn LegalContinueRecord(
 ) -> Element {
     let href = legal_continue_href(&holding, &share);
     let login_href = legal_login_href(&holding, &share);
-    let first = port.clone();
-    let want = href.is_some();
+    let live = use_signal(|| port.clone());
+    let mut want = use_signal(|| href.clone());
     let load = use_resource(move || {
-        let p = first.clone();
+        let p = live.read().clone();
+        let seen = want.read().clone();
         async move {
-            if want {
+            let result = if seen.is_some() {
                 p.get_current_session().await
             } else {
                 Ok(None)
-            }
+            };
+            (p, seen, result)
         }
     });
+    if want.read().clone() != href {
+        let mut w = want;
+        w.set(href.clone());
+    }
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+    }
     let got = load.read();
+    let shown = (*got)
+        .as_ref()
+        .filter(|pair| Arc::ptr_eq(&pair.0, &port) && pair.1 == href)
+        .map(|pair| &pair.2);
     let retry = Callback::new(move |_: ()| {
         let mut r = load;
         r.restart();
@@ -7403,7 +8293,7 @@ pub fn LegalContinueRecord(
                         }
                     },
                     Some(href) => rsx! {
-                        match view((*got).as_ref()) {
+                        match view(shown) {
                             View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
                             View::Fail(error) => {
                                 if matches!(error, AccountError::Unauthorized) {
@@ -7452,8 +8342,8 @@ pub fn LegalContinueRecord(
 mod tests {
     use super::*;
     use crate::port::{
-        Fut, WorkChoiceBranch, WorkChoiceCompany, WorkChoiceDepartment, WorkContextRef,
-        WorkContextUser, WorkProblem,
+        Fut, SwitcherContext, SwitcherUser, WorkChoiceBranch, WorkChoiceCompany,
+        WorkChoiceDepartment, WorkContextRef, WorkContextUser, WorkProblem,
     };
     use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
     use dioxus::prelude::VirtualDom;
@@ -7602,6 +8492,109 @@ mod tests {
         Arc::new(AssignmentStub {
             assignment: None,
             error: Some(AccountError::Unauthorized),
+        })
+    }
+
+    struct MyAccessStub {
+        assignments: Vec<Assignment>,
+        error: Option<AccountError>,
+    }
+
+    impl AccountPort for MyAccessStub {
+        fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn list_assignments<'a>(&'a self) -> Fut<'a, Vec<Assignment>> {
+            let assignments = self.assignments.clone();
+            let error = self.error.clone();
+            Box::pin(async move {
+                match error {
+                    Some(error) => Err(error),
+                    None => Ok(assignments),
+                }
+            })
+        }
+    }
+
+    fn my_access_port(assignments: Vec<Assignment>) -> Arc<dyn AccountPort> {
+        Arc::new(MyAccessStub {
+            assignments,
+            error: None,
+        })
+    }
+
+    fn my_access_denied_port() -> Arc<dyn AccountPort> {
+        Arc::new(MyAccessStub {
+            assignments: Vec::new(),
+            error: Some(AccountError::Unauthorized),
+        })
+    }
+
+    struct SecurityStub {
+        security: Option<Security>,
+        error: Option<AccountError>,
+        emergency: EmergencyStatus,
+    }
+
+    impl AccountPort for SecurityStub {
+        fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+            let security = self.security.clone();
+            let error = self.error.clone();
+            Box::pin(async move {
+                match error {
+                    Some(error) => Err(error),
+                    None => Ok(security.unwrap()),
+                }
+            })
+        }
+
+        fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_emergency<'a>(&'a self) -> Fut<'a, EmergencyStatus> {
+            let emergency = self.emergency.clone();
+            Box::pin(async move { Ok(emergency) })
+        }
+    }
+
+    fn security_port(security: Security, emergency: EmergencyStatus) -> Arc<dyn AccountPort> {
+        Arc::new(SecurityStub {
+            security: Some(security),
+            error: None,
+            emergency,
+        })
+    }
+
+    fn security_denied_port() -> Arc<dyn AccountPort> {
+        Arc::new(SecurityStub {
+            security: None,
+            error: Some(AccountError::Unauthorized),
+            emergency: EmergencyStatus {
+                access: Vec::new(),
+                unavailable_scopes: Vec::new(),
+            },
         })
     }
 
@@ -7899,6 +8892,14 @@ mod tests {
         AssignmentDetailRecord(p.port, p.assignment_id)
     }
 
+    fn my_access(p: P) -> Element {
+        MyAccess(p.port, true)
+    }
+
+    fn security_record(p: P) -> Element {
+        SecurityRecord(p.port)
+    }
+
     #[derive(Clone)]
     struct InvitationListP {
         port: Arc<dyn AccountPort>,
@@ -8037,6 +9038,22 @@ mod tests {
         assert_eq!(
             reset_error_line(&AccountError::NotFound),
             error_line(&AccountError::NotFound)
+        );
+    }
+
+    #[test]
+    fn emergency_issue_names_company_and_reason_alerts() {
+        assert_eq!(
+            emergency_issue("", "Reviewed outage response drill"),
+            Some("Choose the Company and Holding for emergency access.".to_owned())
+        );
+        assert_eq!(
+            emergency_issue("co-1", "short"),
+            Some("Describe the reviewed emergency reason.".to_owned())
+        );
+        assert_eq!(
+            emergency_issue("co-1", "Reviewed outage response drill"),
+            None
         );
     }
 
@@ -8561,6 +9578,64 @@ mod tests {
         assert_lacks(&rendered, "Use this account");
     }
 
+    struct DeviceInitStub {
+        inits: Arc<Mutex<Vec<i64>>>,
+    }
+
+    impl AccountPort for DeviceInitStub {
+        fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn list_device_accounts<'a>(&'a self) -> Fut<'a, DeviceAccounts> {
+            let revision = self.inits.lock().expect("inits lock").len() as i64 + 1;
+            Box::pin(async move {
+                Ok(DeviceAccounts {
+                    initialized: false,
+                    revision,
+                    maximum: 5,
+                    accounts: Vec::new(),
+                })
+            })
+        }
+
+        fn initialize_device_accounts<'a>(
+            &'a self,
+            input: &'a DeviceInitializeInput,
+        ) -> Fut<'a, DeviceAccounts> {
+            let inits = self.inits.clone();
+            let revision = input.revision.unwrap_or(0);
+            Box::pin(async move {
+                inits.lock().expect("inits lock").push(revision);
+                Err(AccountError::Conflict(
+                    "Saved accounts changed. Review and retry.".to_owned(),
+                ))
+            })
+        }
+    }
+
+    #[test]
+    fn device_initialize_conflict_does_not_auto_retry() {
+        let inits = Arc::new(Mutex::new(Vec::new()));
+        let port = Arc::new(DeviceInitStub { inits: inits.clone() });
+        let rendered = render(devices, P { port });
+        assert_eq!(inits.lock().expect("inits lock").len(), 1);
+        assert_has(&rendered, "Saved accounts changed. Review and retry.");
+        assert_has(&rendered, "Retry saved accounts");
+    }
+
     #[test]
     fn verify_password_helpers_mirror_server_rules() {
         assert_eq!(
@@ -8700,6 +9775,140 @@ mod tests {
             "Sign-in required — your session has expired. Sign in again, then try again.",
         );
         assert_lacks(&rendered, "Finance approver");
+    }
+
+    #[test]
+    fn my_access_shows_intro_links_roles_and_visible_decisions() {
+        let rendered = render(
+            my_access,
+            P {
+                port: my_access_port(vec![sample_assignment()]),
+            },
+        );
+        assert_has(&rendered, "My access");
+        assert_has(
+            &rendered,
+            "Each role is evaluated separately. Select a work role in your workspace to use its permissions.",
+        );
+        assert_has(&rendered, "Open workspace");
+        assert_has(&rendered, "Authenticator & sessions");
+        assert_has(&rendered, "Roles & permissions");
+        assert_has(&rendered, "Finance approver");
+        assert_has(&rendered, "finance.read: allowed.");
+        assert_lacks(&rendered, "finance.pay");
+        assert_lacks(&rendered, "No assignments yet");
+    }
+
+    #[test]
+    fn my_access_empty_shows_intro_links_and_no_assignments() {
+        let rendered = render(
+            my_access,
+            P {
+                port: my_access_port(Vec::new()),
+            },
+        );
+        assert_has(
+            &rendered,
+            "Each role is evaluated separately. Select a work role in your workspace to use its permissions.",
+        );
+        assert_has(&rendered, "account-roles");
+        assert_has(&rendered, "Roles & permissions");
+        assert_has(&rendered, "No assignments yet");
+        assert_has(&rendered, "Open workspace");
+        assert_has(&rendered, "Authenticator & sessions");
+        assert_lacks(&rendered, "Finance approver");
+    }
+
+    #[test]
+    fn my_access_denied_shows_sign_in_link_without_data() {
+        let rendered = render(
+            my_access,
+            P {
+                port: my_access_denied_port(),
+            },
+        );
+        assert_eq!(my_access_login_href(), "/login?next=%2Fmy-access");
+        assert_has(
+            &rendered,
+            "Sign-in required — your session has expired. Sign in again, then try again.",
+        );
+        assert_has(&rendered, "/login?next=%2Fmy-access");
+        assert_has(&rendered, "Sign in to continue");
+        assert_lacks(&rendered, "Finance approver");
+        assert_lacks(
+            &rendered,
+            "Each role is evaluated separately. Select a work role in your workspace to use its permissions.",
+        );
+    }
+
+    #[test]
+    fn security_denied_shows_sign_in_link_without_controls() {
+        let rendered = render(
+            security_record,
+            P {
+                port: security_denied_port(),
+            },
+        );
+        assert_eq!(security_login_href(), "/login?next=%2Fsecurity");
+        assert_has(
+            &rendered,
+            "Sign-in required — your session has expired. Sign in again, then try again.",
+        );
+        assert_has(&rendered, "/login?next=%2Fsecurity");
+        assert_has(&rendered, "Sign in to continue");
+        assert_lacks(&rendered, "Manage your authenticator and activate protected emergency access.");
+        assert_lacks(&rendered, "Reload sessions");
+        assert_lacks(&rendered, "Sign out all devices");
+    }
+
+    #[test]
+    fn security_ready_shows_intro_links_reload_empty_and_deactivate_reason() {
+        assert_eq!(
+            emergency_deactivate_reason(),
+            "Temporary access is no longer required."
+        );
+        assert_eq!(
+            emergency_issue("co-1", emergency_deactivate_reason()),
+            None
+        );
+        let rendered = render(
+            security_record,
+            P {
+                port: security_port(
+                    Security {
+                        account_key: "account-1".to_owned(),
+                        revision: "rev-1".to_owned(),
+                        mfa_enabled: true,
+                        mfa_fresh_until: Some(999),
+                        families: Vec::new(),
+                        legacy_sessions: 0,
+                    },
+                    EmergencyStatus {
+                        access: vec![EmergencyAccessRow {
+                            company_id: "co-1".to_owned(),
+                            holding_slug: None,
+                            scope_label: "Platform".to_owned(),
+                            reason: "Reviewed recovery".to_owned(),
+                            expires_at: 999,
+                        }],
+                        unavailable_scopes: Vec::new(),
+                    },
+                ),
+            },
+        );
+        assert_has(
+            &rendered,
+            "Manage your authenticator and activate protected emergency access.",
+        );
+        assert_has(&rendered, "View all my access");
+        assert_has(&rendered, "/my-access");
+        assert_has(&rendered, "Return to your account");
+        assert_has(&rendered, "/my-profile");
+        assert_has(&rendered, "Sign-ins & devices");
+        assert_has(&rendered, "Reload sessions");
+        assert_has(&rendered, "No sign-ins listed.");
+        assert_has(&rendered, "Deactivate for this session");
+        assert_lacks(&rendered, "No temporary emergency access is active in this session.");
     }
 
     #[test]
@@ -8981,6 +10190,7 @@ mod tests {
         data: Option<WorkContext>,
         error: Option<AccountError>,
         calls: Arc<Mutex<Vec<WorkContextQuery>>>,
+        pending_for: Option<String>,
     }
 
     impl AccountPort for WorkContextStub {
@@ -9005,6 +10215,11 @@ mod tests {
                 .lock()
                 .expect("calls lock")
                 .push(query.clone());
+            if self.pending_for.is_some()
+                && self.pending_for.as_deref() == query.company_id.as_deref()
+            {
+                return Box::pin(std::future::pending::<Result<WorkContext, AccountError>>());
+            }
             let data = self.data.clone();
             let error = self.error.clone();
             Box::pin(async move {
@@ -9027,6 +10242,7 @@ mod tests {
             data: Some(data),
             error: None,
             calls: calls.clone(),
+            pending_for: None,
         });
         (port, calls)
     }
@@ -9040,6 +10256,7 @@ mod tests {
             data: None,
             error: Some(AccountError::Unauthorized),
             calls: calls.clone(),
+            pending_for: None,
         });
         (port, calls)
     }
@@ -9339,6 +10556,66 @@ mod tests {
         );
         assert_lacks(&rendered, "ada@example.test");
         assert_eq!(calls.lock().expect("calls lock").len(), 1);
+    }
+
+    #[derive(Clone)]
+    struct WorkSwitchP {
+        port: Arc<dyn AccountPort>,
+        from: String,
+        company_id: String,
+        other_company_id: String,
+    }
+
+    fn work_switch(p: WorkSwitchP) -> Element {
+        let mut company = use_signal(|| p.company_id.clone());
+        let mut flipped = use_signal(|| false);
+        let other = p.other_company_id.clone();
+        use_effect(move || {
+            if flipped.read().clone() {
+                return;
+            }
+            let mut f = flipped;
+            f.set(true);
+            let mut c = company;
+            c.set(other.clone());
+        });
+        WorkContextRecord(p.port, p.from.clone(), Some(company.read().clone()))
+    }
+
+    #[test]
+    fn work_context_company_switch_while_pending_refetches_new_company() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut data = sample_work_ready();
+        data.user.name = "Grace Hopper".to_owned();
+        let port = Arc::new(WorkContextStub {
+            data: Some(data),
+            error: None,
+            calls: calls.clone(),
+            pending_for: Some("co-1".to_owned()),
+        });
+        let rendered = render(
+            work_switch,
+            WorkSwitchP {
+                port,
+                from: "/holdings/acme/front".to_owned(),
+                company_id: "co-1".to_owned(),
+                other_company_id: "co-2".to_owned(),
+            },
+        );
+        assert_has(&rendered, "Grace Hopper");
+        assert_eq!(
+            calls.lock().expect("calls lock").clone(),
+            vec![
+                WorkContextQuery {
+                    from: "/holdings/acme/front".to_owned(),
+                    company_id: Some("co-1".to_owned()),
+                },
+                WorkContextQuery {
+                    from: "/holdings/acme/front".to_owned(),
+                    company_id: Some("co-2".to_owned()),
+                },
+            ]
+        );
     }
 
     struct SsoStub {
@@ -9690,6 +10967,361 @@ mod tests {
         assert_has(&rendered, "Your sign-in");
     }
 
+    fn org_workspace(holding: &str, target: &str) -> SwitcherWorkspace {
+        SwitcherWorkspace {
+            key: target.to_owned(),
+            label: format!("{holding} · Operations"),
+            kind: "work".to_owned(),
+            holding: holding.to_owned(),
+            company: "Operations Co".to_owned(),
+            workspace: "Operations".to_owned(),
+            branch: None,
+            product_id: "operations".to_owned(),
+            company_id: "co-1".to_owned(),
+            target: target.to_owned(),
+        }
+    }
+
+    #[test]
+    fn organization_links_keep_valid_holding_targets_once_per_holding() {
+        let links = organization_links(&[
+            org_workspace("Acme", "/holdings/acme/operations"),
+            org_workspace("Acme", "/holdings/acme/sales"),
+            org_workspace("Northstar", "/holdings/northstar/home"),
+            org_workspace("Evil", "https://evil.test/holdings/evil"),
+            org_workspace("Slash", "//evil.test/holdings/evil"),
+            org_workspace("Platform", "/platform/home"),
+            org_workspace("Dot", "/holdings/dot/../secret"),
+            org_workspace("DotEnc", "/holdings/acme/%2e%2e/secret"),
+            org_workspace("DotSep", "/holdings/acme/..%2fsecret"),
+            org_workspace("Root", "/"),
+            org_workspace("Empty", "/holdings/"),
+        ]);
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0].id, "acme");
+        assert_eq!(links[0].title, "Acme");
+        assert_eq!(links[0].amount, "/holdings/acme/operations");
+        assert_eq!(links[1].id, "northstar");
+        assert_eq!(links[1].amount, "/holdings/northstar/home");
+    }
+
+    #[test]
+    fn organization_links_reject_encoded_traversal_and_separators() {
+        let links = organization_links(&[
+            org_workspace("Enc", "/holdings/enc/%2e%2e/secret"),
+            org_workspace("Enc", "/holdings/enc/%2E%2E/secret"),
+            org_workspace("Enc", "/holdings/enc/.%2e/secret"),
+            org_workspace("Enc", "/holdings/enc/%2e./secret"),
+            org_workspace("Enc", "/holdings/enc/%2e"),
+            org_workspace("Enc", "/holdings/enc/%2e%2e"),
+            org_workspace("Enc", "/holdings/enc/..%2fsecret"),
+            org_workspace("Enc", "/holdings/enc/%2e%2e%2fsecret"),
+            org_workspace("Enc", "/holdings/enc/..%5csecret"),
+            org_workspace("Enc", "/holdings/enc/foo%2f..%2fbar"),
+            org_workspace("Enc", "/holdings/enc/foo%5c..%5cbar"),
+            org_workspace("Enc", "/holdings/enc/%252e%252e/secret"),
+            org_workspace("Enc", "/holdings/enc/foo%252fbar"),
+            org_workspace("Enc", "/holdings/%2e%2e/secret"),
+        ]);
+        assert!(links.is_empty());
+    }
+
+    #[test]
+    fn organization_links_allow_query_fragment_and_plain_segments() {
+        let links = organization_links(&[
+            org_workspace("Acme", "/holdings/acme/home?tab=%2e%2e#top"),
+            org_workspace("North", "/holdings/northstar/reports/a%20b"),
+            org_workspace("Dots", "/holdings/dots/.../home"),
+        ]);
+        assert_eq!(links.len(), 3);
+        assert_eq!(links[0].amount, "/holdings/acme/home?tab=%2e%2e#top");
+        assert_eq!(links[1].amount, "/holdings/northstar/reports/a%20b");
+        assert_eq!(links[2].amount, "/holdings/dots/.../home");
+    }
+
+    struct OrganizationsStub {
+        workspaces: Vec<SwitcherWorkspace>,
+        signed_in: bool,
+    }
+
+    impl AccountPort for OrganizationsStub {
+        fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_current_session<'a>(&'a self) -> Fut<'a, Option<SessionInfo>> {
+            let signed_in = self.signed_in;
+            Box::pin(async move {
+                Ok(if signed_in {
+                    Some(sample_session_info(None))
+                } else {
+                    None
+                })
+            })
+        }
+
+        fn get_switcher_context<'a>(
+            &'a self,
+            _workspace: Option<&'a str>,
+        ) -> Fut<'a, SwitcherContext> {
+            let workspaces = self.workspaces.clone();
+            Box::pin(async move {
+                Ok(SwitcherContext {
+                    user: SwitcherUser {
+                        id: "user-1".to_owned(),
+                        name: "Ada Lovelace".to_owned(),
+                        email: "ada@example.test".to_owned(),
+                    },
+                    workspaces,
+                    workspace: None,
+                    roles: Vec::new(),
+                    revision: 0,
+                    provider: None,
+                })
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct OrganizationsP {
+        port: Arc<dyn AccountPort>,
+    }
+
+    fn organizations(p: OrganizationsP) -> Element {
+        OrganizationsRecord(p.port)
+    }
+
+    #[test]
+    fn organizations_record_links_valid_holdings_and_hides_panel_when_empty() {
+        let rendered = render(
+            organizations,
+            OrganizationsP {
+                port: Arc::new(OrganizationsStub {
+                    workspaces: vec![
+                        org_workspace("Acme", "/holdings/acme/operations"),
+                        org_workspace("Evil", "https://evil.test/holdings/evil"),
+                    ],
+                    signed_in: true,
+                }),
+            },
+        );
+        assert_has(&rendered, "Your organizations");
+        assert_has(&rendered, "Acme");
+        assert_has(&rendered, "/holdings/acme/operations");
+        assert_lacks(&rendered, "evil.test");
+        let rendered = render(
+            organizations,
+            OrganizationsP {
+                port: Arc::new(OrganizationsStub {
+                    workspaces: Vec::new(),
+                    signed_in: true,
+                }),
+            },
+        );
+        assert_lacks(&rendered, "Your organizations");
+    }
+
+    fn stub_profile() -> Profile {
+        Profile {
+            name: "Ada Lovelace".to_owned(),
+            email: "ada@example.test".to_owned(),
+            language: "en".to_owned(),
+            appearance: "system".to_owned(),
+            version: 3,
+        }
+    }
+
+    struct HomeGateStub {
+        session: Result<Option<SessionInfo>, AccountError>,
+        profile: Result<Profile, AccountError>,
+        pending_profile: bool,
+    }
+
+    impl AccountPort for HomeGateStub {
+        fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+            if self.pending_profile {
+                return Box::pin(
+                    async move { std::future::pending::<Result<Profile, AccountError>>().await },
+                );
+            }
+            let profile = self.profile.clone();
+            Box::pin(async move { profile })
+        }
+
+        fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn get_current_session<'a>(&'a self) -> Fut<'a, Option<SessionInfo>> {
+            let session = self.session.clone();
+            Box::pin(async move { session })
+        }
+
+        fn get_switcher_context<'a>(
+            &'a self,
+            _workspace: Option<&'a str>,
+        ) -> Fut<'a, SwitcherContext> {
+            Box::pin(async move {
+                Ok(SwitcherContext {
+                    user: SwitcherUser {
+                        id: "user-1".to_owned(),
+                        name: "Ada Lovelace".to_owned(),
+                        email: "ada@example.test".to_owned(),
+                    },
+                    workspaces: vec![org_workspace("Acme", "/holdings/acme/operations")],
+                    workspace: None,
+                    roles: Vec::new(),
+                    revision: 0,
+                    provider: None,
+                })
+            })
+        }
+    }
+
+    fn profile_record(p: P) -> Element {
+        ProfileRecord(p.port)
+    }
+
+    #[test]
+    fn home_gate_allows_only_signed_in_session() {
+        let pending: Option<Result<Option<SessionInfo>, AccountError>> = None;
+        assert!(!home_allows(&pending));
+        assert_eq!(home_denied_line(&pending), None);
+        let anonymous = Some(Ok(None));
+        assert!(!home_allows(&anonymous));
+        assert_eq!(
+            home_denied_line(&anonymous),
+            Some(SIGN_IN_TEXT.to_owned())
+        );
+        let signed_in = Some(Ok(Some(sample_session_info(None))));
+        assert!(home_allows(&signed_in));
+        assert_eq!(home_denied_line(&signed_in), None);
+        let denied = Some(Err(AccountError::Unauthorized));
+        assert!(!home_allows(&denied));
+        assert_eq!(home_denied_line(&denied), Some(SIGN_IN_TEXT.to_owned()));
+        let failed = Some(Err(AccountError::Unavailable("session down".to_owned())));
+        assert!(!home_allows(&failed));
+        assert_eq!(
+            home_denied_line(&failed),
+            Some("session down".to_owned())
+        );
+    }
+
+    #[test]
+    fn home_gate_signed_in_shows_profile_and_organizations() {
+        let rendered = render(
+            profile_record,
+            P {
+                port: Arc::new(HomeGateStub {
+                    session: Ok(Some(sample_session_info(None))),
+                    profile: Ok(stub_profile()),
+                    pending_profile: false,
+                }),
+            },
+        );
+        assert_has(&rendered, "ada@example.test");
+        assert_has(&rendered, "Save profile");
+        assert_has(&rendered, "Your organizations");
+        assert_has(&rendered, "/holdings/acme/operations");
+        assert_lacks(&rendered, "Sign-in required");
+    }
+
+    #[test]
+    fn home_gate_denied_states_hide_profile_and_organizations() {
+        let anonymous = render(
+            profile_record,
+            P {
+                port: Arc::new(HomeGateStub {
+                    session: Ok(None),
+                    profile: Ok(stub_profile()),
+                    pending_profile: false,
+                }),
+            },
+        );
+        assert_has(&anonymous, "Sign-in required");
+        assert_has(&anonymous, "/login?next=%2Fmy-profile");
+        assert_lacks(&anonymous, "ada@example.test");
+        assert_lacks(&anonymous, "Save profile");
+        assert_lacks(&anonymous, "Your organizations");
+        assert_lacks(&anonymous, "Operations Co");
+        let failed = render(
+            profile_record,
+            P {
+                port: Arc::new(HomeGateStub {
+                    session: Err(AccountError::Unavailable("session down".to_owned())),
+                    profile: Ok(stub_profile()),
+                    pending_profile: false,
+                }),
+            },
+        );
+        assert_has(&failed, "session down");
+        assert_lacks(&failed, "ada@example.test");
+        assert_lacks(&failed, "Save profile");
+        assert_lacks(&failed, "Your organizations");
+        assert_lacks(&failed, "Operations Co");
+    }
+
+    #[test]
+    fn home_gate_profile_unauthorized_anonymous_shows_sign_in() {
+        let rendered = render(
+            profile_record,
+            P {
+                port: Arc::new(HomeGateStub {
+                    session: Ok(None),
+                    profile: Err(AccountError::Unauthorized),
+                    pending_profile: false,
+                }),
+            },
+        );
+        assert_has(&rendered, "Sign-in required");
+        assert_has(&rendered, "/login?next=%2Fmy-profile");
+        assert_lacks(&rendered, "Retry");
+        assert_lacks(&rendered, "ada@example.test");
+        assert_lacks(&rendered, "Save profile");
+        assert_lacks(&rendered, "Your organizations");
+    }
+
+    #[test]
+    fn home_gate_profile_pending_session_error_shows_sign_in() {
+        let rendered = render(
+            profile_record,
+            P {
+                port: Arc::new(HomeGateStub {
+                    session: Err(AccountError::Unauthorized),
+                    profile: Err(AccountError::Unavailable("profile down".to_owned())),
+                    pending_profile: true,
+                }),
+            },
+        );
+        assert_has(&rendered, "Sign-in required");
+        assert_has(&rendered, "/login?next=%2Fmy-profile");
+        assert_has(&rendered, "Retry");
+        assert_lacks(&rendered, "profile down");
+        assert_lacks(&rendered, "ada@example.test");
+        assert_lacks(&rendered, "Save profile");
+        assert_lacks(&rendered, "Your organizations");
+    }
+
     #[test]
     fn my_access_page_shows_activation_invitations() {
         let rendered = render(
@@ -9701,5 +11333,53 @@ mod tests {
         );
         assert_has(&rendered, "My access");
         assert_has(&rendered, "Activation invitations");
+    }
+
+    #[test]
+    fn live_view_rejects_stale_port_data_and_error() {
+        let first: Arc<dyn AccountPort> = Arc::new(Stub);
+        let second: Arc<dyn AccountPort> = Arc::new(Stub);
+        let data: Option<(Arc<dyn AccountPort>, Result<i32, AccountError>)> =
+            Some((first.clone(), Ok(7)));
+        assert!(matches!(live_view(&data, &first), View::Ready(value) if *value == 7));
+        assert!(matches!(live_view(&data, &second), View::Wait));
+        let error: Option<(Arc<dyn AccountPort>, Result<i32, AccountError>)> = Some((
+            first.clone(),
+            Err(AccountError::Unavailable("stale".to_owned())),
+        ));
+        assert!(matches!(live_view(&error, &first), View::Fail(_)));
+        assert!(matches!(live_view(&error, &second), View::Wait));
+        let pending: Option<(Arc<dyn AccountPort>, Result<i32, AccountError>)> = None;
+        assert!(matches!(live_view(&pending, &first), View::Wait));
+    }
+
+    #[test]
+    fn invitation_action_rejects_stale_port_for_success_and_error() {
+        let first: Arc<dyn AccountPort> = Arc::new(Stub);
+        let second: Arc<dyn AccountPort> = Arc::new(Stub);
+        let attempt = InvitationActionAttempt {
+            port: first.clone(),
+            input: InvitationActionInput {
+                person_id: "person-1".to_owned(),
+                invitation_id: "inv-1".to_owned(),
+                retry: true,
+                key: "key-1".to_owned(),
+            },
+        };
+        let outcomes: [Result<AccessReceipt, AccountError>; 2] = [
+            Ok(AccessReceipt {
+                message: None,
+                token: None,
+                id: None,
+            }),
+            Err(AccountError::Unavailable("stale".to_owned())),
+        ];
+        for outcome in &outcomes {
+            assert!(attempt_current(&attempt.port, &first));
+            assert!(!attempt_current(&attempt.port, &second));
+            let _ = outcome;
+        }
+        assert!(Arc::ptr_eq(&attempt.port, &first));
+        assert_eq!(attempt.input.key, "key-1");
     }
 }

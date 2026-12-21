@@ -1,5 +1,8 @@
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{
+    Arc, Mutex, OnceLock, Weak,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use dioxus::prelude::*;
 
@@ -28,7 +31,8 @@ use crate::port::{
     PlatformProvisionRow, PlatformSlot, ProvisionHoldingDraft, ProvisionHoldingResult,
     RecoverDeadLetterDraft, RecoverDeadLetterResult, RunMigrationDraft, RunMigrationResult,
     TECH_ID_LIMIT, TECH_REASON_LIMIT, TechnologyApplication, TechnologyOperation,
-    TechnologyWorkspace, VersionAction, VersionChange, invite_date_ok, ops_holding_id_ok,
+    TechnologyOrganizationPosition, TechnologyOrganizationWorkspace, TechnologyWorkspace,
+    VersionAction, VersionChange, invite_date_ok, ops_holding_id_ok,
     ops_slug_ok, readiness_criterion_permission,
 };
 
@@ -226,6 +230,43 @@ pub fn section_detail(
     }
 }
 
+pub fn evidence_detail(kind: RecordKind, id: &str) -> Option<(RecordKind, String)> {
+    match kind {
+        RecordKind::AgentInvocation | RecordKind::AgentSession => {
+            section_detail(Some(kind), Some(id.to_owned()))
+        }
+        _ => None,
+    }
+}
+
+pub fn governance_detail(kind: RecordKind, id: &str) -> Option<(RecordKind, String)> {
+    if kind.governance_kind() {
+        section_detail(Some(kind), Some(id.to_owned()))
+    } else {
+        None
+    }
+}
+
+pub fn assignment_record_section_ok(section: &str) -> bool {
+    section.is_empty() || section == "overview"
+}
+
+pub fn assignment_overlay(
+    open: &Option<(RecordKind, String)>,
+    list_ready: bool,
+    listed: &[String],
+) -> Option<String> {
+    if !list_ready {
+        return None;
+    }
+    match open {
+        Some((RecordKind::AgentAssignment, id)) => governance_detail(RecordKind::AgentAssignment, id)
+            .filter(|(_, id)| listed.iter().any(|listed| listed == id))
+            .map(|(_, id)| id),
+        _ => None,
+    }
+}
+
 fn join_bits(parts: &[&str]) -> String {
     parts
         .iter()
@@ -297,6 +338,17 @@ pub fn session_action_key(
             &expected_version.to_string(),
             reason.trim(),
         ],
+    )
+}
+
+pub fn session_load_clears(error: &AdminError) -> bool {
+    matches!(
+        error,
+        AdminError::Unauthorized
+            | AdminError::Forbidden
+            | AdminError::NotFound
+            | AdminError::Conflict(_)
+            | AdminError::Unavailable(_)
     )
 }
 
@@ -733,6 +785,41 @@ pub fn iam_user_rows(workspace: &IamWorkspace) -> Vec<Row> {
                 amount: "1".to_owned(),
             });
         }
+    }
+    rows
+}
+
+pub fn account_people_rows(
+    workspace: &TechnologyOrganizationWorkspace,
+    iam: &IamWorkspace,
+) -> Vec<Row> {
+    let mut seen = std::collections::HashSet::new();
+    let mut rows = Vec::new();
+    for person in &workspace.people {
+        if !seen.insert(person.person_id.clone()) {
+            continue;
+        }
+        let account = person.user_id.as_deref().unwrap_or("No account");
+        let amount = match &person.user_id {
+            Some(user_id) => iam
+                .assignments
+                .iter()
+                .filter(|row| row.user_id == *user_id)
+                .count()
+                .to_string(),
+            None => String::new(),
+        };
+        rows.push(Row {
+            id: person.person_id.clone(),
+            title: person.legal_name.clone(),
+            sub: join_bits(&[
+                person.email.as_deref().unwrap_or("No email"),
+                "Employee",
+                &person.person_status,
+                account,
+            ]),
+            amount,
+        });
     }
     rows
 }
@@ -1183,6 +1270,79 @@ pub fn tech_workspace_rows(workspace: &TechnologyWorkspace) -> (Vec<Row>, Vec<Ro
     )
 }
 
+pub fn organization_position<'a>(
+    workspace: &'a TechnologyOrganizationWorkspace,
+    id: &str,
+) -> Option<&'a TechnologyOrganizationPosition> {
+    workspace.positions.iter().find(|row| row.id == id)
+}
+
+pub fn position_holders(
+    workspace: &TechnologyOrganizationWorkspace,
+    position_id: &str,
+) -> Vec<Row> {
+    workspace
+        .people
+        .iter()
+        .filter(|person| person.position_id.as_deref() == Some(position_id))
+        .map(|person| Row {
+            id: person.engagement_id.clone(),
+            title: person.legal_name.clone(),
+            sub: join_bits(&[&person.status, &person.job_title]),
+            amount: person.level_name.clone().unwrap_or_default(),
+        })
+        .collect()
+}
+
+pub fn position_manage_note(can_manage: bool) -> Option<String> {
+    if can_manage {
+        None
+    } else {
+        Some(
+            "Your role can view this position but cannot change it in this workspace."
+                .to_owned(),
+        )
+    }
+}
+
+fn organization_node_name(
+    workspace: &TechnologyOrganizationWorkspace,
+    id: Option<&str>,
+) -> String {
+    match id {
+        Some(id) => workspace
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .map_or_else(|| id.to_owned(), |node| node.display_name.clone()),
+        None => String::new(),
+    }
+}
+
+fn position_level_name(
+    workspace: &TechnologyOrganizationWorkspace,
+    row: &TechnologyOrganizationPosition,
+) -> String {
+    workspace
+        .levels
+        .iter()
+        .find(|level| level.id == row.level_id)
+        .map_or_else(|| row.level_id.clone(), |level| level.name.clone())
+}
+
+fn position_reports_to(
+    workspace: &TechnologyOrganizationWorkspace,
+    row: &TechnologyOrganizationPosition,
+) -> String {
+    match row.reports_to_position_id.as_deref() {
+        Some(id) => organization_position(workspace, id).map_or_else(
+            || id.to_owned(),
+            |parent| parent.title.clone(),
+        ),
+        None => String::new(),
+    }
+}
+
 pub fn tech_employee_row(row: &PreviewEmployee) -> Row {
     Row {
         id: row.id.clone(),
@@ -1286,6 +1446,33 @@ pub fn tech_field_change_row(row: &FieldSyncChange) -> Row {
 
 pub fn tech_field_rows(preview: &FieldSyncPreview) -> Vec<Row> {
     preview.changes.iter().map(tech_field_change_row).collect()
+}
+
+pub fn dir_objects_read_note(access: &Access) -> Option<String> {
+    if !access.iam_read {
+        return Some(
+            "Your role cannot view directory objects. Viewing directory objects needs the iam.read permission."
+                .to_owned(),
+        );
+    }
+    if access.scope_kind.as_deref() != Some("holding") {
+        return Some(
+            "Directory objects are available only from a holding workspace. Open this holding again, then try again."
+                .to_owned(),
+        );
+    }
+    None
+}
+
+pub fn dir_objects_manage_note(access: &Access) -> Option<String> {
+    if access.directory_manage {
+        None
+    } else {
+        Some(
+            "Your role can view directory objects but cannot change them. Directory changes need the iam.directory.manage permission."
+                .to_owned(),
+        )
+    }
 }
 
 pub fn brand_reason_ready(reason: &str) -> bool {
@@ -1744,6 +1931,194 @@ pub fn usage_row(row: &ExecutiveUsage) -> Row {
         sub: row.company_id.clone(),
         amount: row.generation_jobs.to_string(),
     }
+}
+
+pub fn usage_detail(kind: RecordKind, id: &str) -> Option<(RecordKind, String)> {
+    match kind {
+        RecordKind::UsageGroup | RecordKind::UsageItem => {
+            section_detail(Some(kind), Some(id.to_owned()))
+        }
+        _ => None,
+    }
+}
+
+pub fn usage_month_of(id: &str) -> Option<&str> {
+    let (company, month) = id.rsplit_once(':')?;
+    let month = month.trim();
+    if company.trim().is_empty() || !usage_ready(month) {
+        return None;
+    }
+    Some(month)
+}
+
+pub fn usage_group_row(row: &ExecutiveUsage) -> Row {
+    Row {
+        id: usage_row(row).id,
+        title: row.company_id.clone(),
+        sub: row.month.clone(),
+        amount: row.generation_jobs.to_string(),
+    }
+}
+
+pub fn usage_selected(row: &ExecutiveUsage, id: &str) -> Option<ExecutiveUsage> {
+    if usage_month_of(id).is_some() && usage_row(row).id == id {
+        Some(row.clone())
+    } else {
+        None
+    }
+}
+
+pub fn pkg_read_note(access: &Access) -> Option<String> {
+    if access.can_operations_read() {
+        None
+    } else {
+        Some(
+            "Current Platform Commercial authority is required to review or change Company packages."
+                .into(),
+        )
+    }
+}
+
+pub fn pkg_apply_note(can_apply: bool, reviewed: bool, confirmed: bool) -> Option<String> {
+    if !can_apply {
+        Some(
+            "This role can preview. A management operator must review and apply from their own account."
+                .into(),
+        )
+    } else if !reviewed {
+        Some("Preview the change before applying it.".into())
+    } else if !confirmed {
+        Some("Confirm that you reviewed the Company, package, period and reason.".into())
+    } else {
+        None
+    }
+}
+
+pub fn pkg_text_ready(text: &str) -> bool {
+    (3..=1000).contains(&text.trim().encode_utf16().count())
+}
+
+pub fn pkg_state_note(current: Option<&str>, next: &str) -> Option<String> {
+    match next {
+        "active" => None,
+        "draining" if current.is_none() => {
+            Some("Only a recorded package grant can be draining.".into())
+        }
+        "inactive" if current.is_none() => {
+            Some("Only a recorded package grant can be inactive.".into())
+        }
+        "inactive" if current == Some("active") => {
+            Some("An active package grant cannot be inactive.".into())
+        }
+        "draining" | "inactive" => None,
+        _ => Some("Choose a package state.".into()),
+    }
+}
+
+fn pkg_stamp_ok(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if !matches!(bytes.len(), 16 | 19)
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || (bytes.len() == 19 && bytes[16] != b':')
+    {
+        return false;
+    }
+    let part = |from: usize, len: usize| {
+        value
+            .get(from..from + len)
+            .and_then(|text| text.parse::<i64>().ok())
+    };
+    let (Some(year), Some(month), Some(day), Some(hour), Some(minute)) = (
+        part(0, 4),
+        part(5, 2),
+        part(8, 2),
+        part(11, 2),
+        part(14, 2),
+    ) else {
+        return false;
+    };
+    let second = if bytes.len() == 19 {
+        match part(17, 2) {
+            Some(second) => second,
+            None => return false,
+        }
+    } else {
+        0
+    };
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    year >= 1 && day >= 1 && day <= days && hour <= 23 && minute <= 59 && second <= 59
+}
+
+pub fn pkg_period_ready(starts: &str, ends: &str) -> bool {
+    let starts = starts.trim();
+    let ends = ends.trim();
+    if !pkg_stamp_ok(starts) || (!ends.is_empty() && !pkg_stamp_ok(ends)) {
+        return false;
+    }
+    if ends.is_empty() {
+        return true;
+    }
+    let norm = |value: &str| {
+        if value.len() == 16 {
+            format!("{value}:00")
+        } else {
+            value.to_owned()
+        }
+    };
+    norm(ends) >= norm(starts)
+}
+
+pub fn pkg_draft_ready(
+    current: Option<&str>,
+    next: &str,
+    starts: &str,
+    ends: &str,
+    reason: &str,
+    evidence: &str,
+) -> bool {
+    pkg_state_note(current, next).is_none()
+        && pkg_period_ready(starts, ends)
+        && pkg_text_ready(reason)
+        && pkg_text_ready(evidence)
+}
+
+pub fn pkg_key(
+    holding_id: &str,
+    company_id: &str,
+    package_id: &str,
+    package_version: i64,
+    state: &str,
+    starts: &str,
+    ends: &str,
+    version: i64,
+    reason: &str,
+    evidence: &str,
+) -> String {
+    wire_command_key(
+        "admin-provider-package",
+        &[
+            holding_id.trim(),
+            company_id.trim(),
+            package_id.trim(),
+            &package_version.to_string(),
+            state.trim(),
+            starts.trim(),
+            ends.trim(),
+            &version.to_string(),
+            reason.trim(),
+            evidence.trim(),
+        ],
+    )
 }
 
 pub fn ops_read_note(role: &str) -> Option<String> {
@@ -2493,6 +2868,21 @@ fn iam_assignment_view(row: &IamAssignment) -> Element {
     }
 }
 
+fn account_people_view(
+    org: &TechnologyOrganizationWorkspace,
+    iam: &IamWorkspace,
+) -> Element {
+    let rows = account_people_rows(org, iam);
+    rsx! {
+        h2 { class: "ad-h2", "People" }
+        if rows.is_empty() {
+            p { class: "ad-muted", "No people in this workspace." }
+        } else {
+            {row_list(&rows)}
+        }
+    }
+}
+
 fn iam_workspace_view(workspace: &IamWorkspace) -> Element {
     let (assignments, roles) = iam_rows(workspace);
     rsx! {
@@ -2626,7 +3016,47 @@ fn row_list(rows: &[Row]) -> Element {
     }
 }
 
-fn workspace_view(workspace: &EvidenceWorkspace) -> Element {
+fn row_view_label(row: &Row) -> String {
+    join_bits(&["View", &row.title, &row.sub, &row.amount])
+}
+
+fn evidence_row(
+    row: &Row,
+    kind: RecordKind,
+    detail: Signal<Option<(RecordKind, String)>>,
+) -> Element {
+    let view_label = row_view_label(row);
+    let id = row.id.clone();
+    let open = {
+        let id = id.clone();
+        Callback::new(move |_: MouseEvent| {
+            let mut detail = detail;
+            detail.set(evidence_detail(kind, &id));
+        })
+    };
+    rsx! {
+        li { class: "ad-row",
+            span { class: "ad-row-title", "{row.title}" }
+            span { class: "ad-muted", "{row.sub}" }
+            if !row.amount.is_empty() {
+                span { class: "ad-row-amount", "{row.amount}" }
+            }
+            span { class: "ad-row-actions",
+                button {
+                    class: "ad-btn ad-btn-ghost",
+                    aria_label: "{view_label}",
+                    onclick: open,
+                    "View"
+                }
+            }
+        }
+    }
+}
+
+fn workspace_view(
+    workspace: &EvidenceWorkspace,
+    detail: Signal<Option<(RecordKind, String)>>,
+) -> Element {
     let (invocations, sessions) = workspace_rows(workspace);
     rsx! {
         div {
@@ -2634,19 +3064,63 @@ fn workspace_view(workspace: &EvidenceWorkspace) -> Element {
             if invocations.is_empty() {
                 p { class: "ad-muted", "No invocations in this workspace." }
             } else {
-                {row_list(&invocations)}
+                ul { class: "ad-list",
+                    for row in invocations.iter() {
+                        {evidence_row(row, RecordKind::AgentInvocation, detail)}
+                    }
+                }
             }
             h2 { class: "ad-h2", "Sessions" }
             if sessions.is_empty() {
                 p { class: "ad-muted", "No sessions in this workspace." }
             } else {
-                {row_list(&sessions)}
+                ul { class: "ad-list",
+                    for row in sessions.iter() {
+                        {evidence_row(row, RecordKind::AgentSession, detail)}
+                    }
+                }
             }
         }
     }
 }
 
-fn governance_view(workspace: &GovernanceWorkspace) -> Element {
+fn governance_row(
+    row: &Row,
+    kind: RecordKind,
+    detail: Signal<Option<(RecordKind, String)>>,
+) -> Element {
+    let view_label = row_view_label(row);
+    let id = row.id.clone();
+    let open = {
+        let id = id.clone();
+        Callback::new(move |_: MouseEvent| {
+            let mut detail = detail;
+            detail.set(governance_detail(kind, &id));
+        })
+    };
+    rsx! {
+        li { class: "ad-row",
+            span { class: "ad-row-title", "{row.title}" }
+            span { class: "ad-muted", "{row.sub}" }
+            if !row.amount.is_empty() {
+                span { class: "ad-row-amount", "{row.amount}" }
+            }
+            span { class: "ad-row-actions",
+                button {
+                    class: "ad-btn ad-btn-ghost",
+                    aria_label: "{view_label}",
+                    onclick: open,
+                    "View"
+                }
+            }
+        }
+    }
+}
+
+fn governance_view(
+    workspace: &GovernanceWorkspace,
+    detail: Signal<Option<(RecordKind, String)>>,
+) -> Element {
     let (pools, assignments, versions) = governance_rows(workspace);
     let agents: Vec<Row> = workspace.agents.iter().map(agent_row).collect();
     rsx! {
@@ -2661,26 +3135,90 @@ fn governance_view(workspace: &GovernanceWorkspace) -> Element {
             if pools.is_empty() {
                 p { class: "ad-muted", "No agent pools in this workspace." }
             } else {
-                {row_list(&pools)}
+                ul { class: "ad-list",
+                    for row in pools.iter() {
+                        {governance_row(row, RecordKind::AgentPool, detail)}
+                    }
+                }
             }
             h2 { class: "ad-h2", "Agent assignments" }
             if assignments.is_empty() {
                 p { class: "ad-muted", "No agent assignments in this workspace." }
             } else {
-                {row_list(&assignments)}
+                ul { class: "ad-list",
+                    for row in assignments.iter() {
+                        {governance_row(row, RecordKind::AgentAssignment, detail)}
+                    }
+                }
             }
             h2 { class: "ad-h2", "Agent versions" }
             if versions.is_empty() {
                 p { class: "ad-muted", "No agent versions in this workspace." }
             } else {
-                {row_list(&versions)}
+                ul { class: "ad-list",
+                    for row in versions.iter() {
+                        {governance_row(row, RecordKind::AgentVersion, detail)}
+                    }
+                }
             }
         }
     }
 }
 
+#[derive(Clone)]
+struct AdmPort(Arc<dyn AdminPort>);
+
+impl PartialEq for AdmPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+static PORT_SCOPES: OnceLock<Mutex<HashMap<usize, (usize, Weak<dyn AdminPort>)>>> =
+    OnceLock::new();
+static NEXT_PORT_SCOPE: AtomicUsize = AtomicUsize::new(1);
+
+pub fn port_scope(port: &Arc<dyn AdminPort>) -> usize {
+    let key = Arc::as_ptr(port).cast::<()>() as usize;
+    let mut scopes = PORT_SCOPES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    scopes.retain(|_, (_, weak)| weak.upgrade().is_some());
+    if let Some((id, weak)) = scopes.get(&key) {
+        if let Some(live) = weak.upgrade() {
+            if Arc::ptr_eq(&live, port) {
+                return *id;
+            }
+        }
+    }
+    let id = NEXT_PORT_SCOPE.fetch_add(1, Ordering::Relaxed);
+    scopes.insert(key, (id, Arc::downgrade(port)));
+    id
+}
+
+pub fn scope_key(holding_slug: &str, port: &Arc<dyn AdminPort>) -> String {
+    format!("{}\u{1f}{}", holding_slug, port_scope(port))
+}
+
 #[allow(non_snake_case)]
 pub fn InvocationRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!(
+        "{}\u{1f}invocation\u{1f}{id}",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        InvocationRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn InvocationRecordBodyView(port: AdmPort, holding_slug: String, id: String) -> Element {
+    invocation_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn invocation_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -2720,6 +3258,19 @@ struct SessionDraft {
 
 #[allow(non_snake_case)]
 pub fn SessionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!("{}\u{1f}session\u{1f}{id}", scope_key(&holding_slug, &port));
+    rsx! {
+        SessionRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn SessionRecordBodyView(port: AdmPort, holding_slug: String, id: String) -> Element {
+    session_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn session_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -2847,10 +3398,30 @@ pub fn SessionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String)
     let on_release = submit(SessionAction::ReleaseHold);
     let on_expire = submit(SessionAction::Expire);
     let got = record.read();
-    let retry = Callback::new(move |_: ()| {
-        let mut r = record;
-        r.restart();
-    });
+    let retry = {
+        let receipt = receipt;
+        let failed = failed;
+        let draft = draft;
+        Callback::new(move |_: ()| {
+            let clears = {
+                let held = record.read();
+                match (*held).as_ref() {
+                    Some(Err(error)) => session_load_clears(error),
+                    _ => false,
+                }
+            };
+            if clears {
+                let mut receipt = receipt;
+                receipt.set(None);
+                let mut failed = failed;
+                failed.set(None);
+                let mut draft = draft;
+                draft.set(None);
+            }
+            let mut r = record;
+            r.restart();
+        })
+    };
     let refresh = {
         let failed = failed;
         Callback::new(move |_: ()| {
@@ -2945,11 +3516,32 @@ pub fn SessionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String)
 
 #[allow(non_snake_case)]
 pub fn EvidenceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}evidence", scope_key(&holding_slug, &port));
+    rsx! {
+        EvidenceWorkspaceBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn EvidenceWorkspaceBodyView(port: AdmPort, holding_slug: String) -> Element {
+    evidence_workspace_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn evidence_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let workspace = use_resource(move || {
         let p = first.clone();
         async move { p.get_evidence_workspace().await }
     });
+    let detail = use_signal(|| None::<(RecordKind, String)>);
+    let back = {
+        Callback::new(move |_: MouseEvent| {
+            let mut detail = detail;
+            detail.set(None);
+        })
+    };
+    let open_detail = detail.read().clone();
     let got = workspace.read();
     let retry = Callback::new(move |_: ()| {
         let mut w = workspace;
@@ -2958,13 +3550,38 @@ pub fn EvidenceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -
     rsx! {
         div { class: "ad-root",
             style { "{CSS}" }
-            {head("Agent evidence", &holding_slug)}
-            section { class: "ad-card", aria_label: "Agent evidence workspace",
-                match view((*got).as_ref()) {
-                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
-                    View::Ready(page) => workspace_view(page),
-                }
+            match open_detail {
+                Some((RecordKind::AgentInvocation, id)) => rsx! {
+                    div { class: "ad-actions",
+                        button {
+                            class: "ad-btn ad-btn-ghost",
+                            onclick: back,
+                            "Back to Agent evidence"
+                        }
+                    }
+                    {InvocationRecord(port.clone(), holding_slug.clone(), id)}
+                },
+                Some((RecordKind::AgentSession, id)) => rsx! {
+                    div { class: "ad-actions",
+                        button {
+                            class: "ad-btn ad-btn-ghost",
+                            onclick: back,
+                            "Back to Agent evidence"
+                        }
+                    }
+                    {SessionRecord(port.clone(), holding_slug.clone(), id)}
+                },
+                Some(_) => rsx! {},
+                None => rsx! {
+                    {head("Agent evidence", &holding_slug)}
+                    section { class: "ad-card", aria_label: "Agent evidence workspace",
+                        match view((*got).as_ref()) {
+                            View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                            View::Fail(error) => fail_block(error, retry),
+                            View::Ready(page) => workspace_view(page, detail),
+                        }
+                    }
+                },
             }
         }
     }
@@ -2982,6 +3599,19 @@ struct PoolDraft {
 
 #[allow(non_snake_case)]
 pub fn PoolRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!("{}\u{1f}pool\u{1f}{id}", scope_key(&holding_slug, &port));
+    rsx! {
+        PoolRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn PoolRecordBodyView(port: AdmPort, holding_slug: String, id: String) -> Element {
+    pool_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn pool_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -3239,6 +3869,22 @@ struct AssignmentDraft {
 
 #[allow(non_snake_case)]
 pub fn AssignmentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!(
+        "{}\u{1f}assignment\u{1f}{id}",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        AssignmentRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn AssignmentRecordBodyView(port: AdmPort, holding_slug: String, id: String) -> Element {
+    assignment_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn assignment_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -3435,6 +4081,22 @@ pub fn AssignmentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: Stri
     }
 }
 
+#[allow(non_snake_case)]
+pub fn AssignmentRecordSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if !assignment_record_section_ok(&section) {
+        return not_found_page("Agent assignment not found", &holding_slug);
+    }
+    match governance_detail(RecordKind::AgentAssignment, &id) {
+        Some((_, id)) => AssignmentRecord(port, holding_slug, id),
+        None => not_found_page("Agent assignment not found", &holding_slug),
+    }
+}
+
 #[derive(Clone)]
 struct VersionDraft {
     id: String,
@@ -3446,6 +4108,19 @@ struct VersionDraft {
 
 #[allow(non_snake_case)]
 pub fn VersionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!("{}\u{1f}version\u{1f}{id}", scope_key(&holding_slug, &port));
+    rsx! {
+        VersionRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn VersionRecordBodyView(port: AdmPort, holding_slug: String, id: String) -> Element {
+    version_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn version_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -3680,6 +4355,19 @@ struct AgentDraft {
 
 #[allow(non_snake_case)]
 pub fn AgentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!("{}\u{1f}agent\u{1f}{id}", scope_key(&holding_slug, &port));
+    rsx! {
+        AgentRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn AgentRecordBodyView(port: AdmPort, holding_slug: String, id: String) -> Element {
+    agent_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn agent_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -3919,6 +4607,19 @@ struct PoolCreateDraft {
 
 #[allow(non_snake_case)]
 pub fn GovernanceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}governance", scope_key(&holding_slug, &port));
+    rsx! {
+        GovernanceWorkspaceBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn GovernanceWorkspaceBodyView(port: AdmPort, holding_slug: String) -> Element {
+    governance_workspace_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn governance_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let workspace = use_resource(move || {
         let p = first.clone();
@@ -3928,6 +4629,28 @@ pub fn GovernanceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String)
             Ok((page, access))
         }
     });
+    let detail = use_signal(|| None::<(RecordKind, String)>);
+    let back = {
+        Callback::new(move |_: MouseEvent| {
+            let mut detail = detail;
+            detail.set(None);
+        })
+    };
+    let dismiss_assignment = {
+        let detail = detail;
+        let workspace = workspace;
+        Callback::new(move |_: ()| {
+            let mut detail = detail;
+            detail.set(None);
+            let mut w = workspace;
+            w.restart();
+        })
+    };
+    let close_assignment = {
+        let dismiss_assignment = dismiss_assignment.clone();
+        Callback::new(move |_: MouseEvent| dismiss_assignment.call(()))
+    };
+    let open_detail = detail.read().clone();
     let name = use_signal(String::new);
     let purpose = use_signal(String::new);
     let draft = use_signal(|| None::<AgentCreateDraft>);
@@ -4155,18 +4878,103 @@ pub fn GovernanceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String)
     let pool_receipt_now = pool_receipt.read().clone();
     let pool_failed_now = pool_failed.read().clone();
     let pool_ready = pool_create_ready(&pool_name_now, &pool_members_now);
+    let list_ready = matches!(view((*got).as_ref()), View::Ready(_));
+    let listed: Vec<String> = match view((*got).as_ref()) {
+        View::Ready((page, _)) => page
+            .assignments
+            .iter()
+            .map(|row| row.id.clone())
+            .collect(),
+        _ => Vec::new(),
+    };
+    let assignment_overlay_id = assignment_overlay(&open_detail, list_ready, &listed);
+    let assignment_open = assignment_overlay_id.is_some();
+    let esc_assignment = dismiss_assignment;
     rsx! {
         div { class: "ad-root",
+            onkeydown: move |evt| {
+                if evt.key() == Key::Named(NamedKey::Escape) && assignment_open {
+                    esc_assignment.call(());
+                }
+            },
             style { "{CSS}" }
-            {head("Agent governance", &holding_slug)}
-            section { class: "ad-card", aria_label: "Agent governance workspace",
+            match open_detail {
+                Some((RecordKind::AgentPool, id)) => rsx! {
+                    div { class: "ad-actions",
+                        button {
+                            class: "ad-btn ad-btn-ghost",
+                            onclick: back,
+                            "Back to Agent governance"
+                        }
+                    }
+                    {PoolRecord(port.clone(), holding_slug.clone(), id)}
+                },
+                Some((RecordKind::AgentAssignment, _)) => rsx! {
+                    {head("Agent governance", &holding_slug)}
+                    section { class: "ad-card", aria_label: "Agent governance workspace",
+                        match view((*got).as_ref()) {
+                            View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                            View::Fail(error) => fail_block(error, retry),
+                            View::Ready((page, _access)) => rsx! { {governance_view(page, detail)} },
+                        }
+                    }
+                    if let Some(overlay_id) = &assignment_overlay_id {
+                        style { ".ad-overlay-backdrop{{position:fixed;inset:0;background:rgba(10,15,26,.45);z-index:40}}.ad-overlay{{position:fixed;top:0;right:0;height:100%;width:min(560px,100%);overflow:auto;z-index:41;margin:0;border-radius:0}}" }
+                        div {
+                            class: "ad-overlay-backdrop",
+                            aria_hidden: "true",
+                            onclick: close_assignment.clone(),
+                        }
+                        aside {
+                            class: "ad-card ad-overlay",
+                            role: "dialog",
+                            aria_modal: "true",
+                            aria_label: "Agent assignment",
+                            div { class: "ad-actions",
+                                button {
+                                    class: "ad-btn ad-btn-ghost",
+                                    aria_label: "Close agent assignment",
+                                    onclick: close_assignment.clone(),
+                                    "Close"
+                                }
+                                button {
+                                    class: "ad-btn ad-btn-ghost",
+                                    onclick: close_assignment.clone(),
+                                    "Back to Agent governance"
+                                }
+                            }
+                            {AssignmentRecord(port.clone(), holding_slug.clone(), overlay_id.clone())}
+                            div { class: "ad-actions",
+                                button {
+                                    class: "ad-btn ad-btn-ghost",
+                                    onclick: close_assignment,
+                                    "Cancel"
+                                }
+                            }
+                        }
+                    }
+                },
+                Some((RecordKind::AgentVersion, id)) => rsx! {
+                    div { class: "ad-actions",
+                        button {
+                            class: "ad-btn ad-btn-ghost",
+                            onclick: back,
+                            "Back to Agent governance"
+                        }
+                    }
+                    {VersionRecord(port.clone(), holding_slug.clone(), id)}
+                },
+                Some(_) => rsx! {},
+                None => rsx! {
+                    {head("Agent governance", &holding_slug)}
+                    section { class: "ad-card", aria_label: "Agent governance workspace",
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready((page, access)) => {
                         let ready = agent_create_ready(&name_now, &purpose_now);
                         rsx! {
-                            {governance_view(page)}
+                            {governance_view(page, detail)}
                             div { class: "ad-actions",
                                 h2 { class: "ad-h2", "New agent" }
                                 label { class: "ad-label", for: "ad-agent-name", "Name" }
@@ -4261,6 +5069,8 @@ pub fn GovernanceWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String)
                     },
                 }
             }
+                },
+            }
         }
     }
 }
@@ -4275,6 +5085,22 @@ struct IamAssignmentDraft {
 
 #[allow(non_snake_case)]
 pub fn IamAssignmentRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!(
+        "{}\u{1f}iam-assignment\u{1f}{id}",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        IamAssignmentRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn IamAssignmentRecordBodyView(port: AdmPort, holding_slug: String, id: String) -> Element {
+    iam_assignment_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn iam_assignment_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -4654,6 +5480,9 @@ fn invitation_row_actions(
             let mut want = want;
             let mut receipt = receipt;
             let mut failed = failed;
+            if want.read().is_some() {
+                return;
+            }
             let Some(want_now) = invitation_want(true, &person_id, &invitation_id) else {
                 return;
             };
@@ -4669,6 +5498,9 @@ fn invitation_row_actions(
             let mut want = want;
             let mut receipt = receipt;
             let mut failed = failed;
+            if want.read().is_some() {
+                return;
+            }
             let Some(want_now) = invitation_want(false, &person_id, &invitation_id) else {
                 return;
             };
@@ -4701,6 +5533,19 @@ fn invitation_row_actions(
 
 #[allow(non_snake_case)]
 pub fn IamWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}iam", scope_key(&holding_slug, &port));
+    rsx! {
+        IamWorkspaceBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn IamWorkspaceBodyView(port: AdmPort, holding_slug: String) -> Element {
+    iam_workspace_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn iam_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let workspace = use_resource(move || {
         let p = first.clone();
@@ -5066,6 +5911,11 @@ pub fn IamWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Ele
             }
         }
     });
+    let seventh = port.clone();
+    let people = use_resource(move || {
+        let p = seventh.clone();
+        async move { p.get_technology_organization().await }
+    });
     let on_role_save = {
         let role_id = role_id;
         let role_name = role_name;
@@ -5081,6 +5931,9 @@ pub fn IamWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Ele
             let mut role_want = role_want;
             let mut role_receipt = role_receipt;
             let mut role_failed = role_failed;
+            if role_want.read().is_some() {
+                return;
+            }
             let Some(want) = iam_role_want(
                 &role_id.read().clone(),
                 &role_name.read().clone(),
@@ -5108,6 +5961,9 @@ pub fn IamWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Ele
             let mut review_want = review_want;
             let mut review_receipt = review_receipt;
             let mut review_failed = review_failed;
+            if review_want.read().is_some() {
+                return;
+            }
             let Some(want) = iam_review_want(
                 &review_id.read().clone(),
                 &review_version.read().clone(),
@@ -5132,6 +5988,9 @@ pub fn IamWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Ele
             let mut review_want = review_want;
             let mut review_receipt = review_receipt;
             let mut review_failed = review_failed;
+            if review_want.read().is_some() {
+                return;
+            }
             let Some(want) = iam_review_want(
                 &review_id.read().clone(),
                 &review_version.read().clone(),
@@ -5157,6 +6016,9 @@ pub fn IamWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Ele
             let mut invite_want = invite_want;
             let mut invite_receipt = invite_receipt;
             let mut invite_failed = invite_failed;
+            if invite_want.read().is_some() {
+                return;
+            }
             let Some(want) = invite_send_want(
                 &invite_person.read().clone(),
                 &invite_role.read().clone(),
@@ -5181,6 +6043,9 @@ pub fn IamWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Ele
             let mut draft = draft;
             let mut receipt = receipt;
             let mut failed = failed;
+            if draft.read().is_some() {
+                return;
+            }
             let user_now = user_id.read().clone();
             let version_now = member_version.read().clone();
             let reason_now = reason.read().clone();
@@ -5208,6 +6073,9 @@ pub fn IamWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Ele
             let mut draft = draft;
             let mut receipt = receipt;
             let mut failed = failed;
+            if draft.read().is_some() {
+                return;
+            }
             let user_now = user_id.read().clone();
             let version_now = member_version.read().clone();
             let reason_now = reason.read().clone();
@@ -5235,6 +6103,9 @@ pub fn IamWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Ele
             let mut draft = draft;
             let mut receipt = receipt;
             let mut failed = failed;
+            if draft.read().is_some() {
+                return;
+            }
             let user_now = user_id.read().clone();
             let version_now = member_version.read().clone();
             let reason_now = reason.read().clone();
@@ -5320,6 +6191,11 @@ pub fn IamWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Ele
         let mut invitations = invitations;
         invitations.restart();
     });
+    let people_now = people.read();
+    let people_retry = Callback::new(move |_: ()| {
+        let mut people = people;
+        people.restart();
+    });
     let invite_refresh = {
         let failed = invite_failed;
         Callback::new(move |_: ()| {
@@ -5383,6 +6259,11 @@ pub fn IamWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Ele
                         );
                         rsx! {
                             {iam_workspace_view(page)}
+                            match view((*people_now).as_ref()) {
+                                View::Wait => rsx! { h2 { class: "ad-h2", "People" } p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                                View::Fail(error) => rsx! { h2 { class: "ad-h2", "People" } {fail_block(error, people_retry)} },
+                                View::Ready(org) => rsx! { {account_people_view(org, page)} },
+                            }
                             h2 { class: "ad-h2", "Cross-company automation" }
                             {row_list(&automation_boundary_rows(access))}
                             if let Some(note) = automation_manage_note(access) {
@@ -5765,6 +6646,19 @@ struct TechFieldSyncDraft {
 
 #[allow(non_snake_case)]
 pub fn TechnologyWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}technology", scope_key(&holding_slug, &port));
+    rsx! {
+        TechnologyWorkspaceBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn TechnologyWorkspaceBodyView(port: AdmPort, holding_slug: String) -> Element {
+    technology_workspace_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn technology_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let workspace = use_resource(move || {
         let p = first.clone();
@@ -6885,6 +7779,64 @@ struct BrandSaveDraft {
     key: String,
 }
 
+#[allow(non_snake_case)]
+pub fn DirectoryObjectsScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}directory-objects", scope_key(&holding_slug, &port));
+    rsx! {
+        DirectoryObjectsBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn DirectoryObjectsBodyView(port: AdmPort, holding_slug: String) -> Element {
+    directory_objects_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn directory_objects_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let access_r = use_resource(move || {
+        let p = first.clone();
+        async move { p.access().await }
+    });
+    let got = access_r.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = access_r;
+        r.restart();
+    });
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Directory objects", &holding_slug)}
+            section { class: "ad-card", aria_label: "Directory objects workspace",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(access) => {
+                        let read_note = dir_objects_read_note(access);
+                        let manage_note = if read_note.is_none() {
+                            dir_objects_manage_note(access)
+                        } else {
+                            None
+                        };
+                        rsx! {
+                            if let Some(note) = &read_note {
+                                p { class: "ad-muted", role: "alert", "{note}" }
+                            }
+                            if let Some(note) = &manage_note {
+                                p { class: "ad-muted", "{note}" }
+                            }
+                            if read_note.is_none() {
+                                p { class: "ad-muted", "No directory objects are available in this workspace yet." }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 struct BrandLockDraft {
     category: BrandCategory,
@@ -6897,6 +7849,19 @@ struct BrandLockDraft {
 
 #[allow(non_snake_case)]
 pub fn BrandWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}brand", scope_key(&holding_slug, &port));
+    rsx! {
+        BrandWorkspaceBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn BrandWorkspaceBodyView(port: AdmPort, holding_slug: String) -> Element {
+    brand_workspace_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn brand_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let workspace = use_resource(move || {
         let p = first.clone();
@@ -7407,6 +8372,22 @@ struct BrandDecisionDraft {
 
 #[allow(non_snake_case)]
 pub fn BrandDraftRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!(
+        "{}\u{1f}brand-draft\u{1f}{id}",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        BrandDraftRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn BrandDraftRecordBodyView(port: AdmPort, holding_slug: String, id: String) -> Element {
+    brand_draft_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn brand_draft_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -7899,6 +8880,22 @@ struct BrandRollbackDraft {
 
 #[allow(non_snake_case)]
 pub fn BrandVersionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!(
+        "{}\u{1f}brand-version\u{1f}{id}",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        BrandVersionRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn BrandVersionRecordBodyView(port: AdmPort, holding_slug: String, id: String) -> Element {
+    brand_version_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn brand_version_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -8126,6 +9123,19 @@ struct BillingDeleteDraft {
 
 #[allow(non_snake_case)]
 pub fn BillingWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}billing", scope_key(&holding_slug, &port));
+    rsx! {
+        BillingWorkspaceBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn BillingWorkspaceBodyView(port: AdmPort, holding_slug: String) -> Element {
+    billing_workspace_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn billing_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let workspace = use_resource(move || {
         let p = first.clone();
@@ -8708,6 +9718,22 @@ pub fn BillingWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) ->
 
 #[allow(non_snake_case)]
 pub fn BillingCostRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!(
+        "{}\u{1f}billing-cost\u{1f}{id}",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        BillingCostRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn BillingCostRecordBodyView(port: AdmPort, holding_slug: String, id: String) -> Element {
+    billing_cost_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn billing_cost_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -8897,6 +9923,22 @@ pub fn BillingCostRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: Str
 
 #[allow(non_snake_case)]
 pub fn BillingStatementRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!(
+        "{}\u{1f}billing-statement\u{1f}{id}",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        BillingStatementRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn BillingStatementRecordBodyView(port: AdmPort, holding_slug: String, id: String) -> Element {
+    billing_statement_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn billing_statement_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -9030,6 +10072,19 @@ fn readiness_evidence_input(
 
 #[allow(non_snake_case)]
 pub fn ReadinessWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}readiness", scope_key(&holding_slug, &port));
+    rsx! {
+        ReadinessWorkspaceBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn ReadinessWorkspaceBodyView(port: AdmPort, holding_slug: String) -> Element {
+    readiness_workspace_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn readiness_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let workspace = use_resource(move || {
         let p = first.clone();
@@ -9696,18 +10751,124 @@ pub fn ReadinessWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) 
     }
 }
 
-fn usage_view(row: &ExecutiveUsage) -> Element {
-    let rows = vec![usage_row(row)];
+fn usage_select_row(
+    row: &Row,
+    kind: RecordKind,
+    detail: Signal<Option<(RecordKind, String)>>,
+) -> Element {
+    let view_label = row_view_label(row);
+    let id = row.id.clone();
+    let open = {
+        let id = id.clone();
+        Callback::new(move |_: MouseEvent| {
+            let mut detail = detail;
+            detail.set(usage_detail(kind, &id));
+        })
+    };
+    rsx! {
+        li { class: "ad-row",
+            span { class: "ad-row-title", "{row.title}" }
+            span { class: "ad-muted", "{row.sub}" }
+            if !row.amount.is_empty() {
+                span { class: "ad-row-amount", "{row.amount}" }
+            }
+            span { class: "ad-row-actions",
+                button {
+                    class: "ad-btn ad-btn-ghost",
+                    aria_label: "{view_label}",
+                    onclick: open,
+                    "View"
+                }
+            }
+        }
+    }
+}
+
+fn usage_view(
+    row: &ExecutiveUsage,
+    detail: Signal<Option<(RecordKind, String)>>,
+) -> Element {
+    let group = usage_group_row(row);
+    let item = usage_row(row);
     rsx! {
         div { class: "ad-actions",
-            p { class: "ad-label", "Generation jobs" }
-            {row_list(&rows)}
+            h2 { class: "ad-h2", "Company usage" }
+            ul { class: "ad-list",
+                {usage_select_row(&group, RecordKind::UsageGroup, detail)}
+            }
+            h2 { class: "ad-h2", "Generation jobs" }
+            ul { class: "ad-list",
+                {usage_select_row(&item, RecordKind::UsageItem, detail)}
+            }
+        }
+    }
+}
+
+fn position_view(
+    workspace: &TechnologyOrganizationWorkspace,
+    row: &TechnologyOrganizationPosition,
+) -> Element {
+    let status = if row.active { "Active" } else { "Inactive" };
+    let company = organization_node_name(workspace, Some(&row.company_id));
+    let branch = organization_node_name(workspace, row.branch_id.as_deref());
+    let department = organization_node_name(workspace, row.department_id.as_deref());
+    let level = position_level_name(workspace, row);
+    let reports_to = position_reports_to(workspace, row);
+    let holders = position_holders(workspace, &row.id);
+    let requirements = row.requirements.as_deref().unwrap_or("");
+    rsx! {
+        div {
+            dl { class: "ad-fields",
+                {field("Title", &row.title)}
+                {field("Status", status)}
+                {field("Company", &company)}
+                {field("Branch", &branch)}
+                {field("Department", &department)}
+                {field("Level", &level)}
+                {field("Reports to", &reports_to)}
+                {field("Chief executive", if row.is_ceo { "Yes" } else { "No" })}
+                {field("Roster required", if row.roster_required { "Yes" } else { "No" })}
+                {field("Requirements", requirements)}
+                {field("Version", &row.version.to_string())}
+            }
+            if let Some(note) = position_manage_note(workspace.can_manage) {
+                p { class: "ad-muted", "{note}" }
+            }
+            h2 { class: "ad-h2", "People in this position" }
+            if holders.is_empty() {
+                p { class: "ad-muted", "No people hold this position yet." }
+            } else {
+                {row_list(&holders)}
+            }
+        }
+    }
+}
+
+fn usage_record_view(row: &ExecutiveUsage) -> Element {
+    rsx! {
+        dl { class: "ad-fields",
+            {field("Company", &row.company_id)}
+            {field("Month", &row.month)}
+            {field("Generation jobs", &row.generation_jobs.to_string())}
         }
     }
 }
 
 #[allow(non_snake_case)]
 pub fn UsageWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}usage", scope_key(&holding_slug, &port));
+    rsx! {
+        UsageWorkspaceBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn UsageWorkspaceBodyView(port: AdmPort, holding_slug: String) -> Element {
+    usage_workspace_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn usage_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let access = use_resource(move || {
         let p = first.clone();
@@ -9715,6 +10876,13 @@ pub fn UsageWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> E
     });
     let mut month = use_signal(String::new);
     let mut asked = use_signal(|| None::<String>);
+    let detail = use_signal(|| None::<(RecordKind, String)>);
+    let back = {
+        Callback::new(move |_: MouseEvent| {
+            let mut detail = detail;
+            detail.set(None);
+        })
+    };
     let second = port.clone();
     let usage = use_resource(move || {
         let p = second.clone();
@@ -9729,11 +10897,14 @@ pub fn UsageWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> E
     let load = {
         let month = month;
         let mut asked = asked;
+        let detail = detail;
         Callback::new(move |_: MouseEvent| {
             let now = month.read().trim().to_owned();
             if !usage_ready(&now) {
                 return;
             }
+            let mut detail = detail;
+            detail.set(None);
             asked.set(Some(now));
         })
     };
@@ -9750,11 +10921,35 @@ pub fn UsageWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> E
         u.restart();
     });
     let asked_now = asked.read().clone();
+    let open_detail = detail.read().clone();
     rsx! {
         div { class: "ad-root",
             style { "{CSS}" }
-            {head("Platform usage", &holding_slug)}
-            section { class: "ad-card", aria_label: "Executive usage workspace",
+            match open_detail {
+                Some((RecordKind::UsageGroup, id)) => rsx! {
+                    div { class: "ad-actions",
+                        button {
+                            class: "ad-btn ad-btn-ghost",
+                            onclick: back,
+                            "Back to Platform usage"
+                        }
+                    }
+                    {UsageGroupRecord(port.clone(), holding_slug.clone(), id)}
+                },
+                Some((RecordKind::UsageItem, id)) => rsx! {
+                    div { class: "ad-actions",
+                        button {
+                            class: "ad-btn ad-btn-ghost",
+                            onclick: back,
+                            "Back to Platform usage"
+                        }
+                    }
+                    {UsageItemRecord(port.clone(), holding_slug.clone(), id)}
+                },
+                Some(_) => rsx! {},
+                None => rsx! {
+                    {head("Platform usage", &holding_slug)}
+                    section { class: "ad-card", aria_label: "Executive usage workspace",
                 match view((*got_access).as_ref()) {
                     View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
                     View::Fail(error) => fail_block(error, access_retry),
@@ -9796,10 +10991,186 @@ pub fn UsageWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> E
                                 View::Ready(None) => rsx! {
                                     p { class: "ad-muted", "Enter a month, then load the executive generation job count for this company." }
                                 },
-                                View::Ready(Some(row)) => rsx! { {usage_view(row)} },
+                                View::Ready(Some(row)) => rsx! { {usage_view(row, detail)} },
                             }
                         }
                     },
+                }
+            }
+                },
+            }
+        }
+    }
+}
+
+pub fn CommercialPackagesScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let scope = format!(
+        "{}\u{1f}commercial-packages",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        CommercialPackagesBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn CommercialPackagesBodyView(port: AdmPort, holding_slug: String) -> Element {
+    commercial_packages_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn commercial_packages_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let access = use_resource(move || {
+        let p = first.clone();
+        async move { p.access().await }
+    });
+    let got_access = access.read();
+    let access_retry = Callback::new(move |_: ()| {
+        let mut a = access;
+        a.restart();
+    });
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Manage Company packages", &holding_slug)}
+            section { class: "ad-card", aria_label: "Company packages workspace",
+                match view((*got_access).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, access_retry),
+                    View::Ready(access) => {
+                        let note = pkg_read_note(access);
+                        rsx! {
+                            if let Some(note) = &note {
+                                p { class: "ad-muted", role: "alert", "{note}" }
+                            }
+                            if note.is_none() {
+                                p { class: "ad-muted", role: "alert", "The native Commercial package service is unavailable." }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PositionRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!(
+        "{}\u{1f}technology-position\u{1f}{id}",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        PositionRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn PositionRecordBodyView(port: AdmPort, holding_slug: String, id: String) -> Element {
+    position_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn position_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_technology_organization().await }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let body = match view((*got).as_ref()) {
+        View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+        View::Fail(error) => fail_block(error, retry),
+        View::Ready(workspace) => match organization_position(workspace, &id) {
+            Some(row) => position_view(workspace, row),
+            None => not_found("Position"),
+        },
+    };
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Position", &holding_slug)}
+            section { class: "ad-card", aria_label: "Position record",
+                {body}
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn UsageGroupRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!(
+        "{}\u{1f}usage-group\u{1f}{id}",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        UsageGroupRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn UsageGroupRecordBodyView(port: AdmPort, holding_slug: String, id: String) -> Element {
+    usage_record_body(port.0, holding_slug, id, "Company usage")
+}
+
+#[allow(non_snake_case)]
+pub fn UsageItemRecord(port: Arc<dyn AdminPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!(
+        "{}\u{1f}usage-item\u{1f}{id}",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        UsageItemRecordBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn UsageItemRecordBodyView(port: AdmPort, holding_slug: String, id: String) -> Element {
+    usage_record_body(port.0, holding_slug, id, "Usage")
+}
+
+#[allow(non_snake_case)]
+fn usage_record_body(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    id: String,
+    title: &'static str,
+) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            match usage_month_of(&want) {
+                Some(month) => {
+                    let row = p.get_executive_usage(month).await?;
+                    Ok(usage_selected(&row, &want))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head(title, &holding_slug)}
+            section { class: "ad-card", aria_label: "Usage record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(row)) => rsx! { {usage_record_view(row)} },
+                    View::Ready(None) => not_found(title),
                 }
             }
         }
@@ -9868,6 +11239,19 @@ fn ops_detail_view(workspace: &OperationsWorkspace) -> Element {
 
 #[allow(non_snake_case)]
 pub fn OperationsWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}operations", scope_key(&holding_slug, &port));
+    rsx! {
+        OperationsWorkspaceBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn OperationsWorkspaceBodyView(port: AdmPort, holding_slug: String) -> Element {
+    operations_workspace_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let workspace = use_resource(move || {
         let p = first.clone();
@@ -10480,7 +11864,9 @@ pub fn GovernanceSection(
     if let Some((kind, id)) = section_detail(detail_kind, detail_id.clone()) {
         return match kind {
             RecordKind::AgentPool => PoolRecord(port, holding_slug, id),
-            RecordKind::AgentAssignment => AssignmentRecord(port, holding_slug, id),
+            RecordKind::AgentAssignment => {
+                AssignmentRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
             RecordKind::AgentVersion => VersionRecord(port, holding_slug, id),
             _ => not_found_page("Agent record not found", &holding_slug),
         };
@@ -10557,10 +11943,29 @@ pub fn TechnologySection(
     detail_kind: Option<RecordKind>,
     detail_id: Option<String>,
 ) -> Element {
+    if let Some((kind, id)) = section_detail(detail_kind, detail_id.clone()) {
+        return match kind {
+            RecordKind::Position => PositionRecord(port, holding_slug, id),
+            _ => not_found_page("Technology record not found", &holding_slug),
+        };
+    }
     if detail_kind.is_some() || detail_id.is_some() {
         return not_found_page("Technology record not found", &holding_slug);
     }
     TechnologyWorkspaceScreen(port, holding_slug)
+}
+
+#[allow(non_snake_case)]
+pub fn DirectoryObjectsSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    detail_kind: Option<RecordKind>,
+    detail_id: Option<String>,
+) -> Element {
+    if detail_kind.is_some() || detail_id.is_some() {
+        return not_found_page("Directory object not found", &holding_slug);
+    }
+    DirectoryObjectsScreen(port, holding_slug)
 }
 
 #[allow(non_snake_case)]
@@ -10570,6 +11975,13 @@ pub fn UsageSection(
     detail_kind: Option<RecordKind>,
     detail_id: Option<String>,
 ) -> Element {
+    if let Some((kind, id)) = section_detail(detail_kind, detail_id.clone()) {
+        return match kind {
+            RecordKind::UsageGroup => UsageGroupRecord(port, holding_slug, id),
+            RecordKind::UsageItem => UsageItemRecord(port, holding_slug, id),
+            _ => not_found_page("Usage record not found", &holding_slug),
+        };
+    }
     if detail_kind.is_some() || detail_id.is_some() {
         return not_found_page("Usage record not found", &holding_slug);
     }
@@ -10603,6 +12015,18 @@ pub fn OperationsSection(
     OperationsWorkspaceScreen(port, holding_slug)
 }
 
+pub fn CommercialPackagesSection(
+    port: Arc<dyn AdminPort>,
+    holding_slug: String,
+    detail_kind: Option<RecordKind>,
+    detail_id: Option<String>,
+) -> Element {
+    if detail_kind.is_some() || detail_id.is_some() {
+        return not_found_page("Company package record not found", &holding_slug);
+    }
+    CommercialPackagesScreen(port, holding_slug)
+}
+
 pub fn AdminSection(
     port: Arc<dyn AdminPort>,
     holding_slug: String,
@@ -10614,13 +12038,18 @@ pub fn AdminSection(
             RecordKind::AgentInvocation => InvocationRecord(port, holding_slug, id),
             RecordKind::AgentSession => SessionRecord(port, holding_slug, id),
             RecordKind::AgentPool => PoolRecord(port, holding_slug, id),
-            RecordKind::AgentAssignment => AssignmentRecord(port, holding_slug, id),
+            RecordKind::AgentAssignment => {
+                AssignmentRecordSection(port, holding_slug, id, "overview".to_owned())
+            }
             RecordKind::AgentVersion => VersionRecord(port, holding_slug, id),
             RecordKind::IamAssignment => IamAssignmentRecord(port, holding_slug, id),
             RecordKind::BrandDraft => BrandDraftRecord(port, holding_slug, id),
             RecordKind::BrandVersion => BrandVersionRecord(port, holding_slug, id),
             RecordKind::BillingCost => BillingCostRecord(port, holding_slug, id),
             RecordKind::BillingStatement => BillingStatementRecord(port, holding_slug, id),
+            RecordKind::UsageGroup => UsageGroupRecord(port, holding_slug, id),
+            RecordKind::UsageItem => UsageItemRecord(port, holding_slug, id),
+            RecordKind::Position => PositionRecord(port, holding_slug, id),
             _ => not_found_page("Record not found", &holding_slug),
         };
     }
@@ -10667,6 +12096,310 @@ mod tests {
             directory_manage: true,
             ..Access::none()
         }
+    }
+
+    struct ScopeStub;
+
+    impl AdminPort for ScopeStub {
+        fn get_record<'a>(
+            &'a self,
+            _kind: RecordKind,
+            _id: &'a str,
+        ) -> crate::port::Fut<'a, Option<crate::port::RecordDetail>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    #[test]
+    fn scope_key_tracks_port_instance_and_slug() {
+        let first: Arc<dyn AdminPort> = Arc::new(ScopeStub);
+        let same = first.clone();
+        let switched: Arc<dyn AdminPort> = Arc::new(ScopeStub);
+        assert_eq!(scope_key("acme", &first), scope_key("acme", &same));
+        assert_ne!(scope_key("acme", &first), scope_key("acme", &switched));
+        assert_ne!(scope_key("acme", &first), scope_key("north", &first));
+    }
+
+    #[test]
+    fn scope_key_differs_for_new_port_after_old_dropped() {
+        let first: Arc<dyn AdminPort> = Arc::new(ScopeStub);
+        let alias = Arc::clone(&first);
+        let stale = scope_key("acme", &first);
+        assert_eq!(stale, scope_key("acme", &alias));
+        drop(first);
+        drop(alias);
+        let second: Arc<dyn AdminPort> = Arc::new(ScopeStub);
+        let fresh = scope_key("acme", &second);
+        assert_eq!(fresh, scope_key("acme", &second));
+        assert_ne!(stale, fresh);
+    }
+
+    #[test]
+    fn port_scope_does_not_retain_old_port() {
+        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+        struct DropStub(Arc<AtomicBool>);
+
+        impl Drop for DropStub {
+            fn drop(&mut self) {
+                self.0.store(true, AtomicOrdering::SeqCst);
+            }
+        }
+
+        impl AdminPort for DropStub {
+            fn get_record<'a>(
+                &'a self,
+                _kind: RecordKind,
+                _id: &'a str,
+            ) -> crate::port::Fut<'a, Option<crate::port::RecordDetail>> {
+                Box::pin(async move { Ok(None) })
+            }
+        }
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let first: Arc<dyn AdminPort> = Arc::new(DropStub(Arc::clone(&dropped)));
+        let alias = Arc::clone(&first);
+        let stale = port_scope(&first);
+        assert_eq!(stale, port_scope(&alias));
+        assert!(!dropped.load(AtomicOrdering::SeqCst));
+        drop(alias);
+        assert!(!dropped.load(AtomicOrdering::SeqCst));
+        drop(first);
+        assert!(dropped.load(AtomicOrdering::SeqCst));
+        let second: Arc<dyn AdminPort> = Arc::new(ScopeStub);
+        let fresh = port_scope(&second);
+        assert_ne!(stale, fresh);
+        assert_eq!(fresh, port_scope(&second));
+    }
+
+    #[test]
+    fn every_screen_entry_is_keyed_by_scope() {
+        let source = include_str!("screens.rs");
+        assert_eq!(source.matches(&format!("{} {{ key:", "BodyView")).count(), 25);
+    }
+
+    #[test]
+    fn evidence_detail_accepts_only_evidence_kinds_with_id() {
+        assert_eq!(
+            evidence_detail(RecordKind::AgentInvocation, "ai-1"),
+            Some((RecordKind::AgentInvocation, "ai-1".to_owned()))
+        );
+        assert_eq!(
+            evidence_detail(RecordKind::AgentSession, "s-1"),
+            Some((RecordKind::AgentSession, "s-1".to_owned()))
+        );
+        assert_eq!(evidence_detail(RecordKind::AgentPool, "p-1"), None);
+        assert_eq!(evidence_detail(RecordKind::AgentSession, ""), None);
+        assert_eq!(evidence_detail(RecordKind::AgentSession, "  "), None);
+    }
+
+    #[test]
+    fn session_load_clears_denied_and_stale_only() {
+        assert!(session_load_clears(&AdminError::Unauthorized));
+        assert!(session_load_clears(&AdminError::Forbidden));
+        assert!(session_load_clears(&AdminError::NotFound));
+        assert!(session_load_clears(&AdminError::Conflict("stale".into())));
+        assert!(session_load_clears(&AdminError::Unavailable(
+            "company mismatch in Agent evidence response".into()
+        )));
+        assert!(!session_load_clears(&AdminError::Invalid(
+            "record id is required".into()
+        )));
+    }
+
+    #[test]
+    fn iam_submit_callbacks_guard_pending_want() {
+        let source = include_str!("screens.rs");
+        let row = &source[source.find("fn invitation_row_actions(").unwrap()
+            ..source.find("pub fn IamWorkspaceScreen").unwrap()];
+        assert_eq!(row.matches("want.read().is_some()").count(), 2);
+        let start = source.find("let on_role_save").unwrap();
+        let rest = &source[start..];
+        let submits = &source[start..start + rest.find("let got = workspace.read();").unwrap()];
+        assert_eq!(submits.matches("role_want.read().is_some()").count(), 1);
+        assert_eq!(submits.matches("review_want.read().is_some()").count(), 2);
+        assert_eq!(submits.matches("invite_want.read().is_some()").count(), 1);
+        assert_eq!(submits.matches("draft.read().is_some()").count(), 3);
+        let first = invitation_want(true, "user-1", "inv-1").unwrap();
+        let retry = invitation_want(true, "user-1", "inv-1").unwrap();
+        assert_eq!(first.key, retry.key);
+    }
+
+    #[test]
+    fn governance_detail_accepts_only_governance_kinds_with_id() {
+        assert_eq!(
+            governance_detail(RecordKind::AgentPool, "p-1"),
+            Some((RecordKind::AgentPool, "p-1".to_owned()))
+        );
+        assert_eq!(
+            governance_detail(RecordKind::AgentAssignment, "a-1"),
+            Some((RecordKind::AgentAssignment, "a-1".to_owned()))
+        );
+        assert_eq!(
+            governance_detail(RecordKind::AgentVersion, "v-1"),
+            Some((RecordKind::AgentVersion, "v-1".to_owned()))
+        );
+        assert_eq!(governance_detail(RecordKind::AgentInvocation, "ai-1"), None);
+        assert_eq!(governance_detail(RecordKind::IamAssignment, "iam-1"), None);
+        assert_eq!(governance_detail(RecordKind::AgentPool, ""), None);
+        assert_eq!(governance_detail(RecordKind::AgentPool, "  "), None);
+    }
+
+    #[test]
+    fn assignment_overlay_retains_authorized_list_and_denies_stale() {
+        let open = Some((RecordKind::AgentAssignment, "asg-1".to_owned()));
+        let listed = vec!["asg-1".to_owned()];
+        assert_eq!(
+            assignment_overlay(&open, true, &listed),
+            Some("asg-1".to_owned())
+        );
+        assert_eq!(assignment_overlay(&open, false, &listed), None);
+        assert_eq!(assignment_overlay(&open, true, &[]), None);
+        assert_eq!(
+            assignment_overlay(&open, true, &["asg-2".to_owned()]),
+            None
+        );
+        assert_eq!(
+            assignment_overlay(
+                &Some((RecordKind::AgentPool, "pool-1".to_owned())),
+                true,
+                &["pool-1".to_owned()]
+            ),
+            None
+        );
+        assert_eq!(
+            assignment_overlay(
+                &Some((RecordKind::AgentAssignment, "  ".to_owned())),
+                true,
+                &["  ".to_owned()]
+            ),
+            None
+        );
+        assert_eq!(assignment_overlay(&None, true, &listed), None);
+        assert!(session_load_clears(&AdminError::Unauthorized));
+        assert!(session_load_clears(&AdminError::Forbidden));
+        assert!(session_load_clears(&AdminError::Conflict("stale".into())));
+        let row = Assignment {
+            id: "asg-1".to_owned(),
+            company_id: "co-1".to_owned(),
+            agent_version_id: "av-1".to_owned(),
+            version_number: 1,
+            agent_name: "Agent One".to_owned(),
+            pool_id: None,
+            user_id: Some("u-1".to_owned()),
+            scope_path: "holding".to_owned(),
+            status: "active".to_owned(),
+            created_by: "creator-1".to_owned(),
+            revoked_by: None,
+            version: 1,
+            created_at: 0,
+            updated_at: 0,
+        };
+        assert!(assignment_action_note(&Access::none(), &row).is_some());
+        let granted = Access {
+            ai_manage: true,
+            ..Access::none()
+        };
+        assert_eq!(assignment_action_note(&granted, &row), None);
+    }
+
+    #[test]
+    fn assignment_record_section_allows_overview_only() {
+        assert!(assignment_record_section_ok(""));
+        assert!(assignment_record_section_ok("overview"));
+        assert!(!assignment_record_section_ok("history"));
+        assert!(!assignment_record_section_ok("documents"));
+        assert!(!assignment_record_section_ok("tasks"));
+        assert!(!assignment_record_section_ok("Overview"));
+        assert!(!assignment_record_section_ok(" overview"));
+    }
+
+    #[test]
+    fn assignment_record_section_denies_unknown_before_record_render() {
+        let source = include_str!("screens.rs");
+        let section = &source[source.find("pub fn AssignmentRecordSection(").unwrap()
+            ..source.find("struct VersionDraft").unwrap()];
+        assert!(section.contains("assignment_record_section_ok(&section)"));
+        assert!(section.contains("governance_detail(RecordKind::AgentAssignment, &id)"));
+        let denied = section.find("not_found_page(\"Agent assignment not found\"").unwrap();
+        let delegated = section.find("AssignmentRecord(port, holding_slug, id)").unwrap();
+        assert!(denied < delegated);
+        let governance = &source[source.find("pub fn GovernanceSection(").unwrap()
+            ..source.find("pub fn IamSection(").unwrap()];
+        assert_eq!(
+            governance
+                .matches("AssignmentRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+        let admin = &source[source.find("pub fn AdminSection(").unwrap()
+            ..source.find("pub fn AdminEntry(").unwrap()];
+        assert_eq!(
+            admin
+                .matches("AssignmentRecordSection(port, holding_slug, id, \"overview\".to_owned())")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn assignment_overlay_escape_dismisses_and_refreshes_workspace() {
+        let source = include_str!("screens.rs");
+        let dismiss = &source[source.find("let dismiss_assignment").unwrap()
+            ..source.find("let close_assignment").unwrap()];
+        assert!(dismiss.contains("detail.set(None)"));
+        assert!(dismiss.contains("w.restart()"));
+        let branch_start = source
+            .find("Some((RecordKind::AgentAssignment, _))")
+            .unwrap();
+        let overlay_pos = source.find("let assignment_overlay_id").unwrap();
+        assert!(overlay_pos < branch_start);
+        let lead = &source[overlay_pos..branch_start];
+        let root_pos = lead.find("div { class: \"ad-root\",").unwrap();
+        let handler = &lead[root_pos..];
+        assert!(handler.contains("onkeydown:"));
+        assert!(handler.contains("esc_assignment.call(())"));
+        assert!(handler.contains("assignment_open"));
+        let rest = &source[branch_start..];
+        let branch =
+            &rest[..rest.find("Some((RecordKind::AgentVersion, id))").unwrap()];
+        assert!(!branch.contains("onkeydown:"));
+        assert!(!branch.contains("esc_assignment.call(())"));
+        assert!(branch.contains("assignment_overlay_id"));
+    }
+
+    #[test]
+    fn row_view_label_distinguishes_assignments_by_target() {
+        let assignment = |id: &str, pool_id: &str| Assignment {
+            id: id.to_owned(),
+            company_id: "co-1".to_owned(),
+            agent_version_id: "av-1".to_owned(),
+            version_number: 1,
+            agent_name: "Agent One".to_owned(),
+            pool_id: Some(pool_id.to_owned()),
+            user_id: None,
+            scope_path: "holding".to_owned(),
+            status: "active".to_owned(),
+            created_by: "creator-1".to_owned(),
+            revoked_by: None,
+            version: 1,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let first = assignment_row(&assignment("a-1", "pool-1"));
+        let second = assignment_row(&assignment("a-2", "pool-2"));
+        assert_eq!(first.title, second.title);
+        assert_eq!(first.sub, second.sub);
+        assert_ne!(row_view_label(&first), row_view_label(&second));
+        assert_eq!(row_view_label(&first), "View · Agent One · active · holding · pool-1");
+        assert_eq!(row_view_label(&second), "View · Agent One · active · holding · pool-2");
+        let bare = Row {
+            id: "p-1".to_owned(),
+            title: "Pool One".to_owned(),
+            sub: "active · p-1".to_owned(),
+            amount: String::new(),
+        };
+        assert_eq!(row_view_label(&bare), "View · Pool One · active · p-1");
     }
 
     #[test]
@@ -10732,6 +12465,41 @@ mod tests {
     }
 
     #[test]
+    fn dir_objects_notes_gate_read_scope_and_manage() {
+        let allowed = Access {
+            iam_read: true,
+            directory_manage: true,
+            scope_kind: Some("holding".to_owned()),
+            ..Access::none()
+        };
+        assert_eq!(dir_objects_read_note(&allowed), None);
+        assert_eq!(dir_objects_manage_note(&allowed), None);
+        let note = dir_objects_read_note(&Access::none()).expect("iam.read required");
+        assert!(note.contains("iam.read"), "{note}");
+        for scope in ["branch", "department"] {
+            let scoped = Access {
+                iam_read: true,
+                scope_kind: Some(scope.to_owned()),
+                ..Access::none()
+            };
+            let note = dir_objects_read_note(&scoped).expect("holding scope required");
+            assert!(note.contains("holding workspace"), "{note}");
+        }
+        let unreported = Access {
+            iam_read: true,
+            ..Access::none()
+        };
+        assert!(dir_objects_read_note(&unreported).is_some());
+        let view_note = dir_objects_manage_note(&Access {
+            iam_read: true,
+            scope_kind: Some("holding".to_owned()),
+            ..Access::none()
+        })
+        .expect("manage required");
+        assert!(view_note.contains("iam.directory.manage"), "{view_note}");
+    }
+
+    #[test]
     fn usage_gate_matches_platform_roles() {
         for role in ["platform_admin", "platform_auditor"] {
             let access = Access {
@@ -10776,6 +12544,168 @@ mod tests {
         assert_eq!(mapped.title, "2026-06");
         assert_eq!(mapped.sub, "co1");
         assert_eq!(mapped.amount, "42");
+    }
+
+    #[test]
+    fn usage_detail_accepts_only_usage_kinds_with_id() {
+        assert_eq!(
+            usage_detail(RecordKind::UsageGroup, "co1:2026-06"),
+            Some((RecordKind::UsageGroup, "co1:2026-06".to_owned()))
+        );
+        assert_eq!(
+            usage_detail(RecordKind::UsageItem, "co1:2026-06"),
+            Some((RecordKind::UsageItem, "co1:2026-06".to_owned()))
+        );
+        assert_eq!(usage_detail(RecordKind::BillingCost, "co1:2026-06"), None);
+        assert_eq!(usage_detail(RecordKind::UsageItem, ""), None);
+        assert_eq!(usage_detail(RecordKind::UsageGroup, "  "), None);
+    }
+
+    #[test]
+    fn usage_group_and_item_selection_stays_scoped() {
+        let row = ExecutiveUsage {
+            company_id: "co1".into(),
+            month: "2026-06".into(),
+            generation_jobs: 42,
+        };
+        let group = usage_group_row(&row);
+        let item = usage_row(&row);
+        assert_eq!(group.id, "co1:2026-06");
+        assert_eq!(group.title, "co1");
+        assert_eq!(group.sub, "2026-06");
+        assert_eq!(group.amount, item.amount);
+        assert_eq!(usage_month_of("co1:2026-06"), Some("2026-06"));
+        assert_eq!(usage_month_of("co1"), None);
+        assert_eq!(usage_month_of(":2026-06"), None);
+        assert_eq!(usage_month_of("co1:2026-13"), None);
+        assert_eq!(usage_selected(&row, "co1:2026-06"), Some(row.clone()));
+        assert_eq!(usage_selected(&row, "co2:2026-06"), None);
+        assert_eq!(usage_selected(&row, "co1:2026-07"), None);
+    }
+
+    #[test]
+    fn usage_month_trims_and_splits_on_last_colon() {
+        let row = ExecutiveUsage {
+            company_id: "a:b".into(),
+            month: "2026-06".into(),
+            generation_jobs: 7,
+        };
+        assert_eq!(usage_month_of("co1: 2026-06 "), Some("2026-06"));
+        assert_eq!(usage_month_of("a:b:2026-06"), Some("2026-06"));
+        assert_eq!(usage_month_of("a:b:2026-13"), None);
+        assert_eq!(usage_month_of("a:b:"), None);
+        assert_eq!(usage_selected(&row, "a:b:2026-06"), Some(row.clone()));
+        assert_eq!(usage_selected(&row, "a:b: 2026-06 "), None);
+    }
+
+    #[test]
+    fn usage_deep_links_and_workspace_replacement_are_structured() {
+        let source = include_str!("screens.rs");
+        let admin = &source[source.find("pub fn AdminSection(").unwrap()
+            ..source.find("pub fn AdminEntry(").unwrap()];
+        assert_eq!(
+            admin.matches("RecordKind::UsageGroup => UsageGroupRecord").count(),
+            1
+        );
+        assert_eq!(
+            admin.matches("RecordKind::UsageItem => UsageItemRecord").count(),
+            1
+        );
+        let body = &source[source.find("fn usage_workspace_body(").unwrap()
+            ..source.find("pub fn UsageGroupRecord(").unwrap()];
+        assert!(body.contains("None => rsx! {\n"));
+        assert_eq!(body.matches("head(\"Platform usage\"").count(), 1);
+        assert!(
+            body.find("None => rsx! {").unwrap()
+                < body.find("head(\"Platform usage\"").unwrap()
+        );
+    }
+
+    #[test]
+    fn position_record_selects_exact_position_and_holders() {
+        let person = |person_id: &str, position_id: Option<&str>| crate::port::TechnologyOrganizationPerson {
+            person_id: person_id.into(),
+            user_id: None,
+            legal_name: format!("Person {person_id}"),
+            email: None,
+            engagement_id: format!("eng-{person_id}"),
+            engagement_version: 1,
+            person_version: 1,
+            company_id: "co1".into(),
+            branch_id: None,
+            department_id: None,
+            position_id: position_id.map(ToOwned::to_owned),
+            manager_person_id: None,
+            level_id: Some("lvl-6".into()),
+            level_number: Some(6),
+            level_name: Some("Staff".into()),
+            status: "active".into(),
+            person_status: "active".into(),
+            start_date: "2026-01-05".into(),
+            end_date: None,
+            job_title: "Clerk".into(),
+            issues: Vec::new(),
+        };
+        let position = |id: &str, title: &str, reports_to: Option<&str>| crate::port::TechnologyOrganizationPosition {
+            id: id.into(),
+            company_id: "co1".into(),
+            branch_id: None,
+            department_id: Some("dept-1".into()),
+            title: title.into(),
+            level_id: "lvl-6".into(),
+            level_number: 6,
+            reports_to_position_id: reports_to.map(ToOwned::to_owned),
+            requirements: None,
+            is_ceo: false,
+            roster_required: true,
+            active: true,
+            version: 3,
+        };
+        let workspace = TechnologyOrganizationWorkspace {
+            company_id: "co1".into(),
+            actor_id: "actor-1".into(),
+            can_manage: false,
+            can_move_people: false,
+            people: vec![person("p-1", Some("pos-1")), person("p-2", Some("pos-2")), person("p-3", None)],
+            positions: vec![position("pos-1", "Clerk", Some("pos-2")), position("pos-2", "Lead", None)],
+            nodes: vec![crate::port::TechnologyOrganizationNode {
+                id: "dept-1".into(),
+                kind: "department".into(),
+                slug: "ops".into(),
+                display_name: "Operations".into(),
+                branch_id: None,
+                status: "active".into(),
+                hierarchy_revision: 1,
+            }],
+            levels: vec![crate::port::TechnologyOrganizationLevel {
+                id: "lvl-6".into(),
+                name: "Staff".into(),
+                level_number: 6,
+            }],
+        };
+        let row = organization_position(&workspace, "pos-1").expect("position");
+        assert_eq!(row.title, "Clerk");
+        assert_eq!(organization_position(&workspace, "pos-1 "), None);
+        assert_eq!(organization_position(&workspace, "missing"), None);
+        assert_eq!(position_reports_to(&workspace, row), "Lead");
+        assert_eq!(position_level_name(&workspace, row), "Staff");
+        assert_eq!(organization_node_name(&workspace, row.department_id.as_deref()), "Operations");
+        let holders = position_holders(&workspace, "pos-1");
+        assert_eq!(holders.len(), 1);
+        assert_eq!(holders[0].title, "Person p-1");
+        assert!(position_holders(&workspace, "pos-2")[0].title == "Person p-2");
+        assert!(position_holders(&workspace, "unassigned").is_empty());
+        assert!(position_manage_note(false).expect("denied note").contains("cannot change"));
+        assert_eq!(position_manage_note(true), None);
+        let source = include_str!("screens.rs");
+        let technology = &source[source.find("pub fn TechnologySection(").unwrap()
+            ..source.find("pub fn DirectoryObjectsSection(").unwrap()];
+        assert_eq!(technology.matches("RecordKind::Position => PositionRecord").count(), 1);
+        let body = &source[source.find("fn position_record_body(").unwrap()
+            ..source.find("pub fn UsageGroupRecord(").unwrap()];
+        assert!(body.contains("p.get_technology_organization().await"));
+        assert!(body.contains("fail_block(error, retry)"));
+        assert!(body.contains("not_found(\"Position\")"));
     }
 
     fn readiness_workspace(user_id: &str, permissions: &[&str]) -> ReadinessWorkspace {
@@ -11139,5 +13069,241 @@ mod tests {
         assert_eq!(ops_slot_rows(&workspace).len(), 1);
         assert_eq!(ops_holding_rows(&workspace).len(), 1);
         assert_eq!(ops_dead_rows(&workspace.holdings[0]).len(), 1);
+    }
+
+    #[test]
+    fn pkg_read_note_denies_without_platform_authority() {
+        assert_eq!(
+            pkg_read_note(&Access::none()),
+            Some(
+                "Current Platform Commercial authority is required to review or change Company packages."
+                    .into()
+            )
+        );
+        let auditor = Access {
+            role: Some("platform_auditor".into()),
+            ..Access::none()
+        };
+        assert_eq!(pkg_read_note(&auditor), None);
+        let admin = Access {
+            role: Some("platform_admin".into()),
+            ..Access::none()
+        };
+        assert_eq!(pkg_read_note(&admin), None);
+        let owner = Access {
+            role: Some("holding_owner".into()),
+            ..Access::none()
+        };
+        assert!(pkg_read_note(&owner).is_some());
+    }
+
+    #[test]
+    fn pkg_text_and_period_ready_match_manager_bounds() {
+        assert!(!pkg_text_ready("ab"));
+        assert!(pkg_text_ready("abc"));
+        assert!(pkg_text_ready(&"x".repeat(1000)));
+        assert!(!pkg_text_ready(&"x".repeat(1001)));
+        assert!(!pkg_text_ready("  ab  "));
+        assert!(pkg_period_ready("2026-01-01T08:00", ""));
+        assert!(pkg_period_ready("2026-01-01T08:00", "2026-01-01T08:00"));
+        assert!(!pkg_period_ready("2026-01-01T08:00", "2026-01-01T07:59"));
+        assert!(pkg_period_ready("2024-02-29T23:59:59", "2024-03-01T00:00"));
+        assert!(!pkg_period_ready("2023-02-29T00:00", ""));
+        assert!(!pkg_period_ready("2026-13-01T00:00", ""));
+        assert!(!pkg_period_ready("2026-01-01T24:00", ""));
+        assert!(!pkg_period_ready("2026-01-01 08:00", ""));
+        assert!(!pkg_period_ready("", ""));
+    }
+
+    #[test]
+    fn pkg_state_and_draft_ready_match_manager_rules() {
+        assert_eq!(pkg_state_note(None, "active"), None);
+        assert!(pkg_state_note(None, "draining").is_some());
+        assert!(pkg_state_note(None, "inactive").is_some());
+        assert!(pkg_state_note(Some("active"), "inactive").is_some());
+        assert_eq!(pkg_state_note(Some("active"), "draining"), None);
+        assert_eq!(pkg_state_note(Some("draining"), "inactive"), None);
+        assert!(pkg_state_note(Some("active"), "retired").is_some());
+        assert!(pkg_draft_ready(
+            Some("active"),
+            "draining",
+            "2026-01-01T08:00",
+            "",
+            "reason",
+            "evidence"
+        ));
+        assert!(!pkg_draft_ready(
+            None,
+            "draining",
+            "2026-01-01T08:00",
+            "",
+            "reason",
+            "evidence"
+        ));
+        assert!(!pkg_draft_ready(
+            None,
+            "active",
+            "2026-01-01T08:00",
+            "",
+            "ab",
+            "evidence"
+        ));
+        assert!(!pkg_draft_ready(
+            None,
+            "active",
+            "2026-01-01T08:00",
+            "2025-12-31T08:00",
+            "reason",
+            "evidence"
+        ));
+    }
+
+    #[test]
+    fn pkg_apply_and_key_bind_the_reviewed_draft() {
+        assert!(pkg_apply_note(false, true, true).is_some());
+        assert!(pkg_apply_note(true, false, true).is_some());
+        assert!(pkg_apply_note(true, true, false).is_some());
+        assert_eq!(pkg_apply_note(true, true, true), None);
+        let key = pkg_key(
+            "h001",
+            "c1",
+            "pkg-a",
+            2,
+            "active",
+            "2026-01-01T08:00",
+            "",
+            3,
+            "reason",
+            "evidence",
+        );
+        assert_eq!(
+            key,
+            pkg_key(
+                "h001",
+                "c1",
+                "pkg-a",
+                2,
+                "active",
+                "2026-01-01T08:00",
+                "",
+                3,
+                "reason",
+                "evidence"
+            )
+        );
+        assert_ne!(
+            key,
+            pkg_key(
+                "h001",
+                "c2",
+                "pkg-a",
+                2,
+                "active",
+                "2026-01-01T08:00",
+                "",
+                3,
+                "reason",
+                "evidence"
+            )
+        );
+        assert_ne!(
+            key,
+            pkg_key(
+                "h001",
+                "c1",
+                "pkg-a",
+                2,
+                "active",
+                "2026-01-01T08:00",
+                "",
+                4,
+                "reason",
+                "evidence"
+            )
+        );
+    }
+
+    #[test]
+    fn account_people_rows_dedup_person_and_join_assignment_count() {
+        let person = |person_id: &str,
+                      user_id: Option<&str>,
+                      email: Option<&str>,
+                      person_status: &str|
+         -> crate::port::TechnologyOrganizationPerson {
+            crate::port::TechnologyOrganizationPerson {
+                person_id: person_id.into(),
+                user_id: user_id.map(ToOwned::to_owned),
+                legal_name: format!("Person {person_id}"),
+                email: email.map(ToOwned::to_owned),
+                engagement_id: format!("eng-{person_id}"),
+                engagement_version: 1,
+                person_version: 1,
+                company_id: "co1".into(),
+                branch_id: None,
+                department_id: None,
+                position_id: None,
+                manager_person_id: None,
+                level_id: None,
+                level_number: None,
+                level_name: None,
+                status: "active".into(),
+                person_status: person_status.into(),
+                start_date: "2026-01-05".into(),
+                end_date: None,
+                job_title: "Clerk".into(),
+                issues: Vec::new(),
+            }
+        };
+        let assignment = |id: &str, user_id: &str| IamAssignment {
+            id: id.into(),
+            user_id: user_id.into(),
+            role: "employee".into(),
+            company_id: "co1".into(),
+            branch_id: None,
+            valid_from: 1,
+            valid_until: 2,
+            revoked_at: None,
+            version: 1,
+            scope_kind: "holding".into(),
+            scope_node_id: None,
+            source: "manual".into(),
+            active: true,
+        };
+        let org = TechnologyOrganizationWorkspace {
+            company_id: "co1".into(),
+            actor_id: "actor-1".into(),
+            can_manage: false,
+            can_move_people: false,
+            people: vec![
+                person("p-1", Some("u-1"), Some("ada@example.test"), "active"),
+                person("p-1", Some("u-1"), Some("ada@example.test"), "active"),
+                person("p-2", None, None, "suspended"),
+            ],
+            positions: Vec::new(),
+            nodes: Vec::new(),
+            levels: Vec::new(),
+        };
+        let iam = IamWorkspace {
+            assignments: vec![
+                assignment("asg-1", "u-1"),
+                assignment("asg-2", "u-1"),
+                assignment("asg-3", "u-other"),
+            ],
+            roles: Vec::new(),
+            evaluated_at: 0,
+            current_assignment_id: "asg-9".into(),
+            current_user_id: "actor-1".into(),
+            scope_kind: "holding".into(),
+            scope_node_id: None,
+        };
+        let rows = account_people_rows(&org, &iam);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "p-1");
+        assert_eq!(rows[0].title, "Person p-1");
+        assert_eq!(rows[0].sub, "ada@example.test · Employee · active · u-1");
+        assert_eq!(rows[0].amount, "2");
+        assert_eq!(rows[1].id, "p-2");
+        assert_eq!(rows[1].sub, "No email · Employee · suspended · No account");
+        assert_eq!(rows[1].amount, "");
     }
 }

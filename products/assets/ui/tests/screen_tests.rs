@@ -20,7 +20,8 @@ use erpx_assets_product_ui::port::{
 };
 use erpx_assets_product_ui::screens::{
     Custody, FinancialIntent, FinancialSetupIntent, PlanIntent, WorkIntent, account_row,
-    approve_blocker, asset_event_row, asset_page_rows, asset_rows, chart_row, complete_input_error,
+    approve_blocker, asset_event_row, asset_page_rows, asset_pick_after_detail, asset_rows,
+    chart_row, complete_input_error,
     condition_blocker, condition_input_error, condition_key, consumption_row, create_blocker,
     create_branches, create_departments, create_finance_options, create_input_error, create_key,
     create_plan_blocker, create_work_blocker, create_work_input_error, custody_assets,
@@ -34,16 +35,22 @@ use erpx_assets_product_ui::screens::{
     financial_open_periods, financial_period_input_error, financial_rate_input_error,
     financial_recognize_input_error, financial_row, financial_rows, financial_setup_blocker,
     financial_setup_label, has_next_page, issue_blocker, issue_input_error, link_blocker,
-    link_candidates, link_input_error, link_key, lot_label, maintenance_reference_row, milli_text,
+    link_candidates, link_input_error, link_key, linked_register_rows, lot_label,
+    maintenance_reference_row, milli_text,
     minor_decimal, money, named_detail, next_shown, period_row, place_blocker, place_input_error,
     place_intent_error, place_key, place_stale_blocker, plan_action_blocker, plan_action_label,
     plan_after_status,
     plan_allowed_actions, plan_blocker, plan_is_owner, plan_key, plan_page_rows, plan_row,
     plan_rows, plan_save_input_error, prerequisites_blocker, quantity_milli_of, rate_row,
-    retire_blocker, retire_input_error, retire_key, retire_renewable, retryable, revise_blocker,
+    record_unavailable, register_href, register_prompt_detail, register_prompt_trusted,
+    register_prompt_visible,
+    retire_blocker,
+    retire_input_error, retire_key, retire_renewable, retryable, revise_blocker,
     same_create_financial, same_create_plan, same_create_work, same_financial_intent,
     same_financial_setup_intent, same_plan_intent, same_revise_plan, same_work_intent,
-    schedule_input_error, scheduled_label, scheduled_text, shown_count, spare_choice_label,
+    schedule_input_error, scheduled_label, scheduled_text, selected_asset_detail,
+    selected_financial_detail,
+    shown_count, spare_choice_label,
     spare_choices, spare_lots_for, work_action_blocker, work_action_label, work_after_status,
     work_allowed_actions, work_asset_label, work_blocker, work_can_act, work_datetime_ms,
     work_is_owner, work_key, work_page_rows, work_reason_error, work_rows,
@@ -1113,6 +1120,54 @@ fn http_get_asset_detail_sections_forbidden_and_replay() {
     assert_eq!(calls.len(), 2);
     assert!(calls.iter().all(|call| call.0 == "GET"));
     assert_eq!(calls[0].1, calls[1].1);
+}
+
+#[test]
+fn http_asset_detail_after_role_downgrade_hides_stale_detail() {
+    let picked = Some("ast1".to_owned());
+    let port = http(Rec::new(200, detail_body()));
+    let authorized = Ok(run(port.get_asset_detail("ast1")).expect("authorized detail read"));
+    assert_eq!(
+        selected_asset_detail(&picked, Some(&authorized)).map(|view| view.asset.id.as_str()),
+        Some("ast1")
+    );
+    assert_eq!(asset_pick_after_detail(&picked, Some(&authorized)), picked);
+    let downgraded_port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let downgraded_error = run(downgraded_port.get_asset_detail("ast1"))
+        .expect_err("detail read after role downgrade must fail");
+    assert_eq!(downgraded_error, AssetsError::Forbidden);
+    assert!(record_unavailable(&downgraded_error));
+    let downgraded = Err(downgraded_error);
+    assert!(selected_asset_detail(&picked, Some(&downgraded)).is_none());
+    assert_eq!(asset_pick_after_detail(&picked, Some(&downgraded)), None);
+    let signed_out_port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let signed_out_error = run(signed_out_port.get_asset_detail("ast1"))
+        .expect_err("detail read after sign-out must fail");
+    assert_eq!(signed_out_error, AssetsError::Unauthorized);
+    assert!(!record_unavailable(&signed_out_error));
+    let signed_out = Err(signed_out_error);
+    assert!(selected_asset_detail(&picked, Some(&signed_out)).is_none());
+    assert_eq!(asset_pick_after_detail(&picked, Some(&signed_out)), picked);
+}
+
+#[test]
+fn standalone_asset_record_hides_substituted_asset_from_saved_link() {
+    let linked = Some("ast-9".to_owned());
+    let substituted = Ok(Some(sample_detail()));
+    assert!(selected_asset_detail(&linked, Some(&substituted)).is_none());
+    let mut matching = sample_detail();
+    matching.asset.id = "ast-9".to_owned();
+    let matching = Ok(Some(matching));
+    assert_eq!(
+        selected_asset_detail(&linked, Some(&matching)).map(|view| view.asset.id.as_str()),
+        Some("ast-9")
+    );
 }
 
 #[test]
@@ -2254,6 +2309,193 @@ fn http_two_windows_keep_separate_company_and_branch_contexts() {
         header(&sent_b.2, "x-erpx-workspace-department"),
         Some("ops")
     );
+}
+
+#[test]
+fn http_switching_window_on_shared_port_replaces_company_context() {
+    let body = r#"{"data":{"items":[],"canCreate":false},"context":{}}"#;
+    let rec = Rec::new(200, body);
+    let first = Context::new(
+        "co-a",
+        "asg-a",
+        1,
+        1,
+        Some("bkk".to_owned()),
+        Some("ops".to_owned()),
+    )
+    .expect("context a")
+    .with_module("assets")
+    .with_destination("assets")
+    .with_proof("proof-a");
+    let port = HttpAssetsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("x-erpx-context-company".to_owned(), "stale".to_owned())],
+        rec.clone(),
+    )
+    .with_context(first);
+    run(port.list_assets()).expect("page a");
+    assert!(Context::new("", "asg-b", 2, 4, None, None).is_none());
+    assert!(Context::new("co-b", "", 2, 4, None, None).is_none());
+    assert_eq!(rec.calls().len(), 1);
+    let second =
+        Context::new("co-b", "asg-b", 2, 4, None, None).expect("context b");
+    let port = port.with_context(second);
+    run(port.list_assets()).expect("page b");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assets"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co-a"));
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/assets"
+    );
+    let sent = &calls[1].2;
+    assert_eq!(header(sent, "x-erpx-context-company"), Some("co-b"));
+    assert_eq!(header(sent, "x-erpx-context-assignment"), Some("asg-b"));
+    assert_eq!(header(sent, "x-erpx-context-revision"), Some("2"));
+    assert_eq!(
+        header(sent, "x-erpx-context-assignment-version"),
+        Some("4")
+    );
+    assert_eq!(header(sent, "x-erpx-workspace-branch"), None);
+    assert_eq!(header(sent, "x-erpx-workspace-department"), None);
+    assert_eq!(header(sent, "x-erpx-context-module"), None);
+    assert_eq!(header(sent, "x-erpx-context-destination"), None);
+    assert_eq!(header(sent, "x-erpx-context-proof"), None);
+    assert_eq!(
+        sent.iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-company"))
+            .count(),
+        1
+    );
+    for value in ["co-a", "asg-a", "bkk", "ops", "proof-a"] {
+        assert!(
+            sent.iter().all(|(_, seen)| seen != value),
+            "previous window value {value} leaked after switch"
+        );
+    }
+}
+
+#[test]
+fn http_stale_context_user_never_transmitted_without_valid_replacement() {
+    fn user_values(headers: &[(String, String)]) -> Vec<&str> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    let body = r#"{"data":{"items":[],"canCreate":false},"context":{}}"#;
+    let preload = || {
+        vec![
+            ("X-Erpx-Context-User".to_owned(), "stale-user".to_owned()),
+            ("x-erpx-context-user".to_owned(), "stale-user-2".to_owned()),
+        ]
+    };
+    let rec = Rec::new(200, body);
+    let port = HttpAssetsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        preload(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    run(port.list_assets()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(user_values(&calls[0].2), Vec::<&str>::new());
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), None);
+    let rec = Rec::new(200, body);
+    let port = HttpAssetsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        preload(),
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("");
+    run(port.list_assets()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(user_values(&calls[0].2), Vec::<&str>::new());
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), None);
+    let rec = Rec::new(200, body);
+    let port = HttpAssetsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        preload(),
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("bad\nuser");
+    run(port.list_assets()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(user_values(&calls[0].2), Vec::<&str>::new());
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), None);
+    let rec = Rec::new(200, body);
+    let port = HttpAssetsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        preload(),
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u".repeat(257));
+    run(port.list_assets()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(user_values(&calls[0].2), Vec::<&str>::new());
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), None);
+    let rec = Rec::new(200, body);
+    let port = HttpAssetsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        preload(),
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u-1");
+    run(port.list_assets()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(user_values(&calls[0].2), vec!["u-1"]);
+}
+
+#[test]
+fn http_context_user_replace_valid_with_invalid_then_valid() {
+    fn user_values(headers: &[(String, String)]) -> Vec<&str> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    let body = r#"{"data":{"items":[],"canCreate":false},"context":{}}"#;
+    let rec = Rec::new(200, body);
+    let port = HttpAssetsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("user-a")
+    .with_context_user("bad\nuser");
+    run(port.list_assets()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(user_values(&calls[0].2), Vec::<&str>::new());
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), None);
+    assert!(calls[0].2.iter().all(|(_, value)| value != "user-a"));
+    let port = port.with_context_user("user-c");
+    run(port.list_assets()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(user_values(&calls[1].2), vec!["user-c"]);
+    assert_eq!(header(&calls[1].2, "x-erpx-context-user"), Some("user-c"));
+    assert!(calls[1].2.iter().all(|(_, value)| value != "user-a"));
 }
 
 #[test]
@@ -4510,6 +4752,28 @@ fn http_get_financial_detail_parse_caps() {
 }
 
 #[test]
+fn http_get_financial_detail_denied_register_read_with_links_fails_closed() {
+    let denied = FIN_DETAIL.replace(
+        "\"canReadPhysicalRegister\":true",
+        "\"canReadPhysicalRegister\":false",
+    );
+    let port = http(Rec::new(200, &denied));
+    assert_eq!(
+        run(port.get_financial_detail("fa1")).expect_err("denied register read with links"),
+        AssetsError::Unavailable("financial physical link register mismatch".to_owned())
+    );
+    let denied_empty = denied.replace(
+        "\"physicalLinks\":[{\"id\":\"ast1\",\"code\":\"AST-1\",\"name\":\"Pump\",\"status\":\"in_service\",\"version\":4}]",
+        "\"physicalLinks\":[]",
+    );
+    let port = http(Rec::new(200, &denied_empty));
+    let view = run(port.get_financial_detail("fa1"))
+        .expect("detail read")
+        .expect("some detail");
+    assert!(view.physical_links.is_empty());
+}
+
+#[test]
 fn http_get_financial_detail_unrecognized_in_service_row_is_listed_not_malformed() {
     let body = r#"{"data":{"workspace":{"companyId":"co1","available":true,"contextKey":null,"canCreate":true,"canReadPhysicalRegister":true,"canRegisterPhysical":false,"assets":[],"detail":{"asset":{"id":"fa-live","assetNumber":"FA-LIVE","name":"Live shape","status":"in_service","version":2,"currency":"THB","costMinor":186400,"bookValueMinor":186400,"chartId":"ch1","accountId":"acc1","depreciationAccountId":null,"depreciationExpenseAccountId":null,"residualMinor":0,"usefulLifeMonths":60,"inServiceDate":"2026-01-15","accumulatedDepreciationMinor":0,"activationJournalId":null,"canEdit":false,"canCancel":false,"canRecognize":false,"canPrepareDisposal":false},"disposals":[],"events":[],"depreciations":[],"physicalLinks":[]},"accounts":[],"periods":[],"dimensions":[],"dimensionValues":[],"unavailableReason":null},"prerequisites":{"companyId":"co1","available":true,"contextKey":null,"canCreateChart":false,"canCreateAccount":true,"canCreatePeriod":false,"canConfirmRate":false,"charts":[],"accounts":[],"periods":[],"rates":[],"unavailableReason":null}},"context":{}}"#;
     let rec = Rec::new(200, body);
@@ -4727,6 +4991,7 @@ fn fin_view(
     can_cancel: bool,
     can_recognize: bool,
     can_prepare: bool,
+    can_register_physical: bool,
 ) -> FinancialDetailView {
     FinancialDetailView {
         detail: FinancialDetail {
@@ -4768,6 +5033,7 @@ fn fin_view(
         depreciations: Vec::new(),
         physical_links: Vec::new(),
         context_key: None,
+        can_register_physical,
         accounts: Vec::new(),
         periods: Vec::new(),
         dimensions: Vec::new(),
@@ -4793,11 +5059,11 @@ fn financial_create_blocker_gates_roles() {
 
 #[test]
 fn financial_action_blockers_gate_independent_roles() {
-    let allowed = fin_view(true, true, true, true);
+    let allowed = fin_view(true, true, true, true, true);
     for action in ["edit", "cancel", "recognize", "prepare-disposal"] {
         assert_eq!(financial_action_blocker(&allowed, action), None);
     }
-    let denied = fin_view(false, false, false, false);
+    let denied = fin_view(false, false, false, false, false);
     assert!(
         financial_action_blocker(&denied, "edit")
             .expect("edit blocker")
@@ -4824,10 +5090,34 @@ fn financial_action_blockers_gate_independent_roles() {
     assert_eq!(disposal_blocker(disposal, "cancel"), None);
     assert!(disposal_blocker(disposal, "unknown").is_some());
     assert_eq!(
-        prerequisites_blocker(&fin_view(false, false, false, false).prerequisites),
+        prerequisites_blocker(&fin_view(false, false, false, false, false).prerequisites),
         None
     );
     assert!(prerequisites_blocker(&fin_prereq(false)).is_some());
+}
+
+#[test]
+fn fin_view_register_prompt_gates_on_flag_status_and_links() {
+    let mut ready = fin_view(false, false, false, false, true);
+    ready.detail.status = "in_service".to_owned();
+    assert!(register_prompt_visible(true, &ready));
+    assert!(register_prompt_detail(&ready));
+    assert!(!register_prompt_visible(false, &ready));
+    let mut unflagged = fin_view(false, false, false, false, false);
+    unflagged.detail.status = "in_service".to_owned();
+    assert!(!register_prompt_detail(&unflagged));
+    let draft = fin_view(false, false, false, false, true);
+    assert!(!register_prompt_visible(true, &draft));
+    assert!(!register_prompt_detail(&draft));
+    let mut linked = ready;
+    linked.physical_links.push(FinancialLink {
+        id: "ast1".to_owned(),
+        code: "AST-1".to_owned(),
+        name: "Pump".to_owned(),
+        status: "in_service".to_owned(),
+        version: 4,
+    });
+    assert!(!register_prompt_detail(&linked));
 }
 
 #[test]
@@ -5632,7 +5922,7 @@ fn financial_asset_input_errors_cover_each_field() {
 
 #[test]
 fn financial_recognize_and_disposal_input_errors_gate_roles() {
-    let mut view = fin_view(false, false, true, true);
+    let mut view = fin_view(false, false, true, true, false);
     view.dimensions = vec![DimensionOption {
         id: "dim1".to_owned(),
         code: "dept".to_owned(),
@@ -8329,4 +8619,95 @@ fn second_page_denied_surfaces_forbidden() {
     assert!(calls[0].1.ends_with("/assets"));
     assert!(!calls[0].1.contains("page"));
     assert!(!calls[0].1.contains("offset"));
+}
+
+#[test]
+fn parsed_financial_detail_links_to_register_and_restores_selected_pick() {
+    let body = FIN_DETAIL.replace(
+        "\"id\":\"ast1\",\"code\":\"AST-1\"",
+        "\"id\":\"ast:1.2\",\"code\":\"AST-1\"",
+    );
+    let port = http(Rec::new(200, &body));
+    let view = run(port.get_financial_detail("fa1"))
+        .expect("detail read")
+        .expect("some detail");
+    let rows = linked_register_rows("acme", &view.physical_links);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "ast:1.2");
+    assert_eq!(
+        rows[0].amount,
+        "/holdings/acme/services/assets/register/ast%3A1%2E2"
+    );
+    let picked = Some("fa1".to_owned());
+    let current = Ok(Some(view));
+    assert_eq!(
+        selected_financial_detail(&picked, Some(&current))
+            .map(|restored| restored.detail.id.as_str()),
+        Some("fa1")
+    );
+    let foreign = Some("fa-other".to_owned());
+    assert!(selected_financial_detail(&foreign, Some(&current)).is_none());
+    let denied = Err(AssetsError::Forbidden);
+    assert!(selected_financial_detail(&picked, Some(&denied)).is_none());
+    let down = Err(AssetsError::Unavailable("down".to_owned()));
+    assert!(selected_financial_detail(&picked, Some(&down)).is_none());
+}
+
+#[test]
+fn parsed_financial_page_and_detail_trust_register_prompt_only_on_matching_context() {
+    let key = fin_ctx_key();
+    let page_body = FIN_PAGE
+        .replace("\"contextKey\":null", &format!("\"contextKey\":\"{key}\""))
+        .replace(
+            "\"canRegisterPhysical\":false",
+            "\"canRegisterPhysical\":true",
+        );
+    let port = http(Rec::new(200, &page_body));
+    let page = run(port.list_financial()).expect("financial page");
+    assert!(page.available);
+    assert!(page.can_read_physical_register);
+    assert!(page.can_register_physical);
+    assert_eq!(page.context_key.as_deref(), Some(key.as_str()));
+    assert_eq!(
+        register_href("acme", None),
+        Some("/holdings/acme/services/assets/register".to_owned())
+    );
+    let detail_body = FIN_DETAIL
+        .replace("\"contextKey\":null", &format!("\"contextKey\":\"{key}\""))
+        .replace(
+            "\"canRegisterPhysical\":false",
+            "\"canRegisterPhysical\":true",
+        )
+        .replace(
+            "\"assetNumber\":\"FA-1\",\"name\":\"Pump\",\"status\":\"draft\"",
+            "\"assetNumber\":\"FA-1\",\"name\":\"Pump\",\"status\":\"in_service\"",
+        )
+        .replace(
+            "\"physicalLinks\":[{\"id\":\"ast1\",\"code\":\"AST-1\",\"name\":\"Pump\",\"status\":\"in_service\",\"version\":4}]",
+            "\"physicalLinks\":[]",
+        );
+    let port = http(Rec::new(200, &detail_body));
+    let view = run(port.get_financial_detail("fa1"))
+        .expect("detail read")
+        .expect("some detail");
+    assert_eq!(view.detail.status, "in_service");
+    assert!(view.can_register_physical);
+    assert!(view.physical_links.is_empty());
+    assert_eq!(view.context_key.as_deref(), Some(key.as_str()));
+    assert!(register_prompt_trusted(Some(&page), &view));
+    assert!(register_prompt_detail(&view));
+    assert!(!register_prompt_trusted(None, &view));
+    let foreign_key = "b".repeat(64);
+    let foreign_body = FIN_PAGE
+        .replace(
+            "\"contextKey\":null",
+            &format!("\"contextKey\":\"{foreign_key}\""),
+        )
+        .replace(
+            "\"canRegisterPhysical\":false",
+            "\"canRegisterPhysical\":true",
+        );
+    let port = http(Rec::new(200, &foreign_body));
+    let foreign_page = run(port.list_financial()).expect("foreign financial page");
+    assert!(!register_prompt_trusted(Some(&foreign_page), &view));
 }

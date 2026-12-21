@@ -17,9 +17,11 @@ use erpx_people_product_ui::port::{
     OvertimePreviewRequest, PayslipComponent, PayslipDetail, PayslipItem, PayslipPage, PeopleError,
     PeoplePort, Person, PersonPage, RelationshipApplied, RelationshipApply, RelationshipChange,
     RelationshipOrganization, RelationshipPreview, RelationshipSubject, RelationshipTeam,
-    RelationshipUnit, RelationshipsSnapshot, RosterAssignment, RosterCommand, RosterData,
-    RosterPurchase, RosterRequest, RosterShift, RosterWeek, Run, RunApprove, RunCreate, RunPage,
-    clock_ok, org_definition_ok, valid_local_time, valid_monday,
+    LifecycleCase, LifecycleData, LifecycleOwner, LifecycleSettings, LifecycleTask,
+    PayrollMonthRow, RelationshipUnit, RelationshipsSnapshot, RosterAssignment, RosterCommand,
+    RosterData, RosterPurchase, RosterRequest, RosterShift, RosterWeek, Run, RunApprove,
+    RunCreate, RunPage, clock_ok, org_definition_ok, payroll_month_ok, valid_local_time,
+    valid_monday,
 };
 use erpx_people_product_ui::screens::{
     BenefitDependentForm, BenefitElectionForm, LeaveForm, OrgDraftForm, OrgMoveForm, OvertimeForm,
@@ -46,9 +48,12 @@ use erpx_people_product_ui::screens::{
     plan_run_create, relationship_organization_row, relationship_preview_note,
     relationship_subject_row, relationship_subject_rows, relationship_team_row, retryable,
     roster_decide_actions, roster_shift_rows, roster_template_rows, run_range, run_rows, run_title,
-    selected_benefit, selected_org_draft, selected_org_move, selected_payslip,
-    selected_relationship_subject, shifts_of_week, statutory_text, window_actions, window_row,
-    window_rows,
+    access_view_kind, access_view_ok, benefit_plan_elections, clearance_case_tasks,
+    clearance_owner_flags, graph_default_kind, graph_kind_ok, graph_kinds, move_review_form,
+    move_review_pair_ok, move_review_supported, payroll_month_currencies, payroll_month_row,
+    payroll_month_rows, selected_benefit, selected_benefit_plan, selected_clearance_case,
+    selected_org_draft, selected_org_move, selected_payslip, selected_relationship_subject,
+    shifts_of_week, statutory_text, window_actions, window_row, window_rows,
 };
 use erpx_people_product_ui::screens::{
     RosterRequestForm, RosterShiftForm, RosterTemplateForm, RosterWeekForm,
@@ -1422,7 +1427,25 @@ fn http_get_person_profile_denied_and_malformed_legs() {
     let bad_person = format!(
         r#"{{"person":{{"id":"person-9","engagement_id":"eng-1","legal_name":"Ada","preferred_name":null}}}}"#
     );
-    for body in [bad_selection, bad_tab, bad_tabs, explorer_leg(&bad_person)] {
+    let missing_id = format!(
+        r#"{{"person":{{"engagement_id":"eng-1","legal_name":"Ada","preferred_name":null}}}}"#
+    );
+    let missing_engagement = format!(
+        r#"{{"person":{{"id":"person-1","legal_name":"Ada","preferred_name":null}}}}"#
+    );
+    let duplicate_tabs = explorer_leg("null").replace(
+        r#""tabs":["Profile","Employment","History"]"#,
+        r#""tabs":["Profile","Profile"]"#,
+    );
+    for body in [
+        bad_selection,
+        bad_tab,
+        bad_tabs,
+        duplicate_tabs,
+        explorer_leg(&bad_person),
+        explorer_leg(&missing_id),
+        explorer_leg(&missing_engagement),
+    ] {
         let rec = Rec::queued(vec![ok(person_leg(PERSON_FULL)), ok(body.clone())]);
         let port = http(rec);
         let err = run(port.get_person_profile("person-1")).expect_err("malformed profile");
@@ -1527,21 +1550,6 @@ fn http_context_user_stamp_reaches_leave_and_roster_once() {
     let port = HttpPeoplePort::new(
         "http://127.0.0.1:4100",
         "acme",
-        vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
-        rec.clone(),
-    )
-    .with_context(ctx())
-    .with_context_user("");
-    run(port.get_leave_summary()).expect("leave summary passthrough");
-    let calls = rec.calls();
-    assert_eq!(
-        header_on(&calls[0], "x-erpx-context-user"),
-        Some("stale-user")
-    );
-    let rec = Rec::new(200, leave_body);
-    let port = HttpPeoplePort::new(
-        "http://127.0.0.1:4100",
-        "acme",
         vec![
             ("x-erpx-context-company".to_owned(), "co-stamped".to_owned()),
             (
@@ -1570,7 +1578,6 @@ fn http_context_user_stamp_reaches_leave_and_roster_once() {
         ("x-erpx-context-revision", "9"),
         ("x-erpx-context-assignment-version", "4"),
         ("x-erpx-workspace-branch", "bkk-stamped"),
-        ("x-erpx-context-user", "u-stamped"),
     ] {
         assert_eq!(
             calls[0]
@@ -1582,6 +1589,165 @@ fn http_context_user_stamp_reaches_leave_and_roster_once() {
             "{name} must reach the native leave read exactly once"
         );
         assert_eq!(header_on(&calls[0], name), Some(value));
+    }
+    assert_eq!(
+        calls[0]
+            .2
+            .iter()
+            .filter(|(seen, _)| seen.eq_ignore_ascii_case("x-erpx-context-user"))
+            .count(),
+        0,
+        "stamped user without explicit selection must be withheld"
+    );
+}
+
+#[test]
+fn http_mixed_case_stale_actor_withheld_without_valid_context_user() {
+    fn user_values<'a>(headers: &'a [(String, String)]) -> Vec<&'a str> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    let leave_body = r#"{"data":{"asOf":1,"setupRequired":true,"setupMessage":"Finish setup.","policy":null,"balances":[],"upcoming":[],"pending":[],"history":[],"holidays":[]}}"#;
+    let mixed = || vec![("X-Erpx-Context-User".to_owned(), "stale-user".to_owned())];
+    let rec = Rec::new(200, leave_body);
+    let port = HttpPeoplePort::new("http://127.0.0.1:4100", "acme", mixed(), rec.clone())
+        .with_context(ctx());
+    run(port.get_leave_summary()).expect("leave summary");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        user_values(&calls[0].2).is_empty(),
+        "missing context user must not send stale actor"
+    );
+    for replacement in ["", "bad\tuser", "\u{fc}ser-1"] {
+        let rec = Rec::new(200, &roster_body());
+        let port = HttpPeoplePort::new("http://127.0.0.1:4100", "acme", mixed(), rec.clone())
+            .with_context(ctx())
+            .with_context_user(replacement);
+        run(port.get_roster("dept-1", "2026-11-23")).expect("roster");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            user_values(&calls[0].2).is_empty(),
+            "invalid context user must not send stale actor"
+        );
+    }
+    let rec = Rec::new(200, r#"{"data":[]}"#);
+    let port = HttpPeoplePort::new("http://127.0.0.1:4100", "acme", mixed(), rec.clone())
+        .with_context(ctx())
+        .with_context_user("u".repeat(257));
+    run(port.list_people()).expect("people page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        user_values(&calls[0].2).is_empty(),
+        "overlong context user must not send stale actor"
+    );
+    let rec = Rec::new(200, leave_body);
+    let port = HttpPeoplePort::new("http://127.0.0.1:4100", "acme", mixed(), rec.clone())
+        .with_context(ctx())
+        .with_context_user("u-1");
+    run(port.get_leave_summary()).expect("leave summary");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(user_values(&calls[0].2), vec!["u-1"]);
+}
+
+#[test]
+fn http_explicit_switch_drops_mixed_case_stale_context_record() {
+    fn values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+        headers
+            .iter()
+            .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    let stale = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    let rec = Rec::new(200, r#"{"data":[]}"#);
+    let port = HttpPeoplePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            stale("X-Erpx-Context-Company", "stale-co"),
+            stale("X-ERPX-CONTEXT-COMPANY", "stale-co-2"),
+            stale("X-Erpx-Context-Assignment", "stale-asg"),
+            stale("X-Erpx-Context-Revision", "99"),
+            stale("X-Erpx-Context-Assignment-Version", "99"),
+            stale("X-Erpx-Workspace-Branch", "stale-branch"),
+            stale("X-Erpx-Workspace-Department", "stale-dept"),
+            stale("X-Erpx-Context-User", "stale-user"),
+            stale("X-Erpx-Context-Role", "stale-role"),
+            stale("X-Erpx-Context-Roles", "stale-roles"),
+            stale("X-Erpx-Context-Module", "stale-module"),
+            stale("X-Erpx-Context-Destination", "stale-dest"),
+            stale("X-Erpx-Context-Proof", "stale-proof"),
+            stale("X-Erpx-Requested-Company", "stale-req"),
+        ],
+        rec.clone(),
+    )
+    .with_context(
+        Context::new(
+            "co-fresh",
+            "asg-fresh",
+            12,
+            6,
+            Some("branch-fresh".to_owned()),
+            Some("dept-fresh".to_owned()),
+        )
+        .expect("fresh context"),
+    )
+    .with_context_user("u-fresh");
+    run(port.list_people()).expect("people page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people-payroll/people-list"
+    );
+    for (name, value) in [
+        ("x-erpx-context-company", "co-fresh"),
+        ("x-erpx-context-assignment", "asg-fresh"),
+        ("x-erpx-context-revision", "12"),
+        ("x-erpx-context-assignment-version", "6"),
+        ("x-erpx-workspace-branch", "branch-fresh"),
+        ("x-erpx-workspace-department", "dept-fresh"),
+        ("x-erpx-context-user", "u-fresh"),
+    ] {
+        assert_eq!(values(&calls[0].2, name), vec![value], "{name}");
+    }
+    for name in [
+        "x-erpx-context-role",
+        "x-erpx-context-roles",
+        "x-erpx-context-module",
+        "x-erpx-context-destination",
+        "x-erpx-context-proof",
+        "x-erpx-requested-company",
+    ] {
+        assert!(values(&calls[0].2, name).is_empty(), "{name}");
+    }
+    for value in [
+        "stale-co",
+        "stale-co-2",
+        "stale-asg",
+        "99",
+        "stale-branch",
+        "stale-dept",
+        "stale-user",
+        "stale-role",
+        "stale-roles",
+        "stale-module",
+        "stale-dest",
+        "stale-proof",
+        "stale-req",
+    ] {
+        assert!(
+            calls[0].2.iter().all(|(_, seen)| seen != value),
+            "stale value {value} must not survive switching"
+        );
     }
 }
 
@@ -2295,7 +2461,7 @@ fn http_ot(transport: Rec) -> HttpPeoplePort<Rec> {
         "acme",
         vec![
             ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
-            ("x-erpx-context-user".to_owned(), "u-1".to_owned()),
+            ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
             (
                 "x-erpx-context-permissions".to_owned(),
                 "people.read".to_owned(),
@@ -2305,6 +2471,7 @@ fn http_ot(transport: Rec) -> HttpPeoplePort<Rec> {
         transport,
     )
     .with_context(ctx())
+    .with_context_user("u-1")
 }
 
 fn overtime_details() -> OvertimeDetails {
@@ -3029,6 +3196,50 @@ fn mock_payslip_list_detail_export_and_gates() {
     let mut item = page.items[0].clone();
     item.employee_name.clear();
     assert_eq!(payslip_row(&item).title, "2026-01-31");
+}
+
+#[test]
+fn http_employee_switch_stale_detail_and_denied_payslip() {
+    let grace_row = PAYSLIP_ROW
+        .replace(r#""id":"payslip-1""#, r#""id":"payslip-2""#)
+        .replace(
+            r#""employeeName":"Ada Lovelace""#,
+            r#""employeeName":"Grace Hopper""#,
+        );
+    let list_body = format!(r#"{{"data":[{PAYSLIP_ROW},{grace_row}]}}"#);
+    let denied =
+        r#"{"error":{"code":"PAYSLIP_FORBIDDEN","message":"No access to this payslip."}}"#;
+    let rec = Rec::queued(vec![
+        Ok((200, list_body)),
+        Ok((200, PAYSLIP_DETAIL.to_owned())),
+        Ok((403, denied.to_owned())),
+    ]);
+    let port = http(rec.clone());
+    let page = run(port.list_payslips()).expect("page");
+    assert_eq!(employees_of(&page), vec!["Ada Lovelace", "Grace Hopper"]);
+    let ada_detail = run(port.get_payslip("payslip-1")).expect("ada detail");
+    assert!(selected_payslip(&ada_detail, "payslip-1"));
+    assert!(can_export(&ada_detail, "payslip-1"));
+    let switched = filter_payslips(&page, "", "Grace Hopper");
+    assert_eq!(switched.len(), 1);
+    assert_eq!(switched[0].id, "payslip-2");
+    assert!(!selected_payslip(&ada_detail, "payslip-2"));
+    assert!(!can_export(&ada_detail, "payslip-2"));
+    assert_eq!(
+        run(port.get_payslip("payslip-2")).expect_err("denied payslip"),
+        PeopleError::Unauthorized
+    );
+    assert!(!selected_payslip(&ada_detail, "payslip-2"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/payroll/payslips/payslip-1"
+    );
+    assert_eq!(
+        calls[2].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/payroll/payslips/payslip-2"
+    );
 }
 
 fn benefits_value() -> serde_json::Value {
@@ -6237,6 +6448,100 @@ fn http_roster_errors_map_honestly() {
 }
 
 #[test]
+fn http_get_roster_wrong_scope_fails_closed() {
+    fn scoped_body(department_id: &str, week_start: &str) -> String {
+        let mut body: serde_json::Value =
+            serde_json::from_str(&roster_body()).expect("roster body parses");
+        body["data"]["departmentId"] = serde_json::json!(department_id);
+        body["data"]["weekStart"] = serde_json::json!(week_start);
+        body["data"]["departments"][0]["id"] = serde_json::json!(department_id);
+        body["data"]["week"]["department_id"] = serde_json::json!(department_id);
+        body["data"]["week"]["week_start"] = serde_json::json!(week_start);
+        body["data"]["weeks"][0]["department_id"] = serde_json::json!(department_id);
+        body["data"]["weeks"][0]["week_start"] = serde_json::json!(week_start);
+        body["data"]["templates"][0]["department_id"] = serde_json::json!(department_id);
+        body["data"]["requests"][0]["department_id"] = serde_json::json!(department_id);
+        body["data"]["shifts"][0]["local_date"] = serde_json::json!(week_start);
+        body.to_string()
+    }
+    let port = http(Rec::new(200, &scoped_body("dept-1", "2026-11-23")));
+    let data = run(port.get_roster("dept-1", "2026-11-23")).expect("matching roster scope");
+    let week_id = data.week.as_ref().expect("selected week").id.clone();
+    let rows = roster_shift_rows(&shifts_of_week(&data, &week_id), &data.assignments);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Morning");
+    assert_eq!(rows[0].amount, "1/2");
+    assert!(rows[0].sub.contains("Anan"));
+    for (department_id, week_start, department, week) in [
+        ("dept-2", "2026-11-23", "dept-1", "2026-11-23"),
+        ("dept-1", "2026-11-30", "dept-1", "2026-11-23"),
+        ("dept-2", "2026-11-23", "dept-1", ""),
+    ] {
+        let port = http(Rec::new(200, &scoped_body(department_id, week_start)));
+        let err = run(port.get_roster(department, week))
+            .expect_err("wrong-scope roster must fail closed");
+        assert_eq!(
+            err,
+            PeopleError::Unavailable("roster scope mismatch".into())
+        );
+    }
+}
+
+#[test]
+fn http_get_posting_prerequisites_scope_pinned() {
+    fn view_body(selection: &str) -> String {
+        format!(
+            r#"{{"data":{{"companyId":"co1","available":true,"contextKey":null,"selection":{selection},"groups":[],"canCreateChart":false,"canCreateAccount":false,"canCreatePeriod":false,"canConfirmRate":false,"charts":[],"accounts":[],"periods":[],"rates":[],"unavailableReason":null}}}}"#
+        )
+    }
+    let grp1 = r#"{"id":"grp-1","name":"Monthly THB","currency":"THB","status":"active"}"#;
+    let grp2 = r#"{"id":"grp-2","name":"Weekly THB","currency":"THB","status":"active"}"#;
+    let rec = Rec::new(200, &view_body(grp1));
+    let port = http(rec.clone());
+    let view = run(port.get_posting_prerequisites(Some("grp-1"))).expect("matching view");
+    assert_eq!(view.company_id, "co1");
+    assert!(view.available);
+    assert_eq!(view.selection.expect("selection").id, "grp-1");
+    assert!(
+        rec.calls()[0]
+            .1
+            .ends_with("/people/payroll/posting-prerequisites?payGroupId=grp-1")
+    );
+
+    let port = http(Rec::new(200, &view_body(grp2)));
+    let err = run(port.get_posting_prerequisites(Some("grp-1")))
+        .expect_err("selection mismatch must fail closed");
+    assert_eq!(
+        err,
+        PeopleError::Unavailable("posting prerequisites scope mismatch".into())
+    );
+
+    let port = http(Rec::new(200, &view_body(grp1)));
+    let err = run(port.get_posting_prerequisites(None))
+        .expect_err("unrequested selection must fail closed");
+    assert_eq!(
+        err,
+        PeopleError::Unavailable("posting prerequisites scope mismatch".into())
+    );
+
+    let port = http(Rec::new(200, &view_body("null")));
+    let view = run(port.get_posting_prerequisites(None)).expect("unselected view");
+    assert!(view.selection.is_none());
+
+    let port = http(Rec::new(200, &view_body("null")));
+    let view = run(port.get_posting_prerequisites(Some("grp-1")))
+        .expect("unavailable group view");
+    assert!(view.selection.is_none());
+
+    let rec = Rec::new(200, &view_body(grp1));
+    let port = http(rec.clone());
+    let err = run(port.get_posting_prerequisites(Some("bad id")))
+        .expect_err("invalid pay group must fail locally");
+    assert_eq!(err, PeopleError::Invalid("pay group id is invalid".into()));
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
 fn http_command_roster_template_shape_replay_and_parse() {
     let ok_body = r#"{"data":{"id":"roster-roster-template-1","version":1}}"#;
     let rec = Rec::queued(vec![
@@ -6794,6 +7099,51 @@ fn roster_gate_and_plan_matrix() {
     assert_eq!(filter_roster_shifts(&data.shifts, "", "cancelled").len(), 0);
     assert_eq!(filter_roster_shifts(&data.shifts, "", "active").len(), 1);
     assert_eq!(roster_template_rows(&[]).len(), 0);
+}
+
+#[test]
+fn roster_other_week_and_stale_version_stay_hidden() {
+    let mut data = sample_roster_data("draft", true, true, None);
+    let mut other = sample_roster_shift("active");
+    other.id = "s-2".to_owned();
+    other.week_id = "wk-2".to_owned();
+    other.name = "Evening".to_owned();
+    other.local_date = "2026-11-30".to_owned();
+    data.shifts.push(other);
+    data.assignments.push(RosterAssignment {
+        id: "a-2".to_owned(),
+        shift_id: "s-2".to_owned(),
+        person_id: "p-2".to_owned(),
+        person_name: "Bua".to_owned(),
+        engagement_id: "eng-2".to_owned(),
+        state: "assigned".to_owned(),
+        version: 1,
+    });
+    data.assignments.push(RosterAssignment {
+        id: "a-3".to_owned(),
+        shift_id: "s-1".to_owned(),
+        person_id: "p-9".to_owned(),
+        person_name: "Ghost".to_owned(),
+        engagement_id: "eng-9".to_owned(),
+        state: "cancelled".to_owned(),
+        version: 1,
+    });
+    let week_shifts = shifts_of_week(&data, "wk-1");
+    assert_eq!(week_shifts.len(), 1);
+    assert_eq!(week_shifts[0].id, "s-1");
+    let rows = roster_shift_rows(&week_shifts, &data.assignments);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Morning");
+    assert_eq!(rows[0].amount, "1/2");
+    assert!(rows[0].sub.contains("Anan"));
+    assert!(!rows[0].sub.contains("Bua"));
+    assert!(!rows[0].sub.contains("Ghost"));
+    let stale = RosterShiftForm {
+        expected_version: String::new(),
+        ..roster_shift_form()
+    };
+    assert!(stale.error().is_some());
+    assert!(plan_roster_shift_save(&None, &stale, &data).is_none());
 }
 
 #[test]
@@ -7454,4 +7804,330 @@ fn stub_relationships_populated_preview_apply_and_forbidden() {
     assert!(matches!(error, PeopleError::Unauthorized), "{error:?}");
     let error = run(denied.apply_relationship(&draft.req, &draft.key)).expect_err("denied apply");
     assert!(matches!(error, PeopleError::Unauthorized), "{error:?}");
+}
+
+#[test]
+fn http_benefit_window_open_authority_propagates_context_and_denied_sends_nothing() {
+    let port_for = |transport: Rec| {
+        HttpPeoplePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("x-erpx-context-company".to_owned(), "stale-co".to_owned()),
+                (
+                    "x-erpx-workspace-branch".to_owned(),
+                    "stale-branch".to_owned(),
+                ),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+                (
+                    "x-erpx-context-permissions".to_owned(),
+                    "benefits.review".to_owned(),
+                ),
+            ],
+            transport,
+        )
+        .with_context(
+            Context::new(
+                "co9",
+                "asg9",
+                11,
+                5,
+                Some("chiang-mai".to_owned()),
+                Some("people-ops".to_owned()),
+            )
+            .expect("selected context"),
+        )
+        .with_context_user("user-1")
+    };
+    let mut workspace = sample_benefits();
+    workspace.windows = vec![sample_window("user-2", "draft")];
+    let draft = plan_benefit_record_action(
+        &None,
+        &workspace,
+        "window",
+        "window-1",
+        "open",
+        "Open enrollment window",
+        "",
+    )
+    .expect("window open plan");
+    assert_eq!(draft.req.entity, "window");
+    assert_eq!(draft.req.action, "open");
+    assert_eq!(draft.req.expected_version, 1);
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"window-1","status":"open","version":2},"context":{}}"#,
+    );
+    let port = port_for(rec.clone());
+    let opened = run(port.command_benefit(&draft.req, &draft.key)).expect("window opened");
+    assert_eq!(opened.id, "window-1");
+    assert_eq!(opened.status, "open");
+    assert_eq!(opened.version, 2);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/benefits"
+    );
+    assert_eq!(
+        header_on(&calls[0], "idempotency-key"),
+        Some(draft.key.as_str())
+    );
+    for (name, value) in [
+        ("x-erpx-context-company", "co9"),
+        ("x-erpx-context-assignment", "asg9"),
+        ("x-erpx-context-revision", "11"),
+        ("x-erpx-context-assignment-version", "5"),
+        ("x-erpx-workspace-branch", "chiang-mai"),
+        ("x-erpx-workspace-department", "people-ops"),
+        ("x-erpx-context-user", "user-1"),
+        ("x-erpx-context-permissions", "benefits.review"),
+    ] {
+        assert_eq!(
+            calls[0]
+                .2
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .count(),
+            1,
+            "{name} must be stamped exactly once"
+        );
+        assert_eq!(header_on(&calls[0], name), Some(value));
+    }
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["entity"], "window");
+    assert_eq!(body["id"], "window-1");
+    assert_eq!(body["action"], "open");
+    assert_eq!(body["expectedVersion"], 1);
+    let mut own = sample_benefits();
+    own.windows = vec![sample_window("user-1", "draft")];
+    let rec_denied = Rec::new(200, "{}");
+    let _port_denied = port_for(rec_denied.clone());
+    assert_eq!(
+        plan_benefit_record_action(
+            &None,
+            &own,
+            "window",
+            "window-1",
+            "open",
+            "Open enrollment window",
+            "",
+        ),
+        None
+    );
+    assert!(rec_denied.calls().is_empty());
+    let mut no_review = sample_benefits();
+    no_review.windows = vec![sample_window("user-2", "draft")];
+    no_review.can_review = false;
+    assert_eq!(
+        plan_benefit_record_action(
+            &None,
+            &no_review,
+            "window",
+            "window-1",
+            "open",
+            "Open enrollment window",
+            "",
+        ),
+        None
+    );
+    assert!(rec_denied.calls().is_empty());
+    let mut election_ws = sample_benefits();
+    election_ws.dependents[0].status = "verified".to_owned();
+    election_ws.windows = vec![sample_window("user-2", "draft")];
+    let form = BenefitElectionForm {
+        plan_id: "plan-1".to_owned(),
+        window_id: "window-1".to_owned(),
+        dependent_ids: vec!["dependent-1".to_owned()],
+    };
+    let rec_election_denied = Rec::new(200, "{}");
+    let _port_election_denied = port_for(rec_election_denied.clone());
+    assert_eq!(plan_benefit_election(&None, &election_ws, &form), None);
+    assert!(rec_election_denied.calls().is_empty());
+    election_ws.windows = vec![sample_window("user-2", "open")];
+    let election =
+        plan_benefit_election(&None, &election_ws, &form).expect("election plan");
+    let rec_election = Rec::new(
+        200,
+        r#"{"data":{"id":"election-1","status":"elected","version":1},"context":{}}"#,
+    );
+    let port_election = port_for(rec_election.clone());
+    let created = run(
+        port_election.create_benefit_election(&election.req, &election.key),
+    )
+    .expect("election created");
+    assert_eq!(created.status, "elected");
+    let calls = rec_election.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header_on(&calls[0], "x-erpx-context-company"), Some("co9"));
+    assert_eq!(
+        header_on(&calls[0], "x-erpx-workspace-branch"),
+        Some("chiang-mai")
+    );
+    assert_eq!(
+        header_on(&calls[0], "x-erpx-context-assignment"),
+        Some("asg9")
+    );
+    let body = posted_body(&calls[0]);
+    assert_eq!(body["windowId"], "window-1");
+    assert_eq!(body["windowVersion"], 1);
+}
+
+#[test]
+fn benefit_plan_and_clearance_deep_links_restore_only_matching_records() {
+    let mut workspace = sample_benefits();
+    workspace.elections[1].id = "election-2".to_owned();
+    let mut foreign = sample_election("elected");
+    foreign.id = "election-9".to_owned();
+    foreign.plan_id = "plan-2".to_owned();
+    workspace.elections.push(foreign);
+    let plan = selected_benefit_plan(&workspace, "plan-1").expect("linked plan");
+    assert_eq!(plan.name, "Health Plus");
+    assert!(selected_benefit_plan(&workspace, "plan-2").is_none());
+    assert!(selected_benefit_plan(&workspace, "").is_none());
+    assert!(selected_benefit_plan(&workspace, " plan-1").is_none());
+    let enrolled: Vec<&str> = benefit_plan_elections(&workspace, "plan-1")
+        .iter()
+        .map(|election| election.id.as_str())
+        .collect();
+    assert_eq!(enrolled, vec!["election-1", "election-2"]);
+    assert_eq!(benefit_plan_elections(&workspace, "plan-2").len(), 1);
+    assert!(benefit_plan_elections(&workspace, "missing").is_empty());
+    let data = LifecycleData {
+        cases: vec![LifecycleCase {
+            id: "case-1".to_owned(),
+            kind: "offboarding".to_owned(),
+            status: "scheduled".to_owned(),
+            version: 3,
+            person_id: "person-1".to_owned(),
+            engagement_id: "eng-1".to_owned(),
+            effective_at: 1000,
+            departure_reason: Some("retirement".to_owned()),
+            cutoff_effective: false,
+        }],
+        tasks: vec![
+            LifecycleTask {
+                id: "task-1".to_owned(),
+                position_id: None,
+                case_id: Some("case-1".to_owned()),
+                clearance_type: Some("payroll".to_owned()),
+                title: "Payroll check".to_owned(),
+                status: "pending".to_owned(),
+                version: 1,
+            },
+            LifecycleTask {
+                id: "task-2".to_owned(),
+                position_id: None,
+                case_id: None,
+                clearance_type: Some("kit".to_owned()),
+                title: "Kit".to_owned(),
+                status: "pending".to_owned(),
+                version: 1,
+            },
+        ],
+        positions: Vec::new(),
+        nodes: Vec::new(),
+        roster: Vec::new(),
+        clearance_owners: vec![LifecycleOwner {
+            id: "owner-1".to_owned(),
+            name: "Pat".to_owned(),
+            payroll: true,
+            finance: false,
+            equipment: true,
+        }],
+        can_prepare: false,
+        can_manage: true,
+        can_review: false,
+        settings: LifecycleSettings::default(),
+        purchase: None,
+    };
+    let case = selected_clearance_case(&data, "case-1").expect("linked case");
+    assert_eq!(case.person_id, "person-1");
+    assert!(selected_clearance_case(&data, "missing").is_none());
+    assert!(selected_clearance_case(&data, "").is_none());
+    let tasks: Vec<&str> = clearance_case_tasks(&data, "case-1")
+        .iter()
+        .map(|task| task.id.as_str())
+        .collect();
+    assert_eq!(tasks, vec!["task-1"]);
+    assert!(clearance_case_tasks(&data, "missing").is_empty());
+    assert_eq!(
+        clearance_owner_flags(&data.clearance_owners[0]),
+        vec!["payroll", "equipment"]
+    );
+    let unflagged = LifecycleOwner {
+        payroll: false,
+        equipment: false,
+        ..data.clearance_owners[0].clone()
+    };
+    assert!(clearance_owner_flags(&unflagged).is_empty());
+}
+
+#[test]
+fn payroll_month_link_rejects_non_calendar_ids_and_restores_currency_row() {
+    assert!(payroll_month_ok("2026-01"));
+    assert!(payroll_month_ok("2026-12"));
+    for rejected in ["2026-00", "2026-13", "2026-1", "26-01", "", "2026-01 ", "foreign-slug"] {
+        assert!(!payroll_month_ok(rejected), "{rejected} must be denied");
+    }
+    let row = |currency: &str, net_minor: i64| PayrollMonthRow {
+        pay_month: "2026-01".to_owned(),
+        currency: currency.to_owned(),
+        run_count: 2,
+        headcount: 3,
+        gross_minor: net_minor + 10_000,
+        deductions_minor: 10_000,
+        employer_cost_minor: 5_000,
+        net_minor,
+    };
+    let rows = vec![row("THB", 90_000), row("USD", 2_500), row("THB", 91_000)];
+    assert_eq!(payroll_month_currencies(&rows), vec!["THB", "USD"]);
+    let picked = payroll_month_row(&rows, " USD ").expect("restored currency row");
+    assert_eq!(picked.pay_month, "2026-01");
+    assert_eq!(picked.net_minor, 2_500);
+    assert!(payroll_month_row(&rows, "EUR").is_none());
+    assert!(payroll_month_row(&rows, "").is_none());
+    let titles: Vec<String> = payroll_month_rows(&rows)
+        .iter()
+        .map(|listed| listed.title.clone())
+        .collect();
+    assert_eq!(titles, vec!["Posted payroll · 2026-01"; 3]);
+}
+
+#[test]
+fn move_review_access_and_graph_navigation_validate_foreign_targets() {
+    assert!(move_review_pair_ok("person", "position"));
+    assert!(move_review_pair_ok("position", "department"));
+    assert!(move_review_pair_ok("department", "branch"));
+    assert!(!move_review_pair_ok("person", "department"));
+    assert!(!move_review_pair_ok("position", "branch"));
+    assert!(move_review_supported("position", "level"));
+    assert!(!move_review_supported("person", "position"));
+    assert!(!move_review_supported("department", "branch"));
+    let form = move_review_form("position", " pos-1 ", "department", " dept-1")
+        .expect("supported move review");
+    assert_eq!(form.position_id, "pos-1");
+    assert_eq!(form.target_kind, "department");
+    assert_eq!(form.target_id, "dept-1");
+    assert_eq!(form.timezone, "Asia/Bangkok");
+    assert!(move_review_form("person", "pos-1", "position", "dept-1").is_none());
+    assert!(move_review_form("position", "", "department", "dept-1").is_none());
+    assert!(move_review_form("position", "pos-1", "branch", "dept-1").is_none());
+    assert!(access_view_ok(""));
+    assert!(access_view_ok("users"));
+    assert!(access_view_ok(" organizations "));
+    assert!(!access_view_ok("foreign"));
+    assert_eq!(access_view_kind("users"), Some("person"));
+    assert_eq!(access_view_kind("teams"), Some("group"));
+    assert_eq!(access_view_kind("organizations"), Some("identity"));
+    assert_eq!(access_view_kind("roles"), None);
+    assert_eq!(access_view_kind(""), None);
+    assert_eq!(graph_kinds(false), vec!["skill"]);
+    assert_eq!(graph_kinds(true), vec!["pay", "skill", "work"]);
+    assert_eq!(graph_default_kind(false), "skill");
+    assert_eq!(graph_default_kind(true), "pay");
+    assert!(!graph_kind_ok("pay", false));
+    assert!(graph_kind_ok("skill", false));
+    assert!(graph_kind_ok(" pay ", true));
+    assert!(!graph_kind_ok("foreign", true));
 }

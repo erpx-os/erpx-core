@@ -5,8 +5,8 @@ use serde_json::Value;
 
 use crate::port::{CustomerError, CustomerPort, Doc, stale_org_error};
 use crate::screens::{
-    ACK_STATES, SUPPORT_ACTION, View, entropy_error, error_line, fail_block, mint_key,
-    org_changed, retryable, view,
+    ACK_STATES, SUPPORT_ACTION, View, entropy_error, error_line, fail_block, mint_key, retryable,
+    view,
 };
 use crate::tickets::format_day;
 
@@ -228,6 +228,7 @@ pub fn thread_ack_key() -> Option<String> {
 pub struct ThreadAckIntent {
     pub input: ThreadAckInput,
     pub key: String,
+    pub stamp: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -294,6 +295,32 @@ fn local_ack_view(
         }
     }
     thread_ack_view_for(doc, thread, open, intent, result)
+}
+
+fn stamp_guard<T>(
+    stamp: &str,
+    now: &str,
+    outcome: Result<T, CustomerError>,
+) -> Result<T, CustomerError> {
+    if stamp != now {
+        Err(stale_org_error())
+    } else {
+        outcome
+    }
+}
+
+fn ack_guard<T>(
+    stamp: &str,
+    intent: &ThreadAckIntent,
+    doc_id: &str,
+    now: &str,
+    outcome: Result<T, CustomerError>,
+) -> Result<T, CustomerError> {
+    if stamp != intent.stamp || intent.input.binding_id != doc_id || stamp != now {
+        Err(stale_org_error())
+    } else {
+        outcome
+    }
 }
 
 fn thread_block(
@@ -410,48 +437,65 @@ fn thread_block(
 }
 
 pub fn SupportThreads(port: Arc<dyn CustomerPort>, doc: Doc) -> Element {
-    let want = doc.clone();
-    let load_port = port.clone();
-    let load = use_resource(move || {
-        let p = load_port.clone();
-        let want = want.clone();
-        async move {
-            let org = p.active_organization();
-            let outcome = p.list_support_threads(&want).await;
-            if org_changed(&org, &p.active_organization()) {
-                Err(stale_org_error())
-            } else {
-                outcome
-            }
-        }
+    let scope = use_signal(|| (port.clone(), port.scope_stamp(), doc.clone()));
+    let load = use_resource(move || async move {
+        let (p, stamp, want) = scope.read().clone();
+        let outcome = p.list_support_threads(&want).await;
+        let outcome = stamp_guard(&stamp, &p.scope_stamp(), outcome);
+        (p, stamp, want.id.clone(), outcome)
     });
     let mut intent = use_signal(|| None::<ThreadAckIntent>);
     let mut local = use_signal(|| None::<CustomerError>);
     let mut open = use_signal(|| None::<String>);
     let mut draft = use_signal(String::new);
-    let ack_port = port.clone();
-    let submit = use_resource(move || {
-        let p = ack_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(current) => {
-                    let org = p.active_organization();
-                    let outcome = p
-                        .acknowledge_support_thread(&current.input, &current.key)
-                        .await
-                        .map(Some);
-                    if org_changed(&org, &p.active_organization()) {
-                        Err(stale_org_error())
-                    } else {
-                        outcome
-                    }
-                }
-                None => Ok(None),
-            }
+    let stamp_now = port.scope_stamp();
+    {
+        let cur = scope.read().clone();
+        if !Arc::ptr_eq(&cur.0, &port) || cur.1 != stamp_now || cur.2.id != doc.id {
+            let mut next = scope;
+            next.set((port.clone(), stamp_now.clone(), doc.clone()));
+            let mut cur_intent = intent;
+            cur_intent.set(None);
+            let mut cur_local = local;
+            cur_local.set(None);
+            let mut cur_open = open;
+            cur_open.set(None);
+            let mut cur_draft = draft;
+            cur_draft.set(String::new());
         }
+    }
+    let submit = use_resource(move || async move {
+        let (p, stamp, want) = scope.read().clone();
+        let outcome = match intent.read().clone() {
+            Some(cur) => {
+                let outcome = p
+                    .acknowledge_support_thread(&cur.input, &cur.key)
+                    .await
+                    .map(Some);
+                ack_guard(&stamp, &cur, &want.id, &p.scope_stamp(), outcome)
+            }
+            None => Ok(None),
+        };
+        (p, stamp, want.id.clone(), outcome)
     });
     let got = load.read();
+    let fresh = match (*got).as_ref() {
+        Some((seen_port, seen_stamp, seen_id, outcome))
+            if Arc::ptr_eq(seen_port, &port) && *seen_stamp == stamp_now && seen_id == &doc.id =>
+        {
+            Some(outcome)
+        }
+        _ => None,
+    };
     let got_ack = submit.read();
+    let fresh_ack = match (*got_ack).as_ref() {
+        Some((seen_port, seen_stamp, seen_id, outcome))
+            if Arc::ptr_eq(seen_port, &port) && *seen_stamp == stamp_now && seen_id == &doc.id =>
+        {
+            Some(outcome)
+        }
+        _ => None,
+    };
     let retry_load = Callback::new(move |_: ()| {
         let mut r = load;
         r.restart();
@@ -479,7 +523,7 @@ pub fn SupportThreads(port: Arc<dyn CustomerPort>, doc: Doc) -> Element {
         draft.set(text);
         local.set(None);
     });
-    match view((*got).as_ref()) {
+    match view(fresh) {
         View::Wait => rsx! {
             div { class: "cus-ack",
                 p { class: "cus-muted", "Loading support requests…" }
@@ -492,13 +536,29 @@ pub fn SupportThreads(port: Arc<dyn CustomerPort>, doc: Doc) -> Element {
         },
         View::Ready(threads) => {
             let threads = threads.clone();
-            let intent_now = intent.read().clone();
-            let local_now = local.read().clone();
-            let open_now = open.read().clone();
-            let draft_now = draft.read().clone();
+            let seen = scope.read().clone();
+            let fresh_scope =
+                Arc::ptr_eq(&seen.0, &port) && seen.1 == stamp_now && seen.2.id == doc.id;
+            let intent_now = if fresh_scope { intent.read().clone() } else { None };
+            let local_now = if fresh_scope { local.read().clone() } else { None };
+            let open_now = if fresh_scope { open.read().clone() } else { None };
+            let draft_now = if fresh_scope {
+                draft.read().clone()
+            } else {
+                String::new()
+            };
             let ack_doc = doc.clone();
             let ack_threads = threads.clone();
+            let ack_port = port.clone();
+            let ack_scope = scope;
             let on_ack = Callback::new(move |request_id: String| {
+                let seen = ack_scope.read().clone();
+                if !Arc::ptr_eq(&seen.0, &ack_port)
+                    || seen.1 != ack_port.scope_stamp()
+                    || seen.2.id != ack_doc.id
+                {
+                    return;
+                }
                 let thread = ack_threads
                     .iter()
                     .find(|seen| seen.request_id == request_id);
@@ -534,6 +594,7 @@ pub fn SupportThreads(port: Arc<dyn CustomerPort>, doc: Doc) -> Element {
                                 note: text.trim().to_owned(),
                             },
                             key,
+                            stamp: seen.1.clone(),
                         }));
                         let mut s = submit;
                         s.restart();
@@ -557,7 +618,7 @@ pub fn SupportThreads(port: Arc<dyn CustomerPort>, doc: Doc) -> Element {
                             is_open,
                             intent_now.as_ref(),
                             local_now.as_ref(),
-                            (*got_ack).as_ref(),
+                            fresh_ack,
                         );
                         thread_block(
                             thread,
@@ -867,6 +928,7 @@ mod tests {
         let intent = ThreadAckIntent {
             input: ack_input(),
             key: KEY.into(),
+            stamp: "org-a".into(),
         };
         assert_eq!(
             thread_ack_view_for(&doc, &thread, true, Some(&intent), Some(&Ok(None))),
@@ -1034,5 +1096,115 @@ mod tests {
             run(port(wrong).acknowledge_support_thread(&ack_input(), KEY)),
             Err(bad_ack())
         );
+    }
+
+    #[test]
+    fn ack_guard_rejects_stale_org_and_doc() {
+        let stamp = "org-a".to_owned();
+        let intent = ThreadAckIntent {
+            input: ack_input(),
+            key: KEY.into(),
+            stamp: stamp.clone(),
+        };
+        let ok = Ok(Some(ThreadAckOutcome {
+            id: "ack-1".into(),
+            request_id: "req-1".into(),
+            binding_id: "b1".into(),
+            response_id: "resp-1".into(),
+            response_version: 1,
+            created_at: 1709500000000,
+        }));
+        assert_eq!(ack_guard(&stamp, &intent, "b1", "org-a", ok.clone()), ok);
+        assert_eq!(
+            ack_guard(&stamp, &intent, "b1", "org-b", ok.clone()),
+            Err(stale_org_error())
+        );
+        assert_eq!(
+            ack_guard(&stamp, &intent, "b2", "org-a", ok.clone()),
+            Err(stale_org_error())
+        );
+        let mut stale_intent = intent.clone();
+        stale_intent.stamp = "org-b".to_owned();
+        assert_eq!(
+            ack_guard(&stamp, &stale_intent, "b1", "org-a", ok.clone()),
+            Err(stale_org_error())
+        );
+        assert_eq!(
+            ack_guard(
+                &stamp,
+                &intent,
+                "b1",
+                "org-b",
+                Err::<Option<ThreadAckOutcome>, _>(CustomerError::Conflict("x".into())),
+            ),
+            Err(stale_org_error())
+        );
+        assert_eq!(stamp_guard("org-a", "org-b", Ok(1)), Err(stale_org_error()));
+        assert_eq!(stamp_guard("org-a", "org-a", Ok(1)), Ok(1));
+        assert_eq!(
+            stamp_guard("org-a", "org-a", Err::<i32, _>(CustomerError::Conflict("x".into()))),
+            Err(CustomerError::Conflict("x".into()))
+        );
+    }
+
+    #[test]
+    fn stale_guards_reject_changed_actor_same_company_branch_department() {
+        let actor_a = Context::new(
+            "co1",
+            "asg-actor-a",
+            7,
+            3,
+            Some("bkk".to_owned()),
+            Some("support".to_owned()),
+        )
+        .expect("context a");
+        let actor_b = Context::new(
+            "co1",
+            "asg-actor-b",
+            7,
+            3,
+            Some("bkk".to_owned()),
+            Some("support".to_owned()),
+        )
+        .expect("context b");
+        assert_eq!(actor_a.company(), actor_b.company());
+        assert_eq!(actor_a.branch(), actor_b.branch());
+        assert_eq!(actor_a.department(), actor_b.department());
+        assert_ne!(actor_a.assignment(), actor_b.assignment());
+        let first: Arc<dyn CustomerPort> =
+            Arc::new(port(Rec::default()).with_context(actor_a.clone()));
+        let second: Arc<dyn CustomerPort> =
+            Arc::new(port(Rec::default()).with_context(actor_b));
+        let twin: Arc<dyn CustomerPort> =
+            Arc::new(port(Rec::default()).with_context(actor_a));
+        let before = first.scope_stamp();
+        let after = second.scope_stamp();
+        assert_ne!(before, after);
+        assert_eq!(twin.scope_stamp(), before);
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert!(!Arc::ptr_eq(&first, &twin));
+        assert_eq!(
+            stamp_guard(&before, &after, Ok(1)),
+            Err(stale_org_error())
+        );
+        assert_eq!(stamp_guard(&before, &before, Ok(1)), Ok(1));
+        let intent = ThreadAckIntent {
+            input: ack_input(),
+            key: KEY.into(),
+            stamp: before.clone(),
+        };
+        let ok = Ok(Some(ThreadAckOutcome {
+            id: "ack-1".into(),
+            request_id: "req-1".into(),
+            binding_id: "b1".into(),
+            response_id: "resp-1".into(),
+            response_version: 1,
+            created_at: 1709500000000,
+        }));
+        assert_eq!(
+            ack_guard(&before, &intent, "b1", &after, ok.clone()),
+            Err(stale_org_error())
+        );
+        assert_eq!(ack_guard(&before, &intent, "b1", &before, ok.clone()), ok);
     }
 }

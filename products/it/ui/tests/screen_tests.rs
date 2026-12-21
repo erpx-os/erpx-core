@@ -1139,7 +1139,7 @@ fn standalone_port_without_context_uses_slug_url_and_no_context_headers() {
         vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
         rec.clone(),
     );
-    assert_eq!(port.scope_stamp(), "acme");
+    assert_eq!(port.scope_stamp(), "4:acme|0|");
     let page = run(port.list_entries(None)).expect("page");
     assert!(page.items.is_empty());
     let calls = rec.calls();
@@ -4647,4 +4647,332 @@ fn mock_settings_propose_round_trip() {
         run(mock.propose_mapping(&proposal, &set_mapping_key(&proposal))),
         Err(ItError::Unauthorized)
     );
+}
+
+#[test]
+fn http_window_switch_sends_only_selected_company_and_role_context() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[],"total":0,"nextCursor":null},"context":{}}"#,
+    );
+    let stale = vec![
+        ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        (
+            "x-erpx-workspace-branch".to_owned(),
+            "stale-branch".to_owned(),
+        ),
+        (
+            "x-erpx-workspace-department".to_owned(),
+            "stale-dept".to_owned(),
+        ),
+    ];
+    let first = HttpItPort::new("http://127.0.0.1:4100", "acme", stale.clone(), rec.clone())
+        .with_context(
+            Context::new(
+                "co1",
+                "asg1",
+                7,
+                3,
+                Some("bkk".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("first window"),
+        );
+    let second_context = Context::new("co2", "asg2", 8, 4, Some("hkt".to_owned()), None)
+        .expect("second window");
+    let second = HttpItPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        stale,
+        rec.clone(),
+    )
+    .with_context(second_context.clone());
+    assert_ne!(first.scope_stamp(), second.scope_stamp());
+    run(first.list_entries(None)).expect("first window page");
+    run(second.list_entries(None)).expect("second window page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment"),
+        Some("asg1")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-revision"), Some("7"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment-version"),
+        Some("3")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-workspace-department"),
+        Some("ops")
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-context-company"), Some("co2"));
+    assert_eq!(
+        header(&calls[1].2, "x-erpx-context-assignment"),
+        Some("asg2")
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-context-revision"), Some("8"));
+    assert_eq!(
+        header(&calls[1].2, "x-erpx-context-assignment-version"),
+        Some("4")
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-workspace-branch"), Some("hkt"));
+    assert_eq!(header(&calls[1].2, "x-erpx-workspace-department"), None);
+    assert!(Context::new("", "asg2", 8, 4, Some("hkt".to_owned()), None).is_none());
+    assert!(Context::new("co2", "asg2", 8, 0, Some("hkt".to_owned()), None).is_none());
+    assert!(Context::new("co2", "asg2", 8, 4, Some("Bad Branch".to_owned()), None).is_none());
+    let invalid = HttpItPort::new("http://127.0.0.1:4100", "", Vec::new(), rec.clone())
+        .with_context(second_context);
+    let err = run(invalid.list_assignments()).expect_err("invalid window must fail");
+    assert_eq!(
+        err,
+        ItError::Invalid("holding slug is required".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 2);
+}
+
+#[test]
+fn forbidden_readiness_keeps_approvals_visible() {
+    let apv_rec = Rec::new(
+        200,
+        r#"{"data":{"evaluatedAt":2000,"approvals":[{"id":"ap-1","company_id":"co1","branch_id":null,"department_id":null,"record_type":"expense","record_id":"exp-1","state":"pending","blocked_reason":null,"version":2,"created_at":1000}]},"context":{}}"#,
+    );
+    let apv_port = http(apv_rec.clone());
+    let queue = run(apv_port.list_approvals()).expect("approvals");
+    assert_eq!(queue.evaluated_at, 2000);
+    assert_eq!(queue.approvals.len(), 1);
+    assert_eq!(queue.approvals[0].id, "ap-1");
+    assert_eq!(queue.approvals[0].record_type, "expense");
+    assert_eq!(queue.approvals[0].state, "pending");
+    let approvals = Ok(queue);
+    let rdy_rec = Rec::new(
+        403,
+        r#"{"error":{"code":"COMPANY_READINESS_ACCESS_REQUIRED","message":"No access"}}"#,
+    );
+    let rdy_port = http(rdy_rec.clone());
+    let ready = run(rdy_port.get_readiness());
+    assert_eq!(ready, Err(ItError::Denied("No access".to_owned())));
+    let probes = Probes {
+        approvals: Some(&approvals),
+        ready: Some(&ready),
+        ..Default::default()
+    };
+    assert_eq!(suite_grant(Section::Approvals, probes), Grant::Granted);
+    assert_eq!(suite_grant(Section::Readiness, probes), Grant::Denied);
+    assert!(suite_open(probes).contains(&Section::Approvals));
+    assert!(!suite_open(probes).contains(&Section::Readiness));
+    let apv_calls = apv_rec.calls();
+    assert_eq!(apv_calls.len(), 1);
+    assert_eq!(apv_calls[0].0, "GET");
+    assert_eq!(
+        apv_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/workflow/approvals"
+    );
+    assert_eq!(
+        header(&apv_calls[0].2, "x-erpx-context-company"),
+        Some("co1")
+    );
+    let rdy_calls = rdy_rec.calls();
+    assert_eq!(rdy_calls.len(), 1);
+    assert_eq!(rdy_calls[0].0, "GET");
+    assert_eq!(
+        rdy_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/business-readiness"
+    );
+    assert_eq!(
+        header(&rdy_calls[0].2, "x-erpx-context-company"),
+        Some("co1")
+    );
+}
+
+fn ready_body() -> &'static str {
+    r#"{"data":{"scope":"workspace_simulation","companySignOff":true,"setupSignOff":true,"releaseSignOff":false,"releaseAcceptance":{"state":"pending","inputs":{"scopeVersion":"thai-hotel-v1-crm-analytics","softwareVersion":"1.0","configurationRevision":4,"setupVersion":2,"setupAccepted":true,"establishmentCount":1,"currencyCompatible":true},"release":null,"gates":[],"blockers":[]},"companyAcceptance":{"companyId":"co-1","status":"accepted","version":2,"checks":[],"blockers":[],"canSubmit":false,"canReview":false,"canRevoke":true,"requestedBy":null,"reviewedBy":null,"reason":null,"reviewReason":null,"updatedAt":null,"events":[]},"evidenceLedgerSha256":"abc","capabilities":[],"scenarios":[]}}"#
+}
+
+fn readiness_port(rec: Rec, context: Context) -> HttpItPort<Rec> {
+    HttpItPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+            (
+                "x-erpx-workspace-branch".to_owned(),
+                "stale-branch".to_owned(),
+            ),
+            (
+                "x-erpx-workspace-department".to_owned(),
+                "stale-dept".to_owned(),
+            ),
+        ],
+        rec,
+    )
+    .with_context(context)
+}
+
+#[test]
+fn readiness_access_follows_user_company_switch() {
+    let first_rec = Rec::new(200, ready_body());
+    let first = readiness_port(
+        first_rec.clone(),
+        Context::new(
+            "co1",
+            "asg1",
+            7,
+            3,
+            Some("bkk".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("first context"),
+    );
+    let second_rec = Rec::new(
+        403,
+        r#"{"error":{"code":"COMPANY_READINESS_ACCESS_REQUIRED","message":"No access"}}"#,
+    );
+    let second = readiness_port(
+        second_rec.clone(),
+        Context::new("co2", "asg2", 8, 4, Some("hkt".to_owned()), None)
+            .expect("second context"),
+    );
+    assert_ne!(first.scope_stamp(), second.scope_stamp());
+    let first_ready = run(first.get_readiness()).expect("first readiness");
+    assert!(first_ready.company_sign_off);
+    let first_result = Ok(first_ready);
+    let first_probes = Probes {
+        ready: Some(&first_result),
+        ..Default::default()
+    };
+    assert_eq!(
+        suite_grant(Section::Readiness, first_probes),
+        Grant::Granted
+    );
+    assert!(suite_open(first_probes).contains(&Section::Readiness));
+    let first_calls = first_rec.calls();
+    assert_eq!(first_calls.len(), 1);
+    assert_eq!(first_calls[0].0, "GET");
+    assert_eq!(
+        first_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/business-readiness"
+    );
+    assert_eq!(
+        header(&first_calls[0].2, "x-erpx-context-company"),
+        Some("co1")
+    );
+    assert_eq!(
+        header(&first_calls[0].2, "x-erpx-context-assignment"),
+        Some("asg1")
+    );
+    assert_eq!(
+        header(&first_calls[0].2, "x-erpx-context-revision"),
+        Some("7")
+    );
+    assert_eq!(
+        header(&first_calls[0].2, "x-erpx-context-assignment-version"),
+        Some("3")
+    );
+    assert_eq!(header(&first_calls[0].2, "x-erpx-workspace-branch"), None);
+    assert_eq!(
+        header(&first_calls[0].2, "x-erpx-workspace-department"),
+        None
+    );
+    assert_eq!(header(&first_calls[0].2, "accept"), Some("application/json"));
+    let second_ready = run(second.get_readiness());
+    assert_eq!(second_ready, Err(ItError::Denied("No access".to_owned())));
+    let second_probes = Probes {
+        ready: Some(&second_ready),
+        ..Default::default()
+    };
+    assert_eq!(
+        suite_grant(Section::Readiness, second_probes),
+        Grant::Denied
+    );
+    assert!(!suite_open(second_probes).contains(&Section::Readiness));
+    let second_calls = second_rec.calls();
+    assert_eq!(second_calls.len(), 1);
+    assert_eq!(
+        second_calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/business-readiness"
+    );
+    assert_eq!(
+        header(&second_calls[0].2, "x-erpx-context-company"),
+        Some("co2")
+    );
+    assert_eq!(
+        header(&second_calls[0].2, "x-erpx-context-assignment"),
+        Some("asg2")
+    );
+    assert_eq!(
+        header(&second_calls[0].2, "x-erpx-context-revision"),
+        Some("8")
+    );
+    assert_eq!(
+        header(&second_calls[0].2, "x-erpx-context-assignment-version"),
+        Some("4")
+    );
+    assert_eq!(header(&second_calls[0].2, "x-erpx-workspace-branch"), None);
+    assert_eq!(
+        header(&second_calls[0].2, "x-erpx-workspace-department"),
+        None
+    );
+}
+
+#[test]
+fn readiness_stays_visible_when_approval_source_incomplete() {
+    let ready_port = http(Rec::new(200, ready_body()));
+    let ready = Ok(run(ready_port.get_readiness()).expect("readiness"));
+    let pending_probes = Probes {
+        ready: Some(&ready),
+        ..Default::default()
+    };
+    assert_eq!(
+        suite_grant(Section::Approvals, pending_probes),
+        Grant::Pending
+    );
+    assert_eq!(
+        suite_grant(Section::Readiness, pending_probes),
+        Grant::Granted
+    );
+    assert!(suite_open(pending_probes).contains(&Section::Readiness));
+    assert!(!suite_open(pending_probes).contains(&Section::Approvals));
+    let down_port = http(Rec::down("connection refused"));
+    let approvals = run(down_port.list_approvals());
+    assert_eq!(
+        approvals,
+        Err(ItError::Unavailable("connection refused".to_owned()))
+    );
+    let unknown_probes = Probes {
+        approvals: Some(&approvals),
+        ready: Some(&ready),
+        ..Default::default()
+    };
+    assert_eq!(
+        suite_grant(Section::Approvals, unknown_probes),
+        Grant::Unknown
+    );
+    assert_eq!(
+        suite_grant(Section::Readiness, unknown_probes),
+        Grant::Granted
+    );
+    assert!(suite_open(unknown_probes).contains(&Section::Approvals));
+    assert!(suite_open(unknown_probes).contains(&Section::Readiness));
+    let denied_port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"COMPANY_READINESS_ACCESS_REQUIRED","message":"No access"}}"#,
+    ));
+    let denied_ready = run(denied_port.get_readiness());
+    assert_eq!(denied_ready, Err(ItError::Denied("No access".to_owned())));
+    let denied_probes = Probes {
+        ready: Some(&denied_ready),
+        ..Default::default()
+    };
+    assert_eq!(
+        suite_grant(Section::Readiness, denied_probes),
+        Grant::Denied
+    );
+    assert_eq!(
+        suite_grant(Section::Approvals, denied_probes),
+        Grant::Pending
+    );
+    assert!(!suite_open(denied_probes).contains(&Section::Readiness));
 }

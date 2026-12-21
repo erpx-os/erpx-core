@@ -364,7 +364,13 @@ fn portal_url_ok(url: &str, slug: &str, expected_origin: &str) -> bool {
         return false;
     }
     let path = format!("/customer-portal/{}", escape(slug));
-    url == path || url == format!("{expected_origin}{path}")
+    if url == path || url == format!("{expected_origin}{path}") {
+        return true;
+    }
+    let Some(origin) = url.strip_suffix(&path) else {
+        return false;
+    };
+    origin.starts_with("https://") && enroll_origin_of(origin).as_deref() == Some(origin)
 }
 
 fn accept_of(body: &str, expected_origin: &str) -> Result<PortalAccept, CustomerError> {

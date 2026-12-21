@@ -18,6 +18,7 @@ const CSS: &str = ".frm-root{font-family:var(--ui-font-sans,system-ui,sans-serif
 .frm-btn{background:var(--ui-brand,#1450a0);color:var(--ui-on-brand,#fff);border:0;border-radius:var(--ui-radius-md,.375rem);padding:.5rem 1rem;cursor:pointer;font:inherit}\
 .frm-btn-ghost{background:var(--ui-card,#fff);color:var(--ui-brand,#1450a0);border:1px solid var(--ui-brand,#1450a0);margin-left:.5rem}\
 .frm-btn:disabled{opacity:.55;cursor:not-allowed}\
+.frm-btn[aria-disabled=\"true\"]{opacity:.55;cursor:not-allowed}\
 .frm-root :focus-visible{outline:3px solid var(--ui-brand,#1450a0);outline-offset:2px}\
 .frm-error{color:var(--ui-red,#a11d21)}\
 .frm-load-error{border:1px solid var(--ui-line-strong,#e5b4b6);background:var(--ui-red-soft,#fdf1f1);border-radius:var(--ui-radius-md,.375rem);padding:.75rem;margin:1rem 0}\
@@ -72,8 +73,34 @@ pub fn attempt_plan(view: &View, same: bool) -> AttemptPlan {
     match view {
         View::Uncertain(_) if same => AttemptPlan::Replay,
         View::Uncertain(_) => AttemptPlan::Blocked,
+        View::Recorded(_, _) if same => AttemptPlan::Replay,
         View::Sending => AttemptPlan::Blocked,
         _ => AttemptPlan::Mint,
+    }
+}
+
+pub fn version_altered(attempt: Option<&Attempt>, version_now: i64) -> bool {
+    attempt.is_some_and(|current| current.form_version != version_now)
+}
+
+pub fn uncertain_text(view: &View, altered: bool) -> Option<&'static str> {
+    match view {
+        View::Uncertain(_) if altered => Some(
+            "The result is uncertain. Retry sends the exact submitted request. This form has changed since that request was sent, so a new request cannot be sent yet. Retry the submitted request to get a definite result first; your newer details are still here.",
+        ),
+        View::Uncertain(_) => {
+            Some("The result is uncertain. Retry sends the exact submitted request.")
+        }
+        _ => None,
+    }
+}
+
+pub fn blocked_text(view: &View, altered: bool) -> &'static str {
+    match view {
+        View::Uncertain(_) if altered => {
+            "Retry the submitted request first. This form has changed since it was sent, and its result is still unconfirmed. Your newer details are still here."
+        }
+        _ => "Retry the submitted request first. Your newer details are still here.",
     }
 }
 
@@ -182,6 +209,10 @@ pub fn fail_hint(error: &FormError) -> Option<&'static str> {
 
 pub fn fail_campaign(error: &FormError) -> bool {
     matches!(error, FormError::Campaign(_))
+}
+
+pub fn can_send_another(view: &View) -> bool {
+    matches!(view, View::Recorded(_, true))
 }
 
 pub fn intro_text(presentation: &Presentation) -> String {
@@ -297,6 +328,49 @@ pub fn entry_text(view: EntryView) -> Option<(&'static str, &'static str)> {
     }
 }
 
+fn loopback_http(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = if let Some(bracket) = authority.strip_prefix('[') {
+        bracket.split(']').next().unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+fn authority_of(origin: &str) -> Option<&str> {
+    let authority = origin.strip_prefix("https://").or_else(|| {
+        origin
+            .strip_prefix("http://")
+            .filter(|_| loopback_http(origin))
+    })?;
+    let authority = authority.split('/').next()?;
+    (!authority.is_empty()).then_some(authority)
+}
+
+fn origin_supported(origin: &str) -> bool {
+    let Some(authority) = authority_of(origin) else {
+        return false;
+    };
+    if origin.contains(['?', '#', '@'])
+        || origin
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+        || authority.len() > 253
+        || authority.starts_with(['-', '.', ':', ']'])
+        || (!authority.starts_with('[') && authority.ends_with(['-', '.', ':', ']']))
+        || (authority.starts_with('[') && !authority.ends_with(']') && !authority.contains("]:"))
+    {
+        return false;
+    }
+    authority.bytes().all(|byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b':' | b'[' | b']')
+    })
+}
+
 pub fn route_config(
     base_url: &str,
     host_key: Option<&str>,
@@ -312,6 +386,9 @@ pub fn route_config(
     if !valid_slug(holding_slug) || !valid_id(form_id) {
         return None;
     }
+    if origin.is_some_and(|value| !origin_supported(value)) {
+        return None;
+    }
     let mut config =
         Config::new(base_url.to_owned(), holding_slug.to_owned(), form_id.to_owned())
             .with_tracking(utm_source, campaign_id);
@@ -319,6 +396,79 @@ pub fn route_config(
         config = config.with_origin(origin.to_owned());
     }
     Some(config)
+}
+
+fn decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < bytes.len() => {
+                let hex = |byte: u8| -> Option<u8> {
+                    match byte {
+                        b'0'..=b'9' => Some(byte - b'0'),
+                        b'a'..=b'f' => Some(byte - b'a' + 10),
+                        b'A'..=b'F' => Some(byte - b'A' + 10),
+                        _ => None,
+                    }
+                };
+                match (hex(bytes[index + 1]), hex(bytes[index + 2])) {
+                    (Some(high), Some(low)) => {
+                        out.push((high << 4) | low);
+                        index += 3;
+                    }
+                    _ => {
+                        out.push(b'%');
+                        index += 1;
+                    }
+                }
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn tracking_conflict(query: &str) -> bool {
+    let query = query
+        .trim_start_matches('?')
+        .split('#')
+        .next()
+        .unwrap_or_default();
+    for name in ["utm_source", "campaignId", "campaign_id"] {
+        let mut seen: Vec<String> = Vec::new();
+        for pair in query.split('&') {
+            let Some((key, raw)) = pair.split_once('=') else {
+                continue;
+            };
+            if decode(key) != name {
+                continue;
+            }
+            let (source, campaign) = tracking_from_query(&format!("{name}={raw}"));
+            let usable = if name == "utm_source" {
+                source
+            } else {
+                campaign
+            };
+            if let Some(value) = usable {
+                if !seen.contains(&value) {
+                    seen.push(value);
+                }
+            }
+        }
+        if seen.len() > 1 {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn route_config_from_query(
@@ -329,6 +479,9 @@ pub fn route_config_from_query(
     origin: Option<&str>,
     query: Option<&str>,
 ) -> Option<Config> {
+    if query.is_some_and(tracking_conflict) {
+        return None;
+    }
     let (source, campaign) = query.map(tracking_from_query).unwrap_or_default();
     route_config(
         base_url,
@@ -339,6 +492,72 @@ pub fn route_config_from_query(
         source.as_deref(),
         campaign.as_deref(),
     )
+}
+
+pub fn loaded_for<'a>(
+    config: &Config,
+    loaded: Option<&'a (Config, Result<Presentation, FormError>)>,
+) -> Option<&'a Result<Presentation, FormError>> {
+    match loaded {
+        Some((loaded_config, result)) if loaded_config == config => Some(result),
+        _ => None,
+    }
+}
+
+pub fn port_changed(current: &Arc<dyn FormPort>, next: &Arc<dyn FormPort>) -> bool {
+    !Arc::ptr_eq(current, next)
+}
+
+pub fn loaded_for_port<'a>(
+    generation: u64,
+    port: &Arc<dyn FormPort>,
+    config: &Config,
+    loaded: Option<&'a (u64, Arc<dyn FormPort>, Config, Result<Presentation, FormError>)>,
+) -> Option<&'a Result<Presentation, FormError>> {
+    match loaded {
+        Some((flight_generation, flight_port, flight_config, result))
+            if *flight_generation == generation
+                && Arc::ptr_eq(flight_port, port)
+                && flight_config == config =>
+        {
+            Some(result)
+        }
+        _ => None,
+    }
+}
+
+pub fn submit_for<'a>(
+    generation: u64,
+    port: &Arc<dyn FormPort>,
+    attempt: Option<&Attempt>,
+    tagged: Option<
+        &'a (
+            u64,
+            Arc<dyn FormPort>,
+            Option<Attempt>,
+            Result<Option<Receipt>, FormError>,
+        ),
+    >,
+) -> Option<&'a Result<Option<Receipt>, FormError>> {
+    match tagged {
+        Some((flight_generation, flight_port, Some(flight_attempt), result))
+            if *flight_generation == generation
+                && Arc::ptr_eq(flight_port, port)
+                && attempt == Some(flight_attempt) =>
+        {
+            Some(result)
+        }
+        _ => None,
+    }
+}
+
+pub fn route_live(
+    live_config: &Config,
+    route_config: &Config,
+    live_port: &Arc<dyn FormPort>,
+    route_port: &Arc<dyn FormPort>,
+) -> bool {
+    live_config == route_config && Arc::ptr_eq(live_port, route_port)
 }
 
 fn not_found_element() -> Element {
@@ -498,13 +717,15 @@ fn guard_js(_script: &str) {}
 #[allow(non_snake_case)]
 pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
     let mut live_config = use_signal(|| config.clone());
-    let load_port = port.clone();
-    let loaded = use_resource(move || {
-        let p = load_port.clone();
-        async move {
-            let c = live_config.read().clone();
-            p.load(&c)
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let mut load_gen = use_signal(|| 0u64);
+    let mut submit_gen = use_signal(|| 0u64);
+    let loaded = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let c = live_config.read().clone();
+        let generation = *load_gen.read();
+        let got = p.load(&c);
+        (generation, p, c, got)
     });
     let mut attempt = use_signal(|| None::<Attempt>);
     let mut local_error = use_signal(|| None::<(Option<Field>, FormError)>);
@@ -520,8 +741,8 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
     let mut held_error = use_signal(|| None::<FormError>);
     let mut drop_campaign = use_signal(|| false);
     let mut leave_dest = use_signal(|| None::<String>);
-    let mut leave_focus = use_signal(|| 0usize);
-    let mut last_focus = use_signal(|| "frm-name");
+    let leave_focus = use_signal(|| 0usize);
+    let last_focus = use_signal(|| "frm-name");
     let leave_poll = use_resource(move || {
         let destination = leave_dest;
         async move {
@@ -535,23 +756,35 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
         }
     });
     let _ = leave_poll;
-    let submit_port = port.clone();
     let submit = use_resource(move || {
-        let p = submit_port.clone();
+        let p = live_port.peek().clone();
         async move {
+            let generation = *submit_gen.read();
+            let want = attempt.read().clone();
             if held_error.read().is_some() {
-                return Ok(None);
+                return (generation, p, want, Ok(None));
             }
-            match attempt.read().clone() {
-                Some(want) => p
-                    .submit(&want.config, want.form_version, &want.submission, &want.key)
-                    .map(Some),
-                None => Ok(None),
+            match want {
+                Some(sent) => {
+                    let outcome = p
+                        .submit(&sent.config, sent.form_version, &sent.submission, &sent.key)
+                        .map(Some);
+                    (generation, p, Some(sent), outcome)
+                }
+                None => (generation, p, None, Ok(None)),
             }
         }
     });
     use_effect(move || {
-        let settled = matches!((*submit.read()).as_ref(), Some(Ok(Some(_))) | Some(Err(_)));
+        let settled = matches!(
+            submit_for(
+                *submit_gen.read(),
+                &live_port.read(),
+                attempt.read().as_ref(),
+                (*submit.read()).as_ref(),
+            ),
+            Some(Ok(Some(_))) | Some(Err(_))
+        );
         if settled && *pending.read() {
             pending.set(false);
         }
@@ -559,7 +792,12 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
             && matches!(
                 effective_view(
                     attempt.read().as_ref(),
-                    (*submit.read()).as_ref(),
+                    submit_for(
+                        *submit_gen.read(),
+                        &live_port.read(),
+                        attempt.read().as_ref(),
+                        (*submit.read()).as_ref(),
+                    ),
                     *edits.read(),
                     held_error.read().as_ref(),
                 ),
@@ -575,7 +813,12 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
     use_effect(move || {
         let view_now = effective_view(
             attempt.read().as_ref(),
-            (*submit.read()).as_ref(),
+            submit_for(
+                *submit_gen.read(),
+                &live_port.read(),
+                attempt.read().as_ref(),
+                (*submit.read()).as_ref(),
+            ),
             *edits.read(),
             held_error.read().as_ref(),
         );
@@ -595,7 +838,12 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
             *edits.read(),
             &effective_view(
                 attempt.read().as_ref(),
-                (*submit.read()).as_ref(),
+                submit_for(
+                    *submit_gen.read(),
+                    &live_port.read(),
+                    attempt.read().as_ref(),
+                    (*submit.read()).as_ref(),
+                ),
                 *edits.read(),
                 held_error.read().as_ref(),
             ),
@@ -613,7 +861,12 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
     if config_changed {
         let now_view = effective_view(
             attempt.read().as_ref(),
-            (*submit.read()).as_ref(),
+            submit_for(
+                *submit_gen.read(),
+                &live_port.read(),
+                attempt.read().as_ref(),
+                (*submit.read()).as_ref(),
+            ),
             *edits.read(),
             held_error.read().as_ref(),
         );
@@ -681,15 +934,75 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
             consent.set(draft.consent);
             edits.set(draft.edits);
         }
+        let n = *load_gen.read() + 1;
+        load_gen.set(n);
+        let n = *submit_gen.read() + 1;
+        submit_gen.set(n);
         let mut r = loaded;
         r.restart();
         let mut s = submit;
         s.restart();
+        s.clear();
+    }
+    let current_port = live_port.peek().clone();
+    if port_changed(&current_port, &port) {
+        live_port.set(port.clone());
+        let now_view = effective_view(
+            attempt.read().as_ref(),
+            submit_for(
+                *submit_gen.read(),
+                &current_port,
+                attempt.read().as_ref(),
+                (*submit.read()).as_ref(),
+            ),
+            *edits.read(),
+            held_error.read().as_ref(),
+        );
+        let hold = held_attempt(&now_view, attempt.read().as_ref());
+        if let Some(saved) = &hold {
+            let mut list = held.read().clone();
+            stash_held(&mut list, saved.clone());
+            held.set(list);
+        }
+        attempt.set(None);
+        local_error.set(None);
+        pending.set(false);
+        held_error.set(None);
+        drop_campaign.set(false);
+        leave_dest.set(None);
+        if hold.is_some() {
+            let back = {
+                let mut list = held.read().clone();
+                let found = unstash_held(&mut list, &config);
+                held.set(list);
+                found
+            };
+            if let Some(back) = back {
+                attempt.set(Some(back));
+                held_error.set(Some(FormError::Unavailable(
+                    "The connection changed before this request's result was confirmed.".into(),
+                )));
+            }
+        }
+        let n = *load_gen.read() + 1;
+        load_gen.set(n);
+        let n = *submit_gen.read() + 1;
+        submit_gen.set(n);
+        let mut r = loaded;
+        r.restart();
+        let mut s = submit;
+        s.restart();
+        s.clear();
     }
     let reload = Callback::new(move |_: ()| {
         let now_view = effective_view(
             attempt.read().as_ref(),
-            (*submit.read()).as_ref(),
+            submit_for(
+                *submit_gen.read(),
+                &live_port.read(),
+                attempt.read().as_ref(),
+                (*submit.read()).as_ref(),
+            ),
             *edits.read(),
             held_error.read().as_ref(),
         );
@@ -720,11 +1033,14 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                 "You returned to this form before its result was confirmed.".into(),
             )));
         }
+        let n = *load_gen.read() + 1;
+        load_gen.set(n);
         let mut r = loaded;
         r.restart();
     });
     let got = loaded.read();
-    match (*got).as_ref() {
+    let got = loaded_for_port(*load_gen.read(), &port, &config, (*got).as_ref());
+    match got {
         None => rsx! {
             div { class: "frm-root",
                 style { "{CSS}" }
@@ -762,32 +1078,62 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
             let edits_now = *edits.read();
             let view_now = effective_view(
                 attempt_now.as_ref(),
-                (*got_submit).as_ref(),
+                submit_for(
+                    *submit_gen.read(),
+                    &live_port.read(),
+                    attempt_now.as_ref(),
+                    (*got_submit).as_ref(),
+                ),
                 edits_now,
                 held_error.read().as_ref(),
             );
+            let retry_config = config.clone();
+            let retry_port = port.clone();
             let retry_attempt = Callback::new(move |_: ()| {
-                if *pending.read() {
+                if *pending.read()
+                    || !route_live(
+                        &live_config.read(),
+                        &retry_config,
+                        &live_port.read(),
+                        &retry_port,
+                    )
+                {
                     return;
                 }
                 if attempt.read().is_some() {
                     pending.set(true);
                     held_error.set(None);
+                    let n = *submit_gen.read() + 1;
+                    submit_gen.set(n);
                     let mut s = submit;
                     s.restart();
+                    s.clear();
                 }
             });
             let form_config = config.clone();
             let version_now = presentation.version;
+            let submit_port = port.clone();
             let on_submit = Callback::new(move |_: ()| {
-                if *pending.read() {
+                if *pending.read()
+                    || !route_live(
+                        &live_config.read(),
+                        &form_config,
+                        &live_port.read(),
+                        &submit_port,
+                    )
+                {
                     return;
                 }
                 let live_view = {
                     let got = submit.read();
                     effective_view(
                         attempt.read().as_ref(),
-                        (*got).as_ref(),
+                        submit_for(
+                            *submit_gen.read(),
+                            &live_port.read(),
+                            attempt.read().as_ref(),
+                            (*got).as_ref(),
+                        ),
                         *edits.read(),
                         held_error.read().as_ref(),
                     )
@@ -833,8 +1179,11 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                     AttemptPlan::Replay => {
                         local_error.set(None);
                         held_error.set(None);
+                        let n = *submit_gen.read() + 1;
+                        submit_gen.set(n);
                         let mut s = submit;
                         s.restart();
+                        s.clear();
                         return;
                     }
                     AttemptPlan::Blocked => {
@@ -842,8 +1191,11 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                         local_error.set(Some((
                             None,
                             FormError::Invalid(
-                                "Retry the submitted request first. Your newer details are still here."
-                                    .into(),
+                                blocked_text(
+                                    &live_view,
+                                    version_altered(attempt.read().as_ref(), version_now),
+                                )
+                                .to_owned(),
                             ),
                         )));
                         return;
@@ -861,8 +1213,11 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                             key,
                             edits: *edits.read(),
                         }));
+                        let n = *submit_gen.read() + 1;
+                        submit_gen.set(n);
                         let mut s = submit;
                         s.restart();
+                        s.clear();
                     }
                     None => {
                         pending.set(false);
@@ -870,12 +1225,71 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                     }
                 }
             });
+            let campaign_config = config.clone();
+            let campaign_port = port.clone();
             let on_campaign_retry = Callback::new(move |_: ()| {
-                if *pending.read() {
+                if *pending.read()
+                    || !route_live(
+                        &live_config.read(),
+                        &campaign_config,
+                        &live_port.read(),
+                        &campaign_port,
+                    )
+                {
                     return;
                 }
                 drop_campaign.set(true);
                 on_submit.call(());
+            });
+            let again_config = config.clone();
+            let again_port = port.clone();
+            let on_again = Callback::new(move |_: ()| {
+                if *pending.read()
+                    || !route_live(
+                        &live_config.read(),
+                        &again_config,
+                        &live_port.read(),
+                        &again_port,
+                    )
+                {
+                    return;
+                }
+                let live_view = {
+                    let got = submit.read();
+                    effective_view(
+                        attempt.read().as_ref(),
+                        submit_for(
+                            *submit_gen.read(),
+                            &live_port.read(),
+                            attempt.read().as_ref(),
+                            (*got).as_ref(),
+                        ),
+                        *edits.read(),
+                        held_error.read().as_ref(),
+                    )
+                };
+                if !can_send_another(&live_view) {
+                    return;
+                }
+                attempt.set(None);
+                local_error.set(None);
+                contact_name.set(String::new());
+                contact_detail.set(String::new());
+                brief.set(String::new());
+                consent.set(false);
+                edits.set(0);
+                held_error.set(None);
+                drop_campaign.set(false);
+                leave_dest.set(None);
+                let n = *load_gen.read() + 1;
+                load_gen.set(n);
+                let n = *submit_gen.read() + 1;
+                submit_gen.set(n);
+                let mut r = loaded;
+                r.restart();
+                let mut s = submit;
+                s.restart();
+                s.clear();
             });
             let on_keep = Callback::new(move |_: ()| {
                 leave_dest.set(None);
@@ -892,6 +1306,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                 &config,
                 &view_now,
                 local_error.read().as_ref(),
+                version_altered(attempt_now.as_ref(), version_now),
                 contact_name.read().clone(),
                 contact_detail.read().clone(),
                 brief.read().clone(),
@@ -900,6 +1315,7 @@ pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
                 retry_attempt,
                 reload,
                 on_campaign_retry,
+                on_again,
                 contact_name,
                 contact_detail,
                 brief,
@@ -927,6 +1343,7 @@ pub fn PublicFormRoute<T: Transport + Send + Sync + 'static>(
     utm_source: Option<String>,
     campaign_id: Option<String>,
 ) -> Element {
+    let mut memo = use_signal(|| None::<Arc<dyn FormPort>>);
     match route_config(
         &base_url,
         host_key.as_deref(),
@@ -937,7 +1354,11 @@ pub fn PublicFormRoute<T: Transport + Send + Sync + 'static>(
         campaign_id.as_deref(),
     ) {
         Some(config) => {
-            let port: Arc<dyn FormPort> = Arc::new(HttpFormPort::new(transport));
+            if memo.peek().is_none() {
+                let made: Arc<dyn FormPort> = Arc::new(HttpFormPort::new(transport));
+                memo.set(Some(made));
+            }
+            let port = memo.peek().clone().unwrap();
             PublicForm(port, config)
         }
         None => not_found_element(),
@@ -954,6 +1375,7 @@ pub fn PublicFormRouteFromQuery<T: Transport + Send + Sync + 'static>(
     origin: Option<String>,
     query: Option<String>,
 ) -> Element {
+    let mut memo = use_signal(|| None::<Arc<dyn FormPort>>);
     match route_config_from_query(
         &base_url,
         host_key.as_deref(),
@@ -963,7 +1385,11 @@ pub fn PublicFormRouteFromQuery<T: Transport + Send + Sync + 'static>(
         query.as_deref(),
     ) {
         Some(config) => {
-            let port: Arc<dyn FormPort> = Arc::new(HttpFormPort::new(transport));
+            if memo.peek().is_none() {
+                let made: Arc<dyn FormPort> = Arc::new(HttpFormPort::new(transport));
+                memo.set(Some(made));
+            }
+            let port = memo.peek().clone().unwrap();
             PublicForm(port, config)
         }
         None => not_found_element(),
@@ -992,6 +1418,7 @@ fn form_element(
     config: &Config,
     view: &View,
     local: Option<&(Option<Field>, FormError)>,
+    altered: bool,
     name_now: String,
     detail_now: String,
     brief_now: String,
@@ -1000,6 +1427,7 @@ fn form_element(
     on_retry: Callback<()>,
     on_reload: Callback<()>,
     on_campaign_retry: Callback<()>,
+    on_again: Callback<()>,
     mut name_sig: Signal<String>,
     mut detail_sig: Signal<String>,
     mut brief_sig: Signal<String>,
@@ -1020,11 +1448,18 @@ fn form_element(
                     h2 { id: "frm-thanks", tabindex: "-1", "Thank you" }
                     p { class: "frm-muted", "Your message is awaiting review." }
                     p { class: "frm-note", "Reference {receipt.id} ({receipt.status})." }
+                    button {
+                        class: "frm-btn",
+                        r#type: "button",
+                        onclick: move |_| on_again.call(()),
+                        "Send another request"
+                    }
                 }
             }
         };
     }
     let submitting = matches!(view, View::Sending);
+    let note = uncertain_text(view, altered);
     let intro = intro_text(presentation);
     let (approved_headline, approved_summary) = approved_lines(presentation);
     let summary = if presentation.approved_text {
@@ -1172,7 +1607,7 @@ fn form_element(
                         button {
                             class: "frm-btn",
                             type: "submit",
-                            disabled: submitting,
+                            aria_disabled: submitting,
                             "{button_label}"
                         }
                         if matches!(view, View::Uncertain(_)) {
@@ -1189,7 +1624,9 @@ fn form_element(
                         View::Uncertain(error) => rsx! {
                             div { class: "frm-load-error", id: "frm-submit-error", tabindex: "-1", role: "alert",
                                 p { class: "frm-error", "{error.message()}" }
-                                p { class: "frm-note", "The result is uncertain. Retry sends the exact submitted request." }
+                                if let Some(text) = note {
+                                    p { class: "frm-note", "{text}" }
+                                }
                             }
                         },
                         View::Failed(error) => rsx! {
@@ -1276,14 +1713,19 @@ fn form_element(
 #[cfg(test)]
 mod tests {
     use super::{
-        AttemptPlan, Click, Draft, View, approved_lines, attempt_plan, effective_view,
+        AttemptPlan, Click, Draft, View, approved_lines, attempt_plan, blocked_text,
+        can_send_another,
+        effective_view,
         error_focus, fail_campaign, fail_hint, fail_reload,
         guard_focus_script, guard_go_script, guard_install_script, guard_keep_script,
         guard_remove_script, guard_script, held_attempt, held_draft, held_draft_for, intro_text,
         leave_click,
-        leave_guard, leave_pop, leave_text, leave_trap, leave_trav, route_config_from_query,
+        leave_guard, leave_pop, leave_text, leave_trap, leave_trav, loaded_for, loaded_for_port,
+        port_changed,
+        route_config, route_config_from_query, route_live,
         same_form, show_approved, stash_draft,
-        stash_held, unstash_draft, unstash_held, view_for,
+        stash_held, submit_for, uncertain_text, unstash_draft, unstash_held, version_altered,
+        view_for,
     };
     use crate::port::{Config, Field, FormError, Media, Presentation, Receipt, Submission};
 
@@ -1363,6 +1805,20 @@ mod tests {
         assert_eq!(error_focus(None, &View::Ready), None);
         assert_eq!(error_focus(None, &View::Sending), None);
         assert_eq!(error_focus(None, &View::Recorded(receipt(), false)), None);
+    }
+
+    #[test]
+    fn send_another_opens_only_after_a_recorded_send() {
+        assert!(can_send_another(&View::Recorded(receipt(), true)));
+        assert!(!can_send_another(&View::Recorded(receipt(), false)));
+        assert!(!can_send_another(&View::Ready));
+        assert!(!can_send_another(&View::Sending));
+        assert!(!can_send_another(&View::Uncertain(FormError::Unavailable(
+            "Down.".into()
+        ))));
+        assert!(!can_send_another(&View::Failed(FormError::Denied(
+            "No.".into()
+        ))));
     }
 
     #[test]
@@ -1462,6 +1918,107 @@ mod tests {
         );
     }
 
+    #[test]
+    fn route_from_query_rejects_conflicting_duplicate_tracking() {
+        for query in [
+            "utm_source=spring&utm_source=autumn",
+            "campaignId=camp-1&campaignId=camp-2",
+            "campaign_id=camp-1&campaign_id=camp-2",
+            "campaignId=camp-1&campaign%49d=camp-2",
+            "campaignId=camp-1&campaign%49d=camp-2&campaign_id=snake",
+            "utm%5Fsource=spring&utm_source=autumn",
+            "utm_source=spring&utm%5fsource=autumn",
+        ] {
+            assert_eq!(
+                route_config_from_query("", Some("forms"), "acme", "form-1", None, Some(query)),
+                None,
+                "{query}"
+            );
+        }
+        let same = route_config_from_query(
+            "",
+            Some("forms"),
+            "acme",
+            "form-1",
+            None,
+            Some("campaignId=camp-1&campaignId=camp-1&utm_source=spring+sale&utm_source=spring%20sale"),
+        )
+        .unwrap();
+        assert_eq!(same.campaign_id.as_deref(), Some("camp-1"));
+        assert_eq!(same.source.as_deref(), Some("spring sale"));
+        let encoded_same = route_config_from_query(
+            "",
+            Some("forms"),
+            "acme",
+            "form-1",
+            None,
+            Some("campaignId=camp-1&campaign%49d=camp-1&utm%5Fsource=spring&utm_source=spring"),
+        )
+        .unwrap();
+        assert_eq!(encoded_same.campaign_id.as_deref(), Some("camp-1"));
+        assert_eq!(encoded_same.source.as_deref(), Some("spring"));
+    }
+
+    #[test]
+    fn route_selection_allows_only_supported_origin_scopes() {
+        for origin in [
+            "https://acme.example.test",
+            "https://acme.example.test:8443",
+            "http://127.0.0.1:3100",
+            "http://localhost:3100",
+            "http://[::1]:3100",
+        ] {
+            let config = route_config(
+                "https://acme.example.test",
+                Some("forms"),
+                "acme",
+                "form-1",
+                Some(origin),
+                None,
+                None,
+            )
+            .unwrap_or_else(|| panic!("{origin}"));
+            assert_eq!(config.origin.as_deref(), Some(origin));
+        }
+        assert!(
+            route_config(
+                "https://acme.example.test",
+                Some("forms"),
+                "acme",
+                "form-1",
+                None,
+                None,
+                None,
+            )
+            .is_some()
+        );
+        for origin in [
+            "",
+            "ftp://acme.example.test",
+            "http://acme.example.test",
+            "https://user@acme.example.test",
+            "https://acme.example.test?x=1",
+            "https://acme.example.test#top",
+            "https://",
+            "https://-acme.example.test",
+            "https://acme.example.test ",
+        ] {
+            assert_eq!(
+                route_config(
+                    "https://acme.example.test",
+                    Some("forms"),
+                    "acme",
+                    "form-1",
+                    Some(origin),
+                    None,
+                    None,
+                ),
+                None,
+                "{origin}"
+            );
+        }
+    }
+
     fn attempt(config: Config, key: &str) -> super::Attempt {
         super::Attempt {
             config,
@@ -1536,6 +2093,143 @@ mod tests {
     }
 
     #[test]
+    fn loaded_for_drops_the_prior_forms_result_after_a_switch() {
+        let loaded = (form_config(), Ok(ready()));
+        assert_eq!(loaded_for(&form_config(), Some(&loaded)), Some(&loaded.1));
+        assert_eq!(loaded_for(&other_config(), Some(&loaded)), None);
+        let failed = (form_config(), Err(FormError::Denied("No.".into())));
+        assert_eq!(loaded_for(&other_config(), Some(&failed)), None);
+        assert_eq!(
+            loaded_for(&form_config(), Some(&failed)),
+            Some(&failed.1)
+        );
+        let empty: Option<&(Config, Result<Presentation, FormError>)> = None;
+        assert_eq!(loaded_for(&form_config(), empty), None);
+    }
+
+    #[test]
+    fn port_changed_only_for_a_new_port_instance() {
+        let first: Arc<dyn FormPort> = Fake::new(vec![], vec![]);
+        assert!(!port_changed(&first, &first.clone()));
+        let second: Arc<dyn FormPort> = Fake::new(vec![], vec![]);
+        assert!(port_changed(&first, &second));
+    }
+
+    #[test]
+    fn loaded_for_port_drops_prior_port_generation_and_config_results() {
+        let first: Arc<dyn FormPort> = Fake::new(vec![], vec![]);
+        let second: Arc<dyn FormPort> = Fake::new(vec![], vec![]);
+        let loaded = (7, first.clone(), form_config(), Ok(ready()));
+        assert_eq!(
+            loaded_for_port(7, &first, &form_config(), Some(&loaded)),
+            Some(&loaded.3)
+        );
+        assert_eq!(
+            loaded_for_port(7, &second, &form_config(), Some(&loaded)),
+            None
+        );
+        assert_eq!(
+            loaded_for_port(8, &first, &form_config(), Some(&loaded)),
+            None
+        );
+        assert_eq!(
+            loaded_for_port(7, &first, &other_config(), Some(&loaded)),
+            None
+        );
+        let refreshed = (8, first.clone(), form_config(), Ok(ready()));
+        assert_eq!(
+            loaded_for_port(8, &first, &form_config(), Some(&refreshed)),
+            Some(&refreshed.3)
+        );
+        let failed = (
+            7,
+            first.clone(),
+            form_config(),
+            Err(FormError::Denied("No.".into())),
+        );
+        assert_eq!(
+            loaded_for_port(7, &second, &form_config(), Some(&failed)),
+            None
+        );
+        assert_eq!(
+            loaded_for_port(8, &first, &form_config(), Some(&failed)),
+            None
+        );
+        assert_eq!(
+            loaded_for_port(7, &first, &form_config(), Some(&failed)),
+            Some(&failed.3)
+        );
+        assert_eq!(loaded_for_port(7, &first, &form_config(), None), None);
+    }
+
+    #[test]
+    fn submit_for_drops_prior_attempt_port_and_generation_results() {
+        let first: Arc<dyn FormPort> = Fake::new(vec![], vec![]);
+        let second: Arc<dyn FormPort> = Fake::new(vec![], vec![]);
+        let sent = attempt(form_config(), "pubform-0123456789abcdef0123456789abcdef");
+        let other = attempt(other_config(), "pubform-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let recorded = (3, first.clone(), Some(sent.clone()), Ok(Some(receipt())));
+        assert_eq!(
+            submit_for(3, &first, Some(&sent), Some(&recorded)),
+            Some(&recorded.3)
+        );
+        assert_eq!(submit_for(3, &first, Some(&other), Some(&recorded)), None);
+        assert_eq!(submit_for(3, &second, Some(&sent), Some(&recorded)), None);
+        assert_eq!(submit_for(4, &first, Some(&sent), Some(&recorded)), None);
+        assert_eq!(submit_for(3, &first, None, Some(&recorded)), None);
+        let replayed = (4, first.clone(), Some(sent.clone()), Ok(Some(receipt())));
+        assert_eq!(
+            submit_for(4, &first, Some(&sent), Some(&replayed)),
+            Some(&replayed.3)
+        );
+        let failed = (
+            3,
+            first.clone(),
+            Some(sent.clone()),
+            Err(FormError::Denied("No.".into())),
+        );
+        assert_eq!(submit_for(3, &first, Some(&other), Some(&failed)), None);
+        assert_eq!(submit_for(3, &second, Some(&sent), Some(&failed)), None);
+        assert_eq!(
+            submit_for(3, &first, Some(&sent), Some(&failed)),
+            Some(&failed.3)
+        );
+        let idle = (3, first.clone(), None, Ok(None));
+        assert_eq!(submit_for(3, &first, Some(&sent), Some(&idle)), None);
+        assert_eq!(submit_for(3, &first, Some(&sent), None), None);
+    }
+
+    #[test]
+    fn route_live_only_for_the_current_route_and_port() {
+        let first: Arc<dyn FormPort> = Fake::new(vec![], vec![]);
+        let second: Arc<dyn FormPort> = Fake::new(vec![], vec![]);
+        assert!(route_live(
+            &form_config(),
+            &form_config(),
+            &first,
+            &first.clone()
+        ));
+        assert!(!route_live(
+            &other_config(),
+            &form_config(),
+            &first,
+            &first.clone()
+        ));
+        assert!(!route_live(
+            &form_config().with_source("spring sale"),
+            &form_config(),
+            &first,
+            &first.clone()
+        ));
+        assert!(!route_live(
+            &form_config(),
+            &form_config(),
+            &second,
+            &first.clone()
+        ));
+    }
+
+    #[test]
     fn effective_view_held_error_wins_only_with_an_attempt() {
         let held = attempt(form_config(), "pubform-0123456789abcdef0123456789abcdef");
         let held_error = FormError::Unavailable(
@@ -1591,6 +2285,67 @@ mod tests {
         assert_eq!(attempt_plan(&view, true), AttemptPlan::Replay);
         assert_eq!(attempt_plan(&view, false), AttemptPlan::Blocked);
         assert!(leave_guard(back.edits, &view));
+    }
+
+    #[test]
+    fn recorded_identical_resend_replays_instead_of_minting_a_duplicate() {
+        assert_eq!(
+            attempt_plan(&View::Recorded(receipt(), false), true),
+            AttemptPlan::Replay
+        );
+        assert_eq!(
+            attempt_plan(&View::Recorded(receipt(), true), true),
+            AttemptPlan::Replay
+        );
+        assert_eq!(
+            attempt_plan(&View::Recorded(receipt(), false), false),
+            AttemptPlan::Mint
+        );
+        assert_eq!(
+            attempt_plan(&View::Failed(FormError::Denied("No.".into())), true),
+            AttemptPlan::Mint
+        );
+        assert_eq!(
+            attempt_plan(&View::Sending, true),
+            AttemptPlan::Blocked
+        );
+    }
+
+    #[test]
+    fn uncertain_altered_version_stays_locked_to_frozen_retry() {
+        let sent = attempt(form_config(), "pubform-0123456789abcdef0123456789abcdef");
+        let uncertain = View::Uncertain(FormError::Unavailable("Down.".into()));
+        assert!(version_altered(Some(&sent), 3));
+        assert!(!version_altered(Some(&sent), 2));
+        assert!(!version_altered(None, 3));
+        let recovery = uncertain_text(&uncertain, true).unwrap();
+        assert!(recovery.contains("Retry sends the exact submitted request."));
+        assert!(recovery.contains("cannot be sent yet"));
+        assert!(recovery.contains("definite result first"));
+        assert_eq!(
+            uncertain_text(&uncertain, false),
+            Some("The result is uncertain. Retry sends the exact submitted request.")
+        );
+        assert_eq!(uncertain_text(&View::Ready, true), None);
+        assert_eq!(
+            uncertain_text(&View::Failed(FormError::Denied("No.".into())), true),
+            None
+        );
+        assert_eq!(attempt_plan(&uncertain, false), AttemptPlan::Blocked);
+        assert!(
+            blocked_text(&uncertain, true)
+                .contains("has changed since it was sent, and its result is still unconfirmed")
+        );
+        assert_eq!(
+            blocked_text(&uncertain, false),
+            "Retry the submitted request first. Your newer details are still here."
+        );
+        let mut list = Vec::new();
+        stash_held(&mut list, sent.clone());
+        let back = unstash_held(&mut list, &form_config()).unwrap();
+        assert_eq!(back, sent);
+        assert_eq!(back.key, "pubform-0123456789abcdef0123456789abcdef");
+        assert_eq!(back.form_version, 2);
     }
 
     #[test]
@@ -1995,6 +2750,27 @@ mod tests {
     }
 
     #[derive(Clone)]
+    struct PortProps {
+        port: Port,
+        config: Config,
+        slot: Arc<Mutex<Option<Signal<Port>>>>,
+    }
+
+    impl PartialEq for PortProps {
+        fn eq(&self, other: &Self) -> bool {
+            self.port == other.port && self.config == other.config
+        }
+    }
+
+    #[allow(non_snake_case)]
+    fn port_root(props: PortProps) -> Element {
+        let live = use_signal(|| props.port.clone());
+        *props.slot.lock().unwrap() = Some(live);
+        let current = live.read().clone();
+        PublicForm(current.0, props.config.clone())
+    }
+
+    #[derive(Clone)]
     struct LeaveProps {
         presentation: Presentation,
         config: Config,
@@ -2027,10 +2803,12 @@ mod tests {
             &props.config,
             &View::Ready,
             None,
+            false,
             String::new(),
             String::new(),
             String::new(),
             false,
+            Callback::new(move |_: ()| {}),
             Callback::new(move |_: ()| {}),
             Callback::new(move |_: ()| {}),
             Callback::new(move |_: ()| {}),
@@ -2141,6 +2919,7 @@ mod tests {
         slug: String,
         form: String,
         query: Option<String>,
+        origin: Option<String>,
     }
 
     #[allow(non_snake_case)]
@@ -2151,7 +2930,7 @@ mod tests {
             "https://acme.example.test".to_owned(),
             props.slug,
             props.form,
-            Some("https://acme.example.test".to_owned()),
+            props.origin,
             props.query,
         )
     }
@@ -2637,6 +3416,7 @@ mod tests {
         tree: Tree,
         texts: Vec<String>,
         slot: Option<Arc<Mutex<Option<Signal<Config>>>>>,
+        port_slot: Option<Arc<Mutex<Option<Signal<Port>>>>>,
     }
 
     impl Live {
@@ -2658,6 +3438,7 @@ mod tests {
                 tree: Tree::new(),
                 texts: Vec::new(),
                 slot: None,
+                port_slot: None,
             };
             let mutations = live.dom.rebuild_to_vec();
             live.collect(&mutations);
@@ -2682,6 +3463,7 @@ mod tests {
                 tree: Tree::new(),
                 texts: Vec::new(),
                 slot: Some(slot),
+                port_slot: None,
             };
             let mutations = live.dom.rebuild_to_vec();
             live.collect(&mutations);
@@ -2705,6 +3487,7 @@ mod tests {
                 tree: Tree::new(),
                 texts: Vec::new(),
                 slot: None,
+                port_slot: None,
             };
             let mutations = live.dom.rebuild_to_vec();
             live.collect(&mutations);
@@ -2714,6 +3497,24 @@ mod tests {
         }
 
         fn start_query(rec: QRec, host: &str, slug: &str, form: &str, query: Option<&str>) -> Self {
+            Self::start_query_origin(
+                rec,
+                host,
+                slug,
+                form,
+                query,
+                Some("https://acme.example.test"),
+            )
+        }
+
+        fn start_query_origin(
+            rec: QRec,
+            host: &str,
+            slug: &str,
+            form: &str,
+            query: Option<&str>,
+            origin: Option<&str>,
+        ) -> Self {
             install_converter();
             let mut live = Self {
                 dom: VirtualDom::new_with_props(
@@ -2724,17 +3525,56 @@ mod tests {
                         slug: slug.to_owned(),
                         form: form.to_owned(),
                         query: query.map(ToOwned::to_owned),
+                        origin: origin.map(ToOwned::to_owned),
                     },
                 ),
                 tree: Tree::new(),
                 texts: Vec::new(),
                 slot: None,
+                port_slot: None,
             };
             let mutations = live.dom.rebuild_to_vec();
             live.collect(&mutations);
             live.tree.apply(mutations);
             live.settle();
             live
+        }
+
+        fn start_port_swap(fake: Arc<Fake>, config: Config) -> Self {
+            install_converter();
+            let port: Arc<dyn FormPort> = fake;
+            let slot: Arc<Mutex<Option<Signal<Port>>>> = Arc::new(Mutex::new(None));
+            let mut live = Self {
+                dom: VirtualDom::new_with_props(
+                    port_root,
+                    PortProps {
+                        port: Port(port),
+                        config,
+                        slot: slot.clone(),
+                    },
+                ),
+                tree: Tree::new(),
+                texts: Vec::new(),
+                slot: None,
+                port_slot: Some(slot),
+            };
+            let mutations = live.dom.rebuild_to_vec();
+            live.collect(&mutations);
+            live.tree.apply(mutations);
+            live.settle();
+            live
+        }
+
+        fn swap_port_to(&mut self, port: Port) {
+            let mut signal = self
+                .port_slot
+                .as_ref()
+                .expect("port slot")
+                .lock()
+                .unwrap()
+                .expect("port signal");
+            signal.set(port);
+            self.settle();
         }
 
         fn switch_to(&mut self, config: Config) {
@@ -2916,6 +3756,184 @@ mod tests {
     }
 
     #[test]
+    fn live_send_another_resets_and_sends_a_fresh_request() {
+        let second = Receipt {
+            id: "lead-2".into(),
+            status: "pending".into(),
+        };
+        let fake = Fake::new(
+            vec![Ok(ready()), Ok(ready())],
+            vec![Ok(receipt()), Ok(second)],
+        );
+        let mut live = live(fake.clone());
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        assert_eq!(fake.sent().len(), 1);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+        assert!(
+            live.has("Send another request"),
+            "{:?}",
+            live.texts
+        );
+        live.click_button("Send another request");
+        assert_eq!(*fake.load_count.lock().unwrap(), 2);
+        assert_eq!(live.attr("frm-name", "value").as_deref(), Some(""));
+        assert_eq!(live.attr("frm-detail", "value").as_deref(), Some(""));
+        assert_eq!(live.attr("frm-brief", "value").as_deref(), Some(""));
+        fill(&mut live);
+        live.type_in("frm-brief", "Weekend room inquiry");
+        live.submit();
+        assert_eq!(fake.sent().len(), 1);
+        assert!(
+            live.has("Agree to be contacted about this request."),
+            "{:?}",
+            live.texts
+        );
+        live.click_field("frm-consent");
+        live.submit();
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1].slug, "acme");
+        assert_eq!(sent[1].form, "form-1");
+        assert_eq!(sent[1].version, 2);
+        assert_eq!(sent[1].body.brief, "Weekend room inquiry");
+        assert!(sent[1].body.consent);
+        assert!(valid_command_key(&sent[1].key), "{}", sent[1].key);
+        assert_ne!(sent[1].key, sent[0].key);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+        assert!(live.has("lead-2"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_port_swap_clears_prior_success_and_refetches_without_resubmitting() {
+        let first = Fake::new(vec![Ok(ready())], vec![Ok(receipt())]);
+        let second = Fake::new(
+            vec![Ok(ready())],
+            vec![Ok(Receipt {
+                id: "lead-2".into(),
+                status: "pending".into(),
+            })],
+        );
+        let mut live = Live::start_port_swap(first.clone(), form_config());
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+        assert!(live.has("lead-1"), "{:?}", live.texts);
+        assert_eq!(first.sent().len(), 1);
+        assert_eq!(*first.load_count.lock().unwrap(), 1);
+        let first_key = first.sent()[0].key.clone();
+        let second_port: Arc<dyn FormPort> = second.clone();
+        live.swap_port_to(Port(second_port));
+        assert!(!live.showing("Thank you"), "{:?}", live.texts);
+        assert!(!live.showing("lead-1"), "{:?}", live.texts);
+        assert!(live.has("Send request"), "{:?}", live.texts);
+        assert_eq!(live.attr("frm-name", "value").as_deref(), Some("  Ada Lovelace  "));
+        assert_eq!(*second.load_count.lock().unwrap(), 1);
+        assert_eq!(*first.load_count.lock().unwrap(), 1);
+        assert!(second.sent().is_empty(), "{:?}", second.sent());
+        live.submit();
+        let sent = second.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].slug, "acme");
+        assert_eq!(sent[0].form, "form-1");
+        assert_eq!(sent[0].version, 2);
+        assert!(sent[0].body.consent);
+        assert!(valid_command_key(&sent[0].key), "{}", sent[0].key);
+        assert_ne!(sent[0].key, first_key);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+        assert!(live.has("lead-2"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_port_swap_restores_uncertain_attempt_for_exact_replay() {
+        let first = Fake::new(
+            vec![Ok(ready())],
+            vec![Err(FormError::Unavailable(
+                "Form service is unavailable.".into(),
+            ))],
+        );
+        let second = Fake::new(vec![Ok(ready())], vec![Ok(receipt())]);
+        let mut live = Live::start_port_swap(first.clone(), form_config());
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        let sent = first.sent();
+        assert_eq!(sent.len(), 1);
+        assert!(live.has("Retry submitted request"), "{:?}", live.texts);
+        let first_key = sent[0].key.clone();
+        let second_port: Arc<dyn FormPort> = second.clone();
+        live.swap_port_to(Port(second_port));
+        assert!(second.sent().is_empty(), "{:?}", second.sent());
+        assert_eq!(*second.load_count.lock().unwrap(), 1);
+        assert!(
+            live.has("The connection changed before this request's result was confirmed."),
+            "{:?}",
+            live.texts
+        );
+        assert!(live.has("Retry submitted request"), "{:?}", live.texts);
+        assert_eq!(
+            live.attr("frm-brief", "value").as_deref(),
+            Some("Please help with delivery")
+        );
+        live.submit();
+        let sent = second.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].slug, "acme");
+        assert_eq!(sent[0].form, "form-1");
+        assert_eq!(sent[0].key, first_key);
+        assert_eq!(sent[0].body, first.sent()[0].body);
+        assert_eq!(sent[0].version, first.sent()[0].version);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+        assert!(live.has("lead-1"), "{:?}", live.texts);
+    }
+
+    #[test]
+    fn live_uncertain_altered_version_recovers_only_by_exact_retry() {
+        let first = Fake::new(
+            vec![Ok(ready())],
+            vec![Err(FormError::Unavailable(
+                "Form service is unavailable.".into(),
+            ))],
+        );
+        let mut changed = ready();
+        changed.version = 3;
+        let second = Fake::new(vec![Ok(changed)], vec![Ok(receipt())]);
+        let mut live = Live::start_port_swap(first.clone(), form_config());
+        fill(&mut live);
+        live.click_field("frm-consent");
+        live.submit();
+        let sent = first.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].version, 2);
+        let first_key = sent[0].key.clone();
+        let second_port: Arc<dyn FormPort> = second.clone();
+        live.swap_port_to(Port(second_port));
+        assert!(second.sent().is_empty(), "{:?}", second.sent());
+        assert!(
+            live.has("This form has changed since that request was sent, so a new request cannot be sent yet."),
+            "{:?}",
+            live.texts
+        );
+        assert!(live.has("Retry submitted request"), "{:?}", live.texts);
+        live.submit();
+        assert!(second.sent().is_empty(), "{:?}", second.sent());
+        assert!(
+            live.has("This form has changed since it was sent, and its result is still unconfirmed."),
+            "{:?}",
+            live.texts
+        );
+        live.click_button("Retry submitted request");
+        let sent = second.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].version, 2);
+        assert_eq!(sent[0].key, first_key);
+        assert_eq!(sent[0].body, first.sent()[0].body);
+        assert!(live.has("Thank you"), "{:?}", live.texts);
+    }
+
+    #[test]
     fn live_send_needs_consent() {
         let fake = Fake::new(vec![Ok(ready())], vec![Ok(receipt())]);
         let mut live = live(fake.clone());
@@ -3010,6 +4028,17 @@ mod tests {
             live.attr("frm-thanks", "tabindex").as_deref(),
             Some("-1")
         );
+    }
+
+    #[test]
+    fn live_submit_button_uses_aria_disabled_instead_of_disabled() {
+        let fake = Fake::new(vec![Ok(ready())], vec![Ok(receipt())]);
+        let live = live(fake.clone());
+        assert_eq!(
+            live.button_attr("Send request", "aria-disabled").as_deref(),
+            Some("false")
+        );
+        assert_eq!(live.button_attr("Send request", "disabled"), None);
     }
 
     #[test]
@@ -3945,6 +4974,47 @@ mod tests {
             assert!(!live.showing("Send request"), "{:?}", live.texts);
             assert!(rec.calls().is_empty(), "{host} {slug} {form}");
         }
+    }
+
+    #[test]
+    fn live_query_link_conflicting_duplicates_make_no_call() {
+        for query in [
+            "utm_source=spring&utm_source=autumn",
+            "campaignId=camp-1&campaignId=camp-2",
+            "campaignId=camp-1&campaign%49d=camp-2",
+            "campaignId=camp-1&campaign%49d=camp-2&campaign_id=snake",
+            "utm%5Fsource=spring&utm_source=autumn",
+        ] {
+            let rec = QRec::new(vec![(200, qbody())]);
+            let live = Live::start_query(rec.clone(), "forms", "acme", "form-1", Some(query));
+            assert!(
+                live.showing("This page is not available."),
+                "{query}: {:?}",
+                live.texts
+            );
+            assert!(!live.showing("Send request"), "{query}: {:?}", live.texts);
+            assert!(rec.calls().is_empty(), "{query}");
+        }
+    }
+
+    #[test]
+    fn live_query_link_unsupported_origin_makes_no_call() {
+        let rec = QRec::new(vec![(200, qbody())]);
+        let live = Live::start_query_origin(
+            rec.clone(),
+            "forms",
+            "acme",
+            "form-1",
+            Some("utm_source=spring&campaignId=camp-1"),
+            Some("http://acme.example.test"),
+        );
+        assert!(
+            live.showing("This page is not available."),
+            "{:?}",
+            live.texts
+        );
+        assert!(!live.showing("Send request"), "{:?}", live.texts);
+        assert!(rec.calls().is_empty(), "unsupported origin must not load");
     }
 
     #[test]

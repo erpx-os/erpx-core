@@ -683,7 +683,292 @@ fn http_context_user_stamp_reaches_list_get_and_save_post_once() {
             .with_context_user("");
     run(empty_port.list_shares()).expect("share list");
     let empty_headers = &empty_map.calls()[0].2;
-    assert_eq!(user_values(empty_headers), vec!["stale-user".to_owned()]);
+    assert!(user_values(empty_headers).is_empty());
+}
+
+#[test]
+fn http_mixed_case_stale_context_user_is_dropped_without_valid_replacement() {
+    let stale = vec![
+        ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+        ("X-Erpx-Context-User".to_owned(), "stale-user".to_owned()),
+    ];
+    let user_values = |headers: &[(String, String)]| -> Vec<String> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.clone())
+            .collect()
+    };
+    let list_url = BASE.to_owned();
+    let list_body_text = list_body();
+
+    let missing_map = Map::new(&[(&list_url, 200, &list_body_text)]);
+    let missing_port = HttpLegalPortalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        stale.clone(),
+        missing_map.clone(),
+    )
+    .with_context(ctx());
+    run(missing_port.list_shares()).expect("share list");
+    assert!(user_values(&missing_map.calls()[0].2).is_empty());
+
+    let empty_map = Map::new(&[(&list_url, 200, &list_body_text)]);
+    let empty_port = HttpLegalPortalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        stale.clone(),
+        empty_map.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("");
+    run(empty_port.list_shares()).expect("share list");
+    assert!(user_values(&empty_map.calls()[0].2).is_empty());
+
+    let malformed_map = Map::new(&[(&list_url, 200, &list_body_text)]);
+    let malformed_port = HttpLegalPortalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        stale.clone(),
+        malformed_map.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("bad\nuser");
+    run(malformed_port.list_shares()).expect("share list");
+    assert!(user_values(&malformed_map.calls()[0].2).is_empty());
+
+    let save_url = format!("{BASE}/quick-access");
+    let save_map = Map::posting(
+        &[(
+            &save_url,
+            200,
+            r#"{"data":{"pinnedIds":["share:s2"],"version":5}}"#,
+        )],
+        false,
+    );
+    let save_port = HttpLegalPortalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        stale.clone(),
+        save_map.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("bad\nuser");
+    run(save_port.save_preferences(&pin_input(Some(vec!["share:s2".to_owned()]), 4)))
+        .expect("save preferences");
+    assert!(user_values(&save_map.post_calls()[0].1).is_empty());
+
+    let valid_map = Map::new(&[(&list_url, 200, &list_body_text)]);
+    let valid_port = HttpLegalPortalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        stale,
+        valid_map.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u-1");
+    run(valid_port.list_shares()).expect("share list");
+    assert_eq!(
+        user_values(&valid_map.calls()[0].2),
+        vec!["u-1".to_owned()]
+    );
+}
+
+#[test]
+fn http_sequential_user_switch_clears_prior_actor() {
+    let stale = vec![
+        ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+        ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+    ];
+    let user_values = |headers: &[(String, String)]| -> Vec<String> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.clone())
+            .collect()
+    };
+    let list_url = BASE.to_owned();
+    let list_text = list_body();
+    let map = Map::new(&[(&list_url, 200, &list_text)]);
+    let actor_a =
+        HttpLegalPortalPort::new("http://127.0.0.1:4100", "acme", stale, map.clone())
+            .with_context(ctx())
+            .with_context_user("u-a");
+    run(actor_a.list_shares()).expect("actor a list");
+    let actor_b = actor_a.with_context_user("bad\nuser");
+    run(actor_b.list_shares()).expect("actor b list");
+    let actor_c = actor_b.with_context_user("u-c");
+    run(actor_c.list_shares()).expect("actor c list");
+    let calls = map.calls();
+    assert_eq!(calls.len(), 3);
+    assert!(calls.iter().all(|(_, url, _)| url == &list_url));
+    assert_eq!(user_values(&calls[0].2), vec!["u-a".to_owned()]);
+    assert!(user_values(&calls[1].2).is_empty());
+    assert_eq!(
+        header_value(&calls[1].2, "x-erpx-context-company"),
+        Some("company-1")
+    );
+    assert_eq!(user_values(&calls[2].2), vec!["u-c".to_owned()]);
+    assert!(map.post_calls().is_empty());
+}
+
+#[test]
+fn http_window_switch_rebinds_company_branch_department_and_invalid_sends_nothing() {
+    let stale = vec![
+        ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+        (
+            "x-erpx-context-company".to_owned(),
+            "stale-company".to_owned(),
+        ),
+        (
+            "x-erpx-context-assignment".to_owned(),
+            "stale-assignment".to_owned(),
+        ),
+        (
+            "x-erpx-workspace-branch".to_owned(),
+            "stale-branch".to_owned(),
+        ),
+        (
+            "x-erpx-workspace-department".to_owned(),
+            "stale-department".to_owned(),
+        ),
+        ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+    ];
+    let stamped = |headers: &[(String, String)], name: &str| -> Vec<String> {
+        headers
+            .iter()
+            .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+            .collect()
+    };
+    let north_base = "http://127.0.0.1:4100/api/legal-portal/northstar";
+    let north_list = north_base.to_owned();
+    let north_detail = format!("{north_base}/s1");
+    let list_text = list_body();
+    let map = Map::new(&[
+        (BASE, 200, list_text.as_str()),
+        (north_list.as_str(), 200, list_text.as_str()),
+        (
+            north_detail.as_str(),
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"No access."}}"#,
+        ),
+    ]);
+    let win_a =
+        HttpLegalPortalPort::new("http://127.0.0.1:4100", "acme", stale.clone(), map.clone())
+            .with_context(
+                Context::new(
+                    "company-1",
+                    "assign-1",
+                    7,
+                    3,
+                    Some("main".to_owned()),
+                    Some("legal".to_owned()),
+                )
+                .expect("window a context"),
+            )
+            .with_context_user("u-a");
+    let win_b = HttpLegalPortalPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        stale.clone(),
+        map.clone(),
+    )
+    .with_context(
+        Context::new(
+            "company-2",
+            "assign-2",
+            8,
+            4,
+            None,
+            Some("counsel".to_owned()),
+        )
+        .expect("window b context"),
+    )
+    .with_context_user("u-b");
+    let invalid = HttpLegalPortalPort::new("http://127.0.0.1:4100", "", stale, map.clone())
+        .with_context(ctx());
+    assert_eq!(run(win_a.list_shares()).expect("window a list").len(), 1);
+    assert_eq!(run(win_b.list_shares()).expect("window b list").len(), 1);
+    assert_eq!(
+        run(win_b.get_share("s1")),
+        Err(LegalPortalError::Forbidden("No access.".to_owned()))
+    );
+    assert!(matches!(
+        run(invalid.list_shares()),
+        Err(LegalPortalError::Invalid(_))
+    ));
+    let calls = map.calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].1, BASE);
+    assert_eq!(
+        stamped(&calls[0].2, "x-erpx-context-company"),
+        vec!["company-1".to_owned()]
+    );
+    assert_eq!(
+        stamped(&calls[0].2, "x-erpx-context-assignment"),
+        vec!["assign-1".to_owned()]
+    );
+    assert_eq!(
+        stamped(&calls[0].2, "x-erpx-context-revision"),
+        vec!["7".to_owned()]
+    );
+    assert_eq!(
+        stamped(&calls[0].2, "x-erpx-context-assignment-version"),
+        vec!["3".to_owned()]
+    );
+    assert_eq!(
+        stamped(&calls[0].2, "x-erpx-workspace-branch"),
+        vec!["main".to_owned()]
+    );
+    assert_eq!(
+        stamped(&calls[0].2, "x-erpx-workspace-department"),
+        vec!["legal".to_owned()]
+    );
+    assert_eq!(
+        stamped(&calls[0].2, "x-erpx-context-user"),
+        vec!["u-a".to_owned()]
+    );
+    assert_eq!(calls[1].1, north_list);
+    assert_eq!(
+        stamped(&calls[1].2, "x-erpx-context-company"),
+        vec!["company-2".to_owned()]
+    );
+    assert_eq!(
+        stamped(&calls[1].2, "x-erpx-context-assignment"),
+        vec!["assign-2".to_owned()]
+    );
+    assert_eq!(
+        stamped(&calls[1].2, "x-erpx-context-revision"),
+        vec!["8".to_owned()]
+    );
+    assert_eq!(
+        stamped(&calls[1].2, "x-erpx-context-assignment-version"),
+        vec!["4".to_owned()]
+    );
+    assert!(stamped(&calls[1].2, "x-erpx-workspace-branch").is_empty());
+    assert_eq!(
+        stamped(&calls[1].2, "x-erpx-workspace-department"),
+        vec!["counsel".to_owned()]
+    );
+    assert_eq!(
+        stamped(&calls[1].2, "x-erpx-context-user"),
+        vec!["u-b".to_owned()]
+    );
+    assert_eq!(calls[2].1, north_detail);
+    assert_eq!(
+        stamped(&calls[2].2, "x-erpx-context-company"),
+        vec!["company-2".to_owned()]
+    );
+    assert_eq!(
+        stamped(&calls[2].2, "x-erpx-workspace-department"),
+        vec!["counsel".to_owned()]
+    );
+    assert_eq!(
+        stamped(&calls[2].2, "x-erpx-context-user"),
+        vec!["u-b".to_owned()]
+    );
+    assert!(map.post_calls().is_empty());
 }
 
 #[test]
@@ -1248,7 +1533,10 @@ fn http_comment_sign_decline_and_view_validation_never_reach_transport() {
     ] {
         assert_eq!(
             run(port.command(&cmd_source(), &cmd_scope(), &bad)),
-            Err(LegalPortalError::Invalid("Invalid portal command.".into()))
+            Err(LegalPortalError::Invalid(
+                "Signing through ERPX is unavailable in this release. Import the signed original for independent review."
+                    .into()
+            ))
         );
     }
     assert_eq!(
@@ -1265,48 +1553,47 @@ fn http_comment_sign_decline_and_view_validation_never_reach_transport() {
 }
 
 #[test]
-fn http_sign_posts_exact_body_and_surfaces_server_refusal() {
-    let refused =
-        r#"{"error":{"code":"LEGAL_SIGNING_DISABLED","message":"Signing through ERPX is unavailable in this release. Import the signed original for independent review."}}"#;
-    let map = Map::posting(&[(BASE, 409, refused)], false);
+fn http_sign_is_refused_before_transport_without_retry() {
+    let map = Map::posting(&[(BASE, 200, r#"{"data":{"id":"s1"}}"#)], false);
     let port = http_map(map.clone());
     let sign = PortalCommandInput::sign("e1".to_owned(), "I agree".to_owned());
-    assert_eq!(
-        run(port.command(&cmd_source(), &cmd_scope(), &sign)),
-        Err(LegalPortalError::Invalid(
-            "Signing through ERPX is unavailable in this release. Import the signed original for independent review."
-                .into()
-        ))
+    let refused = LegalPortalError::Invalid(
+        "Signing through ERPX is unavailable in this release. Import the signed original for independent review."
+            .into(),
     );
-    let posts = map.post_calls();
-    assert_eq!(posts.len(), 1);
-    assert_eq!(posts[0].0, BASE);
-    assert_eq!(
-        String::from_utf8_lossy(&posts[0].2),
-        r#"{"action":"sign","consent":"I agree","envelopeId":"e1","shareId":"s1"}"#
-    );
+    let err = run(port.command(&cmd_source(), &cmd_scope(), &sign)).expect_err("sign refused");
+    assert_eq!(err, refused);
+    assert!(!retryable(&err));
+    assert!(map.post_calls().is_empty());
+    assert_eq!(port.pending(&cmd_scope()), None);
+    let again =
+        run(port.command(&cmd_source(), &cmd_scope(), &sign)).expect_err("sign refused again");
+    assert_eq!(again, refused);
+    assert!(!retryable(&again));
+    assert!(map.post_calls().is_empty());
     assert_eq!(port.pending(&cmd_scope()), None);
 }
 
 #[test]
-fn http_decline_posts_exact_body_and_clears() {
+fn http_decline_is_refused_before_transport_without_retry() {
     let map = Map::posting(&[(BASE, 200, r#"{"data":{"id":"s1"}}"#)], false);
     let port = http_map(map.clone());
-    let ack = run(
-        port.command(
-            &cmd_source(),
-            &cmd_scope(),
-            &PortalCommandInput::decline("e1".to_owned()),
-        ),
-    )
-    .expect("decline command");
-    assert_eq!(ack.id, "s1");
-    let posts = map.post_calls();
-    assert_eq!(posts.len(), 1);
-    assert_eq!(
-        String::from_utf8_lossy(&posts[0].2),
-        r#"{"action":"decline","envelopeId":"e1","shareId":"s1"}"#
+    let decline = PortalCommandInput::decline("e1".to_owned());
+    let refused = LegalPortalError::Invalid(
+        "Signing through ERPX is unavailable in this release. Import the signed original for independent review."
+            .into(),
     );
+    let err =
+        run(port.command(&cmd_source(), &cmd_scope(), &decline)).expect_err("decline refused");
+    assert_eq!(err, refused);
+    assert!(!retryable(&err));
+    assert!(map.post_calls().is_empty());
+    assert_eq!(port.pending(&cmd_scope()), None);
+    let again = run(port.command(&cmd_source(), &cmd_scope(), &decline))
+        .expect_err("decline refused again");
+    assert_eq!(again, refused);
+    assert!(!retryable(&again));
+    assert!(map.post_calls().is_empty());
     assert_eq!(port.pending(&cmd_scope()), None);
 }
 
@@ -1317,12 +1604,12 @@ fn sign_and_decline_gates_follow_signing_state() {
     assert!(!can_sign(&detail, &sent));
     assert!(!can_decline(&detail, &sent));
     detail.signing_enabled = true;
-    assert!(can_sign(&detail, &sent));
-    assert!(can_decline(&detail, &sent));
+    assert!(!can_sign(&detail, &sent));
+    assert!(!can_decline(&detail, &sent));
     let mut no_consent = sent.clone();
     no_consent.consent = String::new();
     assert!(!can_sign(&detail, &no_consent));
-    assert!(can_decline(&detail, &no_consent));
+    assert!(!can_decline(&detail, &no_consent));
     let mut viewed = sent.clone();
     viewed.signer_state = "viewed".to_owned();
     assert!(!can_sign(&detail, &viewed));
@@ -2042,6 +2329,76 @@ fn http_enroll_never_sends_context_user() {
     );
     let key = header_value(&posts[0].1, "idempotency-key").expect("enroll idempotency key");
     assert!(valid_uuid(key), "{key}");
+}
+
+#[test]
+fn http_enroll_strips_session_stamps_and_pins_base_origin_and_host() {
+    let values = |headers: &[(String, String)], name: &str| -> Vec<String> {
+        headers
+            .iter()
+            .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+            .collect()
+    };
+    let stale = vec![
+        ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+        ("Origin".to_owned(), "https://evil.example.test".to_owned()),
+        ("Cookie".to_owned(), "session=secret".to_owned()),
+        ("Authorization".to_owned(), "Bearer secret".to_owned()),
+        ("x-erpx-custom".to_owned(), "stale-custom".to_owned()),
+        ("X-Custom".to_owned(), "kept".to_owned()),
+    ];
+    let map = Map::posting(&[(ENROLL_URL, 200, r#"{"data":{"enrolled":true}}"#)], false);
+    let port = HttpLegalPortalPort::new("http://127.0.0.1:4100", "acme", stale.clone(), map.clone())
+        .with_context(ctx())
+        .with_context_user("u-1");
+    run(port.enroll(&enroll_input(
+        "tok-1",
+        "Ada Lovelace",
+        "correct horse battery",
+    )))
+    .expect("enroll");
+    let posts = map.post_calls();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].0, ENROLL_URL);
+    for absent in ["cookie", "authorization", "x-erpx-custom"] {
+        assert_eq!(values(&posts[0].1, absent), Vec::<String>::new(), "{absent}");
+    }
+    assert_eq!(values(&posts[0].1, "host"), vec!["127.0.0.1:4100".to_owned()]);
+    assert_eq!(
+        values(&posts[0].1, "origin"),
+        vec!["http://127.0.0.1:4100".to_owned()]
+    );
+    assert_eq!(values(&posts[0].1, "x-custom"), vec!["kept".to_owned()]);
+
+    let relative_url = "/api/legal-portal/enroll";
+    let bare_map = Map::posting(
+        &[(relative_url, 200, r#"{"data":{"enrolled":true}}"#)],
+        false,
+    );
+    let bare_port = HttpLegalPortalPort::new("", "acme", stale, bare_map.clone())
+        .with_context(ctx())
+        .with_context_user("u-1");
+    run(bare_port.enroll(&enroll_input(
+        "tok-1",
+        "Ada Lovelace",
+        "correct horse battery",
+    )))
+    .expect("relative enroll");
+    let bare_posts = bare_map.post_calls();
+    assert_eq!(bare_posts.len(), 1);
+    assert_eq!(bare_posts[0].0, relative_url);
+    for absent in ["host", "origin", "cookie", "authorization"] {
+        assert_eq!(
+            values(&bare_posts[0].1, absent),
+            Vec::<String>::new(),
+            "{absent}"
+        );
+    }
+    assert_eq!(
+        values(&bare_posts[0].1, "x-custom"),
+        vec!["kept".to_owned()]
+    );
 }
 
 #[test]

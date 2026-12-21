@@ -2275,7 +2275,324 @@ fn http_context_user_stamp_reaches_list_get_and_publish_post_once() {
     .with_context_user("");
     run(port.list_posts(None)).expect("page");
     let calls = rec.calls();
-    assert_eq!(user_headers(&calls[0].2), vec!["stale-user"]);
+    assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+}
+
+#[test]
+fn http_mixed_case_stale_user_dropped_without_valid_replacement() {
+    fn user_headers(headers: &[(String, String)]) -> Vec<&str> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    fn preload() -> Vec<(String, String)> {
+        vec![
+            ("X-ERPX-Context-User".to_owned(), "stale-mixed-a".to_owned()),
+            ("x-erpx-CONTEXT-user".to_owned(), "stale-mixed-b".to_owned()),
+        ]
+    }
+    let page = r#"{"data":{"items":[],"nextCursor":null,"hasMore":false},"context":{}}"#;
+    let bad: Vec<Option<String>> = vec![
+        None,
+        Some(String::new()),
+        Some("bad\u{000a}user".to_owned()),
+        Some("u".repeat(257)),
+        Some("user-\u{2713}".to_owned()),
+    ];
+    for replacement in &bad {
+        let rec = Rec::new(200, page);
+        let mut port =
+            HttpAppsPort::new("http://127.0.0.1:4100", "acme", preload(), rec.clone())
+                .with_context(ctx());
+        if let Some(user) = replacement {
+            port = port.with_context_user(user.as_str());
+        }
+        run(port.list_posts(None)).expect("page");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+        for (_, value) in &calls[0].2 {
+            assert_ne!(value, "stale-mixed-a");
+            assert_ne!(value, "stale-mixed-b");
+        }
+    }
+    for replacement in ["", "bad\u{000a}user"] {
+        let rec = Rec::postable(
+            200,
+            r#"{"data":{"id":"post-1","version":1,"status":"published"}}"#,
+        );
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", preload(), rec.clone())
+            .with_context(ctx())
+            .with_context_user(replacement);
+        run(port.publish_post("Hello holding", PostAudience::Holding, "key-00000001"))
+            .expect("posted post");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+    }
+    let rec = Rec::new(200, page);
+    let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", preload(), rec.clone())
+        .with_context(ctx())
+        .with_context_user("u-fresh");
+    run(port.list_posts(None)).expect("page");
+    let calls = rec.calls();
+    assert_eq!(user_headers(&calls[0].2), vec!["u-fresh"]);
+    let rec = Rec::postable(
+        200,
+        r#"{"data":{"id":"post-1","version":1,"status":"published"}}"#,
+    );
+    let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", preload(), rec.clone())
+        .with_context(ctx())
+        .with_context_user("u-fresh");
+    run(port.publish_post("Hello holding", PostAudience::Holding, "key-00000001"))
+        .expect("posted post");
+    let calls = rec.calls();
+    assert_eq!(user_headers(&calls[0].2), vec!["u-fresh"]);
+}
+
+#[test]
+fn http_sequential_user_switch_replaces_valid_actor() {
+    fn user_headers(headers: &[(String, String)]) -> Vec<&str> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[],"nextCursor":null,"hasMore":false},"context":{}}"#,
+    );
+    let mut port = HttpAppsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u-seq-a");
+    run(port.list_posts(None)).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(user_headers(&calls[0].2), vec!["u-seq-a"]);
+    port = port.with_context_user("bad\u{000a}user");
+    run(port.list_posts(None)).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(user_headers(&calls[1].2), Vec::<&str>::new());
+    for (_, value) in &calls[1].2 {
+        assert_ne!(value, "u-seq-a");
+        assert_ne!(value, "stale-user");
+    }
+    port = port.with_context_user("u-seq-c");
+    run(port.list_posts(None)).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(user_headers(&calls[2].2), vec!["u-seq-c"]);
+    for (_, value) in &calls[2].2 {
+        assert_ne!(value, "u-seq-a");
+        assert_ne!(value, "stale-user");
+    }
+}
+
+#[test]
+fn http_window_switch_rebinds_context_and_invalid_window_sends_nothing() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[],"nextCursor":null,"hasMore":false},"context":{}}"#,
+    );
+    let stale = || {
+        vec![
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+            ("x-erpx-context-assignment".to_owned(), "stale".to_owned()),
+            ("x-erpx-context-revision".to_owned(), "stale".to_owned()),
+            (
+                "x-erpx-context-assignment-version".to_owned(),
+                "stale".to_owned(),
+            ),
+            ("x-erpx-workspace-branch".to_owned(), "stale".to_owned()),
+            ("x-erpx-workspace-department".to_owned(), "stale".to_owned()),
+            ("x-erpx-context-user".to_owned(), "stale".to_owned()),
+        ]
+    };
+    let win_a = HttpAppsPort::new("http://127.0.0.1:4100", "acme", stale(), rec.clone())
+        .with_context(
+            Context::new(
+                "co1",
+                "asg1",
+                7,
+                3,
+                Some("bkk".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("window a context"),
+        )
+        .with_context_user("u-win-a");
+    let win_b =
+        HttpAppsPort::new("http://127.0.0.1:4100", "northstar", stale(), rec.clone())
+            .with_context(
+                Context::new(
+                    "co2",
+                    "asg2",
+                    8,
+                    4,
+                    None,
+                    Some("fin".to_owned()),
+                )
+                .expect("window b context"),
+            )
+            .with_context_user("u-win-b");
+    let invalid = HttpAppsPort::new("http://127.0.0.1:4100", "", stale(), rec.clone())
+        .with_context(
+            Context::new(
+                "co3",
+                "asg3",
+                9,
+                5,
+                Some("sin".to_owned()),
+                None,
+            )
+            .expect("invalid window context"),
+        );
+    assert!(run(win_a.list_posts(None))
+        .expect("window a page")
+        .items
+        .is_empty());
+    assert!(run(win_b.list_posts(None))
+        .expect("window b page")
+        .items
+        .is_empty());
+    let err = run(invalid.list_posts(None)).expect_err("empty holding slug must fail");
+    assert_eq!(
+        err,
+        AppsError::Invalid("holding slug is required".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 2);
+    assert!(Context::new("co3", "asg3", 9, 0, Some("sin".to_owned()), None).is_none());
+    assert!(
+        Context::new(
+            "co3",
+            "asg3",
+            9,
+            5,
+            Some("Bad Branch".to_owned()),
+            None,
+        )
+        .is_none()
+    );
+    assert!(Context::new("", "asg3", 9, 5, None, None).is_none());
+    assert_eq!(rec.calls().len(), 2);
+    assert!(run(win_a.list_posts(None))
+        .expect("window a revisit")
+        .items
+        .is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 3);
+    for (call, slug, company, assignment, revision, version, branch, dept, user) in [
+        (
+            &calls[0],
+            "acme",
+            "co1",
+            "asg1",
+            "7",
+            "3",
+            Some("bkk"),
+            Some("ops"),
+            "u-win-a",
+        ),
+        (
+            &calls[1],
+            "northstar",
+            "co2",
+            "asg2",
+            "8",
+            "4",
+            None,
+            Some("fin"),
+            "u-win-b",
+        ),
+        (
+            &calls[2],
+            "acme",
+            "co1",
+            "asg1",
+            "7",
+            "3",
+            Some("bkk"),
+            Some("ops"),
+            "u-win-a",
+        ),
+    ] {
+        assert_eq!(
+            call.1,
+            format!("http://127.0.0.1:4100/api/v1/holdings/{slug}/feed")
+        );
+        assert_eq!(header(&call.2, "x-erpx-context-company"), Some(company));
+        assert_eq!(
+            header(&call.2, "x-erpx-context-assignment"),
+            Some(assignment)
+        );
+        assert_eq!(header(&call.2, "x-erpx-context-revision"), Some(revision));
+        assert_eq!(
+            header(&call.2, "x-erpx-context-assignment-version"),
+            Some(version)
+        );
+        assert_eq!(header(&call.2, "x-erpx-workspace-branch"), branch);
+        assert_eq!(header(&call.2, "x-erpx-workspace-department"), dept);
+        assert_eq!(
+            call.2
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                .count(),
+            1
+        );
+        assert_eq!(header(&call.2, "x-erpx-context-user"), Some(user));
+        for (_, value) in &call.2 {
+            assert_ne!(value, "stale");
+        }
+    }
+    let denied_rec = Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"This role cannot open the northstar feed."}}"#,
+    );
+    let denied = HttpAppsPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        stale(),
+        denied_rec.clone(),
+    )
+    .with_context(
+        Context::new("co2", "asg2", 8, 4, None, Some("fin".to_owned()))
+            .expect("denied window context"),
+    )
+    .with_context_user("u-win-b");
+    let err = run(denied.list_posts(None)).expect_err("denied window must fail");
+    assert_eq!(
+        err,
+        AppsError::Forbidden("This role cannot open the northstar feed.".to_owned())
+    );
+    let calls = denied_rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/feed"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co2"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment"),
+        Some("asg2")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), None);
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-workspace-department"),
+        Some("fin")
+    );
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-user"),
+        Some("u-win-b")
+    );
 }
 
 #[test]

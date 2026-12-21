@@ -19,6 +19,18 @@ const CTX_HEADERS: [&str; 6] = [
     "x-erpx-workspace-department",
 ];
 
+const STALE_HEADERS: [&str; 9] = [
+    "x-erpx-context-branch",
+    "x-erpx-context-department",
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
+    "x-erpx-context-permissions",
+    "x-erpx-context-role",
+    "x-erpx-context-roles",
+    "x-erpx-requested-company",
+];
+
 const SIGN_IN_TEXT: &str =
     "Sign-in required — your session has expired. Sign in again, then try again.";
 
@@ -54,37 +66,55 @@ pub struct CalendarPage {
     pub source_only: bool,
 }
 
-fn send_headers(headers: &[(String, String)], context: Option<&Context>) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = headers
+fn captured_user(headers: &[(String, String)], context: Option<&Context>) -> Option<String> {
+    let context = context?;
+    let expected: [(&str, Option<String>); 6] = [
+        (CTX_HEADERS[0], Some(context.company().to_owned())),
+        (CTX_HEADERS[1], Some(context.assignment().to_owned())),
+        (CTX_HEADERS[2], Some(context.revision().to_string())),
+        (
+            CTX_HEADERS[3],
+            Some(context.assignment_version().to_string()),
+        ),
+        (CTX_HEADERS[4], context.branch().map(|value| value.to_owned())),
+        (
+            CTX_HEADERS[5],
+            context.department().map(|value| value.to_owned()),
+        ),
+    ];
+    for (name, want) in expected {
+        let got: Vec<&str> = headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+            .collect();
+        match want.as_deref() {
+            Some(want) if got == vec![want] => {}
+            None if got.is_empty() => {}
+            _ => return None,
+        }
+    }
+    let users: Vec<&str> = headers
         .iter()
-        .filter(|(name, _)| {
-            !CTX_HEADERS
-                .iter()
-                .any(|seen| seen.eq_ignore_ascii_case(name))
-        })
-        .cloned()
+        .filter(|(key, _)| key.eq_ignore_ascii_case("x-erpx-context-user"))
+        .map(|(_, value)| value.as_str())
         .collect();
-    if let Some(context) = context {
-        out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
-        out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-        out.push((CTX_HEADERS[2].to_owned(), context.revision().to_string()));
-        out.push((
-            CTX_HEADERS[3].to_owned(),
-            context.assignment_version().to_string(),
-        ));
-        if let Some(branch) = context.branch() {
-            out.push((CTX_HEADERS[4].to_owned(), branch.to_owned()));
+    match users.as_slice() {
+        [user] if !user.is_empty() && user.len() <= 256 && user.chars().all(|ch| (' '..='~').contains(&ch)) => {
+            Some((*user).to_owned())
         }
-        if let Some(department) = context.department() {
-            out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
-        }
+        _ => None,
     }
-    if !out
-        .iter()
-        .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-    {
-        out.push(("accept".to_owned(), "application/json".to_owned()));
-    }
+}
+
+fn send_headers(headers: &[(String, String)], context: Option<&Context>) -> Vec<(String, String)> {
+    let user = captured_user(headers, context);
+    let mut out = erpx_client::legal_wire::scoped_headers(headers, context, user.as_deref());
+    out.retain(|(name, _)| {
+        !STALE_HEADERS
+            .iter()
+            .any(|seen| seen.eq_ignore_ascii_case(name))
+    });
     out
 }
 
@@ -1263,6 +1293,176 @@ mod tests {
     }
 
     #[test]
+    fn fetch_strips_stale_identity_and_preserves_valid_caller_context() {
+        fn stamped<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            headers
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        let ctx = Context::new(
+            "co-current",
+            "asg-current",
+            7,
+            3,
+            Some("bkk".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context");
+        let auth = |headers: &[(String, String)]| {
+            assert_eq!(stamped(headers, "cookie"), vec!["session=abc"]);
+            assert_eq!(stamped(headers, "authorization"), vec!["Bearer token"]);
+        };
+        let valid = vec![
+            ("cookie".to_owned(), "session=abc".to_owned()),
+            ("authorization".to_owned(), "Bearer token".to_owned()),
+            ("x-erpx-context-company".to_owned(), "co-current".to_owned()),
+            (
+                "x-erpx-context-assignment".to_owned(),
+                "asg-current".to_owned(),
+            ),
+            ("x-erpx-context-revision".to_owned(), "7".to_owned()),
+            (
+                "x-erpx-context-assignment-version".to_owned(),
+                "3".to_owned(),
+            ),
+            ("x-erpx-workspace-branch".to_owned(), "bkk".to_owned()),
+            ("x-erpx-workspace-department".to_owned(), "ops".to_owned()),
+            ("x-erpx-context-user".to_owned(), "u-current".to_owned()),
+            ("x-erpx-context-role".to_owned(), "owner".to_owned()),
+            ("x-custom".to_owned(), "kept".to_owned()),
+        ];
+        let stub = Stub::new(vec![reply(200, &page_body())]);
+        let calls = stub.calls.clone();
+        assert!(
+            fetch_milestones(
+                &stub,
+                "http://127.0.0.1:4100",
+                "acme",
+                &valid,
+                Some(&ctx),
+                None
+            )
+            .is_ok()
+        );
+        {
+            let logged = calls.lock().expect("calls lock");
+            let headers = &logged[0].1;
+            assert_eq!(stamped(headers, "x-erpx-context-company"), vec!["co-current"]);
+            assert_eq!(
+                stamped(headers, "x-erpx-context-assignment"),
+                vec!["asg-current"]
+            );
+            assert_eq!(stamped(headers, "x-erpx-context-revision"), vec!["7"]);
+            assert_eq!(
+                stamped(headers, "x-erpx-context-assignment-version"),
+                vec!["3"]
+            );
+            assert_eq!(stamped(headers, "x-erpx-workspace-branch"), vec!["bkk"]);
+            assert_eq!(stamped(headers, "x-erpx-workspace-department"), vec!["ops"]);
+            assert_eq!(stamped(headers, "x-erpx-context-user"), vec!["u-current"]);
+            assert_eq!(stamped(headers, "x-custom"), vec!["kept"]);
+            for name in STALE_HEADERS {
+                assert!(stamped(headers, name).is_empty(), "{name}");
+            }
+            auth(headers);
+        }
+        let forged = vec![
+            ("cookie".to_owned(), "session=abc".to_owned()),
+            ("authorization".to_owned(), "Bearer token".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale-co".to_owned()),
+            ("X-ERPX-CONTEXT-ASSIGNMENT".to_owned(), "stale-asg".to_owned()),
+            ("x-erpx-context-revision".to_owned(), "999".to_owned()),
+            (
+                "x-erpx-context-assignment-version".to_owned(),
+                "999".to_owned(),
+            ),
+            ("x-erpx-workspace-branch".to_owned(), "stale-branch".to_owned()),
+            (
+                "x-erpx-workspace-department".to_owned(),
+                "stale-dept".to_owned(),
+            ),
+            ("x-erpx-context-branch".to_owned(), "stale-branch".to_owned()),
+            ("x-erpx-context-department".to_owned(), "stale-dept".to_owned()),
+            ("x-erpx-context-module".to_owned(), "crm".to_owned()),
+            ("x-erpx-context-destination".to_owned(), "evil".to_owned()),
+            ("x-erpx-context-proof".to_owned(), "forged".to_owned()),
+            (
+                "x-erpx-context-permissions".to_owned(),
+                "admin".to_owned(),
+            ),
+            ("x-erpx-context-role".to_owned(), "owner".to_owned()),
+            ("x-erpx-context-roles".to_owned(), "owner".to_owned()),
+            ("x-erpx-requested-company".to_owned(), "stale-co".to_owned()),
+            ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ("X-ERPX-CONTEXT-USER".to_owned(), "stale-user-2".to_owned()),
+        ];
+        let stub = Stub::new(vec![reply(200, &page_body())]);
+        let calls = stub.calls.clone();
+        assert!(
+            fetch_milestones(
+                &stub,
+                "http://127.0.0.1:4100",
+                "acme",
+                &forged,
+                Some(&ctx),
+                None
+            )
+            .is_ok()
+        );
+        {
+            let logged = calls.lock().expect("calls lock");
+            let headers = &logged[0].1;
+            assert_eq!(stamped(headers, "x-erpx-context-company"), vec!["co-current"]);
+            assert_eq!(stamped(headers, "x-erpx-workspace-branch"), vec!["bkk"]);
+            assert!(stamped(headers, "x-erpx-context-user").is_empty());
+            for name in STALE_HEADERS {
+                assert!(stamped(headers, name).is_empty(), "{name}");
+            }
+            auth(headers);
+        }
+        let denied = Stub::new(vec![reply(
+            401,
+            r#"{"error":{"code":"UNAUTHENTICATED","message":"expired"}}"#,
+        )]);
+        let denied_calls = denied.calls.clone();
+        assert_eq!(
+            fetch_milestones(&denied, "http://127.0.0.1:4100", "acme", &forged, None, None),
+            Err(AppsError::Unauthorized)
+        );
+        {
+            let logged = denied_calls.lock().expect("calls lock");
+            let headers = &logged[0].1;
+            for name in CTX_HEADERS {
+                assert!(stamped(headers, name).is_empty(), "{name}");
+            }
+            assert!(stamped(headers, "x-erpx-context-user").is_empty());
+            for name in STALE_HEADERS {
+                assert!(stamped(headers, name).is_empty(), "{name}");
+            }
+            auth(headers);
+        }
+        let forbidden = Stub::new(vec![reply(
+            403,
+            r#"{"error":{"code":"AUDIENCE_FORBIDDEN","message":"Your current role cannot view this calendar."}}"#,
+        )]);
+        assert_eq!(
+            fetch_milestones(
+                &forbidden,
+                "http://127.0.0.1:4100",
+                "acme",
+                &forged,
+                Some(&ctx),
+                None
+            ),
+            Err(AppsError::Forbidden(
+                "Your current role cannot view this calendar.".into()
+            ))
+        );
+    }
+
+    #[test]
     fn timestamps_parse_numbers_strings_and_iso() {
         let page = parse_page(
             r#"{"data":{"milestones":[{"id":"a","body":"Iso","created_at":"2024-01-01T07:00:00+07:00"},{"id":"b","body":"Str","createdAt":"1704153600000"},{"id":"c","body":"Float","created_at":1704240000000.0},{"id":"d","body":"Date","created_at":"2024-01-03"}],"sourceOnly":false}}"#,
@@ -1320,15 +1520,27 @@ mod tests {
     #[test]
     fn dyn_port_stamp_carries_company() {
         let ctx = Context::new("company", "assign", 3, 1, None, None).expect("context");
-        let http = crate::port::HttpAppsPort::new(
-            "http://127.0.0.1:4100",
-            "acme",
-            Vec::new(),
-            Stub::new(vec![]),
-        )
-        .with_context(ctx);
-        let dyn_port: Arc<dyn AppsPort> = Arc::new(http);
-        assert!(dyn_port.scope_stamp().starts_with("acme"));
-        assert!(dyn_port.scope_stamp().contains("company"));
+        let build = |ctx: Context| -> Arc<dyn AppsPort> {
+            Arc::new(
+                crate::port::HttpAppsPort::new(
+                    "http://127.0.0.1:4100",
+                    "acme",
+                    Vec::new(),
+                    Stub::new(vec![]),
+                )
+                .with_context(ctx),
+            )
+        };
+        let dyn_port = build(ctx.clone());
+        let base = format!(
+            "acme\u{1f}{}",
+            erpx_client::ContextIdentity::stamp_with_user(&Some(ctx), None)
+        );
+        let expected = erpx_client::ContextIdentity::stamp_with_selector(&base, &[]);
+        assert_eq!(dyn_port.scope_stamp(), expected);
+        assert!(expected.contains("7:company;"));
+        let other =
+            Context::new("other-company", "assign", 3, 1, None, None).expect("context");
+        assert_ne!(dyn_port.scope_stamp(), build(other).scope_stamp());
     }
 }

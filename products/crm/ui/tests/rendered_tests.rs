@@ -1,13 +1,18 @@
-use std::sync::Arc;
+use std::any::Any;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
-use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId};
 use dioxus::prelude::*;
 use erpx_crm_product_ui::port::{
-    Activity, ActivityChangeContext, ActivityContext, ActivityPage, ActivityRecipient,
+    Activity, ActivityChange, ActivityChangeContext, ActivityContext, ActivityPage,
+    ActivityReceipt, ActivityRecipient,
     CaptureBranch, CaptureCampaign, CaptureContext, CrmError, CrmPort, Fut, Identities,
-    IdentityAccount, IdentityContact, IdentityGuestLink, Lead, LeadPage, MarketingReportView,
-    MarketingTouch, Opportunity, QualifyCustomer, ReportAccess, ReportBreak, ReportDefinition,
-    ReportFilters, ReportMetric, ReportOption, ReportOutcome, ReportValue, ReportView, WorkEntry,
+    IdentityAccount, IdentityContact, IdentityGuestLink, Lead, LeadCreate, LeadCreateReceipt,
+    LeadPage, MarketingReportView, MarketingTouch, Opportunity, QualifyCustomer, ReportAccess,
+    ReportBreak, ReportDefinition, ReportFilters, ReportMetric, ReportOption, ReportOutcome,
+    ReportValue, ReportView, WorkEntry, lead_create_key,
 };
 use erpx_crm_product_ui::screens::{
     ActivityChangePanel, ActivityList, ActivityRecord, CrmHome, IdentitiesPanel, LeadCapture,
@@ -60,6 +65,51 @@ fn activity_change_root(props: RootProps) -> Element {
 
 fn capture_root(props: RootProps) -> Element {
     LeadCapture(props.port.0, props.holding_slug, Callback::new(|_| {}))
+}
+
+#[derive(Clone)]
+struct CaptureSwapProps {
+    port: Port,
+    slot: Arc<Mutex<Option<Signal<Port>>>>,
+}
+
+impl PartialEq for CaptureSwapProps {
+    fn eq(&self, other: &Self) -> bool {
+        self.port == other.port
+    }
+}
+
+fn capture_swap_root(props: CaptureSwapProps) -> Element {
+    let live = use_signal(|| props.port.clone());
+    *props.slot.lock().expect("capture port slot") = Some(live);
+    let current = live.read().clone();
+    LeadCapture(current.0, "acme".to_owned(), Callback::new(|_| {}))
+}
+
+#[derive(Clone)]
+struct SwapProps {
+    port: Port,
+    slot: Arc<Mutex<Option<Signal<String>>>>,
+}
+
+impl PartialEq for SwapProps {
+    fn eq(&self, other: &Self) -> bool {
+        self.port == other.port
+    }
+}
+
+fn lead_swap_root(props: SwapProps) -> Element {
+    let live = use_signal(|| "lead1".to_owned());
+    *props.slot.lock().expect("lead swap slot") = Some(live);
+    let current = live.read().clone();
+    ActivityList(props.port.0, "acme".to_owned(), current)
+}
+
+fn act_swap_root(props: SwapProps) -> Element {
+    let live = use_signal(|| "act1".to_owned());
+    *props.slot.lock().expect("activity swap slot") = Some(live);
+    let current = live.read().clone();
+    ActivityRecord(props.port.0, "acme".to_owned(), current)
 }
 
 fn reports_root(props: RootProps) -> Element {
@@ -179,6 +229,596 @@ fn props(fake: Fake, id: &str) -> RootProps {
     }
 }
 
+struct FormText {
+    value: String,
+}
+
+impl dioxus::html::HasFileData for FormText {
+    fn files(&self) -> Vec<dioxus::html::FileData> {
+        Vec::new()
+    }
+}
+
+impl dioxus::html::HasFormData for FormText {
+    fn value(&self) -> String {
+        self.value.clone()
+    }
+
+    fn valid(&self) -> bool {
+        true
+    }
+
+    fn values(&self) -> Vec<(String, dioxus::html::FormValue)> {
+        vec![(
+            "value".to_owned(),
+            dioxus::html::FormValue::Text(self.value.clone()),
+        )]
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct Click;
+
+impl dioxus::html::InteractionLocation for Click {
+    fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
+        dioxus::html::geometry::ClientPoint::new(0.0, 0.0)
+    }
+
+    fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
+        dioxus::html::geometry::ScreenPoint::new(0.0, 0.0)
+    }
+
+    fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
+        dioxus::html::geometry::PagePoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::InteractionElementOffset for Click {
+    fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
+        dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::ModifiersInteraction for Click {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        dioxus::html::Modifiers::empty()
+    }
+}
+
+impl dioxus::html::PointerInteraction for Click {
+    fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
+        None
+    }
+
+    fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
+        dioxus::html::input_data::MouseButtonSet::empty()
+    }
+}
+
+impl dioxus::html::HasMouseData for Click {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct KeyData {
+    key: dioxus::html::Key,
+    code: dioxus::html::Code,
+}
+
+impl dioxus::html::ModifiersInteraction for KeyData {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        dioxus::html::Modifiers::empty()
+    }
+}
+
+impl dioxus::html::HasKeyboardData for KeyData {
+    fn key(&self) -> dioxus::html::Key {
+        self.key.clone()
+    }
+
+    fn code(&self) -> dioxus::html::Code {
+        self.code
+    }
+
+    fn location(&self) -> dioxus::html::Location {
+        dioxus::html::Location::Standard
+    }
+
+    fn is_auto_repeating(&self) -> bool {
+        false
+    }
+
+    fn is_composing(&self) -> bool {
+        false
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct Conv;
+
+impl dioxus::html::HtmlEventConverter for Conv {
+    fn convert_animation_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::AnimationData { panic!("unsupported") }
+    fn convert_before_input_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::BeforeInputData { panic!("unsupported") }
+    fn convert_cancel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData { panic!("unsupported") }
+    fn convert_clipboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ClipboardData { panic!("unsupported") }
+    fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
+    fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
+    fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
+    fn convert_form_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData {
+        let data = e.downcast::<FormText>().expect("form text events carry text");
+        dioxus::html::FormData::new(FormText {
+            value: data.value.clone(),
+        })
+    }
+    fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
+    fn convert_keyboard_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData {
+        let data = e.downcast::<KeyData>().expect("key events carry key data");
+        dioxus::html::KeyboardData::new(KeyData {
+            key: data.key.clone(),
+            code: data.code,
+        })
+    }
+    fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
+    fn convert_mounted_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData { panic!("unsupported") }
+    fn convert_mouse_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
+        let _ = e.downcast::<Click>().expect("click events carry click data");
+        dioxus::html::MouseData::new(Click)
+    }
+    fn convert_pointer_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData { panic!("unsupported") }
+    fn convert_resize_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData { panic!("unsupported") }
+    fn convert_scroll_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData { panic!("unsupported") }
+    fn convert_selection_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::SelectionData { panic!("unsupported") }
+    fn convert_toggle_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData { panic!("unsupported") }
+    fn convert_touch_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData { panic!("unsupported") }
+    fn convert_transition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TransitionData { panic!("unsupported") }
+    fn convert_visible_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::VisibleData { panic!("unsupported") }
+    fn convert_wheel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData { panic!("unsupported") }
+}
+
+fn install_converter() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| dioxus::html::set_event_converter(Box::new(Conv)));
+}
+
+struct TreeEl {
+    tag: String,
+    text: String,
+    attrs: Vec<(String, String)>,
+    kids: Vec<usize>,
+    parent: Option<usize>,
+}
+
+struct Tree {
+    els: Vec<TreeEl>,
+    by_id: HashMap<usize, usize>,
+    stack: Vec<usize>,
+}
+
+impl Tree {
+    fn new() -> Self {
+        Self {
+            els: vec![TreeEl {
+                tag: String::new(),
+                text: String::new(),
+                attrs: Vec::new(),
+                kids: Vec::new(),
+                parent: None,
+            }],
+            by_id: HashMap::from([(0, 0)]),
+            stack: Vec::new(),
+        }
+    }
+
+    fn top(&self) -> usize {
+        *self.stack.last().expect("mutation stack")
+    }
+
+    fn detach(&mut self, idx: usize) {
+        if let Some(parent) = self.els[idx].parent.take() {
+            self.els[parent].kids.retain(|kid| *kid != idx);
+        }
+    }
+
+    fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+        for (offset, item) in items.iter().enumerate() {
+            self.detach(*item);
+            self.els[*item].parent = Some(parent);
+            self.els[parent].kids.insert(at + offset, *item);
+        }
+    }
+
+    fn clone_sub(&mut self, idx: usize) -> usize {
+        let src = &self.els[idx];
+        let copy = TreeEl {
+            tag: src.tag.clone(),
+            text: src.text.clone(),
+            attrs: src.attrs.clone(),
+            kids: Vec::new(),
+            parent: None,
+        };
+        let at = self.els.len();
+        self.els.push(copy);
+        let kids = self.els[idx].kids.clone();
+        for kid in kids {
+            let kid_copy = self.clone_sub(kid);
+            self.els[kid_copy].parent = Some(at);
+            self.els[at].kids.push(kid_copy);
+        }
+        at
+    }
+
+    fn apply(&mut self, mutations: Mutations) {
+        for edit in mutations.edits {
+            match edit {
+                Mutation::PushId { id } => {
+                    let node = self.by_id[&id.raw()];
+                    self.stack.push(node);
+                }
+                Mutation::SetId { id } => {
+                    let node = self.top();
+                    self.by_id.insert(id.raw(), node);
+                }
+                Mutation::Child { index } => {
+                    let parent = self.top();
+                    let kid = self.els[parent].kids[index];
+                    *self.stack.last_mut().expect("mutation stack") = kid;
+                }
+                Mutation::Pop => {
+                    self.stack.pop();
+                }
+                Mutation::CreateElement { tag, .. } => {
+                    let at = self.els.len();
+                    self.els.push(TreeEl {
+                        tag,
+                        text: String::new(),
+                        attrs: Vec::new(),
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::CreateText { value } => {
+                    let at = self.els.len();
+                    self.els.push(TreeEl {
+                        tag: String::new(),
+                        text: value,
+                        attrs: Vec::new(),
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::Clone => {
+                    let node = self.top();
+                    let copy = self.clone_sub(node);
+                    *self.stack.last_mut().expect("mutation stack") = copy;
+                }
+                Mutation::AppendChildren { m } => {
+                    let parent_at = self.stack.len() - m - 1;
+                    let parent = self.stack[parent_at];
+                    let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                    let at = self.els[parent].kids.len();
+                    self.insert(parent, at, &items);
+                }
+                Mutation::ReplaceWith { m } => {
+                    let target_at = self.stack.len() - m - 1;
+                    let target = self.stack[target_at];
+                    let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                    self.stack.pop();
+                    if let Some(parent) = self.els[target].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == target)
+                            .expect("replace target");
+                        self.detach(target);
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertAfter { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor")
+                            + 1;
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertBefore { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor");
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::SetAttribute { name, value, .. } => {
+                    let node = self.top();
+                    let text = match value {
+                        AttributeValue::Text(found) => Some(found),
+                        AttributeValue::Int(found) => Some(found.to_string()),
+                        AttributeValue::Float(found) => Some(found.to_string()),
+                        AttributeValue::Bool(found) => Some(found.to_string()),
+                        AttributeValue::None | AttributeValue::Any(_) | AttributeValue::Listener(_) => None,
+                    };
+                    self.els[node].attrs.retain(|(key, _)| *key != name);
+                    if let Some(text) = text {
+                        self.els[node].attrs.push((name, text));
+                    }
+                }
+                Mutation::SetText { value } => {
+                    let node = self.top();
+                    self.els[node].text = value;
+                }
+                Mutation::NewEventListener { .. } | Mutation::RemoveEventListener { .. } => {}
+                Mutation::Remove => {
+                    if let Some(node) = self.stack.pop() {
+                        self.detach(node);
+                    }
+                }
+            }
+        }
+    }
+
+    fn field_id(&self, html_id: &str) -> ElementId {
+        fn walk(tree: &Tree, idx: usize, html_id: &str, out: &mut Vec<usize>) {
+            out.push(idx);
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, html_id, out);
+            }
+        }
+        let mut live = Vec::new();
+        walk(self, 0, html_id, &mut live);
+        let node = live
+            .into_iter()
+            .find(|idx| {
+                self.els[*idx]
+                    .attrs
+                    .iter()
+                    .any(|(key, value)| key == "id" && value == html_id)
+            })
+            .expect("field element");
+        self.by_id
+            .iter()
+            .find(|(_, found)| **found == node)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+            .expect("field element id")
+    }
+
+    fn text_of(&self, idx: usize) -> String {
+        let mut text = self.els[idx].text.clone();
+        for kid in self.els[idx].kids.clone() {
+            text.push_str(&self.text_of(kid));
+        }
+        text
+    }
+
+    fn buttons(&self, label: &str) -> Vec<usize> {
+        fn walk(tree: &Tree, idx: usize, label: &str, out: &mut Vec<usize>) {
+            if tree.els[idx].tag == "button" && tree.text_of(idx).contains(label) {
+                out.push(idx);
+            }
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, label, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, 0, label, &mut out);
+        out
+    }
+
+    fn button_id(&self, label: &str) -> ElementId {
+        let node = *self.buttons(label).first().expect("button element");
+        self.by_id
+            .iter()
+            .find(|(_, found)| **found == node)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+            .expect("button element id")
+    }
+
+    fn button_disabled(&self, label: &str) -> bool {
+        let node = *self.buttons(label).first().expect("button element");
+        self.els[node]
+            .attrs
+            .iter()
+            .any(|(key, value)| key == "disabled" && value == "true")
+    }
+}
+
+struct Live {
+    dom: VirtualDom,
+    tree: Tree,
+    port_slot: Option<Arc<Mutex<Option<Signal<Port>>>>>,
+    swap_slot: Option<Arc<Mutex<Option<Signal<String>>>>>,
+}
+
+impl Live {
+    fn start(fake: Fake) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(activity_change_root, props(fake, "act1")),
+            tree: Tree::new(),
+            port_slot: None,
+            swap_slot: None,
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn start_capture_swap(fake: Fake) -> Self {
+        install_converter();
+        let slot: Arc<Mutex<Option<Signal<Port>>>> = Arc::new(Mutex::new(None));
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(
+                capture_swap_root,
+                CaptureSwapProps {
+                    port: Port(Arc::new(fake)),
+                    slot: slot.clone(),
+                },
+            ),
+            tree: Tree::new(),
+            port_slot: Some(slot),
+            swap_slot: None,
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn start_lead_swap(fake: Fake) -> Self {
+        install_converter();
+        let slot: Arc<Mutex<Option<Signal<String>>>> = Arc::new(Mutex::new(None));
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(
+                lead_swap_root,
+                SwapProps {
+                    port: Port(Arc::new(fake)),
+                    slot: slot.clone(),
+                },
+            ),
+            tree: Tree::new(),
+            port_slot: None,
+            swap_slot: Some(slot),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn start_act_swap(fake: Fake) -> Self {
+        install_converter();
+        let slot: Arc<Mutex<Option<Signal<String>>>> = Arc::new(Mutex::new(None));
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(
+                act_swap_root,
+                SwapProps {
+                    port: Port(Arc::new(fake)),
+                    slot: slot.clone(),
+                },
+            ),
+            tree: Tree::new(),
+            port_slot: None,
+            swap_slot: Some(slot),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn swap_port_pending(&mut self, port: Port) {
+        let mut signal = self
+            .port_slot
+            .as_ref()
+            .expect("capture port slot")
+            .lock()
+            .expect("capture port signal")
+            .expect("capture port signal present");
+        signal.set(port);
+    }
+
+    fn swap_pending(&mut self, value: &str) {
+        let mut signal = self
+            .swap_slot
+            .as_ref()
+            .expect("swap slot")
+            .lock()
+            .expect("swap signal")
+            .expect("swap signal present");
+        signal.set(value.to_owned());
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..64 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            if done {
+                break;
+            }
+        }
+    }
+
+    fn dispatch(&mut self, name: &str, id: ElementId, data: Rc<dyn Any>) {
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, name, Event::new(data, true), id);
+        self.settle();
+    }
+
+    fn click(&mut self, label: &str) {
+        let id = self.tree.button_id(label);
+        self.dispatch(
+            "click",
+            id,
+            Rc::new(dioxus::html::PlatformEventData::new(Box::new(Click))) as Rc<dyn Any>,
+        );
+    }
+
+    fn fill(&mut self, html_id: &str, value: &str) {
+        let id = self.tree.field_id(html_id);
+        self.dispatch(
+            "input",
+            id,
+            Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+                value: value.to_owned(),
+            }))) as Rc<dyn Any>,
+        );
+    }
+
+    fn choose(&mut self, html_id: &str, value: &str) {
+        let id = self.tree.field_id(html_id);
+        self.dispatch(
+            "change",
+            id,
+            Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+                value: value.to_owned(),
+            }))) as Rc<dyn Any>,
+        );
+    }
+
+    fn enter(&mut self, html_id: &str) {
+        let id = self.tree.field_id(html_id);
+        self.dispatch(
+            "keydown",
+            id,
+            Rc::new(dioxus::html::PlatformEventData::new(Box::new(KeyData {
+                key: dioxus::html::Key::Named(dioxus::html::NamedKey::Enter),
+                code: dioxus::html::Code::Enter,
+            }))) as Rc<dyn Any>,
+        );
+    }
+
+    fn showing(&self, needle: &str) -> bool {
+        self.tree.text_of(0).contains(needle)
+    }
+}
+
 #[derive(Clone)]
 struct Fake {
     leads: Vec<Lead>,
@@ -192,6 +832,17 @@ struct Fake {
     identities: Option<Identities>,
     work: Vec<WorkEntry>,
     marketing: Option<MarketingReportView>,
+    change_log: Arc<Mutex<Vec<ActivityChange>>>,
+    change_gate: Arc<ChangeGate>,
+    change_fail: Option<CrmError>,
+    company: Option<String>,
+    user: Option<String>,
+    scopes: Vec<String>,
+    capture_gate: Arc<ChangeGate>,
+    create_log: Arc<Mutex<Vec<LeadCreate>>>,
+    act_gates: HashMap<String, Arc<ChangeGate>>,
+    act_fail: HashMap<String, CrmError>,
+    acts_by_lead: HashMap<String, Vec<Activity>>,
 }
 
 impl Fake {
@@ -286,6 +937,17 @@ impl Fake {
                 relationships: Vec::new(),
             }],
             marketing: Some(sample_marketing()),
+            change_log: Arc::new(Mutex::new(Vec::new())),
+            change_gate: Arc::new(ChangeGate::new(true)),
+            change_fail: None,
+            company: None,
+            user: None,
+            scopes: Vec::new(),
+            capture_gate: Arc::new(ChangeGate::new(true)),
+            create_log: Arc::new(Mutex::new(Vec::new())),
+            act_gates: HashMap::new(),
+            act_fail: HashMap::new(),
+            acts_by_lead: HashMap::new(),
         }
     }
 
@@ -293,6 +955,40 @@ impl Fake {
         let mut fake = Self::sample();
         fake.fail = Some(error);
         fake
+    }
+}
+
+struct ChangeGate {
+    open: Mutex<bool>,
+    waker: Mutex<Option<std::task::Waker>>,
+}
+
+impl ChangeGate {
+    fn new(open: bool) -> Self {
+        Self {
+            open: Mutex::new(open),
+            waker: Mutex::new(None),
+        }
+    }
+
+    fn release(&self) {
+        *self.open.lock().expect("change gate") = true;
+        if let Some(waker) = self.waker.lock().expect("change gate").take() {
+            waker.wake();
+        }
+    }
+
+    async fn wait(&self) {
+        std::future::poll_fn(|cx| {
+            let open = self.open.lock().expect("change gate");
+            if *open {
+                std::task::Poll::Ready(())
+            } else {
+                *self.waker.lock().expect("change gate") = Some(cx.waker().clone());
+                std::task::Poll::Pending
+            }
+        })
+        .await;
     }
 }
 
@@ -501,10 +1197,13 @@ impl CrmPort for Fake {
         })
     }
 
-    fn list_activities<'a>(&'a self, _lead_id: &'a str) -> Fut<'a, ActivityPage> {
-        let page = ActivityPage {
-            items: self.activities.clone(),
-        };
+    fn list_activities<'a>(&'a self, lead_id: &'a str) -> Fut<'a, ActivityPage> {
+        let items = self
+            .acts_by_lead
+            .get(lead_id)
+            .cloned()
+            .unwrap_or_else(|| self.activities.clone());
+        let page = ActivityPage { items };
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {
@@ -520,9 +1219,17 @@ impl CrmPort for Fake {
             .iter()
             .find(|activity| activity.id == id)
             .cloned();
-        let fail = self.fail.clone();
+        let fail = self.act_fail.get(id).cloned();
+        let gate = self.act_gates.get(id).cloned();
+        let wide = self.fail.clone();
         Box::pin(async move {
-            match fail {
+            if let Some(gate) = gate {
+                gate.wait().await;
+            }
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            match wide {
                 Some(error) => Err(error),
                 None => Ok(found),
             }
@@ -559,7 +1266,9 @@ impl CrmPort for Fake {
     fn get_capture_context<'a>(&'a self) -> Fut<'a, CaptureContext> {
         let found = self.capture.clone();
         let fail = self.fail.clone();
+        let gate = self.capture_gate.clone();
         Box::pin(async move {
+            gate.wait().await;
             if let Some(error) = fail {
                 return Err(error);
             }
@@ -593,6 +1302,38 @@ impl CrmPort for Fake {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
+            }
+        })
+    }
+
+    fn change_activity<'a>(
+        &'a self,
+        activity_id: &'a str,
+        change: &'a ActivityChange,
+    ) -> Fut<'a, ActivityReceipt> {
+        self.change_log
+            .lock()
+            .expect("change log")
+            .push(change.clone());
+        let gate = self.change_gate.clone();
+        let fail = self.change_fail.clone();
+        let id = activity_id.to_owned();
+        let status = if change.action == "cancel" {
+            "cancelled"
+        } else {
+            "completed"
+        }
+        .to_owned();
+        let version = change.expected_version + 1;
+        Box::pin(async move {
+            gate.wait().await;
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(ActivityReceipt {
+                    id,
+                    version,
+                    status,
+                }),
             }
         })
     }
@@ -641,6 +1382,32 @@ impl CrmPort for Fake {
                 )),
             }
         })
+    }
+
+    fn create_lead<'a>(&'a self, create: &'a LeadCreate) -> Fut<'a, LeadCreateReceipt> {
+        let created = create.clone();
+        self.create_log
+            .lock()
+            .expect("create log")
+            .push(created.clone());
+        Box::pin(async move {
+            Ok(LeadCreateReceipt {
+                id: format!("lead-{}", lead_create_key(&created)),
+                version: 1,
+            })
+        })
+    }
+
+    fn company_id(&self) -> Option<String> {
+        self.company.clone()
+    }
+
+    fn user_id(&self) -> Option<String> {
+        self.user.clone()
+    }
+
+    fn scope_ids(&self) -> Vec<String> {
+        self.scopes.clone()
     }
 }
 
@@ -747,6 +1514,32 @@ fn lead_capture_renders_branch_and_campaign_options() {
     let rendered = render(capture_root, props(Fake::sample(), ""));
     assert_has(&rendered, "Bangkok");
     assert_has(&rendered, "EAST-EXPO · Spring expo");
+}
+
+#[test]
+fn lead_capture_denied_role_hides_form_and_sensitive_options() {
+    let mut denied_fake = Fake::sample();
+    if let Some(ctx) = denied_fake.capture.as_mut() {
+        ctx.can_create = Some(false);
+    }
+    let denied = render(capture_root, props(denied_fake, ""));
+    assert_has(&denied, "Capturing leads is not available for your role");
+    assert_lacks(&denied, "Inquiry title");
+    assert_lacks(&denied, "Bangkok");
+    assert_lacks(&denied, "Spring expo");
+
+    let mut unknown_fake = Fake::sample();
+    if let Some(ctx) = unknown_fake.capture.as_mut() {
+        ctx.can_create = None;
+    }
+    let unknown = render(capture_root, props(unknown_fake, ""));
+    assert_has(&unknown, "Capture availability is unknown");
+    assert_lacks(&unknown, "Inquiry title");
+    assert_lacks(&unknown, "Bangkok");
+
+    let allowed = render(capture_root, props(Fake::sample(), ""));
+    assert_has(&allowed, "Inquiry title");
+    assert_lacks(&allowed, "Capturing leads is not available for your role");
 }
 
 #[test]
@@ -918,4 +1711,248 @@ fn marketing_panel_denied_shows_denied_without_touch() {
     );
     assert_has(&rendered, "CRM access is denied for your role");
     assert_lacks(&rendered, "expo");
+}
+
+#[test]
+fn activity_change_pending_submit_reuses_intent_and_ignores_enter() {
+    let mut fake = Fake::sample();
+    fake.change_gate = Arc::new(ChangeGate::new(false));
+    let calls = fake.change_log.clone();
+    let gate = fake.change_gate.clone();
+    let mut live = Live::start(fake);
+    assert!(live.showing("Complete activity"));
+    live.click("Complete activity");
+    live.fill("crm-act-change-reason", "Called the customer");
+    live.click("Record change");
+    assert_eq!(calls.lock().expect("change log").len(), 1);
+    assert!(live.showing("Recording…"));
+    assert!(live.tree.button_disabled("Recording…"));
+    live.enter("crm-act-change-reason");
+    assert_eq!(calls.lock().expect("change log").len(), 1);
+    live.click("Recording…");
+    let recorded = calls.lock().expect("change log").clone();
+    assert_eq!(recorded.len(), 2);
+    assert!(!recorded[0].intent.is_empty());
+    assert!(recorded.iter().all(|call| call.intent == recorded[0].intent));
+    assert!(recorded.iter().all(|call| call.action == "complete"));
+    gate.release();
+    live.settle();
+    assert!(live.showing("Change recorded"));
+    assert!(live.showing("New status: completed (activity version 3)."));
+}
+
+#[test]
+fn activity_change_unknown_outcome_reuses_intent_and_blocks_changed_selection() {
+    let mut fake = Fake::sample();
+    fake.change_fail = Some(CrmError::Unavailable(
+        "The activity change outcome is unknown. Connection lost during recording.".to_owned(),
+    ));
+    let calls = fake.change_log.clone();
+    let mut live = Live::start(fake);
+    live.click("Complete activity");
+    live.fill("crm-act-change-reason", "Called the customer");
+    live.click("Record change");
+    assert_eq!(calls.lock().expect("change log").len(), 1);
+    assert!(live.showing("outcome is unknown"));
+    assert!(live.tree.button_disabled("Record change"));
+    live.enter("crm-act-change-reason");
+    assert_eq!(calls.lock().expect("change log").len(), 1);
+    live.click("Record change");
+    let recorded = calls.lock().expect("change log").clone();
+    assert_eq!(recorded.len(), 2);
+    assert!(!recorded[0].intent.is_empty());
+    assert!(recorded.iter().all(|call| call.intent == recorded[0].intent));
+    assert!(recorded.iter().all(|call| call.action == "complete"));
+    live.click("Cancel activity");
+    live.click("Record change");
+    assert_eq!(calls.lock().expect("change log").len(), 2);
+    assert!(live.showing(
+        "This change is already being recorded. Retry the recorded change or reload the activity."
+    ));
+}
+
+fn capture_fake(user: &str, branch_id: &str, branch_name: &str, gate: Arc<ChangeGate>) -> Fake {
+    let mut fake = Fake::sample();
+    fake.company = Some(format!("company-{user}"));
+    fake.user = Some(user.to_owned());
+    fake.scopes = vec![format!("scope-{user}")];
+    fake.capture_gate = gate;
+    fake.capture = Some(CaptureContext {
+        can_create: Some(true),
+        branches: vec![CaptureBranch {
+            id: branch_id.to_owned(),
+            name: branch_name.to_owned(),
+        }],
+        campaigns: Vec::new(),
+    });
+    fake
+}
+
+#[test]
+fn lead_capture_actor_switch_discards_in_flight_old_context_and_submits_in_new_scope() {
+    let old_gate = Arc::new(ChangeGate::new(false));
+    let old = capture_fake("old", "old-branch", "Oldtown", old_gate.clone());
+    let old_calls = old.create_log.clone();
+    let mut live = Live::start_capture_swap(old);
+    assert!(live.showing("Loading…"));
+    assert!(!live.showing("Oldtown"));
+    let new_fake = capture_fake(
+        "new",
+        "new-branch",
+        "Newtown",
+        Arc::new(ChangeGate::new(true)),
+    );
+    let new_calls = new_fake.create_log.clone();
+    let new_port: Arc<dyn CrmPort> = Arc::new(new_fake);
+    live.swap_port_pending(Port(new_port));
+    old_gate.release();
+    live.settle();
+    assert!(!live.showing("Oldtown"));
+    assert!(live.showing("Newtown"));
+    live.choose("crm-lead-branch", "new-branch");
+    live.fill("crm-lead-title", "Expo inquiry");
+    live.fill("crm-lead-contact", "Niran");
+    live.fill("crm-lead-detail", "Interested in expansion");
+    live.fill("crm-lead-source", "Trade expo");
+    live.fill("crm-lead-brief", "Needs two rooms");
+    live.fill("crm-lead-due", "2027-01-15");
+    live.click("Capture lead");
+    let created = new_calls.lock().expect("create log").clone();
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].branch_id, "new-branch");
+    assert!(old_calls.lock().expect("create log").is_empty());
+    assert!(live.showing("Lead captured"));
+}
+
+#[test]
+fn lead_capture_actor_switch_discards_in_flight_old_error() {
+    let old_gate = Arc::new(ChangeGate::new(false));
+    let mut old = capture_fake("old", "old-branch", "Oldtown", old_gate.clone());
+    old.fail = Some(CrmError::Denied("Old session denied".to_owned()));
+    let mut live = Live::start_capture_swap(old);
+    assert!(live.showing("Loading…"));
+    let new_port: Arc<dyn CrmPort> = Arc::new(capture_fake(
+        "new",
+        "new-branch",
+        "Newtown",
+        Arc::new(ChangeGate::new(true)),
+    ));
+    live.swap_port_pending(Port(new_port));
+    old_gate.release();
+    live.settle();
+    assert!(!live.showing("Old session denied"));
+    assert!(!live.showing("Oldtown"));
+    assert!(live.showing("Newtown"));
+}
+
+fn lead_switch_fake(gate: Arc<ChangeGate>, denied: bool) -> Fake {
+    let mut fake = Fake::sample();
+    let old = Activity {
+        id: "act1".to_owned(),
+        lead_title: "Acme expansion".to_owned(),
+        subject: "Old lead call subject".to_owned(),
+        kind: "call".to_owned(),
+        owner_name: "Somsri".to_owned(),
+        due_date: "2026-12-20".to_owned(),
+        state: "open".to_owned(),
+        outcome: String::new(),
+    };
+    let new = Activity {
+        id: "act2".to_owned(),
+        lead_title: "Northstar booth".to_owned(),
+        subject: "New lead visit subject".to_owned(),
+        kind: "meeting".to_owned(),
+        owner_name: "Somsri".to_owned(),
+        due_date: "2026-12-22".to_owned(),
+        state: "open".to_owned(),
+        outcome: String::new(),
+    };
+    fake.activities = vec![old.clone(), new.clone()];
+    fake.acts_by_lead = HashMap::from([
+        ("lead1".to_owned(), vec![old]),
+        ("lead2".to_owned(), vec![new]),
+    ]);
+    fake.act_gates.insert("act1".to_owned(), gate);
+    if denied {
+        fake.act_fail.insert(
+            "act1".to_owned(),
+            CrmError::Denied("Old lead access denied".to_owned()),
+        );
+    }
+    fake
+}
+
+fn lead_switch_live(denied: bool) -> (Live, Arc<ChangeGate>) {
+    let gate = Arc::new(ChangeGate::new(false));
+    let mut live = Live::start_lead_swap(lead_switch_fake(gate.clone(), denied));
+    live.click("Old lead call subject");
+    live.swap_pending("lead2");
+    live.settle();
+    assert!(!live.showing("Old lead call subject"));
+    assert!(!live.showing("Acme expansion"));
+    live.click("New lead visit subject");
+    assert!(live.showing("New lead visit subject"));
+    assert!(live.showing("Northstar booth"));
+    (live, gate)
+}
+
+#[test]
+fn stale_activity_across_leads_mismatch() {
+    let (mut live, gate) = lead_switch_live(false);
+    gate.release();
+    live.settle();
+    assert!(!live.showing("Old lead call subject"));
+    assert!(!live.showing("Acme expansion"));
+    assert!(live.showing("New lead visit subject"));
+    assert!(live.showing("Northstar booth"));
+}
+
+#[test]
+fn stale_activity_across_leads_denied() {
+    let (mut live, gate) = lead_switch_live(true);
+    gate.release();
+    live.settle();
+    assert!(!live.showing("Old lead access denied"));
+    assert!(!live.showing("Old lead call subject"));
+    assert!(!live.showing("Acme expansion"));
+    assert!(live.showing("New lead visit subject"));
+    assert!(live.showing("Northstar booth"));
+}
+
+#[test]
+fn stale_activity_direct_across_leads_mismatch() {
+    let gate = Arc::new(ChangeGate::new(false));
+    let mut live = Live::start_act_swap(lead_switch_fake(gate.clone(), false));
+    assert!(live.showing("Loading…"));
+    assert!(!live.showing("Old lead call subject"));
+    live.swap_pending("act2");
+    live.settle();
+    assert!(live.showing("New lead visit subject"));
+    assert!(live.showing("Northstar booth"));
+    gate.release();
+    live.settle();
+    assert!(!live.showing("Old lead call subject"));
+    assert!(!live.showing("Acme expansion"));
+    assert!(live.showing("New lead visit subject"));
+    assert!(live.showing("Northstar booth"));
+}
+
+#[test]
+fn stale_activity_picked_survives_lead_switch() {
+    let gate = Arc::new(ChangeGate::new(false));
+    let mut live = Live::start_lead_swap(lead_switch_fake(gate.clone(), false));
+    live.click("Old lead call subject");
+    live.swap_pending("lead2");
+    live.settle();
+    assert!(!live.showing("Old lead call subject"));
+    assert!(!live.showing("Acme expansion"));
+    assert!(!live.showing("Northstar booth"));
+    gate.release();
+    live.settle();
+    assert!(!live.showing("Old lead call subject"));
+    assert!(!live.showing("Acme expansion"));
+    assert!(!live.showing("Northstar booth"));
+    assert!(live.showing("New lead visit subject"));
+    live.click("New lead visit subject");
+    assert!(live.showing("Northstar booth"));
 }

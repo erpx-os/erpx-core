@@ -1,14 +1,23 @@
+use std::any::Any;
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::task::{Context, Poll, Waker};
 
-use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId};
 use dioxus::prelude::*;
 use erpx_portal_product_ui::port::{
-    BindingScope, Fulfillment, Fut, PortalError, PortalPage, PortalPort, PortalRecord,
-    PurchaseControls, QuickAccess, RecordAction, SharedFile, Thread, ThreadResponse, TicketItem,
-    TicketProjection, TicketResponse,
+    BindingScope, EvidenceLink, EvidenceSet, Fulfillment, Fut, PortalError, PortalPage, PortalPort,
+    PortalRecord, PurchaseControls, QuickAccess, RecordAction, RecordReceipt, SharedFile,
+    SupportAckReceipt, Thread, ThreadResponse,
+    TicketAckReceipt, TicketItem, TicketProjection, TicketResponse,
 };
 use erpx_portal_product_ui::screens::{
-    EnrollForm, EnrollNotice, PortalHome, TicketList, TicketRecord,
+    EnrollForm, EnrollNotice, PortalHome, RecordDetail, TicketList, TicketRecord,
 };
 
 #[derive(Clone)]
@@ -46,6 +55,82 @@ fn enroll_root(props: RootProps) -> Element {
 
 fn notice_root(props: RootProps) -> Element {
     EnrollNotice(props.verified)
+}
+
+#[derive(Clone)]
+struct SwitchProps {
+    first: Port,
+    second: Port,
+    gate: Arc<AtomicBool>,
+}
+
+impl PartialEq for SwitchProps {
+    fn eq(&self, other: &Self) -> bool {
+        self.first == other.first
+            && self.second == other.second
+            && Arc::ptr_eq(&self.gate, &other.gate)
+    }
+}
+
+fn ticket_switch_root(props: SwitchProps) -> Element {
+    if props.gate.load(Ordering::Relaxed) {
+        TicketList(props.second.0, "northstar".to_owned())
+    } else {
+        TicketList(props.first.0, "acme".to_owned())
+    }
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct DetailProps {
+    record: PortalRecord,
+    scope: Option<BindingScope>,
+    evidence: Vec<EvidenceSet>,
+}
+
+fn detail_root(props: DetailProps) -> Element {
+    let note = use_signal(String::new);
+    let withdraw_reason = use_signal(String::new);
+    rsx! {
+        RecordDetail {
+            slug: "acme".to_owned(),
+            record: props.record,
+            scope: props.scope,
+            threads: Vec::new(),
+            threads_loading: false,
+            threads_error: None,
+            support_attempt: None,
+            support_failed: None,
+            support_failed_for: None,
+            support_notice: None,
+            on_support_ack: Callback::new(|_: String| {}),
+            evidence: props.evidence,
+            evidence_loading: false,
+            evidence_error: None,
+            evidence_refreshing: false,
+            withdraw_reason,
+            withdraw_attempt: None,
+            withdraw_failed: None,
+            withdraw_notice: None,
+            note,
+            attempt: None,
+            failed: None,
+            notice: None,
+            on_ack: Callback::new(|_: ()| {}),
+            on_support: Callback::new(|_: ()| {}),
+            on_retry: Callback::new(|_: ()| {}),
+            on_retry_threads: Callback::new(|_: ()| {}),
+            on_retry_evidence: Callback::new(|_: ()| {}),
+            on_withdraw: Callback::new(|_: String| {}),
+            upload_available: true,
+            upload_file: None,
+            upload_attempt: None,
+            upload_failed: None,
+            upload_notice: None,
+            on_upload_pick: Callback::new(|_: dioxus::html::FileData| {}),
+            on_upload: Callback::new(|_: ()| {}),
+            on_retry_upload: Callback::new(|_: ()| {}),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -116,6 +201,417 @@ fn assert_lacks(rendered: &Rendered, needle: &str) {
         rendered.short_texts(),
         rendered.tags
     );
+}
+
+struct El {
+    tag: String,
+    text: String,
+    attrs: Vec<(String, String)>,
+    kids: Vec<usize>,
+    parent: Option<usize>,
+}
+
+struct Tree {
+    els: Vec<El>,
+    by_id: HashMap<usize, usize>,
+    stack: Vec<usize>,
+}
+
+impl Tree {
+    fn new() -> Self {
+        Self {
+            els: vec![El {
+                tag: String::new(),
+                text: String::new(),
+                attrs: Vec::new(),
+                kids: Vec::new(),
+                parent: None,
+            }],
+            by_id: HashMap::from([(0, 0)]),
+            stack: Vec::new(),
+        }
+    }
+
+    fn top(&self) -> usize {
+        *self.stack.last().expect("mutation stack")
+    }
+
+    fn detach(&mut self, idx: usize) {
+        if let Some(parent) = self.els[idx].parent.take() {
+            self.els[parent].kids.retain(|kid| *kid != idx);
+        }
+    }
+
+    fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+        for (offset, item) in items.iter().enumerate() {
+            self.detach(*item);
+            self.els[*item].parent = Some(parent);
+            self.els[parent].kids.insert(at + offset, *item);
+        }
+    }
+
+    fn clone_sub(&mut self, idx: usize) -> usize {
+        let src = &self.els[idx];
+        let copy = El {
+            tag: src.tag.clone(),
+            text: src.text.clone(),
+            attrs: src.attrs.clone(),
+            kids: Vec::new(),
+            parent: None,
+        };
+        let at = self.els.len();
+        self.els.push(copy);
+        let kids = self.els[idx].kids.clone();
+        for kid in kids {
+            let kid_copy = self.clone_sub(kid);
+            self.els[kid_copy].parent = Some(at);
+            self.els[at].kids.push(kid_copy);
+        }
+        at
+    }
+}
+
+impl Tree {
+    fn apply(&mut self, mutations: Mutations) {
+        for edit in mutations.edits {
+            match edit {
+                Mutation::PushId { id } => {
+                    let node = self.by_id[&id.raw()];
+                    self.stack.push(node);
+                }
+                Mutation::SetId { id } => {
+                    let node = self.top();
+                    self.by_id.insert(id.raw(), node);
+                }
+                Mutation::Child { index } => {
+                    let parent = self.top();
+                    let kid = self.els[parent].kids[index];
+                    *self.stack.last_mut().expect("mutation stack") = kid;
+                }
+                Mutation::Pop => {
+                    self.stack.pop();
+                }
+                Mutation::CreateElement { tag, .. } => {
+                    let at = self.els.len();
+                    self.els.push(El {
+                        tag,
+                        text: String::new(),
+                        attrs: Vec::new(),
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::CreateText { value } => {
+                    let at = self.els.len();
+                    self.els.push(El {
+                        tag: String::new(),
+                        text: value,
+                        attrs: Vec::new(),
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::Clone => {
+                    let node = self.top();
+                    let copy = self.clone_sub(node);
+                    *self.stack.last_mut().expect("mutation stack") = copy;
+                }
+                Mutation::AppendChildren { m } => {
+                    let parent_at = self.stack.len() - m - 1;
+                    let parent = self.stack[parent_at];
+                    let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                    let at = self.els[parent].kids.len();
+                    self.insert(parent, at, &items);
+                }
+                Mutation::ReplaceWith { m } => {
+                    let target_at = self.stack.len() - m - 1;
+                    let target = self.stack[target_at];
+                    let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                    self.stack.pop();
+                    if let Some(parent) = self.els[target].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == target)
+                            .expect("replace target");
+                        self.detach(target);
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertAfter { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor")
+                            + 1;
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertBefore { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor");
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::SetAttribute { name, value, .. } => {
+                    let node = self.top();
+                    let text = match value {
+                        AttributeValue::Text(found) => Some(found),
+                        AttributeValue::Int(found) => Some(found.to_string()),
+                        AttributeValue::Float(found) => Some(found.to_string()),
+                        AttributeValue::Bool(found) => Some(found.to_string()),
+                        AttributeValue::None | AttributeValue::Any(_) | AttributeValue::Listener(_) => None,
+                    };
+                    self.els[node].attrs.retain(|(key, _)| *key != name);
+                    if let Some(text) = text {
+                        self.els[node].attrs.push((name, text));
+                    }
+                }
+                Mutation::SetText { value } => {
+                    let node = self.top();
+                    self.els[node].text = value;
+                }
+                Mutation::NewEventListener { .. } | Mutation::RemoveEventListener { .. } => {}
+                Mutation::Remove => {
+                    if let Some(node) = self.stack.pop() {
+                        self.detach(node);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Tree {
+    fn text_of(&self, idx: usize) -> String {
+        let mut text = self.els[idx].text.clone();
+        for kid in self.els[idx].kids.clone() {
+            text.push_str(&self.text_of(kid));
+        }
+        text
+    }
+
+    fn live(&self) -> Vec<usize> {
+        fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+            out.push(idx);
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, out);
+            }
+        }
+        let mut live = Vec::new();
+        walk(self, 0, &mut live);
+        live
+    }
+
+    fn id_of(&self, node: usize) -> ElementId {
+        self.by_id
+            .iter()
+            .find(|(_, found)| **found == node)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+            .expect("element id")
+    }
+
+    fn button_id(&self, label: &str) -> ElementId {
+        let node = self
+            .live()
+            .into_iter()
+            .find(|idx| self.els[*idx].tag == "button" && self.text_of(*idx).trim() == label)
+            .expect("button element");
+        self.id_of(node)
+    }
+
+    fn el_id(&self, tag: &str) -> ElementId {
+        let node = self
+            .live()
+            .into_iter()
+            .find(|idx| self.els[*idx].tag == tag)
+            .expect("element by tag");
+        self.id_of(node)
+    }
+}
+
+struct FormText {
+    value: String,
+}
+
+impl dioxus::html::HasFileData for FormText {
+    fn files(&self) -> Vec<dioxus::html::FileData> {
+        Vec::new()
+    }
+}
+
+impl dioxus::html::HasFormData for FormText {
+    fn value(&self) -> String {
+        self.value.clone()
+    }
+
+    fn valid(&self) -> bool {
+        true
+    }
+
+    fn values(&self) -> Vec<(String, dioxus::html::FormValue)> {
+        vec![(
+            "value".to_owned(),
+            dioxus::html::FormValue::Text(self.value.clone()),
+        )]
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct Click;
+
+impl dioxus::html::InteractionLocation for Click {
+    fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
+        dioxus::html::geometry::ClientPoint::new(0.0, 0.0)
+    }
+
+    fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
+        dioxus::html::geometry::ScreenPoint::new(0.0, 0.0)
+    }
+
+    fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
+        dioxus::html::geometry::PagePoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::InteractionElementOffset for Click {
+    fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
+        dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::ModifiersInteraction for Click {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        dioxus::html::Modifiers::empty()
+    }
+}
+
+impl dioxus::html::PointerInteraction for Click {
+    fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
+        None
+    }
+
+    fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
+        dioxus::html::input_data::MouseButtonSet::empty()
+    }
+}
+
+impl dioxus::html::HasMouseData for Click {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct Conv;
+
+impl dioxus::html::HtmlEventConverter for Conv {
+    fn convert_animation_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::AnimationData { panic!("unsupported") }
+    fn convert_before_input_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::BeforeInputData { panic!("unsupported") }
+    fn convert_cancel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData { panic!("unsupported") }
+    fn convert_clipboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ClipboardData { panic!("unsupported") }
+    fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
+    fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
+    fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
+    fn convert_form_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData {
+        let data = e.downcast::<FormText>().expect("form text events carry text");
+        dioxus::html::FormData::new(FormText {
+            value: data.value.clone(),
+        })
+    }
+    fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
+    fn convert_keyboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData { panic!("unsupported") }
+    fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
+    fn convert_mounted_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData { panic!("unsupported") }
+    fn convert_mouse_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
+        let _ = e.downcast::<Click>().expect("click events carry click data");
+        dioxus::html::MouseData::new(Click)
+    }
+    fn convert_pointer_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData { panic!("unsupported") }
+    fn convert_resize_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData { panic!("unsupported") }
+    fn convert_scroll_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData { panic!("unsupported") }
+    fn convert_selection_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::SelectionData { panic!("unsupported") }
+    fn convert_toggle_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData { panic!("unsupported") }
+    fn convert_touch_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData { panic!("unsupported") }
+    fn convert_transition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TransitionData { panic!("unsupported") }
+    fn convert_visible_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::VisibleData { panic!("unsupported") }
+    fn convert_wheel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData { panic!("unsupported") }
+}
+
+fn install() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| dioxus::html::set_event_converter(Box::new(Conv)));
+}
+
+fn pump(dom: &mut VirtualDom, tree: &mut Tree, out: &mut Rendered) {
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect(out, &mutations);
+        tree.apply(mutations);
+        if done {
+            break;
+        }
+    }
+}
+
+fn start<P: Clone + PartialEq + 'static>(
+    root: fn(P) -> Element,
+    props: P,
+) -> (VirtualDom, Tree, Rendered) {
+    install();
+    let mut dom = VirtualDom::new_with_props(root, props);
+    let mut tree = Tree::new();
+    let mut out = Rendered::default();
+    let mutations = dom.rebuild_to_vec();
+    collect(&mut out, &mutations);
+    tree.apply(mutations);
+    pump(&mut dom, &mut tree, &mut out);
+    (dom, tree, out)
+}
+
+fn click(dom: &mut VirtualDom, tree: &Tree, label: &str) {
+    install();
+    let id = tree.button_id(label);
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(Click))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "click", event, id);
+}
+
+fn submit(dom: &mut VirtualDom, tree: &Tree) {
+    install();
+    let id = tree.el_id("form");
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+            value: String::new(),
+        }))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "submit", event, id);
 }
 
 fn props(fake: Fake, id: &str) -> RootProps {
@@ -245,13 +741,78 @@ fn sample_threads() -> Vec<Thread> {
 }
 
 #[derive(Clone)]
+struct Gate {
+    state: Arc<Mutex<GateState>>,
+}
+
+struct GateState {
+    value: Option<Result<TicketProjection, PortalError>>,
+    waker: Option<Waker>,
+}
+
+struct GateFut {
+    state: Arc<Mutex<GateState>>,
+}
+
+impl Gate {
+    fn new() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(GateState {
+                value: None,
+                waker: None,
+            })),
+        }
+    }
+
+    fn release(&self, value: Result<TicketProjection, PortalError>) {
+        let waker = {
+            let mut state = self.state.lock().expect("gate");
+            state.value = Some(value);
+            state.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    fn wait(&self) -> GateFut {
+        GateFut {
+            state: self.state.clone(),
+        }
+    }
+}
+
+impl Future for GateFut {
+    type Output = Result<TicketProjection, PortalError>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut state = self.state.lock().expect("gate");
+        match &state.value {
+            Some(value) => Poll::Ready(value.clone()),
+            None => {
+                state.waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Fake {
     page: PortalPage,
     scope: Option<BindingScope>,
     threads: Option<Vec<Thread>>,
     quick: QuickAccess,
     tickets: TicketProjection,
+    stale: Option<TicketItem>,
     fail: Option<PortalError>,
+    acks: Arc<AtomicUsize>,
+    support_acks: Arc<AtomicUsize>,
+    record_actions: Arc<AtomicUsize>,
+    ack_keys: Arc<Mutex<Vec<String>>>,
+    ack_pending: bool,
+    ack_fail_first: bool,
+    tickets_gate: Option<Gate>,
 }
 
 impl Fake {
@@ -277,7 +838,15 @@ impl Fake {
                 context_key: "ctx1".to_owned(),
                 items: sample_tickets(),
             },
+            stale: None,
             fail: None,
+            acks: Arc::new(AtomicUsize::new(0)),
+            support_acks: Arc::new(AtomicUsize::new(0)),
+            record_actions: Arc::new(AtomicUsize::new(0)),
+            ack_keys: Arc::new(Mutex::new(Vec::new())),
+            ack_pending: false,
+            ack_fail_first: false,
+            tickets_gate: None,
         }
     }
 
@@ -295,7 +864,15 @@ impl Fake {
                 context_key: "ctx1".to_owned(),
                 items: Vec::new(),
             },
+            stale: None,
             fail: None,
+            acks: Arc::new(AtomicUsize::new(0)),
+            support_acks: Arc::new(AtomicUsize::new(0)),
+            record_actions: Arc::new(AtomicUsize::new(0)),
+            ack_keys: Arc::new(Mutex::new(Vec::new())),
+            ack_pending: false,
+            ack_fail_first: false,
+            tickets_gate: None,
         }
     }
 
@@ -308,6 +885,14 @@ impl Fake {
     fn without_ticket_schema() -> Self {
         let mut fake = Self::empty();
         fake.tickets.schema_available = false;
+        fake
+    }
+
+    fn stale_ticket() -> Self {
+        let mut fake = Self::sample();
+        let old = fake.tickets.items[0].clone();
+        fake.tickets.items.retain(|item| item.id != "tb1");
+        fake.stale = Some(old);
         fake
     }
 }
@@ -366,6 +951,10 @@ impl PortalPort for Fake {
     }
 
     fn list_tickets<'a>(&'a self) -> Fut<'a, TicketProjection> {
+        if let Some(gate) = &self.tickets_gate {
+            let gate = gate.clone();
+            return Box::pin(async move { gate.wait().await });
+        }
         let tickets = self.tickets.clone();
         let fail = self.fail.clone();
         Box::pin(async move {
@@ -377,13 +966,107 @@ impl PortalPort for Fake {
     }
 
     fn get_ticket<'a>(&'a self, id: &'a str) -> Fut<'a, Option<TicketItem>> {
-        let found = self.tickets.items.iter().find(|item| item.id == id).cloned();
+        let found = self
+            .tickets
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .cloned()
+            .or_else(|| self.stale.clone().filter(|item| item.id == id));
         let fail = self.fail.clone();
         Box::pin(async move {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
             }
+        })
+    }
+
+    fn acknowledge_ticket<'a>(
+        &'a self,
+        _binding_id: &'a str,
+        _expected_version: i64,
+        _response_id: &'a str,
+        _response_version: i64,
+        _note: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, TicketAckReceipt> {
+        let call = self.acks.fetch_add(1, Ordering::SeqCst);
+        self.ack_keys
+            .lock()
+            .expect("ack keys")
+            .push(key.to_owned());
+        let pending = self.ack_pending || (self.ack_fail_first && call > 0);
+        let fail = if self.ack_fail_first && call == 0 {
+            Some(PortalError::Unavailable("ack unknown".to_owned()))
+        } else {
+            None
+        };
+        Box::pin(async move {
+            if pending {
+                std::future::pending::<()>().await;
+            }
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(TicketAckReceipt {
+                    id: "ack-1".to_owned(),
+                    binding_id: "tb1".to_owned(),
+                    response_id: "resp-1".to_owned(),
+                    response_version: 1,
+                    status: "recorded".to_owned(),
+                    created_at: 1,
+                }),
+            }
+        })
+    }
+
+    fn list_evidence_sets<'a>(
+        &'a self,
+        _binding_id: &'a str,
+        _expected_version: i64,
+    ) -> Fut<'a, Vec<EvidenceSet>> {
+        let sets = sample_evidence();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(sets),
+            }
+        })
+    }
+
+    fn acknowledge_support<'a>(
+        &'a self,
+        _binding_id: &'a str,
+        _expected_version: i64,
+        _request_id: &'a str,
+        _response_id: &'a str,
+        _response_version: i64,
+        _note: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, SupportAckReceipt> {
+        self.support_acks.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "support acknowledgement unavailable in test".to_owned(),
+            ))
+        })
+    }
+
+    fn submit_record_action<'a>(
+        &'a self,
+        _binding_id: &'a str,
+        _expected_version: i64,
+        _action: &'a str,
+        _note: &'a str,
+        _attachment_set_ids: &'a [String],
+        _key: &'a str,
+    ) -> Fut<'a, RecordReceipt> {
+        self.record_actions.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            Err(PortalError::Unavailable(
+                "record actions unavailable in test".to_owned(),
+            ))
         })
     }
 }
@@ -593,4 +1276,341 @@ fn enroll_notice_verified_shows_verified_step() {
     assert_has(&rendered, "Accept Customer Portal invitation");
     assert_has(&rendered, "Your email is verified. Continue to accept the invitation.");
     assert_lacks(&rendered, "Verify your email, then continue");
+}
+
+fn sample_scope() -> BindingScope {
+    BindingScope {
+        id: "binding-1".to_owned(),
+        company_id: "co1".to_owned(),
+        branch_id: Some("bkk".to_owned()),
+        department_id: None,
+        version: 3,
+    }
+}
+
+fn open_record() -> PortalRecord {
+    let mut record = sample_records()[0].clone();
+    record.actions.clear();
+    record
+}
+
+fn sample_evidence() -> Vec<EvidenceSet> {
+    vec![EvidenceSet {
+        id: "set-1".to_owned(),
+        component_ref: Some("request_support".to_owned()),
+        state: "draft".to_owned(),
+        required_count: 1,
+        expected_target_version: 3,
+        links: vec![EvidenceLink {
+            id: "evidence-1".to_owned(),
+            filename: "evidence-1.jpg".to_owned(),
+            media_type: "image/jpeg".to_owned(),
+            bytes: Some(10),
+            source_state: Some("available".to_owned()),
+            link_state: "draft".to_owned(),
+            preview_available: false,
+            created_at: 1,
+            expires_at: 999,
+            bound_at: None,
+        }],
+    }]
+}
+
+fn detail_props(record: PortalRecord, scope: Option<BindingScope>) -> DetailProps {
+    DetailProps {
+        record,
+        scope,
+        evidence: sample_evidence(),
+    }
+}
+
+#[test]
+fn record_detail_suppresses_actions_for_denied_or_closed_records() {
+    let authorized = render(detail_root, detail_props(open_record(), Some(sample_scope())));
+    assert_has(&authorized, "Company co1 · version 3");
+    assert_has(&authorized, "Add evidence files");
+    assert_has(&authorized, "Photo or document (up to 10 MB)");
+    assert_has(&authorized, "Add evidence file");
+    assert_has(&authorized, "evidence-1.jpg");
+    assert_has(&authorized, "Withdraw file");
+    assert_has(&authorized, "Reason for withdrawing a file");
+    assert!(authorized.tags.iter().any(|tag| tag == "input"));
+
+    let denied = render(detail_root, detail_props(open_record(), None));
+    assert_has(&denied, "This document is not available to your account.");
+    assert_lacks(&denied, "Add evidence files");
+    assert_lacks(&denied, "Add evidence file");
+    assert_lacks(&denied, "Photo or document (up to 10 MB)");
+    assert_lacks(&denied, "Withdraw file");
+    assert_lacks(&denied, "Reason for withdrawing a file");
+    assert!(!denied.tags.iter().any(|tag| tag == "input"));
+
+    let mut closed = open_record();
+    closed
+        .purchase
+        .as_mut()
+        .expect("sample purchase")
+        .settle_existing = false;
+    let stale = render(detail_root, detail_props(closed, Some(sample_scope())));
+    assert_has(&stale, "Company co1 · version 3");
+    assert_has(
+        &stale,
+        "This document is retained for history. New actions are unavailable.",
+    );
+    assert_lacks(&stale, "Add evidence files");
+    assert_lacks(&stale, "Add evidence file");
+    assert_lacks(&stale, "Photo or document (up to 10 MB)");
+    assert_lacks(&stale, "Withdraw file");
+    assert_lacks(&stale, "Reason for withdrawing a file");
+    assert!(!stale.tags.iter().any(|tag| tag == "input"));
+}
+
+#[test]
+fn record_detail_suppresses_actions_when_requested_or_history_closed() {
+    let requested = render(
+        detail_root,
+        detail_props(sample_records()[0].clone(), Some(sample_scope())),
+    );
+    assert_has(&requested, "SO-1");
+    assert_has(&requested, "Company co1 · version 3");
+    assert_has(&requested, "DN-1");
+    assert_has(&requested, "Invoice");
+    assert_has(&requested, "evidence-1.jpg");
+    assert_has(&requested, "Support requested.");
+    assert_has(&requested, "Acknowledge delivery");
+    assert_lacks(&requested, "Send support request");
+    assert_lacks(&requested, "Add evidence files");
+    assert_lacks(&requested, "Add evidence file");
+    assert_lacks(&requested, "Withdraw file");
+    assert_lacks(&requested, "Reason for withdrawing a file");
+    assert!(!requested.tags.iter().any(|tag| tag == "input"));
+
+    let mut closed = open_record();
+    closed
+        .purchase
+        .as_mut()
+        .expect("sample purchase")
+        .history = false;
+    let stale = render(detail_root, detail_props(closed, Some(sample_scope())));
+    assert_has(&stale, "Company co1 · version 3");
+    assert_has(&stale, "DN-1");
+    assert_has(&stale, "evidence-1.jpg");
+    assert_has(
+        &stale,
+        "This document is retained for history. New actions are unavailable.",
+    );
+    assert_lacks(&stale, "Add evidence files");
+    assert_lacks(&stale, "Add evidence file");
+    assert_lacks(&stale, "Withdraw file");
+    assert_lacks(&stale, "Reason for withdrawing a file");
+    assert!(!stale.tags.iter().any(|tag| tag == "input"));
+}
+
+#[test]
+fn portal_home_stale_scope_version_hides_details_and_blocks_queries() {
+    let mut matched_fake = Fake::sample();
+    matched_fake.page.items[0].actions.clear();
+    let matched_support = matched_fake.support_acks.clone();
+    let matched_actions = matched_fake.record_actions.clone();
+    let (mut dom, mut tree, mut out) = start(home_root, props(matched_fake, ""));
+    click(&mut dom, &tree, "Open SO-1");
+    pump(&mut dom, &mut tree, &mut out);
+    assert_has(&out, "Company co1 · version 3");
+    assert_has(&out, "evidence-1.jpg");
+    assert_has(&out, "on it");
+    assert!(live_has(&tree, "Acknowledge this response"));
+    assert_eq!(matched_support.load(Ordering::SeqCst), 0);
+    assert_eq!(matched_actions.load(Ordering::SeqCst), 0);
+
+    let mut stale_fake = Fake::sample();
+    stale_fake.page.items[0].actions.clear();
+    stale_fake.scope.as_mut().expect("sample scope").version = 2;
+    let stale_support = stale_fake.support_acks.clone();
+    let stale_actions = stale_fake.record_actions.clone();
+    let (mut dom, mut tree, mut out) = start(home_root, props(stale_fake, ""));
+    click(&mut dom, &tree, "Open SO-1");
+    pump(&mut dom, &mut tree, &mut out);
+    assert_has(&out, "This document is not available to your account.");
+    assert_lacks(&out, "Company co1 · version 2");
+    assert_lacks(&out, "evidence-1.jpg");
+    assert_lacks(&out, "on it");
+    assert_lacks(&out, "Acknowledge this response");
+    assert!(!live_has(&tree, "Acknowledge this response"));
+    if live_has(&tree, "Acknowledge this response") {
+        click(&mut dom, &tree, "Acknowledge this response");
+        pump(&mut dom, &mut tree, &mut out);
+    }
+    assert_eq!(stale_support.load(Ordering::SeqCst), 0);
+    assert_eq!(stale_actions.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn ticket_navigation_scoped_reply_then_stale_context_clears_detail() {
+    let list = render(ticket_list_root, props(Fake::sample(), ""));
+    assert_has(&list, "Open ticket");
+    assert_has(&list, "Help");
+
+    let record = render(ticket_record_root, props(Fake::sample(), "tb1"));
+    assert_has(&record, "Help");
+    assert_has(&record, "Need help");
+    assert_has(&record, "on it");
+    assert_has(&record, "Acknowledge this response");
+    assert_has(
+        &record,
+        "/api/customer-portal/acme/tickets/tb1/files/link-1/content",
+    );
+
+    let stale = render(ticket_record_root, props(Fake::stale_ticket(), "tb1"));
+    assert_has(&stale, "Ticket not found");
+    assert_has(
+        &stale,
+        "This ticket is not approved for your verified account, or it may belong to another holding.",
+    );
+    assert_lacks(&stale, "Need help");
+    assert_lacks(&stale, "Company response");
+    assert_lacks(&stale, "Acknowledge this response");
+    assert_lacks(&stale, "Photo");
+    assert_lacks(&stale, "/tickets/tb1/files/link-1/content");
+}
+
+#[test]
+fn ticket_ack_pending_ignores_repeated_click_and_form_submit() {
+    let mut fake = Fake::sample();
+    fake.ack_pending = true;
+    let acks = fake.acks.clone();
+    let keys = fake.ack_keys.clone();
+    let (mut dom, mut tree, mut out) = start(ticket_list_root, props(fake, ""));
+    click(&mut dom, &tree, "Acknowledge this response");
+    pump(&mut dom, &mut tree, &mut out);
+    assert_eq!(acks.load(Ordering::SeqCst), 1);
+    assert_has(&out, "Sending acknowledgement…");
+    click(&mut dom, &tree, "Acknowledge this response");
+    pump(&mut dom, &mut tree, &mut out);
+    submit(&mut dom, &tree);
+    pump(&mut dom, &mut tree, &mut out);
+    assert_eq!(acks.load(Ordering::SeqCst), 1);
+    assert_eq!(keys.lock().expect("ack keys").len(), 1);
+}
+
+#[test]
+fn ticket_ack_unknown_outcome_retries_once_with_same_key() {
+    let mut fake = Fake::sample();
+    fake.ack_fail_first = true;
+    let acks = fake.acks.clone();
+    let keys = fake.ack_keys.clone();
+    let (mut dom, mut tree, mut out) = start(ticket_list_root, props(fake, ""));
+    click(&mut dom, &tree, "Acknowledge this response");
+    pump(&mut dom, &mut tree, &mut out);
+    assert_eq!(acks.load(Ordering::SeqCst), 1);
+    assert_has(&out, "Retry acknowledgement");
+    assert_has(&out, "no confirmed result");
+    submit(&mut dom, &tree);
+    pump(&mut dom, &mut tree, &mut out);
+    assert_eq!(acks.load(Ordering::SeqCst), 1);
+    click(&mut dom, &tree, "Retry acknowledgement");
+    pump(&mut dom, &mut tree, &mut out);
+    assert_eq!(acks.load(Ordering::SeqCst), 2);
+    let sent = keys.lock().expect("ack keys").clone();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1]);
+    click(&mut dom, &tree, "Acknowledge this response");
+    pump(&mut dom, &mut tree, &mut out);
+    submit(&mut dom, &tree);
+    pump(&mut dom, &mut tree, &mut out);
+    assert_eq!(acks.load(Ordering::SeqCst), 2);
+    assert_eq!(keys.lock().expect("ack keys").len(), 2);
+}
+
+fn live_has(tree: &Tree, needle: &str) -> bool {
+    tree.text_of(0).contains(needle)
+}
+
+fn old_item() -> TicketItem {
+    let mut item = sample_tickets().into_iter().next().expect("sample ticket");
+    item.id = "tb-old".to_owned();
+    item.subject = "Old session ticket".to_owned();
+    item.summary = "Old session summary".to_owned();
+    if let Some(response) = &mut item.response {
+        response.id = "resp-old".to_owned();
+        response.message = "old session response".to_owned();
+    }
+    item
+}
+
+fn old_projection() -> TicketProjection {
+    TicketProjection {
+        schema_available: true,
+        context_key: "ctx-old".to_owned(),
+        items: vec![old_item()],
+    }
+}
+
+fn switch_scenario(old_outcome: Result<TicketProjection, PortalError>) {
+    let mut old = Fake::sample();
+    old.tickets = old_projection();
+    let gate = Gate::new();
+    old.tickets_gate = Some(gate.clone());
+    let old_acks = old.acks.clone();
+    let old_keys = old.ack_keys.clone();
+    let mut new = Fake::sample();
+    let mut item = sample_tickets().into_iter().next().expect("sample ticket");
+    item.subject = "New session ticket".to_owned();
+    item.summary = "New session summary".to_owned();
+    if let Some(response) = &mut item.response {
+        response.message = "new session response".to_owned();
+    }
+    new.tickets = TicketProjection {
+        schema_available: true,
+        context_key: "ctx-new".to_owned(),
+        items: vec![item],
+    };
+    let new_acks = new.acks.clone();
+    let new_keys = new.ack_keys.clone();
+    let flip = Arc::new(AtomicBool::new(false));
+    let (mut dom, mut tree, mut out) = start(
+        ticket_switch_root,
+        SwitchProps {
+            first: Port(Arc::new(old)),
+            second: Port(Arc::new(new)),
+            gate: flip.clone(),
+        },
+    );
+    assert!(live_has(&tree, "Loading your tickets…"));
+    assert!(live_has(&tree, "Customer portal · acme"));
+    assert!(!live_has(&tree, "New session ticket"));
+    assert!(!live_has(&tree, "Old session ticket"));
+    flip.store(true, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    pump(&mut dom, &mut tree, &mut out);
+    gate.release(old_outcome);
+    pump(&mut dom, &mut tree, &mut out);
+    assert!(live_has(&tree, "Customer portal · northstar"));
+    assert!(live_has(&tree, "New session ticket"));
+    assert!(live_has(&tree, "new session response"));
+    assert!(!live_has(&tree, "Old session ticket"));
+    assert!(!live_has(&tree, "old session response"));
+    assert!(!live_has(&tree, "old session unavailable"));
+    assert_has(&out, "New session ticket");
+    assert_lacks(&out, "Old session ticket");
+    assert_lacks(&out, "Old session summary");
+    assert_lacks(&out, "old session response");
+    assert_lacks(&out, "old session unavailable");
+    assert_eq!(old_acks.load(Ordering::SeqCst), 0);
+    click(&mut dom, &tree, "Acknowledge this response");
+    pump(&mut dom, &mut tree, &mut out);
+    assert_eq!(new_acks.load(Ordering::SeqCst), 1);
+    assert_eq!(old_acks.load(Ordering::SeqCst), 0);
+    assert_eq!(new_keys.lock().expect("ack keys").len(), 1);
+    assert_eq!(old_keys.lock().expect("ack keys").len(), 0);
+    assert!(live_has(&tree, "New session ticket"));
+    assert!(!live_has(&tree, "Old session ticket"));
+    assert!(!live_has(&tree, "old session unavailable"));
+}
+
+#[test]
+fn ticket_list_actor_switch_drops_inflight_old_session_and_keeps_new_scope() {
+    switch_scenario(Ok(old_projection()));
+    switch_scenario(Err(PortalError::Unavailable(
+        "old session unavailable".to_owned(),
+    )));
 }

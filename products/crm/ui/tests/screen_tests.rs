@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
@@ -18,8 +19,8 @@ use erpx_crm_product_ui::screens::{
     build_identity_guest_link, build_identity_guest_sharing, build_identity_link_finance,
     build_lead_create, build_report_filters, campaign_label, capture_block, contact_row,
     error_line, guest_link_label, lead_rows, money, qualified_count, report_access_text,
-    report_block, report_rows, report_value_text, retryable, unlinked_accounts,
-    valid_close_reference,
+    report_block, report_rows, report_value_text, retryable, source_fingerprint, tenant_key,
+    tenant_record_current, unlinked_accounts, valid_close_reference,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -832,6 +833,64 @@ fn http_list_activities_absent_lead_is_not_found_error() {
 }
 
 #[test]
+fn http_list_activities_duplicate_is_unavailable() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"lead":{"id":"lead1","title":"Acme expansion","status":"qualified","stage":"discovery","version":3},"items":[{"id":"act1","lead_id":"lead1","activity_type":"call","subject":"Call Niran","details":"Intro","owner_id":"u1","due_date":"2026-12-20","status":"open","outcome":null,"version":1,"lead_title":"Acme expansion","lead_status":"qualified","lead_stage":"discovery","owner_name":"Somsri","owner_eligible":1,"canComplete":true},{"id":"act1","lead_id":"lead1","activity_type":"call","subject":"Call Secret Duplicate Contact","details":"Intro","owner_id":"u1","due_date":"2026-12-21","status":"open","outcome":null,"version":1,"lead_title":"Acme expansion","lead_status":"qualified","lead_stage":"discovery","owner_name":"Somsri","owner_eligible":1,"canComplete":true}],"canCreate":true,"canManage":false,"history":[],"recipients":[]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.list_activities("lead1")).expect_err("duplicate must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("duplicate activity in CRM response".to_owned())
+    );
+    let shown = format!("{err:?}");
+    assert!(!shown.contains("Secret Duplicate"), "{shown}");
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_list_activities_cross_lead_after_lead_change_is_unavailable() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"lead":{"id":"lead1","title":"Acme expansion","status":"qualified","stage":"discovery","version":3},"items":[{"id":"act1","lead_id":"lead1","activity_type":"call","subject":"Call Niran","details":"Intro","owner_id":"u1","due_date":"2026-12-20","status":"open","outcome":null,"version":1,"lead_title":"Acme expansion","lead_status":"qualified","lead_stage":"discovery","owner_name":"Somsri","owner_eligible":1,"canComplete":true},{"id":"act9","lead_id":"lead2","activity_type":"call","subject":"Call Secret Contact","details":"Intro","owner_id":"u9","due_date":"2026-12-20","status":"open","outcome":null,"version":1,"lead_title":"Secret other lead title","lead_status":"qualified","lead_stage":"discovery","owner_name":"Secret Owner","owner_eligible":1,"canComplete":true}],"canCreate":true,"canManage":false,"history":[],"recipients":[]},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let before = activities_lead(&Some("lead1".to_owned())).expect("previous lead id");
+    let after = activities_lead(&Some("lead2".to_owned())).expect("current lead id");
+    let stamp = |lead_id: &str| {
+        source_fingerprint(&[
+            tenant_key("acme", Some("co1"), None, None, None),
+            String::new(),
+            String::new(),
+            lead_id.to_owned(),
+        ])
+    };
+    let late = (stamp(&before), run(port.list_activities(&before)));
+    assert!(tenant_record_current(Some(&late), &stamp(&after)).is_none());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/activities?leadId=lead1"
+    );
+    let err = late.1.expect_err("cross-lead activity must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("malformed activity workspace in CRM response".to_owned())
+    );
+    let shown = format!("{err:?}");
+    for secret in [
+        "Secret other lead title",
+        "Call Secret Contact",
+        "Secret Owner",
+        "lead2",
+    ] {
+        assert!(!shown.contains(secret), "{shown}");
+    }
+}
+
+#[test]
 fn http_get_lead_missing_row_is_unavailable_not_none() {
     let rec = Rec::new(
         200,
@@ -1427,6 +1486,86 @@ impl Transport for PostRec {
         ));
         Err("patch is not used by qualify".to_owned())
     }
+}
+
+#[derive(Clone)]
+struct SeqPostRec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    replies: Arc<Mutex<VecDeque<Result<(u16, String), String>>>>,
+}
+
+impl SeqPostRec {
+    fn new(replies: Vec<Result<(u16, String), String>>) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            replies: Arc::new(Mutex::new(replies.into_iter().collect())),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for SeqPostRec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("get is not used by writes".to_owned())
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("POST {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match self
+            .replies
+            .lock()
+            .expect("replies lock")
+            .pop_front()
+        {
+            Some(Ok((status, reply))) => Ok(TransportResponse {
+                status,
+                body: reply,
+            }),
+            Some(Err(message)) => Err(message),
+            None => Err("no reply queued".to_owned()),
+        }
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            format!("PATCH {body}"),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        Err("patch is not used by writes".to_owned())
+    }
+}
+
+fn http_seq(transport: SeqPostRec) -> HttpCrmPort<SeqPostRec> {
+    HttpCrmPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        transport,
+    )
+    .with_context(ctx())
 }
 
 fn http_post(transport: PostRec) -> HttpCrmPort<PostRec> {
@@ -2464,6 +2603,69 @@ fn http_create_activity_replay_reuses_key_body_and_receipt() {
     assert_eq!(
         header(&calls[0].2, "idempotency-key"),
         Some(activity_key(&create).as_str())
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
+}
+
+#[test]
+fn http_create_activity_retry_after_ambiguous_failure_reuses_key_body_and_receipt() {
+    let create = act_create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let key = activity_key(&create);
+    assert_ne!(key, activity_key(&act_create("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")));
+    let body = format!(
+        r#"{{"data":{{"id":"crm-activity-{key}","version":1,"status":"open"}},"context":{{}}}}"#
+    );
+    let rec = SeqPostRec::new(vec![
+        Err("connection refused".to_owned()),
+        Ok((200, body.clone())),
+    ]);
+    let port = http_seq(rec.clone());
+    let err = run(port.create_activity(&create)).expect_err("lost reply must fail");
+    assert_eq!(err, CrmError::Unavailable("connection refused".to_owned()));
+    assert!(retryable(&err));
+    let receipt = run(port.create_activity(&create)).expect("retry receipt");
+    assert_eq!(receipt.id, format!("crm-activity-{key}"));
+    assert_eq!(receipt.version, 1);
+    assert_eq!(receipt.status, "open");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        header(&calls[1].2, "idempotency-key")
+    );
+    let rec = SeqPostRec::new(vec![
+        Ok((
+            200,
+            r#"{"data":{"id":"crm-activity-other","version":1,"status":"open"},"context":{}}"#
+                .to_owned(),
+        )),
+        Ok((200, body)),
+    ]);
+    let port = http_seq(rec.clone());
+    let err = run(port.create_activity(&create)).expect_err("mismatched reply must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("mismatched activity receipt in CRM response".to_owned())
+    );
+    assert!(retryable(&err));
+    let receipt = run(port.create_activity(&create)).expect("retry receipt");
+    assert_eq!(receipt.id, format!("crm-activity-{key}"));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, calls[1].0);
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(key.as_str())
     );
     assert_eq!(
         header(&calls[0].2, "idempotency-key"),
@@ -3821,4 +4023,159 @@ fn default_port_report_path_is_unavailable() {
         run(mock.get_report(&report_filters())).expect_err("mock has no report"),
         CrmError::Unavailable(_)
     ));
+}
+
+#[test]
+fn http_window_switch_derives_headers_from_selected_company() {
+    let body = r#"{"data":{"items":[],"forecast":{},"canCreate":true,"purchase":null,"nextCursor":null,"hasMore":false},"context":{}}"#;
+    let rec = Rec::new(200, body);
+    let stale = vec![
+        ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+        ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+    ];
+    let first = HttpCrmPort::new("http://127.0.0.1:4100", "acme", stale.clone(), rec.clone())
+        .with_context(ctx())
+        .with_context_user("u-1");
+    run(first.list_leads(None)).expect("first window page");
+    let second_ctx =
+        Context::new("co2", "asg2", 8, 1, Some("hnl".to_owned()), Some("sales".to_owned()))
+            .expect("second window");
+    let second = HttpCrmPort::new("http://127.0.0.1:4100", "acme", stale, rec.clone())
+        .with_context(second_ctx)
+        .with_context_user("u-2");
+    run(second.list_leads(None)).expect("second window page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].1, calls[0].1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u-1"));
+    assert_eq!(header(&calls[1].2, "x-erpx-context-company"), Some("co2"));
+    assert_eq!(
+        header(&calls[1].2, "x-erpx-context-assignment"),
+        Some("asg2")
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-context-revision"), Some("8"));
+    assert_eq!(
+        header(&calls[1].2, "x-erpx-context-assignment-version"),
+        Some("1")
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-workspace-branch"), Some("hnl"));
+    assert_eq!(
+        header(&calls[1].2, "x-erpx-workspace-department"),
+        Some("sales")
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-context-user"), Some("u-2"));
+    for name in [
+        "x-erpx-context-company",
+        "x-erpx-context-assignment",
+        "x-erpx-context-revision",
+        "x-erpx-context-assignment-version",
+        "x-erpx-context-user",
+        "x-erpx-workspace-branch",
+        "x-erpx-workspace-department",
+    ] {
+        assert_eq!(
+            calls[1]
+                .2
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .count(),
+            1,
+            "{name}"
+        );
+    }
+    for invalid in [
+        Context::new("", "asg3", 1, 1, None, None),
+        Context::new("co3", "", 1, 1, None, None),
+        Context::new("co3", "asg3", 1, 0, None, None),
+        Context::new(
+            "co3",
+            "asg3",
+            1,
+            1,
+            Some("Bad Branch".to_owned()),
+            None,
+        ),
+    ] {
+        assert!(invalid.is_none());
+        if let Some(window) = invalid {
+            let port =
+                HttpCrmPort::new("http://127.0.0.1:4100", "acme", vec![], rec.clone())
+                    .with_context(window);
+            let _ = run(port.list_leads(None));
+        }
+    }
+    assert_eq!(rec.calls().len(), 2);
+}
+
+#[test]
+fn http_mixed_case_stale_user_without_valid_replacement_is_not_transmitted() {
+    let body = r#"{"data":{"items":[],"forecast":{},"canCreate":true,"purchase":null,"nextCursor":null,"hasMore":false},"context":{}}"#;
+    let stale = vec![("X-ErPx-CoNtExT-UsEr".to_owned(), "stale-user".to_owned())];
+    let count = |headers: &[(String, String)]| {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .count()
+    };
+    for replacement in [None, Some(String::new()), Some("a".repeat(257))] {
+        let rec = Rec::new(200, body);
+        let port =
+            HttpCrmPort::new("http://127.0.0.1:4100", "acme", stale.clone(), rec.clone())
+                .with_context(ctx());
+        let port = match replacement.as_deref() {
+            Some(user) => port.with_context_user(user),
+            None => port,
+        };
+        run(port.list_leads(None)).expect("page");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(count(&calls[0].2), 0, "{replacement:?}");
+        assert!(calls[0].2.iter().all(|(_, value)| value != "stale-user"));
+    }
+    let rec = Rec::new(200, body);
+    let port = HttpCrmPort::new("http://127.0.0.1:4100", "acme", stale, rec.clone())
+        .with_context(ctx())
+        .with_context_user("u-1");
+    run(port.list_leads(None)).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(count(&calls[0].2), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u-1"));
+}
+
+#[test]
+fn http_sequential_user_switch_rejected_actor_clears_prior_then_valid_actor() {
+    let body = r#"{"data":{"items":[],"forecast":{},"canCreate":true,"purchase":null,"nextCursor":null,"hasMore":false},"context":{}}"#;
+    let rec = Rec::new(200, body);
+    let stale = vec![("X-ErPx-CoNtExT-UsEr".to_owned(), "stale-user".to_owned())];
+    let port = HttpCrmPort::new("http://127.0.0.1:4100", "acme", stale, rec.clone())
+        .with_context(ctx())
+        .with_context_user("actor-a")
+        .with_context_user("bad\u{1}actor-b");
+    run(port.list_leads(None)).expect("page after invalid replacement");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), None);
+    assert!(
+        calls[0]
+            .2
+            .iter()
+            .all(|(_, value)| value != "actor-a" && value != "stale-user")
+    );
+    let port = port.with_context_user("actor-c");
+    run(port.list_leads(None)).expect("page after valid replacement");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[1]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .count(),
+        1
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-context-user"), Some("actor-c"));
+    assert!(calls[1].2.iter().all(|(_, value)| value != "actor-a"));
 }

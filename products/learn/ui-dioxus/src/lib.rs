@@ -26,7 +26,7 @@ pub use screens::{
     CourseCreateDraft,
     DocumentAddDraft, DocumentBindDraft, DocumentManageHandlers, DocumentManageView,
     EVIDENCE_LIMIT,
-    CourseList, CourseRecord, CourseRecordPane, CourseRecordPaneSection, CourseRecordSection, EnrollDraft, LearnAssignmentDraft, LearnCourseDraft, LearnGuard, LearnerRecord, LearnerRecordPane, LearnerRecordPaneSection, LearnerSettings, LearnHome, MineList, learn_assignment_dirty, learn_course_dirty, learn_learner_dirty,
+    CourseList, CourseRecord, CourseRecordPane, CourseRecordPaneSection, CourseRecordSection, EnrollDraft, LearnAssignmentDraft, LearnCourseDraft, LearnGuard, LearnerRecord, LearnerRecordPane, LearnerRecordPaneSection, LearnerSettings, LearnHome, LearnIndex, MineList, learn_assignment_dirty, learn_course_dirty, learn_learner_dirty,
     RevokeDraft, WorkerCancelDraft, WorkerForm, WorkerMode, WorkerPrepareDraft, WorkerPreviewState,
     WorkerSource, WorkerSubmitDraft, actions_for_purchased, benefit_code_of,
     can_check_eligibility, can_check_eligibility_purchased, can_consume,

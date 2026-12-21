@@ -328,6 +328,9 @@ impl<T: Transport + Send + Sync> ApprovalPort for HttpApprovalPort<T> {
                     input.expected_version,
                 );
             }
+            if reply.status >= 500 {
+                return Err(reroute_uncertain());
+            }
             Err(map_status(reply.status, &reply.body))
         })
     }
@@ -775,6 +778,16 @@ pub fn new_reroute_input(
     if !ident(approver_user_id) || approver_user_id == current.approver_user_id {
         return None;
     }
+    if approver_user_id == instance.requester_user_id && instance.phase != "completion" {
+        return None;
+    }
+    if instance
+        .assignee_user_id
+        .as_deref()
+        .is_some_and(|assignee| assignee == approver_user_id)
+    {
+        return None;
+    }
     if matches!(
         instance.record_type.as_str(),
         "leave" | "leave_cancellation" | "overtime"
@@ -894,6 +907,18 @@ fn stale() -> ItError {
     stale_text(STALE_TEXT)
 }
 
+pub(crate) fn stamp_guard<T>(
+    stamp: &str,
+    now: &str,
+    outcome: Result<T, ItError>,
+) -> Result<T, ItError> {
+    if stamp != now {
+        Err(stale())
+    } else {
+        outcome
+    }
+}
+
 pub(crate) fn head(title: &str, eyebrow: &str) -> Element {
     rsx! {
         div { class: "it-head",
@@ -986,7 +1011,12 @@ fn decision_route(decision: &EvidenceDecision) -> String {
 
 #[allow(non_snake_case)]
 pub fn ApprovalList(port: Arc<dyn ApprovalPort>, holding_slug: String) -> Element {
-    ApprovalOversight(port, holding_slug, None)
+    let stamp = port.scope_stamp();
+    rsx! {
+        div { key: "{stamp}",
+            { ApprovalOversight(port, holding_slug, None) }
+        }
+    }
 }
 
 #[allow(non_snake_case)]
@@ -996,7 +1026,12 @@ pub fn ApprovalRecord(
     kind: String,
     record_id: String,
 ) -> Element {
-    ApprovalOversight(port, holding_slug, Some((kind, record_id)))
+    let stamp = port.scope_stamp();
+    rsx! {
+        div { key: "{stamp}",
+            { ApprovalOversight(port, holding_slug, Some((kind, record_id))) }
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -1011,33 +1046,27 @@ fn ApprovalOversight(
     holding_slug: String,
     initial: Option<(String, String)>,
 ) -> Element {
-    let first = port.clone();
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+    }
     let list = use_resource(move || {
-        let p = first.clone();
+        let p = bound.read().clone();
         async move {
             let stamp = p.scope_stamp();
             let outcome = p.list_queue().await;
-            if stamp != p.scope_stamp() {
-                Err(stale())
-            } else {
-                outcome
-            }
+            stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
         }
     });
     let mut picked = use_signal(|| initial);
-    let second = port.clone();
     let evidence = use_resource(move || {
-        let p = second.clone();
+        let p = bound.read().clone();
         async move {
             let stamp = p.scope_stamp();
             match picked.read().clone() {
                 Some((kind, record_id)) => {
                     let outcome = p.get_evidence(&kind, &record_id).await;
-                    if stamp != p.scope_stamp() {
-                        Err(stale())
-                    } else {
-                        outcome.map(Some)
-                    }
+                    stamp_guard(&stamp, &bound.read().scope_stamp(), outcome.map(Some))
                 }
                 None => Ok(None),
             }
@@ -1072,20 +1101,15 @@ fn ApprovalOversight(
     let attempt = use_signal(|| None::<RerouteAttempt>);
     let notice = use_signal(|| None::<String>);
     let failed = use_signal(|| None::<ItError>);
-    let third = port.clone();
     let trans = use_resource(move || {
-        let p = third.clone();
+        let p = bound.read().clone();
         async move {
             let stamp = p.scope_stamp();
             let current = attempt.read().clone();
             match current {
                 Some(RerouteAttempt { input, key }) => {
                     let outcome = p.reroute_approval(&input, &key).await;
-                    if stamp != p.scope_stamp() {
-                        Some((key, Err(stale())))
-                    } else {
-                        Some((key, outcome))
-                    }
+                    Some((key, stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)))
                 }
                 None => None,
             }
@@ -1568,9 +1592,12 @@ mod tests {
                 String::new(),
                 String::new(),
             ));
+            if self.fail {
+                return Err("transport down".to_owned());
+            }
             Ok(TransportResponse {
-                status: 200,
-                body: "{}".to_owned(),
+                status: self.status,
+                body: self.body.clone(),
             })
         }
 
@@ -1739,6 +1766,28 @@ mod tests {
     }
 
     #[test]
+    fn builder_rejects_requester_and_assignee_self_approval() {
+        let row = sample_row("expense");
+        let found = sample_evidence("expense", "pending", 3);
+        assert_eq!(
+            new_reroute_input(&row, &found, "requester-1", "Approver unavailable"),
+            None
+        );
+        let mut completion = sample_evidence("expense", "pending", 3);
+        completion.instance.phase = "completion".to_owned();
+        assert!(
+            new_reroute_input(&row, &completion, "requester-1", "Approver unavailable").is_some()
+        );
+        let mut assigned = sample_evidence("expense", "pending", 3);
+        assigned.instance.assignee_user_id = Some("assignee-1".to_owned());
+        assigned.instance.phase = "completion".to_owned();
+        assert_eq!(
+            new_reroute_input(&row, &assigned, "assignee-1", "Approver unavailable"),
+            None
+        );
+    }
+
+    #[test]
     fn builder_rejects_bad_approver_and_reason() {
         let row = sample_row("expense");
         let found = sample_evidence("expense", "pending", 3);
@@ -1870,12 +1919,13 @@ mod tests {
             (404, ItError::NotFound),
             (409, ItError::Conflict("changed".to_owned())),
             (422, ItError::Invalid("ineligible".to_owned())),
-            (503, ItError::Unavailable("down".to_owned())),
+            (503, reroute_uncertain()),
+            (500, reroute_uncertain()),
         ];
         for (status, want) in cases {
             let message = match &want {
                 ItError::Conflict(text) | ItError::Invalid(text) | ItError::Unavailable(text)
-                | ItError::Denied(text) => {
+                | ItError::Denied(text) | ItError::Uncertain(text) => {
                     text.clone()
                 }
                 _ => "denied".to_owned(),
@@ -1943,13 +1993,103 @@ mod tests {
 
     #[test]
     fn http_reroute_receipt_mismatch_is_uncertain() {
-        let port = http(Rec::new(200, &receipt_body("rec-1", "inst-1", 9)));
+        let input = sample_input();
+        for body in [
+            receipt_body("rec-1", "inst-1", 9),
+            receipt_body("rec-2", "inst-1", 4),
+            receipt_body("rec-1", "inst-2", 4),
+            receipt_body("rec-2", "inst-2", 4),
+        ] {
+            let port = http(Rec::new(200, &body));
+            let outcome = run(port.reroute_approval(&input, &reroute_key(&input)));
+            assert!(
+                matches!(outcome, Err(ItError::Uncertain(_))),
+                "{body} -> {outcome:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn http_reroute_503_is_uncertain_without_retry() {
+        let body = serde_json::json!({"error": {"code": "X", "message": "down"}}).to_string();
+        let rec = Rec::new(503, &body);
+        let seen = rec.clone();
+        let port = http(rec);
         let input = sample_input();
         let outcome = run(port.reroute_approval(&input, &reroute_key(&input)));
-        assert!(
-            matches!(outcome, Err(ItError::Uncertain(_))),
-            "{outcome:?}"
+        let error = outcome.expect_err("503 reroute");
+        assert_eq!(error, reroute_uncertain());
+        assert!(crate::screens::write_locked(&error));
+        assert_eq!(seen.calls().len(), 1);
+    }
+
+    #[test]
+    fn http_reroute_direct_literal_bypassing_builder_is_refused() {
+        let rec = Rec::new(200, &receipt_body("rec-1", "inst-1", 4));
+        let seen = rec.clone();
+        let port = http(rec);
+        let mutations: Vec<Box<dyn Fn(&mut RerouteInput)>> = vec![
+            Box::new(|input| input.instance_id = String::new()),
+            Box::new(|input| input.instance_id = "bad id".to_owned()),
+            Box::new(|input| input.record_id = "bad id".to_owned()),
+            Box::new(|input| input.expected_version = 0),
+            Box::new(|input| input.instance_version = 0),
+            Box::new(|input| input.expected_version = MAX_SAFE + 1),
+            Box::new(|input| input.instance_version = MAX_SAFE + 1),
+            Box::new(|input| input.approver_user_id = "has space".to_owned()),
+            Box::new(|input| input.reason = "ab".to_owned()),
+            Box::new(|input| input.reason = "has\ncontrol".to_owned()),
+            Box::new(|input| input.reason = "x".repeat(1001)),
+        ];
+        for mutate in mutations {
+            let mut bad = sample_input();
+            mutate(&mut bad);
+            let outcome = run(port.reroute_approval(&bad, &reroute_key(&bad)));
+            assert!(matches!(outcome, Err(ItError::Invalid(_))), "{outcome:?}");
+        }
+        assert!(seen.calls().is_empty());
+    }
+
+    #[test]
+    fn stamp_guard_rejects_swapped_port_outcome() {
+        let body = r#"{"data":{"evaluatedAt":2000,"approvals":[]}}"#;
+        let old_port = http(Rec::new(200, body)).with_context(
+            Context::new("co-1", "asg-1", 7, 3, Some("main".to_owned()), None).expect("old"),
         );
+        let new_port = http(Rec::new(200, body)).with_context(
+            Context::new("co-2", "asg-2", 9, 4, Some("main".to_owned()), None).expect("new"),
+        );
+        assert_ne!(old_port.scope_stamp(), new_port.scope_stamp());
+        let started_old = old_port.scope_stamp();
+        let switched = stamp_guard(&started_old, &new_port.scope_stamp(), run(old_port.list_queue()));
+        assert!(
+            matches!(switched, Err(ItError::Unavailable(ref text)) if text.contains("context changed")),
+            "{switched:?}"
+        );
+        let started_new = new_port.scope_stamp();
+        let fresh = stamp_guard(
+            &started_new,
+            &new_port.scope_stamp(),
+            run(new_port.list_queue()),
+        )
+        .expect("fresh list");
+        assert!(fresh.approvals.is_empty());
+        let refused = stamp_guard(
+            &started_new,
+            &new_port.scope_stamp(),
+            Err::<ApprovalQueue, _>(ItError::Invalid("refused".into())),
+        );
+        assert!(matches!(refused, Err(ItError::Invalid(_))));
+        let discarded = stamp_guard(
+            &started_old,
+            &new_port.scope_stamp(),
+            Ok(RerouteReceipt {
+                id: "rec-1".to_owned(),
+                instance_id: "inst-1".to_owned(),
+                version: 4,
+            }),
+        );
+        assert!(matches!(discarded, Err(ItError::Unavailable(_))));
     }
 
     struct Bare;

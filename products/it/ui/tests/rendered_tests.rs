@@ -1,6 +1,11 @@
+use std::any::Any;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId};
 use dioxus::prelude::*;
 use erpx_it_product_ui::ai_admin::{AiActiveRevision, AiConnectionView, AiOverview, AiSelectionView};
 use erpx_it_product_ui::approvals::{ApprovalQueue, QueueRow};
@@ -179,6 +184,412 @@ fn assert_lacks(rendered: &Rendered, needle: &str) {
         rendered.short_texts(),
         rendered.tags
     );
+}
+
+struct El {
+    tag: String,
+    text: String,
+    attrs: Vec<(String, String)>,
+    kids: Vec<usize>,
+    parent: Option<usize>,
+}
+
+struct Tree {
+    els: Vec<El>,
+    by_id: HashMap<usize, usize>,
+    stack: Vec<usize>,
+}
+
+impl Tree {
+    fn new() -> Self {
+        Self {
+            els: vec![El {
+                tag: String::new(),
+                text: String::new(),
+                attrs: Vec::new(),
+                kids: Vec::new(),
+                parent: None,
+            }],
+            by_id: HashMap::from([(0, 0)]),
+            stack: Vec::new(),
+        }
+    }
+
+    fn top(&self) -> usize {
+        *self.stack.last().expect("mutation stack")
+    }
+
+    fn detach(&mut self, idx: usize) {
+        if let Some(parent) = self.els[idx].parent.take() {
+            self.els[parent].kids.retain(|kid| *kid != idx);
+        }
+    }
+
+    fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+        for (offset, item) in items.iter().enumerate() {
+            self.detach(*item);
+            self.els[*item].parent = Some(parent);
+            self.els[parent].kids.insert(at + offset, *item);
+        }
+    }
+
+    fn clone_sub(&mut self, idx: usize) -> usize {
+        let src = &self.els[idx];
+        let copy = El {
+            tag: src.tag.clone(),
+            text: src.text.clone(),
+            attrs: src.attrs.clone(),
+            kids: Vec::new(),
+            parent: None,
+        };
+        let at = self.els.len();
+        self.els.push(copy);
+        let kids = self.els[idx].kids.clone();
+        for kid in kids {
+            let kid_copy = self.clone_sub(kid);
+            self.els[kid_copy].parent = Some(at);
+            self.els[at].kids.push(kid_copy);
+        }
+        at
+    }
+
+    fn apply(&mut self, mutations: Mutations) {
+        for edit in mutations.edits {
+            match edit {
+                Mutation::PushId { id } => {
+                    let node = self.by_id[&id.raw()];
+                    self.stack.push(node);
+                }
+                Mutation::SetId { id } => {
+                    let node = self.top();
+                    self.by_id.insert(id.raw(), node);
+                }
+                Mutation::Child { index } => {
+                    let parent = self.top();
+                    let kid = self.els[parent].kids[index];
+                    *self.stack.last_mut().expect("mutation stack") = kid;
+                }
+                Mutation::Pop => {
+                    self.stack.pop();
+                }
+                Mutation::CreateElement { tag, .. } => {
+                    let at = self.els.len();
+                    self.els.push(El {
+                        tag,
+                        text: String::new(),
+                        attrs: Vec::new(),
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::CreateText { value } => {
+                    let at = self.els.len();
+                    self.els.push(El {
+                        tag: String::new(),
+                        text: value,
+                        attrs: Vec::new(),
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::Clone => {
+                    let node = self.top();
+                    let copy = self.clone_sub(node);
+                    *self.stack.last_mut().expect("mutation stack") = copy;
+                }
+                Mutation::AppendChildren { m } => {
+                    let parent_at = self.stack.len() - m - 1;
+                    let parent = self.stack[parent_at];
+                    let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                    let at = self.els[parent].kids.len();
+                    self.insert(parent, at, &items);
+                }
+                Mutation::ReplaceWith { m } => {
+                    let target_at = self.stack.len() - m - 1;
+                    let target = self.stack[target_at];
+                    let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                    self.stack.pop();
+                    if let Some(parent) = self.els[target].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == target)
+                            .expect("replace target");
+                        self.detach(target);
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertAfter { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor")
+                            + 1;
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertBefore { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor");
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::SetAttribute { name, value, .. } => {
+                    let node = self.top();
+                    let text = match value {
+                        AttributeValue::Text(found) => Some(found),
+                        AttributeValue::Int(found) => Some(found.to_string()),
+                        AttributeValue::Float(found) => Some(found.to_string()),
+                        AttributeValue::Bool(found) => Some(found.to_string()),
+                        AttributeValue::None | AttributeValue::Any(_) | AttributeValue::Listener(_) => None,
+                    };
+                    self.els[node].attrs.retain(|(key, _)| *key != name);
+                    if let Some(text) = text {
+                        self.els[node].attrs.push((name, text));
+                    }
+                }
+                Mutation::SetText { value } => {
+                    let node = self.top();
+                    self.els[node].text = value;
+                }
+                Mutation::NewEventListener { .. } | Mutation::RemoveEventListener { .. } => {}
+                Mutation::Remove => {
+                    if let Some(node) = self.stack.pop() {
+                        self.detach(node);
+                    }
+                }
+            }
+        }
+    }
+
+    fn text_of(&self, idx: usize) -> String {
+        let mut text = self.els[idx].text.clone();
+        for kid in self.els[idx].kids.clone() {
+            text.push_str(&self.text_of(kid));
+        }
+        text
+    }
+
+    fn live(&self) -> Vec<usize> {
+        fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+            out.push(idx);
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, out);
+            }
+        }
+        let mut live = Vec::new();
+        walk(self, 0, &mut live);
+        live
+    }
+
+    fn id_of(&self, node: usize) -> ElementId {
+        self.by_id
+            .iter()
+            .find(|(_, found)| **found == node)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+            .expect("element id")
+    }
+
+    fn button_id(&self, label: &str) -> ElementId {
+        let node = self
+            .live()
+            .into_iter()
+            .find(|idx| self.els[*idx].tag == "button" && self.text_of(*idx).trim() == label)
+            .expect("button element");
+        self.id_of(node)
+    }
+
+    fn el_id(&self, tag: &str) -> ElementId {
+        let node = self
+            .live()
+            .into_iter()
+            .find(|idx| self.els[*idx].tag == tag)
+            .expect("element by tag");
+        self.id_of(node)
+    }
+}
+
+struct FormText {
+    value: String,
+}
+
+impl dioxus::html::HasFileData for FormText {
+    fn files(&self) -> Vec<dioxus::html::FileData> {
+        Vec::new()
+    }
+}
+
+impl dioxus::html::HasFormData for FormText {
+    fn value(&self) -> String {
+        self.value.clone()
+    }
+
+    fn valid(&self) -> bool {
+        true
+    }
+
+    fn values(&self) -> Vec<(String, dioxus::html::FormValue)> {
+        vec![(
+            "value".to_owned(),
+            dioxus::html::FormValue::Text(self.value.clone()),
+        )]
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct Click;
+
+impl dioxus::html::InteractionLocation for Click {
+    fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
+        dioxus::html::geometry::ClientPoint::new(0.0, 0.0)
+    }
+
+    fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
+        dioxus::html::geometry::ScreenPoint::new(0.0, 0.0)
+    }
+
+    fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
+        dioxus::html::geometry::PagePoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::InteractionElementOffset for Click {
+    fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
+        dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::ModifiersInteraction for Click {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        dioxus::html::Modifiers::empty()
+    }
+}
+
+impl dioxus::html::PointerInteraction for Click {
+    fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
+        None
+    }
+
+    fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
+        dioxus::html::input_data::MouseButtonSet::empty()
+    }
+}
+
+impl dioxus::html::HasMouseData for Click {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct Conv;
+
+impl dioxus::html::HtmlEventConverter for Conv {
+    fn convert_animation_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::AnimationData { panic!("unsupported") }
+    fn convert_before_input_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::BeforeInputData { panic!("unsupported") }
+    fn convert_cancel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData { panic!("unsupported") }
+    fn convert_clipboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ClipboardData { panic!("unsupported") }
+    fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
+    fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
+    fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
+    fn convert_form_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData {
+        let data = e.downcast::<FormText>().expect("form text events carry text");
+        dioxus::html::FormData::new(FormText {
+            value: data.value.clone(),
+        })
+    }
+    fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
+    fn convert_keyboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData { panic!("unsupported") }
+    fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
+    fn convert_mounted_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData { panic!("unsupported") }
+    fn convert_mouse_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
+        let _ = e.downcast::<Click>().expect("click events carry click data");
+        dioxus::html::MouseData::new(Click)
+    }
+    fn convert_pointer_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData { panic!("unsupported") }
+    fn convert_resize_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData { panic!("unsupported") }
+    fn convert_scroll_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData { panic!("unsupported") }
+    fn convert_selection_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::SelectionData { panic!("unsupported") }
+    fn convert_toggle_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData { panic!("unsupported") }
+    fn convert_touch_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData { panic!("unsupported") }
+    fn convert_transition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TransitionData { panic!("unsupported") }
+    fn convert_visible_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::VisibleData { panic!("unsupported") }
+    fn convert_wheel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData { panic!("unsupported") }
+}
+
+fn install() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| dioxus::html::set_event_converter(Box::new(Conv)));
+}
+
+fn pump(dom: &mut VirtualDom, tree: &mut Tree, out: &mut Rendered) {
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect(out, &mutations);
+        tree.apply(mutations);
+        if done {
+            break;
+        }
+    }
+}
+
+fn start<P: Clone + PartialEq + 'static>(
+    root: fn(P) -> Element,
+    props: P,
+) -> (VirtualDom, Tree, Rendered) {
+    install();
+    let mut dom = VirtualDom::new_with_props(root, props);
+    let mut tree = Tree::new();
+    let mut out = Rendered::default();
+    let mutations = dom.rebuild_to_vec();
+    collect(&mut out, &mutations);
+    tree.apply(mutations);
+    pump(&mut dom, &mut tree, &mut out);
+    (dom, tree, out)
+}
+
+fn press(dom: &mut VirtualDom, tree: &Tree, label: &str) {
+    let id = tree.button_id(label);
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(Click))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "click", event, id);
+}
+
+fn fill(dom: &mut VirtualDom, tree: &mut Tree, out: &mut Rendered, value: &str) {
+    let id = tree.el_id("textarea");
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+            value: value.to_owned(),
+        }))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "input", event, id);
+    pump(dom, tree, out);
 }
 
 fn props(fake: Fake, id: &str) -> RootProps {
@@ -765,6 +1176,8 @@ struct Fake {
     health: PlatformHealth,
     usage: UsageReport,
     fail: Option<ItError>,
+    revokes: Arc<AtomicUsize>,
+    revoke_fail: Option<ItError>,
 }
 
 impl Fake {
@@ -786,6 +1199,8 @@ impl Fake {
             health: sample_health(),
             usage: sample_usage(),
             fail: None,
+            revokes: Arc::new(AtomicUsize::new(0)),
+            revoke_fail: None,
         }
     }
 
@@ -850,6 +1265,8 @@ impl Fake {
             health: sample_health(),
             usage: sample_usage(),
             fail: None,
+            revokes: Arc::new(AtomicUsize::new(0)),
+            revoke_fail: None,
         }
     }
 
@@ -919,6 +1336,22 @@ impl ItPort for Fake {
             .cloned();
         let fail = self.fail.clone();
         Box::pin(async move { ok(&fail, found) })
+    }
+
+    fn revoke_assignment<'a>(
+        &'a self,
+        _assignment: &'a Assignment,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, ()> {
+        self.revokes.fetch_add(1, Ordering::SeqCst);
+        let fail = self.revoke_fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(()),
+            }
+        })
     }
 
     fn get_access_snapshot<'a>(&'a self) -> Fut<'a, AccessSnapshot> {
@@ -1047,6 +1480,147 @@ impl ItPort for Fake {
         let fail = self.fail.clone();
         Box::pin(async move { ok(&fail, value) })
     }
+}
+
+#[derive(Clone)]
+struct Latch<T> {
+    state: Arc<Mutex<LatchState<T>>>,
+}
+
+struct LatchState<T> {
+    value: Option<Result<T, ItError>>,
+    waker: Option<std::task::Waker>,
+}
+
+#[derive(Clone)]
+struct Held<T> {
+    state: Arc<Mutex<LatchState<T>>>,
+}
+
+impl<T> Latch<T> {
+    fn new() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(LatchState {
+                value: None,
+                waker: None,
+            })),
+        }
+    }
+
+    fn held(&self) -> Held<T> {
+        Held {
+            state: self.state.clone(),
+        }
+    }
+
+    fn open(&self, value: Result<T, ItError>) {
+        let waker = {
+            let mut state = self.state.lock().unwrap();
+            state.value = Some(value);
+            state.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
+impl<T: Clone> std::future::Future for Held<T> {
+    type Output = Result<T, ItError>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let mut state = self.state.lock().unwrap();
+        match &state.value {
+            Some(value) => std::task::Poll::Ready(value.clone()),
+            None => {
+                state.waker = Some(cx.waker().clone());
+                std::task::Poll::Pending
+            }
+        }
+    }
+}
+
+struct HeldFake {
+    inner: Fake,
+    gate: Latch<Option<Assignment>>,
+}
+
+impl ItPort for HeldFake {
+    fn list_entries<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, EntryPage> {
+        self.inner.list_entries(cursor)
+    }
+
+    fn get_entry<'a>(&'a self, id: &'a str) -> Fut<'a, Option<EntryDetail>> {
+        self.inner.get_entry(id)
+    }
+
+    fn list_assignments<'a>(&'a self) -> Fut<'a, AssignmentPage> {
+        self.inner.list_assignments()
+    }
+
+    fn get_assignment<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Assignment>> {
+        Box::pin(self.gate.held())
+    }
+
+    fn revoke_assignment<'a>(
+        &'a self,
+        assignment: &'a Assignment,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ()> {
+        self.inner.revoke_assignment(assignment, reason, key)
+    }
+}
+
+#[derive(Clone)]
+struct SwapProps {
+    port: Port,
+    id: String,
+    slot: Arc<Mutex<Option<Signal<Port>>>>,
+}
+
+impl PartialEq for SwapProps {
+    fn eq(&self, other: &Self) -> bool {
+        self.port == other.port && self.id == other.id
+    }
+}
+
+fn swap_root(props: SwapProps) -> Element {
+    let live = use_signal(|| props.port.clone());
+    *props.slot.lock().unwrap() = Some(live);
+    let current = live.read().clone();
+    AssignmentRecord(current.0, "acme".to_owned(), props.id)
+}
+
+type Swap = Arc<Mutex<Option<Signal<Port>>>>;
+
+fn start_swap(
+    port: Port,
+    id: &str,
+) -> (VirtualDom, Tree, Rendered, Swap) {
+    install();
+    let slot: Swap = Arc::new(Mutex::new(None));
+    let props = SwapProps {
+        port,
+        id: id.to_owned(),
+        slot: slot.clone(),
+    };
+    let mut dom = VirtualDom::new_with_props(swap_root, props);
+    let mut tree = Tree::new();
+    let mut out = Rendered::default();
+    let mutations = dom.rebuild_to_vec();
+    collect(&mut out, &mutations);
+    tree.apply(mutations);
+    pump(&mut dom, &mut tree, &mut out);
+    (dom, tree, out, slot)
+}
+
+fn swap_port(slot: &Swap, port: Port) {
+    let mut live = slot.lock().unwrap().clone().expect("port signal");
+    live.set(port);
 }
 
 #[test]
@@ -1417,4 +1991,129 @@ fn it_suite_renders_tabs() {
     assert_has(&rendered, "Readiness");
     assert_has(&rendered, "Usage");
     assert_has(&rendered, "Technology home");
+}
+
+#[test]
+fn access_setup_denied_role_hides_protected_controls_and_snapshot_data() {
+    let mut denied_fake = Fake::sample();
+    denied_fake.snapshot.can_apply = false;
+    let denied = render(access_root, props(denied_fake, ""));
+    assert_has(&denied, "Access setup is not open to your access");
+    assert_has(&denied, "iam.access.apply");
+    assert_lacks(&denied, "Edit custom role");
+    assert_lacks(&denied, "Invite person");
+    assert_lacks(&denied, "Review role");
+    assert_lacks(&denied, "iam.roles.manage");
+    assert_lacks(&denied, "ada@example.test");
+    assert_lacks(&denied, "Administrator");
+    assert_lacks(&denied, "Read access");
+    assert_lacks(&denied, "Bangkok");
+
+    let granted = render(access_root, props(Fake::sample(), ""));
+    assert_has(&granted, "Review role");
+    assert_has(&granted, "iam.roles.manage");
+    assert_has(&granted, "Read access");
+}
+
+#[test]
+fn assignment_revoke_double_press_before_render_submits_once() {
+    let fake = Fake::sample();
+    let revokes = fake.revokes.clone();
+    let (mut dom, mut tree, mut out) =
+        start(assignment_record_root, props(fake, "as-1"));
+    assert_has(&out, "Revoke assignment");
+    fill(&mut dom, &mut tree, &mut out, "Left the company");
+    press(&mut dom, &tree, "Revoke assignment");
+    press(&mut dom, &tree, "Revoke assignment");
+    let mut leg = Rendered::default();
+    pump(&mut dom, &mut tree, &mut leg);
+    assert_eq!(revokes.load(Ordering::SeqCst), 1);
+    assert_has(&leg, "Revoked. This assignment is now inactive.");
+}
+
+#[test]
+fn assignment_revoke_unknown_outcome_blocks_second_submit() {
+    let mut fake = Fake::sample();
+    fake.revoke_fail = Some(ItError::Uncertain(
+        "connection lost during revoke".to_owned(),
+    ));
+    let revokes = fake.revokes.clone();
+    let (mut dom, mut tree, mut out) =
+        start(assignment_record_root, props(fake, "as-1"));
+    fill(&mut dom, &mut tree, &mut out, "Left the company");
+    press(&mut dom, &tree, "Revoke assignment");
+    let mut leg = Rendered::default();
+    pump(&mut dom, &mut tree, &mut leg);
+    assert_eq!(revokes.load(Ordering::SeqCst), 1);
+    assert_has(&leg, "Result unknown. Do not submit again yet.");
+    assert_has(&leg, "Check current state");
+    assert_lacks(&leg, "Revoked. This assignment is now inactive.");
+    press(&mut dom, &tree, "Revoke assignment");
+    let mut leg = Rendered::default();
+    pump(&mut dom, &mut tree, &mut leg);
+    assert_eq!(revokes.load(Ordering::SeqCst), 1);
+    assert_lacks(&leg, "Revoked. This assignment is now inactive.");
+}
+
+#[test]
+fn assignment_record_swap_with_load_in_flight_never_presents_old_content_and_new_revoke_uses_new_scope() {
+    let gate: Latch<Option<Assignment>> = Latch::new();
+    let old = HeldFake {
+        inner: Fake::sample(),
+        gate: gate.clone(),
+    };
+    let old_revokes = old.inner.revokes.clone();
+    let new_fake = Fake::sample();
+    let new_revokes = new_fake.revokes.clone();
+    let (mut dom, mut tree, out, slot) =
+        start_swap(Port(Arc::new(old)), "as-1");
+    assert_has(&out, "Loading…");
+    let mut seen = out.texts.clone();
+    swap_port(&slot, Port(Arc::new(new_fake)));
+    let mut leg = Rendered::default();
+    pump(&mut dom, &mut tree, &mut leg);
+    assert_has(&leg, "role-admin");
+    assert_lacks(&leg, "role-stale-old");
+    seen.extend(leg.texts.iter().cloned());
+    let mut stale = sample_assignment();
+    stale.role = "role-stale-old".to_owned();
+    gate.open(Ok(Some(stale)));
+    let mut leg = Rendered::default();
+    pump(&mut dom, &mut tree, &mut leg);
+    assert_lacks(&leg, "role-stale-old");
+    assert!(!seen.iter().any(|text| text.contains("role-stale-old")));
+    assert!(!tree.text_of(0).contains("role-stale-old"));
+    assert!(tree.text_of(0).contains("role-admin"));
+    fill(&mut dom, &mut tree, &mut leg, "Left the company");
+    press(&mut dom, &tree, "Revoke assignment");
+    let mut leg = Rendered::default();
+    pump(&mut dom, &mut tree, &mut leg);
+    assert_eq!(new_revokes.load(Ordering::SeqCst), 1);
+    assert_eq!(old_revokes.load(Ordering::SeqCst), 0);
+    assert_has(&leg, "Revoked. This assignment is now inactive.");
+}
+
+#[test]
+fn assignment_record_swap_with_load_in_flight_never_presents_old_error() {
+    let gate: Latch<Option<Assignment>> = Latch::new();
+    let old = HeldFake {
+        inner: Fake::sample(),
+        gate: gate.clone(),
+    };
+    let (mut dom, mut tree, out, slot) =
+        start_swap(Port(Arc::new(old)), "as-1");
+    assert_has(&out, "Loading…");
+    let mut seen = out.texts.clone();
+    swap_port(&slot, Port(Arc::new(Fake::sample())));
+    let mut leg = Rendered::default();
+    pump(&mut dom, &mut tree, &mut leg);
+    assert_has(&leg, "role-admin");
+    seen.extend(leg.texts.iter().cloned());
+    gate.open(Err(ItError::Denied("stale-old-denied".to_owned())));
+    let mut leg = Rendered::default();
+    pump(&mut dom, &mut tree, &mut leg);
+    assert_lacks(&leg, "stale-old-denied");
+    assert!(!seen.iter().any(|text| text.contains("stale-old-denied")));
+    assert!(!tree.text_of(0).contains("stale-old-denied"));
+    assert!(tree.text_of(0).contains("role-admin"));
 }

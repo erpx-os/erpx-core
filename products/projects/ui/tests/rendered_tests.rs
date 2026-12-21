@@ -11,7 +11,8 @@ use dioxus::html::geometry::{ClientPoint, ElementPoint, PagePoint, ScreenPoint};
 use dioxus::html::input_data::{MouseButton, MouseButtonSet};
 use dioxus::html::{
     AnimationData, BeforeInputData, CancelData, ClipboardData, Code, CompositionData, DragData,
-    FocusData, FormData, HasKeyboardData, HasMouseData, HtmlEventConverter, ImageData,
+    FileData, FocusData, FormData, FormValue, HasFileData, HasFormData, HasKeyboardData,
+    HasMouseData, HtmlEventConverter, ImageData,
     InteractionElementOffset, InteractionLocation, Key, KeyboardData, Location, MediaData,
     Modifiers, ModifiersInteraction, MountedData, MouseData, NamedKey, PlatformEventData,
     PointerData, PointerInteraction, ResizeData, ScrollData,
@@ -28,8 +29,8 @@ use erpx_projects_product_ui::port::{
 };
 use erpx_projects_product_ui::screens::{
     MilestoneList, ProjectActuals, ProjectAttachments, ProjectGraphRecord, ProjectHandoffs,
-    ProjectList, ProjectMembers, ProjectRecord, ProjectStructure, ProjectTasks, ProjectWorkers,
-    ProjectsHome, WbsRecord,
+    ProjectList, ProjectMembers, ProjectRecord, ProjectRecordSection, ProjectStructure,
+    ProjectTasks, ProjectWorkers, ProjectsHome, WbsRecord,
 };
 
 #[derive(Clone)]
@@ -98,6 +99,18 @@ fn attachments_root(props: RootProps) -> Element {
 
 fn workers_root(props: RootProps) -> Element {
     ProjectWorkers(props.port.0, props.holding_slug, props.id)
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct SectionProps {
+    port: Port,
+    holding_slug: String,
+    id: String,
+    section: String,
+}
+
+fn record_section_root(props: SectionProps) -> Element {
+    ProjectRecordSection(props.port.0, props.holding_slug, props.id, props.section)
 }
 
 #[derive(Default)]
@@ -175,6 +188,15 @@ fn props(fake: Fake, id: &str) -> RootProps {
         port: Port(Arc::new(fake)),
         holding_slug: "acme".to_owned(),
         id: id.to_owned(),
+    }
+}
+
+fn section_props(fake: Fake, id: &str, section: &str) -> SectionProps {
+    SectionProps {
+        port: Port(Arc::new(fake)),
+        holding_slug: "acme".to_owned(),
+        id: id.to_owned(),
+        section: section.to_owned(),
     }
 }
 
@@ -1062,6 +1084,39 @@ fn project_record_denied_shows_denied_message() {
 }
 
 #[test]
+fn record_section_denied_shows_unavailable() {
+    let fake = Fake::denied_record();
+    let rendered = render(
+        record_section_root,
+        section_props(fake, "project-1", "tasks"),
+    );
+    assert_has(&rendered, "Record unavailable");
+    assert_has(&rendered, "This record is unavailable in your current work scope.");
+    assert_lacks(&rendered, "Projects access is denied for your role");
+    assert_lacks(&rendered, "Alpha");
+    assert_lacks(&rendered, "Site build");
+    assert_lacks(&rendered, "Project tasks");
+}
+
+#[test]
+fn record_section_unsupported_shows_unavailable_without_request() {
+    let fake = Fake::sample();
+    let gets = fake.get_calls.clone();
+    let lists = fake.list_calls.clone();
+    let rendered = render(
+        record_section_root,
+        section_props(fake, "project-1", "handoffs"),
+    );
+    assert_has(&rendered, "Record unavailable");
+    assert_has(&rendered, "This record is unavailable in your current work scope.");
+    assert_lacks(&rendered, "Alpha");
+    assert_lacks(&rendered, "Site build");
+    assert_lacks(&rendered, "Project handoffs");
+    assert_eq!(gets.load(Ordering::SeqCst), 0);
+    assert_eq!(lists.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn project_list_unauthorized_shows_sign_in_message() {
     let rendered = render(
         project_list_root,
@@ -1610,6 +1665,34 @@ impl HasKeyboardData for EnterData {
     }
 }
 
+struct FormText {
+    value: String,
+}
+
+impl HasFileData for FormText {
+    fn files(&self) -> Vec<FileData> {
+        Vec::new()
+    }
+}
+
+impl HasFormData for FormText {
+    fn value(&self) -> String {
+        self.value.clone()
+    }
+
+    fn valid(&self) -> bool {
+        true
+    }
+
+    fn values(&self) -> Vec<(String, FormValue)> {
+        vec![("value".to_owned(), FormValue::Text(self.value.clone()))]
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
 struct Conv;
 
 impl HtmlEventConverter for Conv {
@@ -1641,8 +1724,13 @@ impl HtmlEventConverter for Conv {
         panic!("unsupported test event conversion")
     }
 
-    fn convert_form_data(&self, _event: &PlatformEventData) -> FormData {
-        panic!("unsupported test event conversion")
+    fn convert_form_data(&self, event: &PlatformEventData) -> FormData {
+        let data = event
+            .downcast::<FormText>()
+            .expect("test inputs carry form text");
+        FormData::new(FormText {
+            value: data.value.clone(),
+        })
     }
 
     fn convert_image_data(&self, _event: &PlatformEventData) -> ImageData {
@@ -1836,6 +1924,20 @@ impl Live {
         self.settle();
     }
 
+    fn fill(&mut self, id_part: &str, value: &str) {
+        let id = field_id(&self.tree, id_part);
+        let event = Event::new(
+            Rc::new(PlatformEventData::new(Box::new(FormText {
+                value: value.to_owned(),
+            }))) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, "input", event, id);
+        self.settle();
+    }
+
     fn showing(&self, needle: &str) -> bool {
         self.tree.text_of(0).contains(needle)
     }
@@ -1983,6 +2085,37 @@ fn project_editor_save_pending_blocks_second_submit() {
     live.press_enter(title_id);
     let save_id = button_id(&live.tree, "Saving…");
     live.press_enter(save_id);
+    assert_eq!(saves.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn project_create_pending_blocks_repeat_create() {
+    let fake = Fake::save_pending();
+    let saves = fake.save_calls.clone();
+    let mut live = Live::start(fake);
+    assert!(live.showing("New project"));
+    assert!(live.showing("Create project"));
+    assert!(!button_disabled(&live.tree, "Create project"));
+    let before = live.tree.text_of(0);
+    live.fill("proj-new-title", "Gamma Site");
+    assert!(live.click_if_enabled("Create project"));
+    assert_eq!(saves.load(Ordering::SeqCst), 1);
+    assert!(live.showing("Creating…"));
+    assert!(button_disabled(&live.tree, "Creating…"));
+    for _ in 0..3 {
+        assert!(!live.click_if_enabled("Creating…"));
+        live.click("Creating…");
+        assert_eq!(saves.load(Ordering::SeqCst), 1);
+    }
+    assert!(!live.showing("Project created"));
+    assert_eq!(
+        live.tree.text_of(0).matches("Alpha").count(),
+        before.matches("Alpha").count()
+    );
+    assert_eq!(
+        live.tree.text_of(0).matches("Beta").count(),
+        before.matches("Beta").count()
+    );
     assert_eq!(saves.load(Ordering::SeqCst), 1);
 }
 

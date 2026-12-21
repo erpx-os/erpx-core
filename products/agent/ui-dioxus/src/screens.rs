@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dioxus::prelude::*;
@@ -6,12 +7,14 @@ use crate::port::{
     AffectedField, DECISIONS, DEFAULT_SYNTHETIC_ROWS, GenerateInput, GenerationRecord,
     MenuDefinition, MenuEditorError, MenuEditorPort, MenuField, PermissionImpact,
     PermissionImpactChange, PermissionImpactInput, PublishGate, PublishInput, REVIEW_DECISIONS,
-    ReviewInput, SubmissionInput, SubmissionReceipt, SubmissionRow,
+    ReviewInput, SubmissionInput, SubmissionReceipt, SubmissionRow, WorkspaceSubmissionInput,
+    definition_value, parse_definition,
 };
 
-const CSS: &str = ".me-root{font-family:system-ui,sans-serif;max-width:56rem;margin:0 auto;padding:1rem;display:grid;gap:1rem}.me-card{border:1px solid #d4d4d8;border-radius:.5rem;padding:1rem;display:grid;gap:.75rem}.me-field{display:grid;gap:.25rem}.me-label{font-weight:600}.me-input{padding:.4rem;border:1px solid #a1a1aa;border-radius:.375rem}.me-area{min-height:7rem}.me-btn{padding:.5rem 1rem;border-radius:.375rem;border:1px solid #18181b;background:#18181b;color:#fff;cursor:pointer}.me-btn-ghost{background:#fff;color:#18181b}.me-btn[disabled]{opacity:.5;cursor:default}.me-error{color:#b91c1c}.me-muted{color:#52525b}.me-row{display:flex;justify-content:space-between;gap:1rem;border-top:1px solid #e4e4e7;padding:.5rem 0}.me-actions{display:flex;gap:.5rem;flex-wrap:wrap}h1{font-size:1.4rem}h2{font-size:1.1rem;margin:0}";
+const CSS: &str = ".me-root{font-family:system-ui,sans-serif;max-width:56rem;margin:0 auto;padding:1rem;display:grid;gap:1rem}.me-card{border:1px solid #d4d4d8;border-radius:.5rem;padding:1rem;display:grid;gap:.75rem}.me-field{display:grid;gap:.25rem}.me-label{font-weight:600}.me-input{padding:.4rem;border:1px solid #a1a1aa;border-radius:.375rem}.me-area{min-height:7rem}.me-btn{padding:.5rem 1rem;border-radius:.375rem;border:1px solid #18181b;background:#18181b;color:#fff;cursor:pointer}.me-btn-ghost{background:#fff;color:#18181b}.me-btn[disabled]{opacity:.5;cursor:default}.me-error{color:#b91c1c}.me-muted{color:#52525b}.me-row{display:flex;justify-content:space-between;gap:1rem;border-top:1px solid #e4e4e7;padding:.5rem 0}.me-actions{display:flex;gap:.5rem;flex-wrap:wrap}h1{font-size:1.4rem}h2{font-size:1.1rem;margin:0}.me-drawer{position:fixed;top:0;right:0;height:100dvh;width:min(28rem,100vw);background:#fff;border-left:1px solid #d4d4d8;overflow-y:auto;padding:1rem;z-index:20;display:grid;gap:.75rem;align-content:start;box-shadow:-.5rem 0 1.5rem rgba(0,0,0,.18)}";
 const SIGN_IN_TEXT: &str =
     "Sign-in required — your session has expired. Sign in again, then try again.";
+const UNKNOWN_TEXT: &str = "Outcome unknown — the request may have reached the server and been recorded. Check before submitting again.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DraftFieldRow {
@@ -41,6 +44,20 @@ pub fn view<'a, T>(value: Option<&'a Result<T, MenuEditorError>>) -> View<'a, T>
     }
 }
 
+pub fn completion_current(fetch: u64, current: u64) -> bool {
+    fetch == current
+}
+
+pub fn scoped<'a, T>(value: Option<&'a (u64, T)>, current: u64) -> Option<&'a T> {
+    value.and_then(|(fetch, result)| {
+        if completion_current(*fetch, current) {
+            Some(result)
+        } else {
+            None
+        }
+    })
+}
+
 pub fn error_line(error: &MenuEditorError) -> String {
     match error {
         MenuEditorError::Unauthorized => SIGN_IN_TEXT.to_owned(),
@@ -60,6 +77,82 @@ pub fn retryable(error: &MenuEditorError) -> bool {
         error,
         MenuEditorError::Unauthorized | MenuEditorError::Unavailable(_)
     )
+}
+
+pub fn outcome_unknown(error: &MenuEditorError) -> bool {
+    matches!(error, MenuEditorError::Unavailable(_))
+}
+
+pub fn mutation_ready(uncertain: bool, pending: bool) -> bool {
+    !uncertain && !pending
+}
+
+const CORE_BINDING_TEXT: &str = "A supplementary menu may reference only approved extension fields and its own extension collection, never a Core screen, command, or table.";
+
+pub fn core_reference(value: &str) -> bool {
+    value.split('.').enumerate().any(|(index, segment)| {
+        segment == "core"
+            || (index == 0 && segment.split(['_', '-']).next() == Some("core"))
+    })
+}
+
+pub fn protected_core_definition(definition: &MenuDefinition) -> bool {
+    core_reference(&definition.storage.collection)
+        || definition
+            .fields
+            .iter()
+            .any(|field| core_reference(&field.extension_field))
+}
+
+fn core_bound_value(value: &serde_json::Value) -> bool {
+    definition_value(value).is_some_and(|d| protected_core_definition(&d))
+}
+
+pub fn workspace_target(workspace: &str, form: &str) -> Option<(String, String)> {
+    let workspace = workspace.trim();
+    let form = form.trim();
+    if workspace.is_empty() || form.is_empty() {
+        return None;
+    }
+    if [workspace, form].iter().any(|target| {
+        target.chars().count() > 180
+            || target.chars().any(|character| {
+                character.is_control()
+                    || character.is_whitespace()
+                    || matches!(character, '/' | '?' | '#' | '\\')
+            })
+    }) {
+        return None;
+    }
+    Some((workspace.to_owned(), form.to_owned()))
+}
+
+pub fn workspace_nonce_ok(nonce: &str) -> bool {
+    nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+pub fn mint_workspace_nonce() -> Option<String> {
+    erpx_client::new_intent_nonce().filter(|nonce| workspace_nonce_ok(nonce))
+}
+
+pub fn nonce_after_workspace_error(current: &str, error: &MenuEditorError) -> String {
+    if outcome_unknown(error) {
+        current.to_owned()
+    } else {
+        String::new()
+    }
+}
+
+pub fn workspace_form_ready(
+    published: bool,
+    target: Option<&(String, String)>,
+    document_version: &str,
+) -> bool {
+    published
+        && target.is_some()
+        && parse_version(document_version).is_ok_and(|version| {
+            (1..=erpx_client::legal_wire::SAFE_INT).contains(&version)
+        })
 }
 
 fn field_detail(field: &MenuField) -> String {
@@ -216,6 +309,244 @@ pub fn submission_rows(rows: &[SubmissionRow]) -> Vec<SubmissionRowLine> {
         .collect()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubmissionFieldSpec {
+    pub name: String,
+    pub label: String,
+    pub kind: String,
+    pub required: bool,
+    pub min_length: Option<i64>,
+    pub max_length: Option<i64>,
+    pub min_value: Option<i64>,
+    pub max_value: Option<i64>,
+    pub default_text: Option<String>,
+}
+
+pub const LONG_FORM_FIELDS: usize = 6;
+const MAX_TEXT_CHARS: usize = 4000;
+
+pub fn long_submission_form(count: usize) -> bool {
+    count > LONG_FORM_FIELDS
+}
+
+fn write_permitted(field: &MenuField, roles: &BTreeSet<String>) -> bool {
+    field.audience.is_empty() || field.audience.iter().any(|tag| roles.contains(tag))
+}
+
+fn read_permitted(field: &MenuField, roles: &BTreeSet<String>) -> bool {
+    let tags = if field.read_audience.is_empty() {
+        &field.audience
+    } else {
+        &field.read_audience
+    };
+    tags.is_empty() || tags.iter().any(|tag| roles.contains(tag))
+}
+
+fn default_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Bool(flag) => flag.to_string(),
+        serde_json::Value::Number(number) => number.to_string(),
+        _ => String::new(),
+    }
+}
+
+pub fn submission_field(
+    field: &MenuField,
+    roles: &BTreeSet<String>,
+    money_allowed: bool,
+) -> Option<SubmissionFieldSpec> {
+    if !write_permitted(field, roles) {
+        return None;
+    }
+    if field.kind == "money" && !money_allowed {
+        return None;
+    }
+    if !matches!(field.kind.as_str(), "text" | "number" | "money" | "boolean" | "date") {
+        return None;
+    }
+    let readable = read_permitted(field, roles) && (field.kind != "money" || money_allowed);
+    let rule = field.validation.as_ref();
+    Some(SubmissionFieldSpec {
+        name: field.name.clone(),
+        label: field.label.clone(),
+        kind: field.kind.clone(),
+        required: field.required,
+        min_length: rule.and_then(|rule| rule.min_length),
+        max_length: rule.and_then(|rule| rule.max_length),
+        min_value: rule.and_then(|rule| rule.min_value),
+        max_value: rule.and_then(|rule| rule.max_value),
+        default_text: if readable {
+            field.default.as_ref().map(default_text)
+        } else {
+            None
+        },
+    })
+}
+
+pub fn submission_fields(
+    definition: &MenuDefinition,
+    roles: &BTreeSet<String>,
+    money_allowed: bool,
+) -> Vec<SubmissionFieldSpec> {
+    definition
+        .fields
+        .iter()
+        .filter_map(|field| submission_field(field, roles, money_allowed))
+        .collect()
+}
+
+pub fn submission_detail(spec: &SubmissionFieldSpec) -> String {
+    let mut parts = vec![spec.kind.clone()];
+    if spec.required {
+        parts.push("required".to_owned());
+    }
+    if let Some(value) = spec.min_length {
+        parts.push(format!("minLength {value}"));
+    }
+    if let Some(value) = spec.max_length {
+        parts.push(format!("maxLength {value}"));
+    }
+    if let Some(value) = spec.min_value {
+        parts.push(format!("minValue {value}"));
+    }
+    if let Some(value) = spec.max_value {
+        parts.push(format!("maxValue {value}"));
+    }
+    parts.join(" · ")
+}
+
+fn date_ok(value: &str) -> bool {
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() != 10 || chars[4] != '-' || chars[7] != '-' {
+        return false;
+    }
+    if !chars
+        .iter()
+        .enumerate()
+        .all(|(index, character)| index == 4 || index == 7 || character.is_ascii_digit())
+    {
+        return false;
+    }
+    let year: i64 = chars[..4].iter().collect::<String>().parse().unwrap_or(0);
+    let month: u32 = chars[5..7].iter().collect::<String>().parse().unwrap_or(0);
+    let day: u32 = chars[8..].iter().collect::<String>().parse().unwrap_or(0);
+    if year < 1 || !(1..=12).contains(&month) || day < 1 {
+        return false;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+    };
+    day <= days
+}
+
+fn length_ok(spec: &SubmissionFieldSpec, text: &str) -> bool {
+    let len = text.chars().count() as i64;
+    !(spec.min_length.is_some_and(|min| len < min)
+        || spec.max_length.is_some_and(|max| len > max))
+}
+
+fn numeric_ok(spec: &SubmissionFieldSpec, value: i64) -> bool {
+    !(spec.min_value.is_some_and(|min| value < min)
+        || spec.max_value.is_some_and(|max| value > max))
+}
+
+fn typed_input(
+    spec: &SubmissionFieldSpec,
+    raw: &str,
+) -> Result<Option<serde_json::Value>, String> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    match spec.kind.as_str() {
+        "text" => {
+            if raw.chars().count() > MAX_TEXT_CHARS
+                || raw
+                    .chars()
+                    .any(|character| character.is_control() && character != '\n' && character != '\t')
+                || !length_ok(spec, raw)
+            {
+                return Err(format!(
+                    "{} does not match its published constraints.",
+                    spec.label
+                ));
+            }
+            Ok(Some(serde_json::Value::String(raw.to_owned())))
+        }
+        "date" => {
+            if !date_ok(raw) || !length_ok(spec, raw) {
+                return Err(format!(
+                    "{} must be a valid date in YYYY-MM-DD form.",
+                    spec.label
+                ));
+            }
+            Ok(Some(serde_json::Value::String(raw.to_owned())))
+        }
+        "number" | "money" => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            let value: i64 = trimmed
+                .parse()
+                .map_err(|_| format!("{} must be a whole number.", spec.label))?;
+            if !numeric_ok(spec, value) {
+                return Err(format!(
+                    "{} does not match its published constraints.",
+                    spec.label
+                ));
+            }
+            Ok(Some(serde_json::Value::from(value)))
+        }
+        "boolean" => match raw {
+            "true" => Ok(Some(serde_json::Value::Bool(true))),
+            "false" => Ok(Some(serde_json::Value::Bool(false))),
+            _ => Err(format!("{} must be true or false.", spec.label)),
+        },
+        _ => Err(format!("{} has an unsupported kind.", spec.label)),
+    }
+}
+
+pub fn field_value_error(spec: &SubmissionFieldSpec, raw: &str) -> Option<String> {
+    if raw.is_empty() {
+        return None;
+    }
+    typed_input(spec, raw).err()
+}
+
+pub fn build_submission_values(
+    specs: &[SubmissionFieldSpec],
+    raw: &BTreeMap<String, String>,
+) -> Result<serde_json::Value, String> {
+    let mut values = serde_json::Map::new();
+    for spec in specs {
+        let text = raw.get(&spec.name).map(String::as_str).unwrap_or("");
+        match typed_input(spec, text)? {
+            Some(value) => {
+                values.insert(spec.name.clone(), value);
+            }
+            None if spec.required => {
+                return Err(format!("{} is required.", spec.label));
+            }
+            None => {}
+        }
+    }
+    Ok(serde_json::Value::Object(values))
+}
+
+pub fn submission_ready(specs: &[SubmissionFieldSpec], raw: &BTreeMap<String, String>) -> bool {
+    !specs.is_empty() && build_submission_values(specs, raw).is_ok()
+}
+
 pub fn parse_count(text: &str) -> Result<Option<i64>, String> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -260,6 +591,14 @@ pub fn decision_options(review: bool) -> &'static [&'static str] {
 
 pub fn initial_publish_ready(decision: &str) -> bool {
     decision == "publish-approved"
+}
+
+fn review_bound(menu_text: &str, definition_id: &str) -> bool {
+    menu_text.trim() == definition_id
+}
+
+fn specs_current(loaded_definition: &str, definition_json: &str) -> bool {
+    !loaded_definition.is_empty() && loaded_definition == definition_json
 }
 
 fn fail_block(error: &MenuEditorError, retry: Callback<()>) -> Element {
@@ -315,72 +654,112 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
     let mut pub_intent = use_signal(|| None::<(bool, PublishInput)>);
     let mut gate = use_signal(|| None::<PublishGate>);
     let mut problem = use_signal(String::new);
-    let gen_port = port.clone();
-    let gen_result = use_resource(move || {
-        let p = gen_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(input) => p.generate(&input).await.map(Some),
-                None => Ok(None),
-            }
+    let mut gen_uncertain = use_signal(|| false);
+    let mut pub_uncertain = use_signal(|| false);
+    let mut live_port = use_signal(|| port.clone());
+    let mut applied_port = use_signal(|| port.clone());
+    let mut gen_stamp = use_signal(|| 0u64);
+    let mut pub_stamp = use_signal(|| 0u64);
+    if !Arc::ptr_eq(&live_port.read(), &port) {
+        live_port.set(port.clone());
+    }
+    let gen_result = use_resource(move || async move {
+        let fetch = *gen_stamp.read();
+        let p = live_port.read().clone();
+        match intent.read().clone() {
+            Some(input) => (fetch, p.generate(&input).await.map(Some)),
+            None => (fetch, Ok(None)),
         }
     });
-    use_effect(move || match &*gen_result.read() {
-        Some(Ok(Some(record))) => {
+    use_effect(move || match scoped(gen_result.read().as_ref(), *gen_stamp.read()) {
+        Some(Ok(Some(record))) if intent.read().is_some() => {
             version_text.set(String::new());
             generated.set(Some(record.clone()));
             problem.set(String::new());
+            gen_uncertain.set(false);
             intent.set(None);
         }
+        Some(Ok(Some(_))) => {}
         Some(Ok(None)) => {
             if intent.read().is_some() {
                 intent.set(None);
             }
         }
-        Some(Err(error)) => {
+        Some(Err(error)) if intent.read().is_some() => {
             problem.set(error_line(error));
+            if outcome_unknown(error) {
+                gen_uncertain.set(true);
+            }
             generated.set(None);
             gate.set(None);
             intent.set(None);
         }
+        Some(Err(_)) => {}
         None => {}
     });
-    let pub_port = port.clone();
-    let pub_result = use_resource(move || {
-        let p = pub_port.clone();
-        async move {
-            match pub_intent.read().clone() {
-                Some((initial, input)) => {
-                    if initial {
-                        p.publish_initial(&input).await.map(Some)
-                    } else {
-                        p.publish(&input).await.map(Some)
-                    }
+    let pub_result = use_resource(move || async move {
+        let fetch = *pub_stamp.read();
+        let p = live_port.read().clone();
+        match pub_intent.read().clone() {
+            Some((initial, input)) => {
+                if initial {
+                    (fetch, p.publish_initial(&input).await.map(Some))
+                } else {
+                    (fetch, p.publish(&input).await.map(Some))
                 }
-                None => Ok(None),
             }
+            None => (fetch, Ok(None)),
         }
     });
-    use_effect(move || match &*pub_result.read() {
-        Some(Ok(Some(done))) => {
+    use_effect(move || match scoped(pub_result.read().as_ref(), *pub_stamp.read()) {
+        Some(Ok(Some(done))) if pub_intent.read().is_some() => {
             gate.set(Some(done.clone()));
             problem.set(String::new());
+            pub_uncertain.set(false);
             pub_intent.set(None);
         }
+        Some(Ok(Some(_))) => {}
         Some(Ok(None)) => {
             if pub_intent.read().is_some() {
                 pub_intent.set(None);
             }
         }
-        Some(Err(error)) => {
+        Some(Err(error)) if pub_intent.read().is_some() => {
             problem.set(error_line(error));
+            if outcome_unknown(error) {
+                pub_uncertain.set(true);
+            }
             gate.set(None);
             pub_intent.set(None);
         }
+        Some(Err(_)) => {}
         None => {}
     });
+    use_effect(move || {
+        if Arc::ptr_eq(&applied_port.read().clone(), &live_port.read().clone()) {
+            return;
+        }
+        applied_port.set(live_port.read().clone());
+        let next = *gen_stamp.read() + 1;
+        gen_stamp.set(next);
+        let next = *pub_stamp.read() + 1;
+        pub_stamp.set(next);
+        intent.set(None);
+        generated.set(None);
+        gate.set(None);
+        decision.set("publish-approved".to_owned());
+        version_text.set(String::new());
+        problem.set(String::new());
+        gen_uncertain.set(false);
+        pub_uncertain.set(false);
+        pub_intent.set(None);
+        let mut r = gen_result;
+        r.restart();
+        let mut r = pub_result;
+        r.restart();
+    });
     let submit = Callback::new(move |_: MouseEvent| {
-        if intent.read().is_some() {
+        if !mutation_ready(*gen_uncertain.read(), intent.read().is_some()) {
             return;
         }
         let source: serde_json::Value = match serde_json::from_str(&source_json.read()) {
@@ -392,6 +771,12 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
                 return;
             }
         };
+        if core_bound_value(&source) {
+            problem.set(CORE_BINDING_TEXT.to_owned());
+            generated.set(None);
+            gate.set(None);
+            return;
+        }
         let count = match parse_count(&count_text.read()) {
             Ok(value) => value,
             Err(message) => {
@@ -413,11 +798,13 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
         generated.set(None);
         gate.set(None);
         intent.set(Some(input));
+        let next = *gen_stamp.read() + 1;
+        gen_stamp.set(next);
         let mut r = gen_result;
         r.restart();
     });
     let publish_initial_submit = Callback::new(move |_: MouseEvent| {
-        if pub_intent.read().is_some() {
+        if !mutation_ready(*pub_uncertain.read(), pub_intent.read().is_some()) {
             return;
         }
         if !initial_publish_ready(&decision.read()) {
@@ -431,6 +818,11 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
             Some(record) => record,
             None => return,
         };
+        if protected_core_definition(&record.draft.definition) {
+            problem.set(CORE_BINDING_TEXT.to_owned());
+            gate.set(None);
+            return;
+        }
         let draft = match serde_json::to_value(&record.draft.definition) {
             Ok(value) => value,
             Err(_) => {
@@ -461,17 +853,24 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
                 version_in_use: version,
             },
         )));
+        let next = *pub_stamp.read() + 1;
+        pub_stamp.set(next);
         let mut r = pub_result;
         r.restart();
     });
     let publish_submit = Callback::new(move |_: MouseEvent| {
-        if pub_intent.read().is_some() {
+        if !mutation_ready(*pub_uncertain.read(), pub_intent.read().is_some()) {
             return;
         }
         let record = match generated.read().clone() {
             Some(record) => record,
             None => return,
         };
+        if protected_core_definition(&record.draft.definition) {
+            problem.set(CORE_BINDING_TEXT.to_owned());
+            gate.set(None);
+            return;
+        }
         let draft = match serde_json::to_value(&record.draft.definition) {
             Ok(value) => value,
             Err(_) => {
@@ -498,6 +897,8 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
                 version_in_use: version,
             },
         )));
+        let next = *pub_stamp.read() + 1;
+        pub_stamp.set(next);
         let mut r = pub_result;
         r.restart();
     });
@@ -511,6 +912,8 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
     let problem_now = problem.read().clone();
     let gen_busy = intent.read().is_some() && gen_result.read().is_none();
     let pub_busy = pub_intent.read().is_some() && pub_result.read().is_none();
+    let gen_blocked = *gen_uncertain.read();
+    let pub_blocked = *pub_uncertain.read();
     let ready_now = generate_ready(&instruction_now, &count_now) && !source_now.trim().is_empty();
     rsx! {
         div { class: "me-card",
@@ -518,6 +921,16 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
             p { class: "me-muted", "Funding, provider, and model come from the server provider selection on the returned draft." }
             if !problem_now.is_empty() {
                 p { class: "me-error", role: "alert", "{problem_now}" }
+            }
+            if gen_blocked {
+                div { class: "me-actions",
+                    p { class: "me-error", role: "alert", "{UNKNOWN_TEXT}" }
+                    button {
+                        class: "me-btn me-btn-ghost",
+                        onclick: move |_| gen_uncertain.set(false),
+                        "I verified it was not recorded"
+                    }
+                }
             }
             div { class: "me-field",
                 label { class: "me-label", r#for: "me-source", "Source menu definition JSON" }
@@ -527,7 +940,14 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
                     placeholder: "Supplementary menu definition JSON",
                     value: "{source_now}",
                     disabled: gen_busy,
-                    oninput: move |evt| source_json.set(evt.value()),
+                    oninput: move |evt| {
+                        source_json.set(evt.value());
+                        if generated.read().is_some() {
+                            generated.set(None);
+                            gate.set(None);
+                            version_text.set(String::new());
+                        }
+                    },
                 }
             }
             div { class: "me-field",
@@ -557,7 +977,7 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
             div { class: "me-actions",
                 button {
                     class: "me-btn",
-                    disabled: gen_busy || !ready_now,
+                    disabled: gen_busy || gen_blocked || !ready_now,
                     onclick: submit,
                     if gen_busy { "Generating…" } else { "Generate draft" }
                 }
@@ -594,13 +1014,13 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
                     div { class: "me-actions",
                         button {
                             class: "me-btn",
-                            disabled: pub_busy || !initial_publish_ready(&decision_now),
+                            disabled: pub_busy || pub_blocked || !initial_publish_ready(&decision_now),
                             onclick: publish_initial_submit,
                             "Publish initially"
                         }
                         button {
                             class: "me-btn me-btn-ghost",
-                            disabled: pub_busy,
+                            disabled: pub_busy || pub_blocked,
                             onclick: publish_submit,
                             "Publish"
                         }
@@ -610,6 +1030,16 @@ pub fn GeneratePanel(port: Arc<dyn MenuEditorPort>) -> Element {
                     }
                     if pub_busy {
                         p { class: "me-muted", "Publishing…" }
+                    }
+                    if pub_blocked {
+                        div { class: "me-actions",
+                            p { class: "me-error", role: "alert", "{UNKNOWN_TEXT}" }
+                            button {
+                                class: "me-btn me-btn-ghost",
+                                onclick: move |_| pub_uncertain.set(false),
+                                "I verified it was not recorded"
+                            }
+                        }
                     }
                 }
             }
@@ -630,19 +1060,30 @@ pub fn PendingReviewPanel(port: Arc<dyn MenuEditorPort>) -> Element {
     let mut decide_intent = use_signal(|| None::<(String, ReviewInput)>);
     let mut decided = use_signal(|| None::<PublishGate>);
     let mut problem = use_signal(String::new);
-    let load_port = port.clone();
-    let load_result = use_resource(move || {
-        let p = load_port.clone();
-        async move {
-            match load_intent.read().clone() {
-                Some(id) => p.pending_review(&id).await.map(Some),
-                None => Ok(None),
-            }
+    let mut decide_uncertain = use_signal(|| false);
+    let mut live_port = use_signal(|| port.clone());
+    let mut applied_port = use_signal(|| port.clone());
+    let mut load_stamp = use_signal(|| 0u64);
+    let mut decide_stamp = use_signal(|| 0u64);
+    if !Arc::ptr_eq(&live_port.read(), &port) {
+        live_port.set(port.clone());
+    }
+    let load_result = use_resource(move || async move {
+        let fetch = *load_stamp.read();
+        let p = live_port.read().clone();
+        match load_intent.read().clone() {
+            Some(id) => (fetch, p.pending_review(&id).await.map(Some)),
+            None => (fetch, Ok(None)),
         }
     });
-    use_effect(move || match &*load_result.read() {
+    use_effect(move || match scoped(load_result.read().as_ref(), *load_stamp.read()) {
         Some(Ok(Some(pending))) => {
-            if !*synced.read() {
+            if !*synced.read()
+                && load_intent
+                    .read()
+                    .as_ref()
+                    .is_some_and(|id| id == &pending.definition.id)
+            {
                 version_text.set(pending.gate.published_version.to_string());
                 synced.set(true);
             }
@@ -651,35 +1092,64 @@ pub fn PendingReviewPanel(port: Arc<dyn MenuEditorPort>) -> Element {
         Some(Err(_)) => {}
         None => {}
     });
-    let decide_port = port.clone();
-    let decide_result = use_resource(move || {
-        let p = decide_port.clone();
-        async move {
-            match decide_intent.read().clone() {
-                Some((id, input)) => p.review_decision(&id, &input).await.map(Some),
-                None => Ok(None),
-            }
+    let decide_result = use_resource(move || async move {
+        let fetch = *decide_stamp.read();
+        let p = live_port.read().clone();
+        match decide_intent.read().clone() {
+            Some((id, input)) => (fetch, p.review_decision(&id, &input).await.map(Some)),
+            None => (fetch, Ok(None)),
         }
     });
-    use_effect(move || match &*decide_result.read() {
-        Some(Ok(Some(done))) => {
+    use_effect(move || match scoped(decide_result.read().as_ref(), *decide_stamp.read()) {
+        Some(Ok(Some(done))) if decide_intent.read().is_some() => {
             decided.set(Some(done.clone()));
             problem.set(String::new());
+            decide_uncertain.set(false);
             decide_intent.set(None);
         }
+        Some(Ok(Some(_))) => {}
         Some(Ok(None)) => {
             if decide_intent.read().is_some() {
                 decide_intent.set(None);
             }
         }
-        Some(Err(error)) => {
+        Some(Err(error)) if decide_intent.read().is_some() => {
             problem.set(error_line(error));
+            if outcome_unknown(error) {
+                decide_uncertain.set(true);
+            }
             decided.set(None);
             decide_intent.set(None);
         }
+        Some(Err(_)) => {}
         None => {}
     });
+    use_effect(move || {
+        if Arc::ptr_eq(&applied_port.read().clone(), &live_port.read().clone()) {
+            return;
+        }
+        applied_port.set(live_port.read().clone());
+        let next = *load_stamp.read() + 1;
+        load_stamp.set(next);
+        let next = *decide_stamp.read() + 1;
+        decide_stamp.set(next);
+        load_intent.set(None);
+        decide_intent.set(None);
+        decided.set(None);
+        version_text.set(String::new());
+        synced.set(false);
+        decision.set("publish-approved".to_owned());
+        problem.set(String::new());
+        decide_uncertain.set(false);
+        let mut r = load_result;
+        r.restart();
+        let mut r = decide_result;
+        r.restart();
+    });
     let load_submit = Callback::new(move |_: MouseEvent| {
+        if load_intent.read().is_some() && load_result.read().is_none() {
+            return;
+        }
         let id = menu_id.read().trim().to_owned();
         if id.is_empty() {
             return;
@@ -688,21 +1158,43 @@ pub fn PendingReviewPanel(port: Arc<dyn MenuEditorPort>) -> Element {
         decided.set(None);
         problem.set(String::new());
         load_intent.set(Some(id));
+        let next = *load_stamp.read() + 1;
+        load_stamp.set(next);
         let mut r = load_result;
         r.restart();
     });
     let retry_load = Callback::new(move |_: ()| {
+        if load_intent.read().is_some() && load_result.read().is_none() {
+            return;
+        }
+        let next = *load_stamp.read() + 1;
+        load_stamp.set(next);
         let mut r = load_result;
         r.restart();
     });
     let decide_submit = Callback::new(move |_: MouseEvent| {
-        if decide_intent.read().is_some() {
+        if !mutation_ready(*decide_uncertain.read(), decide_intent.read().is_some()) {
             return;
         }
         let id = match load_intent.read().clone() {
             Some(id) => id,
             None => return,
         };
+        if !review_bound(&menu_id.read(), &id) {
+            problem.set(
+                "Load the pending review for this menu before recording a decision.".to_owned(),
+            );
+            decided.set(None);
+            return;
+        }
+        let loaded_now = load_result.read();
+        if let Some(Ok(Some(pending))) = scoped(loaded_now.as_ref(), *load_stamp.read()) {
+            if protected_core_definition(&pending.definition) {
+                problem.set(CORE_BINDING_TEXT.to_owned());
+                decided.set(None);
+                return;
+            }
+        }
         let version = match parse_version(&version_text.read()) {
             Ok(value) => value,
             Err(message) => {
@@ -720,6 +1212,8 @@ pub fn PendingReviewPanel(port: Arc<dyn MenuEditorPort>) -> Element {
                 version_in_use: version,
             },
         )));
+        let next = *decide_stamp.read() + 1;
+        decide_stamp.set(next);
         let mut r = decide_result;
         r.restart();
     });
@@ -728,14 +1222,27 @@ pub fn PendingReviewPanel(port: Arc<dyn MenuEditorPort>) -> Element {
     let decision_now = decision.read().clone();
     let decided_now = decided.read().clone();
     let problem_now = problem.read().clone();
+    let load_busy = load_intent.read().is_some() && load_result.read().is_none();
     let decide_busy = decide_intent.read().is_some() && decide_result.read().is_none();
-    let loaded = load_result.read();
+    let decide_blocked = *decide_uncertain.read();
+    let loaded_now = load_result.read();
+    let loaded = scoped(loaded_now.as_ref(), *load_stamp.read());
     rsx! {
         div { class: "me-card",
             h2 { "Pending menu review" }
             p { class: "me-muted", "Load the pending review for one menu, then record an approval or denial decision." }
             if !problem_now.is_empty() {
                 p { class: "me-error", role: "alert", "{problem_now}" }
+            }
+            if decide_blocked {
+                div { class: "me-actions",
+                    p { class: "me-error", role: "alert", "{UNKNOWN_TEXT}" }
+                    button {
+                        class: "me-btn me-btn-ghost",
+                        onclick: move |_| decide_uncertain.set(false),
+                        "I verified it was not recorded"
+                    }
+                }
             }
             div { class: "me-field",
                 label { class: "me-label", r#for: "me-review-menu", "Menu ID" }
@@ -745,25 +1252,29 @@ pub fn PendingReviewPanel(port: Arc<dyn MenuEditorPort>) -> Element {
                     r#type: "text",
                     placeholder: "Supplementary menu ID",
                     value: "{menu_now}",
+                    disabled: load_busy,
                     oninput: move |evt| menu_id.set(evt.value()),
                 }
             }
             div { class: "me-actions",
                 button {
                     class: "me-btn",
-                    disabled: menu_now.trim().is_empty(),
+                    disabled: load_busy || menu_now.trim().is_empty(),
                     onclick: load_submit,
                     "Load pending review"
                 }
             }
-            match view(loaded.as_ref()) {
+            match view(loaded) {
                 View::Wait => rsx! {
                     p { class: "me-muted", "Enter a menu ID and load its pending review." }
                 },
                 View::Fail(error) => fail_block(error, retry_load),
                 View::Ready(pending) => rsx! {
                     match pending {
-                        Some(review) => rsx! {
+                        Some(review) if protected_core_definition(&review.definition) => rsx! {
+                            p { class: "me-error", role: "alert", "{CORE_BINDING_TEXT}" }
+                        },
+                        Some(review) if review_bound(&menu_now, &review.definition.id) => rsx! {
                             p { class: "me-muted", "{definition_line(&review.definition)}" }
                             {field_rows(&review.definition)}
                             p { role: "status", "{gate_line(&review.gate)}" }
@@ -794,11 +1305,14 @@ pub fn PendingReviewPanel(port: Arc<dyn MenuEditorPort>) -> Element {
                             div { class: "me-actions",
                                 button {
                                     class: "me-btn",
-                                    disabled: decide_busy,
+                                    disabled: decide_busy || decide_blocked,
                                     onclick: decide_submit,
                                     if decide_busy { "Saving decision…" } else { "Record decision" }
                                 }
                             }
+                        },
+                        Some(_) => rsx! {
+                            p { class: "me-muted", "Load the pending review for the menu shown above." }
                         },
                         None => rsx! {
                             p { class: "me-muted", "Enter a menu ID and load its pending review." }
@@ -820,33 +1334,52 @@ pub fn PermissionImpactPanel(port: Arc<dyn MenuEditorPort>) -> Element {
     let mut intent = use_signal(|| None::<(String, PermissionImpactInput)>);
     let mut impact = use_signal(|| None::<PermissionImpact>);
     let mut problem = use_signal(String::new);
-    let impact_port = port.clone();
-    let impact_result = use_resource(move || {
-        let p = impact_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some((id, input)) => p.permission_impact(&id, &input).await.map(Some),
-                None => Ok(None),
-            }
+    let mut live_port = use_signal(|| port.clone());
+    let mut applied_port = use_signal(|| port.clone());
+    let mut impact_stamp = use_signal(|| 0u64);
+    if !Arc::ptr_eq(&live_port.read(), &port) {
+        live_port.set(port.clone());
+    }
+    let impact_result = use_resource(move || async move {
+        let fetch = *impact_stamp.read();
+        let p = live_port.read().clone();
+        match intent.read().clone() {
+            Some((id, input)) => (fetch, p.permission_impact(&id, &input).await.map(Some)),
+            None => (fetch, Ok(None)),
         }
     });
-    use_effect(move || match &*impact_result.read() {
-        Some(Ok(Some(done))) => {
+    use_effect(move || match scoped(impact_result.read().as_ref(), *impact_stamp.read()) {
+        Some(Ok(Some(done))) if intent.read().is_some() => {
             impact.set(Some(done.clone()));
             problem.set(String::new());
             intent.set(None);
         }
+        Some(Ok(Some(_))) => {}
         Some(Ok(None)) => {
             if intent.read().is_some() {
                 intent.set(None);
             }
         }
-        Some(Err(error)) => {
+        Some(Err(error)) if intent.read().is_some() => {
             problem.set(error_line(error));
             impact.set(None);
             intent.set(None);
         }
+        Some(Err(_)) => {}
         None => {}
+    });
+    use_effect(move || {
+        if Arc::ptr_eq(&applied_port.read().clone(), &live_port.read().clone()) {
+            return;
+        }
+        applied_port.set(live_port.read().clone());
+        let next = *impact_stamp.read() + 1;
+        impact_stamp.set(next);
+        intent.set(None);
+        impact.set(None);
+        problem.set(String::new());
+        let mut r = impact_result;
+        r.restart();
     });
     let submit = Callback::new(move |_: MouseEvent| {
         if intent.read().is_some() {
@@ -866,12 +1399,19 @@ pub fn PermissionImpactPanel(port: Arc<dyn MenuEditorPort>) -> Element {
                 return;
             }
         };
+        if core_bound_value(&definition) {
+            problem.set(CORE_BINDING_TEXT.to_owned());
+            impact.set(None);
+            return;
+        }
         problem.set(String::new());
         impact.set(None);
         intent.set(Some((
             id,
             PermissionImpactInput { definition },
         )));
+        let next = *impact_stamp.read() + 1;
+        impact_stamp.set(next);
         let mut r = impact_result;
         r.restart();
     });
@@ -950,74 +1490,339 @@ pub fn PermissionImpactPanel(port: Arc<dyn MenuEditorPort>) -> Element {
     }
 }
 
+fn submission_aria(id: &str, invalid: bool) -> (String, String, String) {
+    let hint = format!("{id}-hint");
+    let error = format!("{id}-error");
+    let describedby = if invalid {
+        format!("{hint} {error}")
+    } else {
+        hint.clone()
+    };
+    (hint, error, describedby)
+}
+
+fn submission_control(
+    spec: SubmissionFieldSpec,
+    current: String,
+    busy: bool,
+    on_change: Callback<(String, String)>,
+) -> Element {
+    let id = format!("me-sub-{}", spec.name);
+    let detail = submission_detail(&spec);
+    let problem = field_value_error(&spec, &current);
+    let invalid = problem.is_some();
+    let (hint_id, error_id, describedby) = submission_aria(&id, invalid);
+    let name = spec.name.clone();
+    let label = spec.label.clone();
+    match spec.kind.as_str() {
+        "boolean" => {
+            let picked = current.clone();
+            rsx! {
+                div { class: "me-field", key: "{spec.name}",
+                    label { class: "me-label", r#for: "{id}", "{label}" }
+                    select {
+                        id: "{id}",
+                        class: "me-input",
+                        disabled: busy,
+                        aria_invalid: invalid,
+                        aria_describedby: "{describedby}",
+                        onchange: move |evt| on_change.call((name.clone(), evt.value())),
+                        option { value: "", selected: picked.is_empty(), "Not set" }
+                        option { value: "true", selected: picked == "true", "true" }
+                        option { value: "false", selected: picked == "false", "false" }
+                    }
+                    span { id: "{hint_id}", class: "me-muted", "{detail}" }
+                    if let Some(message) = &problem {
+                        p { id: "{error_id}", class: "me-error", "{message}" }
+                    }
+                }
+            }
+        }
+        "number" | "money" => rsx! {
+            div { class: "me-field", key: "{spec.name}",
+                label { class: "me-label", r#for: "{id}", "{label}" }
+                input {
+                    id: "{id}",
+                    class: "me-input",
+                    r#type: "number",
+                    step: "1",
+                    value: "{current}",
+                    disabled: busy,
+                    aria_invalid: invalid,
+                    aria_describedby: "{describedby}",
+                    oninput: move |evt| on_change.call((name.clone(), evt.value())),
+                }
+                span { id: "{hint_id}", class: "me-muted", "{detail}" }
+                if let Some(message) = &problem {
+                    p { id: "{error_id}", class: "me-error", "{message}" }
+                }
+            }
+        },
+        "date" => rsx! {
+            div { class: "me-field", key: "{spec.name}",
+                label { class: "me-label", r#for: "{id}", "{label}" }
+                input {
+                    id: "{id}",
+                    class: "me-input",
+                    r#type: "date",
+                    value: "{current}",
+                    disabled: busy,
+                    aria_invalid: invalid,
+                    aria_describedby: "{describedby}",
+                    oninput: move |evt| on_change.call((name.clone(), evt.value())),
+                }
+                span { id: "{hint_id}", class: "me-muted", "{detail}" }
+                if let Some(message) = &problem {
+                    p { id: "{error_id}", class: "me-error", "{message}" }
+                }
+            }
+        },
+        _ => rsx! {
+            div { class: "me-field", key: "{spec.name}",
+                label { class: "me-label", r#for: "{id}", "{label}" }
+                input {
+                    id: "{id}",
+                    class: "me-input",
+                    r#type: "text",
+                    placeholder: "{label}",
+                    value: "{current}",
+                    disabled: busy,
+                    aria_invalid: invalid,
+                    aria_describedby: "{describedby}",
+                    oninput: move |evt| on_change.call((name.clone(), evt.value())),
+                }
+                span { id: "{hint_id}", class: "me-muted", "{detail}" }
+                if let Some(message) = &problem {
+                    p { id: "{error_id}", class: "me-error", "{message}" }
+                }
+            }
+        },
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn SubmissionsPanel(port: Arc<dyn MenuEditorPort>) -> Element {
     let mut menu_id = use_signal(String::new);
     let mut version_text = use_signal(String::new);
-    let mut values_json = use_signal(String::new);
+    let mut definition_json = use_signal(String::new);
+    let mut specs = use_signal(Vec::<SubmissionFieldSpec>::new);
+    let mut typed = use_signal(BTreeMap::<String, String>::new);
+    let mut drawer_open = use_signal(|| false);
     let mut submit_intent = use_signal(|| None::<(String, SubmissionInput)>);
     let mut receipt = use_signal(|| None::<SubmissionReceipt>);
     let mut list_intent = use_signal(|| None::<(String, i64)>);
     let mut rows = use_signal(Vec::<SubmissionRow>::new);
     let mut problem = use_signal(String::new);
-    let submit_port = port.clone();
-    let submit_result = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match submit_intent.read().clone() {
-                Some((id, input)) => p.submit(&id, &input).await.map(Some),
-                None => Ok(None),
-            }
+    let mut submit_uncertain = use_signal(|| false);
+    let mut loaded_definition = use_signal(String::new);
+    let mut live_port = use_signal(|| port.clone());
+    let mut applied_port = use_signal(|| port.clone());
+    let mut submit_stamp = use_signal(|| 0u64);
+    let mut list_stamp = use_signal(|| 0u64);
+    let mut workspace_text = use_signal(String::new);
+    let mut form_text = use_signal(String::new);
+    let mut document_version_text = use_signal(String::new);
+    let mut workspace_intent = use_signal(|| None::<WorkspaceSubmissionInput>);
+    let mut workspace_receipt = use_signal(|| None::<SubmissionReceipt>);
+    let mut workspace_uncertain = use_signal(|| false);
+    let mut workspace_nonce = use_signal(String::new);
+    let mut loaded_state = use_signal(String::new);
+    let mut workspace_stamp = use_signal(|| 0u64);
+    if !Arc::ptr_eq(&live_port.read(), &port) {
+        live_port.set(port.clone());
+    }
+    let submit_result = use_resource(move || async move {
+        let fetch = *submit_stamp.read();
+        let p = live_port.read().clone();
+        match submit_intent.read().clone() {
+            Some((id, input)) => (fetch, p.submit(&id, &input).await.map(Some)),
+            None => (fetch, Ok(None)),
         }
     });
-    use_effect(move || match &*submit_result.read() {
-        Some(Ok(Some(done))) => {
+    use_effect(move || match scoped(submit_result.read().as_ref(), *submit_stamp.read()) {
+        Some(Ok(Some(done))) if submit_intent.read().is_some() => {
             receipt.set(Some(done.clone()));
             problem.set(String::new());
+            submit_uncertain.set(false);
+            drawer_open.set(false);
             submit_intent.set(None);
         }
+        Some(Ok(Some(_))) => {}
         Some(Ok(None)) => {
             if submit_intent.read().is_some() {
                 submit_intent.set(None);
             }
         }
-        Some(Err(error)) => {
+        Some(Err(error)) if submit_intent.read().is_some() => {
             problem.set(error_line(error));
+            if outcome_unknown(error) {
+                submit_uncertain.set(true);
+            }
             receipt.set(None);
             submit_intent.set(None);
         }
+        Some(Err(_)) => {}
         None => {}
     });
-    let list_port = port.clone();
-    let list_result = use_resource(move || {
-        let p = list_port.clone();
-        async move {
-            match list_intent.read().clone() {
-                Some((id, version)) => p.list_submissions(&id, version).await.map(Some),
-                None => Ok(None),
-            }
+    let workspace_result = use_resource(move || async move {
+        let fetch = *workspace_stamp.read();
+        let p = live_port.read().clone();
+        match workspace_intent.read().clone() {
+            Some(input) => (fetch, p.submit_workspace_form(&input).await.map(Some)),
+            None => (fetch, Ok(None)),
         }
     });
-    use_effect(move || match &*list_result.read() {
-        Some(Ok(Some(found))) => {
+    use_effect(move || match scoped(workspace_result.read().as_ref(), *workspace_stamp.read()) {
+        Some(Ok(Some(done))) if workspace_intent.read().is_some() => {
+            workspace_receipt.set(Some(done.clone()));
+            problem.set(String::new());
+            workspace_uncertain.set(false);
+            workspace_nonce.set(String::new());
+            workspace_intent.set(None);
+        }
+        Some(Ok(Some(_))) => {}
+        Some(Ok(None)) => {
+            if workspace_intent.read().is_some() {
+                workspace_intent.set(None);
+            }
+        }
+        Some(Err(error)) if workspace_intent.read().is_some() => {
+            problem.set(error_line(error));
+            if outcome_unknown(error) {
+                workspace_uncertain.set(true);
+            }
+            let current = workspace_nonce.read().clone();
+            workspace_nonce.set(nonce_after_workspace_error(&current, error));
+            workspace_receipt.set(None);
+            workspace_intent.set(None);
+        }
+        Some(Err(_)) => {}
+        None => {}
+    });
+    let list_result = use_resource(move || async move {
+        let fetch = *list_stamp.read();
+        let p = live_port.read().clone();
+        match list_intent.read().clone() {
+            Some((id, version)) => (fetch, p.list_submissions(&id, version).await.map(Some)),
+            None => (fetch, Ok(None)),
+        }
+    });
+    use_effect(move || match scoped(list_result.read().as_ref(), *list_stamp.read()) {
+        Some(Ok(Some(found))) if list_intent.read().is_some() => {
             rows.set(found.clone());
             problem.set(String::new());
             list_intent.set(None);
         }
+        Some(Ok(Some(_))) => {}
         Some(Ok(None)) => {
             if list_intent.read().is_some() {
                 list_intent.set(None);
             }
         }
-        Some(Err(error)) => {
+        Some(Err(error)) if list_intent.read().is_some() => {
             problem.set(error_line(error));
             rows.set(Vec::new());
             list_intent.set(None);
         }
+        Some(Err(_)) => {}
         None => {}
     });
+    use_effect(move || {
+        if Arc::ptr_eq(&applied_port.read().clone(), &live_port.read().clone()) {
+            return;
+        }
+        applied_port.set(live_port.read().clone());
+        let next = *submit_stamp.read() + 1;
+        submit_stamp.set(next);
+        let next = *list_stamp.read() + 1;
+        list_stamp.set(next);
+        let next = *workspace_stamp.read() + 1;
+        workspace_stamp.set(next);
+        submit_intent.set(None);
+        list_intent.set(None);
+        workspace_intent.set(None);
+        receipt.set(None);
+        workspace_receipt.set(None);
+        rows.set(Vec::new());
+        specs.set(Vec::new());
+        typed.set(BTreeMap::new());
+        loaded_definition.set(String::new());
+        loaded_state.set(String::new());
+        workspace_nonce.set(String::new());
+        drawer_open.set(false);
+        problem.set(String::new());
+        submit_uncertain.set(false);
+        workspace_uncertain.set(false);
+        let mut r = submit_result;
+        r.restart();
+        let mut r = list_result;
+        r.restart();
+        let mut r = workspace_result;
+        r.restart();
+    });
+    let set_value = Callback::new(move |(name, value): (String, String)| {
+        typed.write().insert(name, value);
+    });
+    let load_definition = Callback::new(move |_: MouseEvent| {
+        let parsed: Result<serde_json::Value, _> = serde_json::from_str(&definition_json.read());
+        let value = match parsed {
+            Ok(value) => value,
+            Err(_) => {
+                problem.set("Published menu definition is not valid JSON.".to_owned());
+                specs.set(Vec::new());
+                typed.set(BTreeMap::new());
+                loaded_definition.set(String::new());
+                loaded_state.set(String::new());
+                receipt.set(None);
+                workspace_receipt.set(None);
+                return;
+            }
+        };
+        match parse_definition(&value) {
+            Ok(loaded) => {
+                if protected_core_definition(&loaded) {
+                    problem.set(CORE_BINDING_TEXT.to_owned());
+                    specs.set(Vec::new());
+                    typed.set(BTreeMap::new());
+                    loaded_definition.set(String::new());
+                    loaded_state.set(String::new());
+                    receipt.set(None);
+                    workspace_receipt.set(None);
+                    return;
+                }
+                let roles = BTreeSet::new();
+                let found = submission_fields(&loaded, &roles, false);
+                let mut seeded = BTreeMap::new();
+                for spec in &found {
+                    if let Some(default) = &spec.default_text {
+                        seeded.insert(spec.name.clone(), default.clone());
+                    }
+                }
+                specs.set(found);
+                typed.set(seeded);
+                loaded_definition.set(definition_json.read().clone());
+                loaded_state.set(loaded.state.clone());
+                drawer_open.set(false);
+                receipt.set(None);
+                workspace_receipt.set(None);
+                problem.set(String::new());
+            }
+            Err(error) => {
+                problem.set(error_line(&error));
+                specs.set(Vec::new());
+                typed.set(BTreeMap::new());
+                loaded_definition.set(String::new());
+                loaded_state.set(String::new());
+                receipt.set(None);
+                workspace_receipt.set(None);
+            }
+        }
+    });
     let submit = Callback::new(move |_: MouseEvent| {
-        if submit_intent.read().is_some() {
+        if !mutation_ready(*submit_uncertain.read(), submit_intent.read().is_some()) {
+            return;
+        }
+        if workspace_intent.read().is_some() {
             return;
         }
         let id = menu_id.read().trim().to_owned();
@@ -1039,19 +1844,35 @@ pub fn SubmissionsPanel(port: Arc<dyn MenuEditorPort>) -> Element {
                 return;
             }
         };
-        let values: serde_json::Value = match serde_json::from_str(&values_json.read()) {
+        let loaded = specs.read().clone();
+        if loaded.is_empty() {
+            problem.set(
+                "Load a published menu definition with permitted fields before submitting."
+                    .to_owned(),
+            );
+            receipt.set(None);
+            return;
+        }
+        if !specs_current(&loaded_definition.read(), &definition_json.read()) {
+            problem.set(
+                "Load the published menu definition for these fields before submitting."
+                    .to_owned(),
+            );
+            specs.set(Vec::new());
+            typed.set(BTreeMap::new());
+            loaded_definition.set(String::new());
+            drawer_open.set(false);
+            receipt.set(None);
+            return;
+        }
+        let values = match build_submission_values(&loaded, &typed.read()) {
             Ok(value) => value,
-            Err(_) => {
-                problem.set("Submission values must be a JSON object.".to_owned());
+            Err(message) => {
+                problem.set(message);
                 receipt.set(None);
                 return;
             }
         };
-        if !values.is_object() {
-            problem.set("Submission values must be a JSON object.".to_owned());
-            receipt.set(None);
-            return;
-        }
         problem.set(String::new());
         receipt.set(None);
         submit_intent.set(Some((
@@ -1061,7 +1882,117 @@ pub fn SubmissionsPanel(port: Arc<dyn MenuEditorPort>) -> Element {
                 values,
             },
         )));
+        let next = *submit_stamp.read() + 1;
+        submit_stamp.set(next);
         let mut r = submit_result;
+        r.restart();
+    });
+    let workspace_submit = Callback::new(move |_: MouseEvent| {
+        if !mutation_ready(*workspace_uncertain.read(), workspace_intent.read().is_some()) {
+            return;
+        }
+        if submit_intent.read().is_some() {
+            return;
+        }
+        let (workspace, form) = match workspace_target(&workspace_text.read(), &form_text.read()) {
+            Some(target) => target,
+            None => {
+                problem.set(
+                    "Provide the workspace and form for the published supplementary form."
+                        .to_owned(),
+                );
+                workspace_receipt.set(None);
+                return;
+            }
+        };
+        let version = match parse_version(&version_text.read()) {
+            Ok(value) if value >= 1 => value,
+            Ok(_) => {
+                problem.set("Provide the published supplementary menu version.".to_owned());
+                workspace_receipt.set(None);
+                return;
+            }
+            Err(message) => {
+                problem.set(message);
+                workspace_receipt.set(None);
+                return;
+            }
+        };
+        let document_version = match parse_version(&document_version_text.read()) {
+            Ok(value) if value >= 1 => value,
+            _ => {
+                problem.set("Provide the workspace document version.".to_owned());
+                workspace_receipt.set(None);
+                return;
+            }
+        };
+        if loaded_state.read().as_str() != "published" {
+            problem.set(
+                "Load the published supplementary menu definition before submitting the workspace form."
+                    .to_owned(),
+            );
+            workspace_receipt.set(None);
+            return;
+        }
+        let loaded = specs.read().clone();
+        if loaded.is_empty() {
+            problem.set(
+                "Load a published menu definition with permitted fields before submitting."
+                    .to_owned(),
+            );
+            workspace_receipt.set(None);
+            return;
+        }
+        if !specs_current(&loaded_definition.read(), &definition_json.read()) {
+            problem.set(
+                "Load the published menu definition for these fields before submitting."
+                    .to_owned(),
+            );
+            specs.set(Vec::new());
+            typed.set(BTreeMap::new());
+            loaded_definition.set(String::new());
+            loaded_state.set(String::new());
+            drawer_open.set(false);
+            workspace_receipt.set(None);
+            return;
+        }
+        let values = match build_submission_values(&loaded, &typed.read()) {
+            Ok(value) => value,
+            Err(message) => {
+                problem.set(message);
+                workspace_receipt.set(None);
+                return;
+            }
+        };
+        let stored = workspace_nonce.read().clone();
+        let nonce = if workspace_nonce_ok(&stored) {
+            stored
+        } else {
+            match mint_workspace_nonce() {
+                Some(minted) => minted,
+                None => {
+                    problem.set(
+                        "Workspace submission nonce is unavailable. Try again.".to_owned(),
+                    );
+                    workspace_receipt.set(None);
+                    return;
+                }
+            }
+        };
+        workspace_nonce.set(nonce.clone());
+        problem.set(String::new());
+        workspace_receipt.set(None);
+        workspace_intent.set(Some(WorkspaceSubmissionInput {
+            workspace,
+            form,
+            expected_menu_version: version,
+            expected_document_version: document_version,
+            values,
+            nonce,
+        }));
+        let next = *workspace_stamp.read() + 1;
+        workspace_stamp.set(next);
+        let mut r = workspace_result;
         r.restart();
     });
     let list_submit = Callback::new(move |_: MouseEvent| {
@@ -1090,23 +2021,63 @@ pub fn SubmissionsPanel(port: Arc<dyn MenuEditorPort>) -> Element {
         problem.set(String::new());
         rows.set(Vec::new());
         list_intent.set(Some((id, version)));
+        let next = *list_stamp.read() + 1;
+        list_stamp.set(next);
         let mut r = list_result;
         r.restart();
     });
     let menu_now = menu_id.read().clone();
     let version_now = version_text.read().clone();
-    let values_now = values_json.read().clone();
+    let definition_now = definition_json.read().clone();
+    let specs_now = specs.read().clone();
+    let typed_now = typed.read().clone();
+    let drawer_now = *drawer_open.read();
+    let long_now = long_submission_form(specs_now.len());
+    let ready_now = submission_ready(&specs_now, &typed_now);
     let receipt_now = receipt.read().clone();
     let rows_now = rows.read().clone();
     let problem_now = problem.read().clone();
     let submit_busy = submit_intent.read().is_some() && submit_result.read().is_none();
     let list_busy = list_intent.read().is_some() && list_result.read().is_none();
+    let submit_blocked = *submit_uncertain.read();
+    let workspace_now = workspace_text.read().clone();
+    let form_now = form_text.read().clone();
+    let document_version_now = document_version_text.read().clone();
+    let workspace_receipt_now = workspace_receipt.read().clone();
+    let workspace_busy = workspace_intent.read().is_some() && workspace_result.read().is_none();
+    let workspace_blocked = *workspace_uncertain.read();
+    let loaded_state_now = loaded_state.read().clone();
+    let workspace_ready_now = workspace_form_ready(
+        loaded_state_now == "published",
+        workspace_target(&workspace_now, &form_now).as_ref(),
+        &document_version_now,
+    );
     rsx! {
         div { class: "me-card",
             h2 { "Menu submissions" }
             p { class: "me-muted", "Submit values for the published menu version, then list the recorded submissions for that version." }
             if !problem_now.is_empty() {
                 p { class: "me-error", role: "alert", "{problem_now}" }
+            }
+            if submit_blocked {
+                div { class: "me-actions",
+                    p { class: "me-error", role: "alert", "{UNKNOWN_TEXT}" }
+                    button {
+                        class: "me-btn me-btn-ghost",
+                        onclick: move |_| submit_uncertain.set(false),
+                        "I verified it was not recorded"
+                    }
+                }
+            }
+            if workspace_blocked {
+                div { class: "me-actions",
+                    p { class: "me-error", role: "alert", "{UNKNOWN_TEXT}" }
+                    button {
+                        class: "me-btn me-btn-ghost",
+                        onclick: move |_| workspace_uncertain.set(false),
+                        "I verified it was not recorded"
+                    }
+                }
             }
             div { class: "me-field",
                 label { class: "me-label", r#for: "me-submit-menu", "Menu ID" }
@@ -1116,7 +2087,7 @@ pub fn SubmissionsPanel(port: Arc<dyn MenuEditorPort>) -> Element {
                     r#type: "text",
                     placeholder: "Supplementary menu ID",
                     value: "{menu_now}",
-                    disabled: submit_busy || list_busy,
+                    disabled: submit_busy || workspace_busy || list_busy,
                     oninput: move |evt| menu_id.set(evt.value()),
                 }
             }
@@ -1128,37 +2099,159 @@ pub fn SubmissionsPanel(port: Arc<dyn MenuEditorPort>) -> Element {
                     r#type: "number",
                     min: "1",
                     value: "{version_now}",
-                    disabled: submit_busy || list_busy,
+                    disabled: submit_busy || workspace_busy || list_busy,
                     oninput: move |evt| version_text.set(evt.value()),
                 }
             }
             div { class: "me-field",
-                label { class: "me-label", r#for: "me-submit-values", "Submission values JSON" }
+                label { class: "me-label", r#for: "me-submit-workspace", "Workspace ID" }
+                input {
+                    id: "me-submit-workspace",
+                    class: "me-input",
+                    r#type: "text",
+                    placeholder: "Workspace ID for the workspace form",
+                    value: "{workspace_now}",
+                    disabled: submit_busy || workspace_busy || list_busy,
+                    oninput: move |evt| workspace_text.set(evt.value()),
+                }
+            }
+            div { class: "me-field",
+                label { class: "me-label", r#for: "me-submit-form", "Form ID" }
+                input {
+                    id: "me-submit-form",
+                    class: "me-input",
+                    r#type: "text",
+                    placeholder: "Form ID for the workspace form",
+                    value: "{form_now}",
+                    disabled: submit_busy || workspace_busy || list_busy,
+                    oninput: move |evt| form_text.set(evt.value()),
+                }
+            }
+            div { class: "me-field",
+                label { class: "me-label", r#for: "me-submit-document-version", "Workspace document version" }
+                input {
+                    id: "me-submit-document-version",
+                    class: "me-input",
+                    r#type: "number",
+                    min: "1",
+                    value: "{document_version_now}",
+                    disabled: submit_busy || workspace_busy || list_busy,
+                    oninput: move |evt| document_version_text.set(evt.value()),
+                }
+            }
+            div { class: "me-field",
+                label { class: "me-label", r#for: "me-submit-definition", "Published menu definition JSON" }
                 textarea {
-                    id: "me-submit-values",
+                    id: "me-submit-definition",
                     class: "me-input me-area",
-                    placeholder: "Submission values JSON object",
-                    value: "{values_now}",
-                    disabled: submit_busy || list_busy,
-                    oninput: move |evt| values_json.set(evt.value()),
+                    placeholder: "Published supplementary menu definition JSON",
+                    value: "{definition_now}",
+                    disabled: submit_busy || workspace_busy || list_busy,
+                    oninput: move |evt| {
+                        definition_json.set(evt.value());
+                        if !specs.read().is_empty()
+                            && !specs_current(
+                                &loaded_definition.read(),
+                                &definition_json.read(),
+                            )
+                        {
+                            specs.set(Vec::new());
+                            typed.set(BTreeMap::new());
+                            loaded_definition.set(String::new());
+                            loaded_state.set(String::new());
+                            drawer_open.set(false);
+                            receipt.set(None);
+                            workspace_receipt.set(None);
+                        }
+                    },
+                }
+            }
+            div { class: "me-actions",
+                button {
+                    class: "me-btn me-btn-ghost",
+                    disabled: submit_busy || workspace_busy || list_busy || definition_now.trim().is_empty(),
+                    onclick: load_definition,
+                    "Load permitted fields"
+                }
+            }
+            p { class: "me-muted", "Only fields your role permits are shown. The server checks permission, version, and values again when you submit." }
+            if specs_now.is_empty() {
+                p { class: "me-muted", "No permitted fields loaded yet. Load the published menu definition above to fill in its fields." }
+            }
+            if long_now {
+                div { class: "me-actions",
+                    button {
+                        class: "me-btn me-btn-ghost",
+                        disabled: specs_now.is_empty(),
+                        onclick: move |_| drawer_open.set(true),
+                        "Open submission form"
+                    }
+                }
+                if drawer_now {
+                    div { class: "me-drawer", role: "dialog",
+                        div { class: "me-actions",
+                            strong { "Submission form" }
+                            button {
+                                class: "me-btn me-btn-ghost",
+                                onclick: move |_| drawer_open.set(false),
+                                "Close"
+                            }
+                        }
+                        if !problem_now.is_empty() {
+                            p { class: "me-error", role: "alert", "{problem_now}" }
+                        }
+                        for spec in specs_now.clone() {
+                            {
+                                let current = typed_now.get(&spec.name).cloned().unwrap_or_default();
+                                submission_control(spec, current, submit_busy || workspace_busy || list_busy, set_value.clone())
+                            }
+                        }
+                        div { class: "me-actions",
+                            button {
+                                class: "me-btn",
+                                disabled: submit_busy || workspace_busy || submit_blocked || list_busy || !ready_now,
+                                onclick: submit.clone(),
+                                if submit_busy { "Submitting…" } else { "Submit values" }
+                            }
+                        }
+                    }
+                }
+            } else {
+                for spec in specs_now.clone() {
+                    {
+                        let current = typed_now.get(&spec.name).cloned().unwrap_or_default();
+                        submission_control(spec, current, submit_busy || workspace_busy || list_busy, set_value.clone())
+                    }
                 }
             }
             div { class: "me-actions",
                 button {
                     class: "me-btn",
-                    disabled: submit_busy || list_busy,
+                    disabled: submit_busy || workspace_busy || submit_blocked || list_busy || !ready_now,
                     onclick: submit,
                     if submit_busy { "Submitting…" } else { "Submit values" }
                 }
                 button {
                     class: "me-btn me-btn-ghost",
-                    disabled: submit_busy || list_busy,
+                    disabled: workspace_busy || workspace_blocked || submit_busy || list_busy || !ready_now || !workspace_ready_now,
+                    onclick: workspace_submit,
+                    if workspace_busy { "Submitting workspace form…" } else { "Submit workspace form" }
+                }
+                button {
+                    class: "me-btn me-btn-ghost",
+                    disabled: submit_busy || workspace_busy || list_busy,
                     onclick: list_submit,
                     if list_busy { "Loading…" } else { "List submissions" }
                 }
             }
+            if !specs_now.is_empty() && !ready_now {
+                p { class: "me-muted", "Complete the required fields within their published constraints to submit." }
+            }
             if let Some(done) = &receipt_now {
                 p { role: "status", "{receipt_line(done)}" }
+            }
+            if let Some(done) = &workspace_receipt_now {
+                p { role: "status", "Workspace form {receipt_line(done)}" }
             }
             for line in submission_rows(&rows_now) {
                 div { class: "me-row", key: "{line.id}",
@@ -1278,6 +2371,27 @@ mod tests {
         assert!(retryable(&MenuEditorError::Unavailable("down".to_owned())));
         assert!(error_line(&MenuEditorError::Unauthorized).contains("Sign-in required"));
         assert!(error_line(&MenuEditorError::NotFound).contains("not found"));
+    }
+
+    #[test]
+    fn unknown_outcome_blocks_mutation_until_verified() {
+        assert!(outcome_unknown(&MenuEditorError::Unavailable(
+            "down".to_owned()
+        )));
+        for error in [
+            MenuEditorError::Unauthorized,
+            MenuEditorError::Forbidden("no".to_owned()),
+            MenuEditorError::NotFound,
+            MenuEditorError::Conflict("stale".to_owned()),
+            MenuEditorError::Invalid("bad".to_owned()),
+        ] {
+            assert!(!outcome_unknown(&error), "{error}");
+        }
+        assert!(mutation_ready(false, false));
+        assert!(!mutation_ready(true, false));
+        assert!(!mutation_ready(false, true));
+        assert!(!mutation_ready(true, true));
+        assert!(UNKNOWN_TEXT.contains("Outcome unknown"));
     }
 
     #[test]
@@ -1423,6 +2537,82 @@ mod tests {
     }
 
     #[test]
+    fn core_reference_mirrors_server_predicate() {
+        for value in [
+            "core",
+            "core.note",
+            "core_note",
+            "core-note",
+            "core.note.x",
+            "ext.core",
+            "ext.core.note",
+            "ext_core.core",
+        ] {
+            assert!(core_reference(value), "{value}");
+        }
+        for value in [
+            "ext.note",
+            "ext.core_note",
+            "ext.core-note",
+            "corex.note",
+            "score.note",
+            "ext_shift_records",
+        ] {
+            assert!(!core_reference(value), "{value}");
+        }
+    }
+
+    #[test]
+    fn protected_core_definition_covers_collection_and_field_bindings() {
+        assert!(!protected_core_definition(&definition()));
+        let mut collection = definition();
+        collection.storage.collection = "ext.core".to_owned();
+        assert!(protected_core_definition(&collection));
+        let mut field = definition();
+        field.fields[0].extension_field = "shift.core".to_owned();
+        assert!(protected_core_definition(&field));
+        let mut permitted = definition();
+        permitted.fields[0].extension_field = "shift.core_note".to_owned();
+        assert!(!protected_core_definition(&permitted));
+        let core_json = serde_json::json!({
+            "id": "shift-record",
+            "companyId": "company",
+            "title": "Shift record",
+            "version": 3,
+            "state": "draft",
+            "storage": {"collection": "ext_shift_records"},
+            "fields": [
+                {"name": "note", "label": "Note", "kind": "text", "required": true, "extensionField": "shift.core"}
+            ]
+        });
+        assert!(core_bound_value(&core_json));
+        let core_collection_json = serde_json::json!({
+            "id": "shift-record",
+            "companyId": "company",
+            "title": "Shift record",
+            "version": 3,
+            "state": "draft",
+            "storage": {"collection": "ext.core"},
+            "fields": [
+                {"name": "note", "label": "Note", "kind": "text", "required": true, "extensionField": "shift.note"}
+            ]
+        });
+        assert!(core_bound_value(&core_collection_json));
+        let clean_json = serde_json::json!({
+            "id": "shift-record",
+            "companyId": "company",
+            "title": "Shift record",
+            "version": 3,
+            "state": "draft",
+            "storage": {"collection": "ext_shift_records"},
+            "fields": [
+                {"name": "note", "label": "Note", "kind": "text", "required": true, "extensionField": "shift.note"}
+            ]
+        });
+        assert!(!core_bound_value(&clean_json));
+    }
+
+    #[test]
     fn submission_lines_come_from_rows_only() {
         let rows = vec![SubmissionRow {
             id: 7,
@@ -1547,5 +2737,321 @@ mod tests {
         assert!(text.contains("Pending menu review"));
         assert!(text.contains("Menu permission impact"));
         assert!(text.contains("Menu submissions"));
+        assert!(!text.contains("Supplementary page"));
+    }
+
+    #[test]
+    fn context_switch_guards_bind_results_to_their_selection() {
+        assert!(review_bound(" shift-record ", "shift-record"));
+        assert!(!review_bound("other-record", "shift-record"));
+        assert!(specs_current("{\"id\":\"x\"}", "{\"id\":\"x\"}"));
+        assert!(!specs_current("{\"id\":\"x\"}", "{\"id\":\"y\"}"));
+        assert!(!specs_current("", ""));
+    }
+
+    #[test]
+    fn stale_completion_never_applies_to_a_newer_selection() {
+        assert!(completion_current(2, 2));
+        assert!(!completion_current(1, 2));
+        let data: Option<(u64, Result<i64, MenuEditorError>)> = Some((1, Ok(7)));
+        assert!(matches!(scoped(data.as_ref(), 1), Some(Ok(found)) if *found == 7));
+        assert!(matches!(scoped(data.as_ref(), 2), None));
+        let failed: Option<(u64, Result<i64, MenuEditorError>)> = Some((
+            1,
+            Err(MenuEditorError::Unavailable("down".to_owned())),
+        ));
+        assert!(matches!(scoped(failed.as_ref(), 1), Some(Err(_))));
+        assert!(matches!(scoped(failed.as_ref(), 2), None));
+        let none: Option<(u64, Result<Option<i64>, MenuEditorError>)> = Some((3, Ok(None)));
+        assert!(matches!(scoped(none.as_ref(), 3), Some(Ok(inner)) if inner.is_none()));
+        assert!(matches!(scoped(none.as_ref(), 4), None));
+    }
+
+    fn submission_definition() -> MenuDefinition {
+        let mut reviewed = field("reviewed", "boolean");
+        reviewed.label = "Reviewed".to_owned();
+        reviewed.default = Some(serde_json::Value::Bool(false));
+        let mut starts = field("starts_on", "date");
+        starts.label = "Starts on".to_owned();
+        let mut hours = field("hours", "number");
+        hours.label = "Hours".to_owned();
+        hours.validation = Some(MenuFieldRule {
+            min_length: None,
+            max_length: None,
+            min_value: Some(1),
+            max_value: Some(24),
+        });
+        let mut secret = field("secret", "text");
+        secret.label = "Secret".to_owned();
+        secret.audience = vec!["managers".to_owned()];
+        let mut base = definition();
+        base.fields.push(reviewed);
+        base.fields.push(starts);
+        base.fields.push(hours);
+        base.fields.push(secret);
+        base
+    }
+
+    #[test]
+    fn submission_fields_show_only_permitted_fields() {
+        let definition = submission_definition();
+        let none = BTreeSet::new();
+        let specs = submission_fields(&definition, &none, false);
+        let names: Vec<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
+        assert_eq!(names, vec!["note", "reviewed", "starts_on", "hours"]);
+        assert_eq!(
+            submission_detail(&specs[0]),
+            "text · required · minLength 2 · maxLength 9"
+        );
+        assert_eq!(specs[1].default_text.as_deref(), Some("false"));
+        let managers: BTreeSet<String> = ["managers".to_owned()].into_iter().collect();
+        let with_role = submission_fields(&definition, &managers, false);
+        assert!(with_role.iter().any(|spec| spec.name == "secret"));
+        let with_money = submission_fields(&definition, &managers, true);
+        assert!(with_money.iter().any(|spec| spec.name == "amount"));
+        assert_eq!(with_money.last().map(|spec| spec.name.as_str()), Some("secret"));
+    }
+
+    #[test]
+    fn submission_defaults_hide_unreadable_money() {
+        let mut amount = field("amount", "money");
+        amount.label = "Amount".to_owned();
+        amount.default = Some(serde_json::json!(500));
+        let spec = submission_field(&amount, &BTreeSet::new(), true).expect("money allowed");
+        assert_eq!(spec.default_text.as_deref(), Some("500"));
+        assert!(submission_field(&amount, &BTreeSet::new(), false).is_none());
+        let mut guarded = field("guarded", "text");
+        guarded.label = "Guarded".to_owned();
+        guarded.default = Some(serde_json::json!("draft"));
+        guarded.read_audience = vec!["auditors".to_owned()];
+        let hidden = submission_field(&guarded, &BTreeSet::new(), false).expect("write open");
+        assert_eq!(hidden.default_text, None);
+    }
+
+    #[test]
+    fn build_submission_values_types_and_bounds() {
+        let specs = submission_fields(&submission_definition(), &BTreeSet::new(), false);
+        let raw: BTreeMap<String, String> = [
+            ("note", "done"),
+            ("reviewed", "true"),
+            ("starts_on", "2024-02-29"),
+            ("hours", "8"),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
+        let values = build_submission_values(&specs, &raw).expect("valid submission");
+        assert_eq!(
+            values,
+            serde_json::json!({
+                "note": "done",
+                "reviewed": true,
+                "starts_on": "2024-02-29",
+                "hours": 8
+            })
+        );
+    }
+
+    #[test]
+    fn build_submission_values_rejects_bad_and_extra_data() {
+        let specs = submission_fields(&submission_definition(), &BTreeSet::new(), false);
+        let base: BTreeMap<String, String> = [("note".to_owned(), "done".to_owned())]
+            .into_iter()
+            .collect();
+        let mut with_extra = base.clone();
+        with_extra.insert("company_id".to_owned(), "other".to_owned());
+        with_extra.insert("secret".to_owned(), "forged".to_owned());
+        with_extra.insert("core.evil".to_owned(), "x".to_owned());
+        let values = build_submission_values(&specs, &with_extra).expect("extra keys dropped");
+        assert_eq!(values, serde_json::json!({"note": "done"}));
+        assert!(build_submission_values(&specs, &BTreeMap::new()).is_err());
+        for (name, value) in [
+            ("note", "x"),
+            ("note", "0123456789"),
+            ("starts_on", "2023-02-29"),
+            ("starts_on", "2024-13-01"),
+            ("starts_on", "29-02-2024"),
+            ("hours", "0"),
+            ("hours", "25"),
+            ("hours", "1.5"),
+            ("hours", "many"),
+            ("reviewed", "yes"),
+        ] {
+            let mut raw = base.clone();
+            raw.insert(name.to_owned(), value.to_owned());
+            assert!(
+                build_submission_values(&specs, &raw).is_err(),
+                "{name}={value}"
+            );
+        }
+        let mut overlong = base.clone();
+        overlong.insert("note".to_owned(), "x".repeat(4001));
+        assert!(build_submission_values(&specs, &overlong).is_err());
+        let mut control = base.clone();
+        control.insert("note".to_owned(), "bad\u{1}value".to_owned());
+        assert!(build_submission_values(&specs, &control).is_err());
+    }
+
+    #[test]
+    fn field_errors_skip_empty_optional_values() {
+        let specs = submission_fields(&submission_definition(), &BTreeSet::new(), false);
+        let hours = specs.iter().find(|spec| spec.name == "hours").expect("hours spec");
+        assert_eq!(field_value_error(hours, ""), None);
+        assert_eq!(field_value_error(hours, "8"), None);
+        assert!(field_value_error(hours, "99").is_some());
+        let note = specs.iter().find(|spec| spec.name == "note").expect("note spec");
+        assert_eq!(field_value_error(note, ""), None);
+        assert!(field_value_error(note, "x").is_some());
+    }
+
+    #[test]
+    fn submission_field_errors_are_associated() {
+        let (hint, error, described) = submission_aria("me-sub-hours", true);
+        assert_eq!(hint, "me-sub-hours-hint");
+        assert_eq!(error, "me-sub-hours-error");
+        assert_eq!(described, "me-sub-hours-hint me-sub-hours-error");
+        let (_, _, valid) = submission_aria("me-sub-hours", false);
+        assert_eq!(valid, "me-sub-hours-hint");
+    }
+
+    #[test]
+    fn long_forms_use_the_drawer() {
+        assert!(!long_submission_form(0));
+        assert!(!long_submission_form(LONG_FORM_FIELDS));
+        assert!(long_submission_form(LONG_FORM_FIELDS + 1));
+    }
+
+    #[test]
+    fn submission_ready_gates_on_typed_validity() {
+        let specs = submission_fields(&submission_definition(), &BTreeSet::new(), false);
+        let empty: Vec<SubmissionFieldSpec> = Vec::new();
+        assert!(!submission_ready(&empty, &BTreeMap::new()));
+        assert!(!submission_ready(&specs, &BTreeMap::new()));
+        let valid: BTreeMap<String, String> = [
+            ("note", "done"),
+            ("reviewed", "true"),
+            ("starts_on", "2024-02-29"),
+            ("hours", "8"),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
+        assert!(submission_ready(&specs, &valid));
+        let mut short_note = valid.clone();
+        short_note.insert("note".to_owned(), "x".to_owned());
+        assert!(!submission_ready(&specs, &short_note));
+        let mut over_hours = valid.clone();
+        over_hours.insert("hours".to_owned(), "99".to_owned());
+        assert!(!submission_ready(&specs, &over_hours));
+        let mut bad_bool = valid.clone();
+        bad_bool.insert("reviewed".to_owned(), "yes".to_owned());
+        assert!(!submission_ready(&specs, &bad_bool));
+        let mut cleared_optional = valid.clone();
+        cleared_optional.insert("hours".to_owned(), String::new());
+        assert!(submission_ready(&specs, &cleared_optional));
+    }
+
+    #[test]
+    fn pasted_published_definition_cannot_launch_a_page() {
+        let pasted = parse_definition(&serde_json::json!({
+            "id": "shift-record",
+            "companyId": "company",
+            "title": "Shift record",
+            "version": 3,
+            "state": "published",
+            "storage": {"collection": "ext_shift_records"},
+            "fields": [
+                {"name": "note", "label": "Note", "kind": "text", "required": true, "extensionField": "shift.note"}
+            ]
+        }))
+        .expect("pasted definition parses as data");
+        assert_eq!(pasted.state, "published");
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(
+            submissions_root,
+            SubmissionsProps {
+                port: PortRef(Arc::new(Fake)),
+            },
+        );
+        let text = format!("{:?}", dom.rebuild_to_vec());
+        assert!(text.contains("Menu submissions"));
+        assert!(text.contains("Load permitted fields"));
+        assert!(!text.contains("Supplementary page"));
+        assert!(!text.contains("not available for your role"));
+        assert!(!text.contains("Shift record"));
+    }
+
+    #[test]
+    fn workspace_target_requires_a_real_target() {
+        assert_eq!(
+            workspace_target(" hr ", " leave-form "),
+            Some(("hr".to_owned(), "leave-form".to_owned()))
+        );
+        assert_eq!(workspace_target("", "leave-form"), None);
+        assert_eq!(workspace_target("hr", "  "), None);
+        assert_eq!(workspace_target("hr/main", "leave-form"), None);
+        assert_eq!(workspace_target(r"hr\main", "leave-form"), None);
+        assert_eq!(workspace_target("hr?x", "leave-form"), None);
+        assert_eq!(workspace_target("hr#x", "leave-form"), None);
+        assert_eq!(workspace_target("hr", r"leave\form"), None);
+        assert_eq!(workspace_target("hr", "leave?form"), None);
+        assert_eq!(workspace_target("hr", "leave#form"), None);
+        assert_eq!(workspace_target("hr", &"x".repeat(181)), None);
+    }
+
+    #[test]
+    fn workspace_nonce_preserved_only_when_outcome_unknown() {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        assert!(workspace_nonce_ok(nonce));
+        assert!(!workspace_nonce_ok("nonce-1"));
+        assert!(!workspace_nonce_ok(""));
+        assert_eq!(
+            nonce_after_workspace_error(
+                nonce,
+                &MenuEditorError::Unavailable("down".to_owned())
+            ),
+            nonce
+        );
+        for error in [
+            MenuEditorError::Unauthorized,
+            MenuEditorError::Forbidden("no".to_owned()),
+            MenuEditorError::NotFound,
+            MenuEditorError::Conflict("stale".to_owned()),
+            MenuEditorError::Invalid("bad".to_owned()),
+        ] {
+            assert_eq!(nonce_after_workspace_error(nonce, &error), "", "{error}");
+        }
+        if let Some(minted) = mint_workspace_nonce() {
+            assert!(workspace_nonce_ok(&minted));
+        }
+    }
+
+    #[test]
+    fn workspace_form_ready_requires_published_target_and_document_version() {
+        let target = workspace_target("hr", "leave-form");
+        assert!(workspace_form_ready(true, target.as_ref(), "7"));
+        assert!(!workspace_form_ready(false, target.as_ref(), "7"));
+        assert!(!workspace_form_ready(true, None, "7"));
+        assert!(!workspace_form_ready(true, target.as_ref(), "0"));
+        assert!(!workspace_form_ready(true, target.as_ref(), ""));
+        assert!(!workspace_form_ready(true, target.as_ref(), "many"));
+        assert!(workspace_form_ready(
+            true,
+            target.as_ref(),
+            &erpx_client::legal_wire::SAFE_INT.to_string()
+        ));
+        assert!(!workspace_form_ready(
+            true,
+            target.as_ref(),
+            &(erpx_client::legal_wire::SAFE_INT + 1).to_string()
+        ));
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct SubmissionsProps {
+        port: PortRef,
+    }
+
+    fn submissions_root(props: SubmissionsProps) -> Element {
+        SubmissionsPanel(props.port.0)
     }
 }

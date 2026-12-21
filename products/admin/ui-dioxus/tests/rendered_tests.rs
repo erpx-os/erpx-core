@@ -1,18 +1,25 @@
-use std::sync::Arc;
+use std::any::Any;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
-use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId};
 use dioxus::prelude::*;
 use erpx_admin_product_ui::port::{
     Access, AccountInvitation, AdminError, AdminPort, Agent, AgentVersion, Assignment,
+    AssignmentChange,
     BillingAccount, BillingAudit,
     BillingCost, BillingEnrollment, BillingInvoice, BillingJob, BillingPeriod, BillingPlan,
     BillingWorkspace, BrandActive, BrandCategory, BrandDraft, BrandEvent, BrandIdentity,
     BrandLock, BrandMedia, BrandVersion, BrandWorkspace, EvidenceWorkspace, Fut,
-    GovernanceWorkspace, IamAssignment, IamRole, IamWorkspace, Invocation, OperationsWorkspace,
+    GovernanceWorkspace, IamAssignment, IamChange, IamRole, IamWorkspace, Invocation,
+    InvitationReceipt,
+    OperationsWorkspace,
     PlatformDeadLetterRow, PlatformHoldingOp, PlatformProvisionRow, PlatformSlot, Pool,
     ReadinessEvidenceEntry, ReadinessEvidenceFile, ReadinessGate, ReadinessInputs,
     ReadinessRelease, ReadinessScope, ReadinessWorkspace, RecordDetail,
-    RecordKind, Session, TechnologyApplication, TechnologyOperation, TechnologyWorkspace,
+    RecordKind, Session, SessionAction, SessionChange, TechnologyApplication,
+    TechnologyOperation, TechnologyWorkspace,
 };
 use erpx_admin_product_ui::screens::{
     AgentRecord, AssignmentRecord, BillingCostRecord, BillingStatementRecord,
@@ -113,6 +120,65 @@ fn readiness_root(props: RootProps) -> Element {
 
 fn operations_root(props: RootProps) -> Element {
     OperationsWorkspaceScreen(props.port.0, props.holding_slug)
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct SwitchProps {
+    old: Port,
+    next: Port,
+    holding_slug: String,
+    id: String,
+}
+
+fn switchable_session_root(props: SwitchProps) -> Element {
+    let first = props.old.clone();
+    let mut current = use_signal(move || first.clone());
+    let next = props.next.clone();
+    let on_switch = Callback::new(move |_: MouseEvent| {
+        let mut current = current;
+        current.set(next.clone());
+    });
+    let here = current.read().clone();
+    rsx! {
+        div {
+            button { class: "ad-btn ad-btn-ghost", onclick: on_switch, "Switch actor" }
+            {SessionRecord(here.0, props.holding_slug.clone(), props.id.clone())}
+        }
+    }
+}
+
+fn switchable_assignment_root(props: SwitchProps) -> Element {
+    let first = props.old.clone();
+    let mut current = use_signal(move || first.clone());
+    let next = props.next.clone();
+    let on_switch = Callback::new(move |_: MouseEvent| {
+        let mut current = current;
+        current.set(next.clone());
+    });
+    let here = current.read().clone();
+    rsx! {
+        div {
+            button { class: "ad-btn ad-btn-ghost", onclick: on_switch, "Switch actor" }
+            {AssignmentRecord(here.0, props.holding_slug.clone(), props.id.clone())}
+        }
+    }
+}
+
+fn switchable_iam_assignment_root(props: SwitchProps) -> Element {
+    let first = props.old.clone();
+    let mut current = use_signal(move || first.clone());
+    let next = props.next.clone();
+    let on_switch = Callback::new(move |_: MouseEvent| {
+        let mut current = current;
+        current.set(next.clone());
+    });
+    let here = current.read().clone();
+    rsx! {
+        div {
+            button { class: "ad-btn ad-btn-ghost", onclick: on_switch, "Switch actor" }
+            {IamAssignmentRecord(here.0, props.holding_slug.clone(), props.id.clone())}
+        }
+    }
 }
 
 fn sample_operations_workspace() -> OperationsWorkspace {
@@ -216,6 +282,660 @@ fn render<P: Clone + PartialEq + 'static>(root: fn(P) -> Element, props: P) -> R
         }
     }
     out
+}
+
+struct El {
+    tag: String,
+    text: String,
+    attrs: Vec<(String, String)>,
+    on: Vec<String>,
+    kids: Vec<usize>,
+    parent: Option<usize>,
+}
+
+impl El {
+    fn blank(tag: &str) -> Self {
+        Self {
+            tag: tag.to_owned(),
+            text: String::new(),
+            attrs: Vec::new(),
+            on: Vec::new(),
+            kids: Vec::new(),
+            parent: None,
+        }
+    }
+}
+
+struct Tree {
+    els: Vec<El>,
+    by_id: HashMap<usize, usize>,
+    stack: Vec<usize>,
+}
+
+impl Tree {
+    fn new() -> Self {
+        Self {
+            els: vec![El::blank("#root")],
+            by_id: HashMap::from([(0, 0)]),
+            stack: Vec::new(),
+        }
+    }
+
+    fn top(&self) -> usize {
+        *self.stack.last().expect("mutation stack")
+    }
+
+    fn detach(&mut self, idx: usize) {
+        if let Some(parent) = self.els[idx].parent.take() {
+            self.els[parent].kids.retain(|kid| *kid != idx);
+        }
+    }
+
+    fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+        for (offset, item) in items.iter().enumerate() {
+            self.detach(*item);
+            self.els[*item].parent = Some(parent);
+            self.els[parent].kids.insert(at + offset, *item);
+        }
+    }
+
+    fn clone_sub(&mut self, idx: usize) -> usize {
+        let src = &self.els[idx];
+        let copy = El {
+            tag: src.tag.clone(),
+            text: src.text.clone(),
+            attrs: src.attrs.clone(),
+            on: src.on.clone(),
+            kids: Vec::new(),
+            parent: None,
+        };
+        let at = self.els.len();
+        self.els.push(copy);
+        let kids = self.els[idx].kids.clone();
+        for kid in kids {
+            let kid_copy = self.clone_sub(kid);
+            self.els[kid_copy].parent = Some(at);
+            self.els[at].kids.push(kid_copy);
+        }
+        at
+    }
+
+    fn apply(&mut self, mutations: Mutations) {
+        for edit in mutations.edits {
+            match edit {
+                Mutation::PushId { id } => {
+                    let node = self.by_id[&id.raw()];
+                    self.stack.push(node);
+                }
+                Mutation::SetId { id } => {
+                    let node = self.top();
+                    self.by_id.insert(id.raw(), node);
+                }
+                Mutation::Child { index } => {
+                    let parent = self.top();
+                    let kid = self.els[parent].kids[index];
+                    *self.stack.last_mut().expect("mutation stack") = kid;
+                }
+                Mutation::Pop => {
+                    self.stack.pop();
+                }
+                Mutation::CreateElement { tag, .. } => {
+                    let at = self.els.len();
+                    self.els.push(El::blank(&tag));
+                    self.stack.push(at);
+                }
+                Mutation::CreateText { value } => {
+                    let at = self.els.len();
+                    let mut el = El::blank("");
+                    el.text = value;
+                    self.els.push(el);
+                    self.stack.push(at);
+                }
+                Mutation::Clone => {
+                    let node = self.top();
+                    let copy = self.clone_sub(node);
+                    *self.stack.last_mut().expect("mutation stack") = copy;
+                }
+                Mutation::AppendChildren { m } => {
+                    let parent_at = self.stack.len() - m - 1;
+                    let parent = self.stack[parent_at];
+                    let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                    let at = self.els[parent].kids.len();
+                    self.insert(parent, at, &items);
+                }
+                Mutation::ReplaceWith { m } => {
+                    let target_at = self.stack.len() - m - 1;
+                    let target = self.stack[target_at];
+                    let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                    self.stack.pop();
+                    if let Some(parent) = self.els[target].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == target)
+                            .expect("replace target");
+                        self.detach(target);
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertAfter { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor")
+                            + 1;
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertBefore { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor");
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::SetAttribute { name, value, .. } => {
+                    let node = self.top();
+                    let text = match value {
+                        AttributeValue::Text(found) => Some(found),
+                        AttributeValue::Int(found) => Some(found.to_string()),
+                        AttributeValue::Float(found) => Some(found.to_string()),
+                        AttributeValue::Bool(found) => Some(found.to_string()),
+                        AttributeValue::None | AttributeValue::Any(_) | AttributeValue::Listener(_) => None,
+                    };
+                    self.els[node].attrs.retain(|(key, _)| *key != name);
+                    if let Some(text) = text {
+                        self.els[node].attrs.push((name, text));
+                    }
+                }
+                Mutation::SetText { value } => {
+                    let node = self.top();
+                    self.els[node].text = value;
+                    let kids = std::mem::take(&mut self.els[node].kids);
+                    for kid in kids {
+                        self.els[kid].parent = None;
+                    }
+                }
+                Mutation::NewEventListener { name } => {
+                    let node = self.top();
+                    if !self.els[node].on.contains(&name) {
+                        self.els[node].on.push(name);
+                    }
+                }
+                Mutation::RemoveEventListener { name } => {
+                    let node = self.top();
+                    self.els[node].on.retain(|on| *on != name);
+                }
+                Mutation::Remove => {
+                    if let Some(node) = self.stack.pop() {
+                        self.detach(node);
+                    }
+                }
+            }
+        }
+    }
+
+    fn text_of(&self, idx: usize) -> String {
+        let mut out = self.els[idx].text.clone();
+        for kid in self.els[idx].kids.clone() {
+            out.push_str(&self.text_of(kid));
+        }
+        out
+    }
+
+    fn id_of(&self, idx: usize) -> Option<ElementId> {
+        self.by_id
+            .iter()
+            .find(|(_, node)| **node == idx)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+    }
+}
+
+fn live_els(tree: &Tree) -> Vec<usize> {
+    fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+        out.push(idx);
+        for kid in tree.els[idx].kids.clone() {
+            walk(tree, kid, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(tree, 0, &mut out);
+    out
+}
+
+fn field_id(tree: &Tree, html_id: &str) -> ElementId {
+    let idx = live_els(tree)
+        .into_iter()
+        .find(|idx| {
+            tree.els[*idx]
+                .attrs
+                .iter()
+                .any(|(key, value)| key == "id" && value == html_id)
+        })
+        .expect("field not found");
+    tree.id_of(idx).expect("field element id")
+}
+
+fn button_id(tree: &Tree, needle: &str) -> ElementId {
+    let idx = live_els(tree)
+        .into_iter()
+        .find(|idx| tree.els[*idx].tag == "button" && tree.text_of(*idx).contains(needle))
+        .expect("button not found");
+    tree.id_of(idx).expect("button element id")
+}
+
+fn view_idx(tree: &Tree, row: &str) -> Option<usize> {
+    live_els(tree).into_iter().find(|idx| {
+        tree.els[*idx].tag == "button"
+            && tree.text_of(*idx) == "View"
+            && {
+                let mut cur = tree.els[*idx].parent;
+                let mut found = false;
+                while let Some(p) = cur {
+                    if tree.els[p].tag == "li" {
+                        found = tree.text_of(p).contains(row);
+                        break;
+                    }
+                    cur = tree.els[p].parent;
+                }
+                found
+            }
+    })
+}
+
+fn view_button_id(tree: &Tree, row: &str) -> ElementId {
+    let idx = view_idx(tree, row).expect("view button not found");
+    tree.id_of(idx).expect("view button element id")
+}
+
+fn overlay_idx(tree: &Tree) -> Option<usize> {
+    live_els(tree).into_iter().find(|idx| {
+        let el = &tree.els[*idx];
+        el.tag == "aside"
+            && el.attrs.iter().any(|(key, value)| {
+                (key == "role" && value == "dialog")
+                    || (key == "class" && value.contains("ad-overlay"))
+            })
+    })
+}
+
+fn overlay_id(tree: &Tree) -> Option<ElementId> {
+    overlay_idx(tree).and_then(|idx| tree.id_of(idx))
+}
+
+fn root_idx(tree: &Tree) -> Option<usize> {
+    live_els(tree).into_iter().find(|idx| {
+        let el = &tree.els[*idx];
+        el.tag == "div"
+            && el.attrs
+                .iter()
+                .any(|(key, value)| key == "class" && value == "ad-root")
+    })
+}
+
+fn root_id(tree: &Tree) -> Option<ElementId> {
+    root_idx(tree).and_then(|idx| tree.id_of(idx))
+}
+
+fn esc_ready(tree: &Tree, row: &str) -> bool {
+    let Some(dialog) = overlay_idx(tree) else {
+        return false;
+    };
+    if tree.els[dialog]
+        .attrs
+        .iter()
+        .any(|(key, _)| key == "tabindex" || key == "autofocus")
+    {
+        return true;
+    }
+    let Some(view) = view_idx(tree, row) else {
+        return false;
+    };
+    let mut cur = Some(view);
+    while let Some(idx) = cur {
+        if tree.els[idx].on.iter().any(|on| on == "keydown") {
+            return true;
+        }
+        cur = tree.els[idx].parent;
+    }
+    false
+}
+
+struct Gate {
+    open: Mutex<bool>,
+    waker: Mutex<Option<std::task::Waker>>,
+}
+
+impl Gate {
+    fn shut() -> Self {
+        Self {
+            open: Mutex::new(false),
+            waker: Mutex::new(None),
+        }
+    }
+
+    fn release(&self) {
+        *self.open.lock().expect("gate lock") = true;
+        if let Some(waker) = self.waker.lock().expect("gate lock").take() {
+            waker.wake();
+        }
+    }
+
+    async fn wait(&self) {
+        std::future::poll_fn(|cx| {
+            if *self.open.lock().expect("gate lock") {
+                return std::task::Poll::Ready(());
+            }
+            *self.waker.lock().expect("gate lock") = Some(cx.waker().clone());
+            if *self.open.lock().expect("gate lock") {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        })
+        .await;
+    }
+}
+
+struct FormText {
+    value: String,
+}
+
+impl dioxus::html::HasFileData for FormText {
+    fn files(&self) -> Vec<dioxus::html::FileData> {
+        Vec::new()
+    }
+}
+
+impl dioxus::html::HasFormData for FormText {
+    fn value(&self) -> String {
+        self.value.clone()
+    }
+
+    fn valid(&self) -> bool {
+        true
+    }
+
+    fn values(&self) -> Vec<(String, dioxus::html::FormValue)> {
+        vec![(
+            "value".to_owned(),
+            dioxus::html::FormValue::Text(self.value.clone()),
+        )]
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct Click;
+
+impl dioxus::html::InteractionLocation for Click {
+    fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
+        dioxus::html::geometry::ClientPoint::new(0.0, 0.0)
+    }
+
+    fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
+        dioxus::html::geometry::ScreenPoint::new(0.0, 0.0)
+    }
+
+    fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
+        dioxus::html::geometry::PagePoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::InteractionElementOffset for Click {
+    fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
+        dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::ModifiersInteraction for Click {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        dioxus::html::Modifiers::empty()
+    }
+}
+
+impl dioxus::html::PointerInteraction for Click {
+    fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
+        None
+    }
+
+    fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
+        dioxus::html::input_data::MouseButtonSet::empty()
+    }
+}
+
+impl dioxus::html::HasMouseData for Click {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct KeyData {
+    key: dioxus::html::Key,
+    code: dioxus::html::Code,
+}
+
+impl dioxus::html::ModifiersInteraction for KeyData {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        dioxus::html::Modifiers::empty()
+    }
+}
+
+impl dioxus::html::HasKeyboardData for KeyData {
+    fn key(&self) -> dioxus::html::Key {
+        self.key.clone()
+    }
+
+    fn code(&self) -> dioxus::html::Code {
+        self.code
+    }
+
+    fn location(&self) -> dioxus::html::Location {
+        dioxus::html::Location::Standard
+    }
+
+    fn is_auto_repeating(&self) -> bool {
+        false
+    }
+
+    fn is_composing(&self) -> bool {
+        false
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct Conv;
+
+impl dioxus::html::HtmlEventConverter for Conv {
+    fn convert_animation_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::AnimationData { panic!("unsupported") }
+    fn convert_before_input_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::BeforeInputData { panic!("unsupported") }
+    fn convert_cancel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData { panic!("unsupported") }
+    fn convert_clipboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ClipboardData { panic!("unsupported") }
+    fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
+    fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
+    fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
+    fn convert_form_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData {
+        let data = e.downcast::<FormText>().expect("form text events carry text");
+        dioxus::html::FormData::new(FormText {
+            value: data.value.clone(),
+        })
+    }
+    fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
+    fn convert_keyboard_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData {
+        let data = e.downcast::<KeyData>().expect("key events carry key data");
+        dioxus::html::KeyboardData::new(KeyData {
+            key: data.key.clone(),
+            code: data.code,
+        })
+    }
+    fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
+    fn convert_mounted_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData { panic!("unsupported") }
+    fn convert_mouse_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
+        let _ = e.downcast::<Click>().expect("click events carry click data");
+        dioxus::html::MouseData::new(Click)
+    }
+    fn convert_pointer_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData { panic!("unsupported") }
+    fn convert_resize_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData { panic!("unsupported") }
+    fn convert_scroll_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData { panic!("unsupported") }
+    fn convert_selection_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::SelectionData { panic!("unsupported") }
+    fn convert_toggle_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData { panic!("unsupported") }
+    fn convert_touch_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData { panic!("unsupported") }
+    fn convert_transition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TransitionData { panic!("unsupported") }
+    fn convert_visible_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::VisibleData { panic!("unsupported") }
+    fn convert_wheel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData { panic!("unsupported") }
+}
+
+fn install_converter() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| dioxus::html::set_event_converter(Box::new(Conv)));
+}
+
+struct Live {
+    dom: VirtualDom,
+    tree: Tree,
+}
+
+impl Live {
+    fn start(root: fn(RootProps) -> Element, fake: Fake, id: &str) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(root, props(fake, id)),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn start_switchable(switch: SwitchProps) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(switchable_session_root, switch),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn start_switchable_assignment(switch: SwitchProps) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(switchable_assignment_root, switch),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn start_switchable_iam_assignment(switch: SwitchProps) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(switchable_iam_assignment_root, switch),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..64 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            if done {
+                break;
+            }
+        }
+    }
+
+    fn dispatch(&mut self, id: ElementId) {
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(Box::new(Click))) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, "click", event, id);
+        self.settle();
+    }
+
+    fn click(&mut self, needle: &str) {
+        let id = button_id(&self.tree, needle);
+        self.dispatch(id);
+    }
+
+    fn fill(&mut self, html_id: &str, value: &str) {
+        let id = field_id(&self.tree, html_id);
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+                value: value.to_owned(),
+            }))) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, "input", event, id);
+        self.settle();
+    }
+
+    fn click_view(&mut self, row: &str) {
+        let id = view_button_id(&self.tree, row);
+        self.dispatch(id);
+    }
+
+    fn press_overlay(&mut self, key: dioxus::html::Key, code: dioxus::html::Code) {
+        overlay_id(&self.tree).expect("assignment overlay dialog");
+        let id = root_id(&self.tree).expect("admin root");
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(Box::new(KeyData {
+                key,
+                code,
+            }))) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, "keydown", event, id);
+        self.settle();
+    }
+
+    fn escape_overlay(&mut self) {
+        self.press_overlay(
+            dioxus::html::Key::Named(dioxus::html::NamedKey::Escape),
+            dioxus::html::Code::Escape,
+        );
+    }
+
+    fn showing(&self, needle: &str) -> bool {
+        self.tree.text_of(0).contains(needle)
+    }
 }
 
 fn assert_has(rendered: &Rendered, needle: &str) {
@@ -751,6 +1471,13 @@ struct Fake {
     access: Access,
     fail: Option<AdminError>,
     pending: bool,
+    invitation_writes: Arc<Mutex<Vec<String>>>,
+    invitation_write_hangs: bool,
+    session_gate: Option<Arc<Gate>>,
+    session_writes: Arc<Mutex<Vec<String>>>,
+    assignment_writes: Arc<Mutex<Vec<String>>>,
+    iam_assignment_writes: Arc<Mutex<Vec<String>>>,
+    governance_reads: Arc<Mutex<usize>>,
 }
 
 impl Fake {
@@ -782,6 +1509,13 @@ impl Fake {
             },
             fail: None,
             pending: false,
+            invitation_writes: Arc::new(Mutex::new(Vec::new())),
+            invitation_write_hangs: false,
+            session_gate: None,
+            session_writes: Arc::new(Mutex::new(Vec::new())),
+            assignment_writes: Arc::new(Mutex::new(Vec::new())),
+            iam_assignment_writes: Arc::new(Mutex::new(Vec::new())),
+            governance_reads: Arc::new(Mutex::new(0)),
         }
     }
 
@@ -892,6 +1626,13 @@ impl Fake {
             },
             fail: None,
             pending: false,
+            invitation_writes: Arc::new(Mutex::new(Vec::new())),
+            invitation_write_hangs: false,
+            session_gate: None,
+            session_writes: Arc::new(Mutex::new(Vec::new())),
+            assignment_writes: Arc::new(Mutex::new(Vec::new())),
+            iam_assignment_writes: Arc::new(Mutex::new(Vec::new())),
+            governance_reads: Arc::new(Mutex::new(0)),
         }
     }
 
@@ -907,9 +1648,20 @@ impl AdminPort for Fake {
         if self.pending {
             return Box::pin(std::future::pending());
         }
+        let gate = if matches!(kind, RecordKind::AgentSession) {
+            self.session_gate.clone()
+        } else {
+            None
+        };
         if let Some(error) = &self.fail {
             let error = error.clone();
-            return Box::pin(async move { Err(error) });
+            let gate = gate.clone();
+            return Box::pin(async move {
+                if let Some(gate) = gate {
+                    gate.wait().await;
+                }
+                Err(error)
+            });
         }
         let found = match kind {
             RecordKind::AgentInvocation => self
@@ -978,6 +1730,9 @@ impl AdminPort for Fake {
                 | RecordKind::BillingStatement
         );
         Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.wait().await;
+            }
             if !supported {
                 return Err(AdminError::Unavailable(format!(
                     "{} record read is not available in this workspace.",
@@ -1008,6 +1763,7 @@ impl AdminPort for Fake {
     }
 
     fn get_governance_workspace<'a>(&'a self) -> Fut<'a, GovernanceWorkspace> {
+        *self.governance_reads.lock().unwrap() += 1;
         if self.pending {
             return Box::pin(std::future::pending());
         }
@@ -1056,6 +1812,46 @@ impl AdminPort for Fake {
                 return Err(error);
             }
             Ok(found)
+        })
+    }
+
+    fn retry_invitation<'a>(
+        &'a self,
+        person_id: &'a str,
+        invitation_id: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, InvitationReceipt> {
+        self.invitation_writes
+            .lock()
+            .unwrap()
+            .push(format!("retry:{person_id}:{invitation_id}:{key}"));
+        if self.invitation_write_hangs {
+            return Box::pin(std::future::pending());
+        }
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "invitation delivery outcome unknown".into(),
+            ))
+        })
+    }
+
+    fn revoke_invitation<'a>(
+        &'a self,
+        person_id: &'a str,
+        invitation_id: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, InvitationReceipt> {
+        self.invitation_writes
+            .lock()
+            .unwrap()
+            .push(format!("revoke:{person_id}:{invitation_id}:{key}"));
+        if self.invitation_write_hangs {
+            return Box::pin(std::future::pending());
+        }
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "invitation revoke outcome unknown".into(),
+            ))
         })
     }
 
@@ -1124,6 +1920,67 @@ impl AdminPort for Fake {
                 Some(error) => Err(error),
                 None => Ok(access),
             }
+        })
+    }
+
+    fn change_session<'a>(
+        &'a self,
+        id: &'a str,
+        action: SessionAction,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, SessionChange> {
+        self.session_writes.lock().unwrap().push(format!(
+            "{id}:{}:{expected_version}:{reason}:{key}",
+            action.as_str()
+        ));
+        Box::pin(async move {
+            Ok(SessionChange {
+                id: id.to_owned(),
+                action,
+                version: expected_version + 1,
+            })
+        })
+    }
+
+    fn change_assignment<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, AssignmentChange> {
+        self.assignment_writes
+            .lock()
+            .unwrap()
+            .push(format!("{id}:{expected_version}:{reason}:{key}"));
+        Box::pin(async move {
+            Ok(AssignmentChange {
+                id: id.to_owned(),
+                status: "revoked".to_owned(),
+                version: expected_version + 1,
+            })
+        })
+    }
+
+    fn revoke_iam_assignment<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, IamChange> {
+        self.iam_assignment_writes
+            .lock()
+            .unwrap()
+            .push(format!("{id}:{expected_version}:{reason}:{key}"));
+        Box::pin(async move {
+            Ok(IamChange {
+                id: id.to_owned(),
+                status: "revoked".to_owned(),
+                version: expected_version + 1,
+            })
         })
     }
 
@@ -1210,6 +2067,51 @@ fn evidence_workspace_pending_shows_loading() {
     assert_has(&rendered, "Loading…");
     assert_lacks(&rendered, "Invocations");
     assert_lacks(&rendered, "165 tok");
+}
+
+#[test]
+fn evidence_workspace_navigation_denied_and_stale_clear_sensitive_state() {
+    let mut live = Live::start(evidence_root, Fake::sample(), "");
+    assert!(live.showing("View"));
+    assert!(live.showing("165 tok"));
+    assert!(live.showing("ai-1"));
+    assert!(live.showing("s-1"));
+    assert!(!live.showing("Back to Agent evidence"));
+    assert!(!live.showing("No permission"));
+    live.click_view("ai-1");
+    assert!(live.showing("Back to Agent evidence"));
+    assert!(live.showing("Agent invocation"));
+    assert!(live.showing("t-1"));
+    assert!(live.showing("165 tok"));
+    assert!(!live.showing("Invocations"));
+    live.click("Back to Agent evidence");
+    assert!(live.showing("Invocations"));
+    assert!(live.showing("View"));
+    assert!(!live.showing("Agent invocation"));
+
+    let denied = render(
+        evidence_root,
+        props(Fake::failing(AdminError::Forbidden), ""),
+    );
+    assert_has(&denied, "No permission");
+    assert_has(
+        &denied,
+        "You don't have permission to do this in this workspace.",
+    );
+    assert_lacks(&denied, "View");
+    assert_lacks(&denied, "165 tok");
+    assert_lacks(&denied, "Invocations");
+    assert_lacks(&denied, "Back to Agent evidence");
+
+    let stale = render(
+        evidence_root,
+        props(Fake::failing(AdminError::Unauthorized), ""),
+    );
+    assert_has(&stale, "Sign-in required");
+    assert_has(&stale, "session has expired");
+    assert_lacks(&stale, "View");
+    assert_lacks(&stale, "165 tok");
+    assert_lacks(&stale, "Invocations");
 }
 
 #[test]
@@ -1324,6 +2226,46 @@ fn pool_record_not_found_shows_empty_state() {
 }
 
 #[test]
+fn pool_record_denied_and_stale_suppress_actions() {
+    let ok = render(pool_root, props(Fake::sample(), "pool-1"));
+    assert_has(&ok, "Support agents");
+    assert_has(&ok, "Retire pool");
+    assert_has(&ok, "Replace members");
+    assert_lacks(&ok, "cannot change them");
+
+    let denied = render(
+        pool_root,
+        props(Fake::failing(AdminError::Forbidden), "pool-1"),
+    );
+    assert_has(&denied, "No permission");
+    assert_has(
+        &denied,
+        "You don't have permission to do this in this workspace.",
+    );
+    assert_lacks(&denied, "Retire pool");
+    assert_lacks(&denied, "Replace members");
+    assert_lacks(&denied, "Support agents");
+
+    let stale = render(
+        pool_root,
+        props(Fake::failing(AdminError::Unauthorized), "pool-1"),
+    );
+    assert_has(&stale, "Sign-in required");
+    assert_has(&stale, "session has expired");
+    assert_lacks(&stale, "Retire pool");
+    assert_lacks(&stale, "Replace members");
+    assert_lacks(&stale, "Support agents");
+
+    let view = render(pool_root, props(Fake::view_only(), "pool-1"));
+    assert_has(&view, "Support agents");
+    assert_has(
+        &view,
+        "Your role can view agent pools but cannot change them",
+    );
+    assert_has(&view, "ai.manage permission");
+}
+
+#[test]
 fn assignment_record_renders_detail_and_revoke() {
     let rendered = render(assignment_root, props(Fake::sample(), "asg-1"));
     assert_has(&rendered, "Agent assignment");
@@ -1340,6 +2282,44 @@ fn assignment_record_not_found_shows_empty_state() {
     assert_has(&rendered, "Agent assignment not found");
     assert_has(&rendered, "That record was not found.");
     assert_lacks(&rendered, "Revoke assignment");
+}
+
+#[test]
+fn assignment_record_denied_and_stale_suppress_revoke() {
+    let ok = render(assignment_root, props(Fake::sample(), "asg-1"));
+    assert_has(&ok, "/finance/invoices");
+    assert_has(&ok, "Revoke assignment");
+    assert_lacks(&ok, "Assignment changes need the ai.manage permission");
+
+    let denied = render(
+        assignment_root,
+        props(Fake::failing(AdminError::Forbidden), "asg-1"),
+    );
+    assert_has(&denied, "No permission");
+    assert_has(
+        &denied,
+        "You don't have permission to do this in this workspace.",
+    );
+    assert_lacks(&denied, "Revoke assignment");
+    assert_lacks(&denied, "/finance/invoices");
+    assert_lacks(&denied, "Desk assistant");
+
+    let stale = render(
+        assignment_root,
+        props(Fake::failing(AdminError::Unauthorized), "asg-1"),
+    );
+    assert_has(&stale, "Sign-in required");
+    assert_has(&stale, "session has expired");
+    assert_lacks(&stale, "Revoke assignment");
+    assert_lacks(&stale, "/finance/invoices");
+
+    let view = render(assignment_root, props(Fake::view_only(), "asg-1"));
+    assert_has(&view, "/finance/invoices");
+    assert_has(
+        &view,
+        "Your role can view agent assignments but cannot change them",
+    );
+    assert_has(&view, "ai.manage permission");
 }
 
 #[test]
@@ -1362,6 +2342,44 @@ fn version_record_not_found_shows_empty_state() {
     assert_has(&rendered, "Agent version not found");
     assert_has(&rendered, "That record was not found.");
     assert_lacks(&rendered, "Approve version");
+}
+
+#[test]
+fn version_record_denied_and_stale_suppress_actions() {
+    let ok = render(version_root, props(Fake::sample(), "ver-1"));
+    assert_has(&ok, "Desk assistant");
+    assert_has(&ok, "Approve version");
+    assert_lacks(&ok, "cannot change them");
+
+    let denied = render(
+        version_root,
+        props(Fake::failing(AdminError::Forbidden), "ver-1"),
+    );
+    assert_has(&denied, "No permission");
+    assert_has(
+        &denied,
+        "You don't have permission to do this in this workspace.",
+    );
+    assert_lacks(&denied, "Approve version");
+    assert_lacks(&denied, "Reject version");
+    assert_lacks(&denied, "Desk assistant");
+
+    let stale = render(
+        version_root,
+        props(Fake::failing(AdminError::Unauthorized), "ver-1"),
+    );
+    assert_has(&stale, "Sign-in required");
+    assert_has(&stale, "session has expired");
+    assert_lacks(&stale, "Approve version");
+    assert_lacks(&stale, "Desk assistant");
+
+    let view = render(version_root, props(Fake::view_only(), "ver-1"));
+    assert_has(&view, "Desk assistant");
+    assert_has(
+        &view,
+        "Your role can view agent versions but cannot change them",
+    );
+    assert_has(&view, "ai.manage permission");
 }
 
 #[test]
@@ -1453,6 +2471,187 @@ fn governance_workspace_pending_shows_loading() {
     assert_has(&rendered, "Agent governance");
     assert_has(&rendered, "Loading…");
     assert_lacks(&rendered, "New agent");
+}
+
+#[test]
+fn governance_workspace_navigation_denied_and_stale_clear_sensitive_state() {
+    let mut live = Live::start(governance_root, Fake::sample(), "");
+    assert!(live.showing("View"));
+    assert!(live.showing("Support agents"));
+    assert!(live.showing("Desk assistant"));
+    assert!(!live.showing("Back to Agent governance"));
+    assert!(!live.showing("No permission"));
+    live.click_view("pool-1");
+    assert!(live.showing("Back to Agent governance"));
+    assert!(live.showing("Retire pool"));
+    assert!(live.showing("Support agents"));
+    assert!(!live.showing("New agent"));
+    live.click("Back to Agent governance");
+    assert!(live.showing("Agent governance"));
+    assert!(live.showing("New agent"));
+    assert!(live.showing("View"));
+    assert!(!live.showing("Retire pool"));
+
+    let denied = render(
+        governance_root,
+        props(Fake::failing(AdminError::Forbidden), ""),
+    );
+    assert_has(&denied, "No permission");
+    assert_has(
+        &denied,
+        "You don't have permission to do this in this workspace.",
+    );
+    assert_lacks(&denied, "View");
+    assert_lacks(&denied, "Support agents");
+    assert_lacks(&denied, "Desk assistant");
+    assert_lacks(&denied, "New agent");
+    assert_lacks(&denied, "Back to Agent governance");
+
+    let stale = render(
+        governance_root,
+        props(Fake::failing(AdminError::Unauthorized), ""),
+    );
+    assert_has(&stale, "Sign-in required");
+    assert_has(&stale, "session has expired");
+    assert_lacks(&stale, "View");
+    assert_lacks(&stale, "Support agents");
+    assert_lacks(&stale, "New agent");
+}
+
+#[test]
+fn assignment_overlay_escape_dismisses_and_refreshes_list() {
+    let mut fake = Fake::sample();
+    let reads = fake.governance_reads.clone();
+    let writes = fake.assignment_writes.clone();
+    let mut live = Live::start(governance_root, fake, "");
+    assert!(live.showing("Agent assignments"));
+    assert!(live.showing("active · /finance/invoices"));
+    assert!(overlay_id(&live.tree).is_none());
+    live.click_view("/finance/invoices");
+    assert!(live.showing("Agent assignments"));
+    assert!(live.showing("Revoke assignment"));
+    assert!(overlay_id(&live.tree).is_some());
+    assert!(esc_ready(&live.tree, "/finance/invoices"));
+    live.fill("ad-assignment-reason", "revoke assignment via escape");
+    live.click("Revoke assignment");
+    assert!(live.showing("Assignment revoked saved — version 2."));
+    assert_eq!(writes.lock().unwrap().len(), 1);
+    assert!(writes.lock().unwrap()[0].starts_with("asg-1:1:revoke assignment via escape:"));
+    let before = *reads.lock().unwrap();
+    live.escape_overlay();
+    assert!(overlay_id(&live.tree).is_none());
+    assert!(!live.showing("Revoke assignment"));
+    assert!(!live.showing("Assignment revoked saved"));
+    assert!(live.showing("Agent assignments"));
+    assert!(live.showing("active · /finance/invoices"));
+    assert!(live.showing("New agent"));
+    assert!(view_idx(&live.tree, "/finance/invoices").is_some());
+    assert!(*reads.lock().unwrap() > before);
+    assert_eq!(writes.lock().unwrap().len(), 1);
+
+    let stale = Live::start(
+        governance_root,
+        Fake::failing(AdminError::Unauthorized),
+        "",
+    );
+    assert!(overlay_id(&stale.tree).is_none());
+    assert!(view_idx(&stale.tree, "/finance/invoices").is_none());
+    assert!(stale.showing("Sign-in required"));
+    assert!(!stale.showing("Agent assignments"));
+    assert!(!stale.showing("/finance/invoices"));
+    assert!(!stale.showing("Revoke assignment"));
+}
+
+#[test]
+fn assignment_drawer_escape_without_write_dismisses_and_refreshes_list() {
+    let mut fake = Fake::sample();
+    let reads = fake.governance_reads.clone();
+    let writes = fake.assignment_writes.clone();
+    let mut live = Live::start(governance_root, fake, "");
+    assert!(live.showing("active · /finance/invoices"));
+    assert!(overlay_id(&live.tree).is_none());
+    live.click_view("/finance/invoices");
+    assert!(overlay_id(&live.tree).is_some());
+    assert!(live.showing("Revoke assignment"));
+    assert!(esc_ready(&live.tree, "/finance/invoices"));
+    live.fill("ad-assignment-reason", "discard assignment draft");
+    live.press_overlay(
+        dioxus::html::Key::Named(dioxus::html::NamedKey::Enter),
+        dioxus::html::Code::Enter,
+    );
+    assert!(overlay_id(&live.tree).is_some());
+    assert!(live.showing("Revoke assignment"));
+    let before = *reads.lock().unwrap();
+    live.escape_overlay();
+    assert!(overlay_id(&live.tree).is_none());
+    assert!(!live.showing("Revoke assignment"));
+    assert!(live.showing("Agent assignments"));
+    assert!(live.showing("active · /finance/invoices"));
+    assert!(live.showing("New agent"));
+    assert!(view_idx(&live.tree, "/finance/invoices").is_some());
+    assert!(*reads.lock().unwrap() > before);
+    assert_eq!(writes.lock().unwrap().len(), 0);
+    live.click_view("/finance/invoices");
+    assert!(overlay_id(&live.tree).is_some());
+    assert!(live.showing("Revoke assignment"));
+    live.escape_overlay();
+    assert!(overlay_id(&live.tree).is_none());
+    assert!(!live.showing("Revoke assignment"));
+    assert!(live.showing("New agent"));
+    assert_eq!(writes.lock().unwrap().len(), 0);
+}
+
+#[test]
+fn assignment_drawer_view_only_rejects_revoke_write_and_escape_dismisses() {
+    let mut fake = Fake::view_only();
+    let writes = fake.assignment_writes.clone();
+    let mut live = Live::start(governance_root, fake, "");
+    live.click_view("/finance/invoices");
+    assert!(overlay_id(&live.tree).is_some());
+    assert!(live.showing("Revoke assignment"));
+    assert!(live.showing("Your role can view agent assignments but cannot change them"));
+    assert!(live.showing("ai.manage permission"));
+    live.fill("ad-assignment-reason", "revoke inaccessible assignment");
+    live.click("Revoke assignment");
+    assert_eq!(writes.lock().unwrap().len(), 0);
+    assert!(!live.showing("saved — version"));
+    assert!(overlay_id(&live.tree).is_some());
+    assert!(live.showing("Revoke assignment"));
+    live.escape_overlay();
+    assert!(overlay_id(&live.tree).is_none());
+    assert!(!live.showing("Revoke assignment"));
+    assert!(live.showing("active · /finance/invoices"));
+    assert!(live.showing("New agent"));
+    assert_eq!(writes.lock().unwrap().len(), 0);
+}
+
+#[test]
+fn assignment_drawer_denied_workspace_hides_assignment_row() {
+    let mut denied_fake = Fake::failing(AdminError::Forbidden);
+    let denied_writes = denied_fake.assignment_writes.clone();
+    let denied = Live::start(governance_root, denied_fake, "");
+    assert!(denied.showing("No permission"));
+    assert!(denied.showing("You don't have permission to do this in this workspace."));
+    assert!(overlay_id(&denied.tree).is_none());
+    assert!(view_idx(&denied.tree, "/finance/invoices").is_none());
+    assert!(!denied.showing("Agent assignments"));
+    assert!(!denied.showing("/finance/invoices"));
+    assert!(!denied.showing("Desk assistant"));
+    assert!(!denied.showing("Revoke assignment"));
+    assert_eq!(denied_writes.lock().unwrap().len(), 0);
+
+    let mut stale_fake = Fake::failing(AdminError::Unauthorized);
+    let stale_writes = stale_fake.assignment_writes.clone();
+    let stale = Live::start(governance_root, stale_fake, "");
+    assert!(stale.showing("Sign-in required"));
+    assert!(stale.showing("session has expired"));
+    assert!(overlay_id(&stale.tree).is_none());
+    assert!(view_idx(&stale.tree, "/finance/invoices").is_none());
+    assert!(!stale.showing("Agent assignments"));
+    assert!(!stale.showing("/finance/invoices"));
+    assert!(!stale.showing("Desk assistant"));
+    assert!(!stale.showing("Revoke assignment"));
+    assert_eq!(stale_writes.lock().unwrap().len(), 0);
 }
 
 #[test]
@@ -1647,6 +2846,37 @@ fn iam_workspace_owner_empty_invitations_shows_empty_state() {
     assert_has(&rendered, "Account invitations");
     assert_has(&rendered, "No account invitations yet.");
     assert_has(&rendered, "Send invitation");
+}
+
+#[test]
+fn iam_invitation_retry_while_pending_blocks_second_submit() {
+    let mut fake = iam_holding_owner();
+    fake.invitation_write_hangs = true;
+    let writes = fake.invitation_writes.clone();
+    let mut live = Live::start(iam_workspace_root, fake, "");
+    assert!(live.showing("Retry delivery"));
+    live.click("Retry delivery");
+    assert_eq!(writes.lock().unwrap().len(), 1);
+    assert!(live.showing("Saving…"));
+    live.click("Retry delivery");
+    live.click("Revoke invitation");
+    let writes = writes.lock().unwrap();
+    assert_eq!(writes.len(), 1);
+    assert!(writes[0].starts_with("retry:person-1:invite-1:"));
+}
+
+#[test]
+fn iam_invitation_retry_after_unknown_outcome_reuses_key() {
+    let fake = iam_holding_owner();
+    let writes = fake.invitation_writes.clone();
+    let mut live = Live::start(iam_workspace_root, fake, "");
+    live.click("Retry delivery");
+    assert!(live.showing("invitation delivery outcome unknown"));
+    assert_eq!(writes.lock().unwrap().len(), 1);
+    live.click("Retry delivery");
+    let writes = writes.lock().unwrap();
+    assert_eq!(writes.len(), 2);
+    assert_eq!(writes[0], writes[1]);
 }
 
 #[test]
@@ -2012,4 +3242,298 @@ fn operations_workspace_unauthorized_shows_sign_in() {
 fn operations_workspace_pending_shows_loading() {
     let rendered = render(operations_root, props(Fake::hanging(), ""));
     assert_has(&rendered, "Loading…");
+}
+
+fn session_row(user: &str, version: i64) -> Session {
+    Session {
+        user_id: user.to_owned(),
+        conversation_key: format!("conv-{user}"),
+        version,
+        ..sample_session()
+    }
+}
+
+fn session_switch(
+    old: Fake,
+    new: Fake,
+) -> (Live, Arc<Gate>, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<String>>>) {
+    let gate = Arc::new(Gate::shut());
+    let old_writes = old.session_writes.clone();
+    let new_writes = new.session_writes.clone();
+    let mut old = old;
+    old.session_gate = Some(gate.clone());
+    let live = Live::start_switchable(SwitchProps {
+        old: Port(Arc::new(old)),
+        next: Port(Arc::new(new)),
+        holding_slug: "acme".to_owned(),
+        id: "s-1".to_owned(),
+    });
+    (live, gate, old_writes, new_writes)
+}
+
+fn new_session_fake() -> Fake {
+    let mut fake = Fake::sample();
+    fake.evidence = Some(EvidenceWorkspace {
+        now: 1730002000000,
+        invocations: Vec::new(),
+        sessions: vec![session_row("new-actor-user", 7)],
+    });
+    fake
+}
+
+fn assert_new_session_scope(
+    live: &mut Live,
+    new_writes: &Arc<Mutex<Vec<String>>>,
+    old_writes: &Arc<Mutex<Vec<String>>>,
+) {
+    assert!(live.showing("new-actor-user"));
+    live.fill("ad-session-reason", "review needed for hold");
+    live.click("Place legal hold");
+    assert!(live.showing("Session hold saved — version 8."));
+    assert!(live.showing("new-actor-user"));
+    assert_eq!(old_writes.lock().unwrap().len(), 0);
+    let writes = new_writes.lock().unwrap();
+    assert_eq!(writes.len(), 1);
+    assert!(
+        writes[0].starts_with("s-1:hold:7:review needed for hold:"),
+        "unexpected session write {:?}",
+        writes[0]
+    );
+}
+
+#[test]
+fn session_record_switch_drops_old_inflight_error_and_keeps_new_scope() {
+    let mut old = Fake::sample();
+    old.fail = Some(AdminError::Unavailable(
+        "OLD_ACTOR_STALE_ERROR".to_owned(),
+    ));
+    let (mut live, gate, old_writes, new_writes) = session_switch(old, new_session_fake());
+    assert!(live.showing("Loading…"));
+    live.click("Switch actor");
+    assert!(live.showing("new-actor-user"));
+    gate.release();
+    live.settle();
+    assert!(!live.showing("OLD_ACTOR_STALE_ERROR"));
+    assert!(live.showing("new-actor-user"));
+    assert_new_session_scope(&mut live, &new_writes, &old_writes);
+    assert!(!live.showing("OLD_ACTOR_STALE_ERROR"));
+}
+
+#[test]
+fn session_record_switch_drops_old_inflight_content_and_keeps_new_scope() {
+    let mut old = Fake::sample();
+    old.evidence = Some(EvidenceWorkspace {
+        now: 1730002000000,
+        invocations: Vec::new(),
+        sessions: vec![session_row("old-actor-user", 3)],
+    });
+    let (mut live, gate, old_writes, new_writes) = session_switch(old, new_session_fake());
+    assert!(live.showing("Loading…"));
+    live.click("Switch actor");
+    assert!(live.showing("new-actor-user"));
+    assert!(!live.showing("old-actor-user"));
+    gate.release();
+    live.settle();
+    assert!(!live.showing("old-actor-user"));
+    assert!(live.showing("new-actor-user"));
+    assert_new_session_scope(&mut live, &new_writes, &old_writes);
+    assert!(!live.showing("old-actor-user"));
+}
+
+fn assignment_switch(
+    old: Fake,
+    new: Fake,
+) -> (Live, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<String>>>) {
+    let old_writes = old.assignment_writes.clone();
+    let new_writes = new.assignment_writes.clone();
+    let live = Live::start_switchable_assignment(SwitchProps {
+        old: Port(Arc::new(old)),
+        next: Port(Arc::new(new)),
+        holding_slug: "acme".to_owned(),
+        id: "asg-1".to_owned(),
+    });
+    (live, old_writes, new_writes)
+}
+
+fn iam_assignment_switch(
+    old: Fake,
+    new: Fake,
+) -> (Live, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<String>>>) {
+    let old_writes = old.iam_assignment_writes.clone();
+    let new_writes = new.iam_assignment_writes.clone();
+    let live = Live::start_switchable_iam_assignment(SwitchProps {
+        old: Port(Arc::new(old)),
+        next: Port(Arc::new(new)),
+        holding_slug: "acme".to_owned(),
+        id: "iam-asg-1".to_owned(),
+    });
+    (live, old_writes, new_writes)
+}
+
+fn new_assignment_fake() -> Fake {
+    let mut fake = Fake::sample();
+    if let Some(gov) = &mut fake.governance {
+        gov.assignments[0].scope_path = "/legal/contracts".to_owned();
+        gov.assignments[0].agent_name = "New actor agent".to_owned();
+        gov.assignments[0].version = 7;
+    }
+    fake
+}
+
+fn new_iam_assignment_fake() -> Fake {
+    let mut fake = Fake::sample();
+    if let Some(iam) = &mut fake.iam {
+        iam.assignments[0].role = "manager".to_owned();
+        iam.assignments[0].version = 7;
+    }
+    fake
+}
+
+#[test]
+fn assignment_record_switch_to_denied_hides_actions_and_blocks_stale_write() {
+    let (mut live, old_writes, new_writes) = assignment_switch(
+        Fake::sample(),
+        Fake::failing(AdminError::Forbidden),
+    );
+    assert!(live.showing("/finance/invoices"));
+    assert!(live.showing("Revoke assignment"));
+    live.fill("ad-assignment-reason", "revoke stale assignment");
+    live.click("Switch actor");
+    assert!(live.showing("No permission"));
+    assert!(!live.showing("Revoke assignment"));
+    assert!(!live.showing("/finance/invoices"));
+    assert!(!live.showing("Desk assistant"));
+    assert_eq!(old_writes.lock().unwrap().len(), 0);
+    assert_eq!(new_writes.lock().unwrap().len(), 0);
+}
+
+#[test]
+fn assignment_record_switch_to_stale_hides_actions_and_blocks_stale_write() {
+    let (mut live, old_writes, new_writes) = assignment_switch(
+        Fake::sample(),
+        Fake::failing(AdminError::Unauthorized),
+    );
+    assert!(live.showing("/finance/invoices"));
+    assert!(live.showing("Revoke assignment"));
+    live.fill("ad-assignment-reason", "revoke stale assignment");
+    live.click("Switch actor");
+    assert!(live.showing("Sign-in required"));
+    assert!(live.showing("session has expired"));
+    assert!(!live.showing("Revoke assignment"));
+    assert!(!live.showing("/finance/invoices"));
+    assert!(!live.showing("Desk assistant"));
+    assert_eq!(old_writes.lock().unwrap().len(), 0);
+    assert_eq!(new_writes.lock().unwrap().len(), 0);
+}
+
+#[test]
+fn assignment_record_switch_to_view_only_blocks_revoke_write() {
+    let (mut live, old_writes, new_writes) =
+        assignment_switch(Fake::sample(), Fake::view_only());
+    assert!(live.showing("/finance/invoices"));
+    live.click("Switch actor");
+    assert!(live.showing("/finance/invoices"));
+    assert!(live.showing("Your role can view agent assignments but cannot change them"));
+    assert!(live.showing("ai.manage permission"));
+    live.fill("ad-assignment-reason", "revoke stale assignment");
+    live.click("Revoke assignment");
+    assert!(!live.showing("saved — version"));
+    assert_eq!(old_writes.lock().unwrap().len(), 0);
+    assert_eq!(new_writes.lock().unwrap().len(), 0);
+}
+
+#[test]
+fn assignment_record_switch_to_new_actor_writes_only_new_identity() {
+    let (mut live, old_writes, new_writes) =
+        assignment_switch(Fake::sample(), new_assignment_fake());
+    assert!(live.showing("/finance/invoices"));
+    live.click("Switch actor");
+    assert!(live.showing("/legal/contracts"));
+    assert!(live.showing("New actor agent"));
+    assert!(!live.showing("/finance/invoices"));
+    live.fill("ad-assignment-reason", "revoke stale assignment");
+    live.click("Revoke assignment");
+    assert!(live.showing("Assignment revoked saved — version 8."));
+    assert_eq!(old_writes.lock().unwrap().len(), 0);
+    let writes = new_writes.lock().unwrap();
+    assert_eq!(writes.len(), 1);
+    assert!(
+        writes[0].starts_with("asg-1:7:revoke stale assignment:"),
+        "unexpected assignment write {:?}",
+        writes[0]
+    );
+}
+
+#[test]
+fn iam_assignment_record_switch_to_denied_hides_actions_and_blocks_stale_write() {
+    let (mut live, old_writes, new_writes) = iam_assignment_switch(
+        Fake::sample(),
+        Fake::failing(AdminError::Forbidden),
+    );
+    assert!(live.showing("employee"));
+    assert!(live.showing("Revoke assignment"));
+    live.fill("ad-iam-assignment-reason", "revoke stale assignment");
+    live.click("Switch actor");
+    assert!(live.showing("No permission"));
+    assert!(!live.showing("Revoke assignment"));
+    assert!(!live.showing("employee"));
+    assert!(!live.showing("u-target"));
+    assert_eq!(old_writes.lock().unwrap().len(), 0);
+    assert_eq!(new_writes.lock().unwrap().len(), 0);
+}
+
+#[test]
+fn iam_assignment_record_switch_to_stale_hides_actions_and_blocks_stale_write() {
+    let (mut live, old_writes, new_writes) = iam_assignment_switch(
+        Fake::sample(),
+        Fake::failing(AdminError::Unauthorized),
+    );
+    assert!(live.showing("employee"));
+    assert!(live.showing("Revoke assignment"));
+    live.fill("ad-iam-assignment-reason", "revoke stale assignment");
+    live.click("Switch actor");
+    assert!(live.showing("Sign-in required"));
+    assert!(live.showing("session has expired"));
+    assert!(!live.showing("Revoke assignment"));
+    assert!(!live.showing("employee"));
+    assert!(!live.showing("u-target"));
+    assert_eq!(old_writes.lock().unwrap().len(), 0);
+    assert_eq!(new_writes.lock().unwrap().len(), 0);
+}
+
+#[test]
+fn iam_assignment_record_switch_to_view_only_blocks_revoke_write() {
+    let (mut live, old_writes, new_writes) =
+        iam_assignment_switch(Fake::sample(), Fake::view_only());
+    assert!(live.showing("employee"));
+    live.click("Switch actor");
+    assert!(live.showing("employee"));
+    assert!(live.showing("Your role can view IAM assignments but cannot revoke them"));
+    assert!(live.showing("iam.manage permission"));
+    live.fill("ad-iam-assignment-reason", "revoke stale assignment");
+    live.click("Revoke assignment");
+    assert!(!live.showing("saved — version"));
+    assert_eq!(old_writes.lock().unwrap().len(), 0);
+    assert_eq!(new_writes.lock().unwrap().len(), 0);
+}
+
+#[test]
+fn iam_assignment_record_switch_to_new_actor_writes_only_new_identity() {
+    let (mut live, old_writes, new_writes) =
+        iam_assignment_switch(Fake::sample(), new_iam_assignment_fake());
+    assert!(live.showing("employee"));
+    live.click("Switch actor");
+    assert!(live.showing("manager"));
+    assert!(!live.showing("employee"));
+    live.fill("ad-iam-assignment-reason", "revoke stale assignment");
+    live.click("Revoke assignment");
+    assert!(live.showing("Assignment revoked saved — version 8."));
+    assert_eq!(old_writes.lock().unwrap().len(), 0);
+    let writes = new_writes.lock().unwrap();
+    assert_eq!(writes.len(), 1);
+    assert!(
+        writes[0].starts_with("iam-asg-1:7:revoke stale assignment:"),
+        "unexpected IAM assignment write {:?}",
+        writes[0]
+    );
 }

@@ -1,11 +1,17 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::any::Any;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Poll, Waker};
 
-use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
-use dioxus::prelude::{Element, VirtualDom};
+use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId};
+use dioxus::prelude::{Element, VirtualDom, use_signal};
+use dioxus::signals::{ReadableExt, Signal, WritableExt};
 use erpx_legal_portal_product_ui::port::{
     BillingRow, CommandAck, CommandSource, CommentRow, DocSummary, EnrollInput, EnvelopeRow, Fut,
-    LegalPortalError, LegalPortalPort, PendingAction, PortalCommandInput, PortalPreference,
+    LegalPortalError, LegalPortalPort, PendingAction, PendingKind, PortalCommandInput,
+    PortalPreference,
     PortalPurchase, PreferenceInput, Share, ShareDetail, Snapshot, UploadFile,
 };
 use erpx_legal_portal_product_ui::{
@@ -276,12 +282,28 @@ fn request() -> ShareDetail {
     }
 }
 
+fn named_detail(name: &str) -> ShareDetail {
+    let mut detail = counsel();
+    detail.doc.name = name.to_owned();
+    detail
+}
+
 struct Fake {
     shares: Vec<Share>,
     details: Vec<ShareDetail>,
     fail: Option<LegalPortalError>,
     swap: bool,
+    download_fail: bool,
     snap_picked: Arc<AtomicUsize>,
+    snap_scope: String,
+    snap_block: Arc<AtomicBool>,
+    snap_wake: Arc<Mutex<Option<Waker>>>,
+    cmd_calls: Arc<AtomicUsize>,
+    cmd_scopes: Arc<Mutex<Vec<String>>>,
+    cmd_err: Option<LegalPortalError>,
+    cmd_block: Arc<AtomicBool>,
+    cmd_wake: Arc<Mutex<Option<Waker>>>,
+    pending_action: Option<PendingAction>,
 }
 
 impl Fake {
@@ -291,7 +313,17 @@ impl Fake {
             details: vec![counsel(), request()],
             fail: None,
             swap: false,
+            download_fail: false,
             snap_picked: Arc::new(AtomicUsize::new(0)),
+            snap_scope: "a".repeat(64),
+            snap_block: Arc::new(AtomicBool::new(false)),
+            snap_wake: Arc::new(Mutex::new(None)),
+            cmd_calls: Arc::new(AtomicUsize::new(0)),
+            cmd_scopes: Arc::new(Mutex::new(Vec::new())),
+            cmd_err: None,
+            cmd_block: Arc::new(AtomicBool::new(false)),
+            cmd_wake: Arc::new(Mutex::new(None)),
+            pending_action: None,
         }
     }
 
@@ -301,7 +333,59 @@ impl Fake {
             details: Vec::new(),
             fail: None,
             swap: false,
+            download_fail: false,
             snap_picked: Arc::new(AtomicUsize::new(0)),
+            snap_scope: "a".repeat(64),
+            snap_block: Arc::new(AtomicBool::new(false)),
+            snap_wake: Arc::new(Mutex::new(None)),
+            cmd_calls: Arc::new(AtomicUsize::new(0)),
+            cmd_scopes: Arc::new(Mutex::new(Vec::new())),
+            cmd_err: None,
+            cmd_block: Arc::new(AtomicBool::new(false)),
+            cmd_wake: Arc::new(Mutex::new(None)),
+            pending_action: None,
+        }
+    }
+
+    fn gated_snap() -> Self {
+        Self {
+            snap_block: Arc::new(AtomicBool::new(true)),
+            ..Self::sample()
+        }
+    }
+
+    fn gated_cmd() -> Self {
+        Self {
+            cmd_block: Arc::new(AtomicBool::new(true)),
+            ..Self::sample()
+        }
+    }
+
+    fn unknown_outcome(share_id: &str) -> Self {
+        Self {
+            pending_action: Some(PendingAction {
+                kind: PendingKind::Command,
+                share_id: share_id.to_owned(),
+                needs_file: false,
+                name: None,
+            }),
+            ..Self::sample()
+        }
+    }
+
+    fn signing_off() -> Self {
+        let mut frozen = counsel();
+        frozen.signing_enabled = false;
+        Self {
+            details: vec![frozen, request()],
+            ..Self::sample()
+        }
+    }
+
+    fn download_denied() -> Self {
+        Self {
+            download_fail: true,
+            ..Self::sample()
         }
     }
 
@@ -346,6 +430,34 @@ impl Fake {
         });
         Self {
             details: vec![frozen, request()],
+            ..Self::sample()
+        }
+    }
+
+    fn history_denied() -> Self {
+        let mut frozen = counsel();
+        frozen.purchase = Some(PortalPurchase {
+            settle_existing: true,
+            history: false,
+            revision: "rev-1".to_owned(),
+        });
+        Self {
+            details: vec![frozen, request()],
+            ..Self::sample()
+        }
+    }
+
+    fn request_with_billing() -> Self {
+        let mut bloated = request();
+        bloated.billing = vec![BillingRow {
+            id: "b1".to_owned(),
+            title: "Review".to_owned(),
+            state: "draft".to_owned(),
+            minutes: "30".to_owned(),
+            amount: "500".to_owned(),
+        }];
+        Self {
+            details: vec![counsel(), bloated],
             ..Self::sample()
         }
     }
@@ -411,8 +523,28 @@ impl LegalPortalPort for Fake {
                     .cloned()
             }),
             preferences: prefs(),
-            command_scope: "a".repeat(64),
+            command_scope: self.snap_scope.clone(),
         };
+        if self.snap_block.load(Ordering::SeqCst) {
+            let flag = self.snap_block.clone();
+            let wake = self.snap_wake.clone();
+            let fail = self.fail.clone();
+            return Box::pin(async move {
+                std::future::poll_fn(move |cx| {
+                    if !flag.load(Ordering::SeqCst) {
+                        Poll::Ready(())
+                    } else {
+                        *wake.lock().expect("wake lock") = Some(cx.waker().clone());
+                        Poll::Pending
+                    }
+                })
+                .await;
+                match fail {
+                    Some(e) => Err(e),
+                    None => Ok(snap),
+                }
+            });
+        }
         self.ready(snap)
     }
 
@@ -440,15 +572,42 @@ impl LegalPortalPort for Fake {
     }
 
     fn pending(&self, _scope: &str) -> Option<PendingAction> {
-        None
+        self.pending_action.clone()
     }
 
     fn command<'a>(
         &'a self,
         _source: &'a CommandSource,
-        _scope: &'a str,
+        scope: &'a str,
         _input: &'a PortalCommandInput,
     ) -> Fut<'a, CommandAck> {
+        self.cmd_calls.fetch_add(1, Ordering::SeqCst);
+        self.cmd_scopes
+            .lock()
+            .expect("scope lock")
+            .push(scope.to_owned());
+        if self.cmd_block.load(Ordering::SeqCst) {
+            let flag = self.cmd_block.clone();
+            let wake = self.cmd_wake.clone();
+            let problem = self.cmd_err.clone();
+            return Box::pin(async move {
+                std::future::poll_fn(move |cx| {
+                    if !flag.load(Ordering::SeqCst) {
+                        Poll::Ready(())
+                    } else {
+                        *wake.lock().expect("wake lock") = Some(cx.waker().clone());
+                        Poll::Pending
+                    }
+                })
+                .await;
+                match problem {
+                    Some(e) => Err(e),
+                    None => Ok(CommandAck {
+                        id: "ack-1".to_owned(),
+                    }),
+                }
+            });
+        }
         Box::pin(async {
             Err(LegalPortalError::Invalid(
                 "Use the original shared-document action.".into(),
@@ -478,6 +637,11 @@ impl LegalPortalPort for Fake {
     }
 
     fn download_url(&self, share_id: &str) -> Result<String, LegalPortalError> {
+        if self.download_fail {
+            return Err(LegalPortalError::Forbidden(
+                "No access to this document.".to_owned(),
+            ));
+        }
         Ok(format!("/legal-portal/acme/{share_id}/download"))
     }
 }
@@ -600,13 +764,14 @@ fn share_record_renders_counsel_detail_and_actions() {
         "I agree",
         "Verify MFA",
         "/security",
-        "before signing.",
         "I reviewed this document",
-        "Accept and sign",
-        "Decline",
+        "Signing through ERPX is unavailable in this release. Import the signed original for independent review.",
     ] {
         has(&text, needle);
     }
+    lacks(&text, "Accept and sign");
+    lacks(&text, "Decline");
+    lacks(&text, "before signing.");
 }
 
 #[test]
@@ -625,6 +790,11 @@ fn share_record_renders_request_without_billing_or_signing() {
     lacks(&text, "Submitted time or fees");
     lacks(&text, "Signature ·");
     lacks(&text, "Accept and sign");
+    lacks(&text, "Decline");
+    lacks(
+        &text,
+        "Signing through ERPX is unavailable in this release.",
+    );
 }
 
 #[test]
@@ -646,20 +816,23 @@ fn share_record_loads_detail_through_snapshot_with_purchase() {
 fn share_record_denied_purchase_disables_commands_but_keeps_history() {
     let mut dom = VirtualDom::new_with_props(record, rp(Fake::denied().arc(), "s1"));
     let denied_text = settle(&mut dom);
+    has(&denied_text, "NDA draft · v2");
+    has(&denied_text, "Body text");
     has(&denied_text, "Accept invitation");
+    has(&denied_text, "Submitted time or fees");
     has(&denied_text, "Review · draft · 30 minutes · 500 minor units");
-    let denied =
-        settle_disabled(&mut VirtualDom::new_with_props(record, rp(Fake::denied().arc(), "s1")));
-    let allowed = settle_disabled(&mut VirtualDom::new_with_props(
-        record,
-        rp(Fake::sample().arc(), "s1"),
-    ));
-    assert!(
-        denied >= 7,
-        "denied purchase must disable every command: {denied}"
-    );
-    assert!(allowed <= 2, "allowed purchase leaves commands enabled: {allowed}");
-    assert!(denied > allowed + 4);
+    let denied = Live::start(Fake::denied());
+    assert!(denied.button_disabled("Accept invitation"));
+    assert!(denied.input_disabled("lp-upload"));
+    assert!(denied.button_disabled("Submit revised document"));
+    assert!(denied.button_disabled("Send comment"));
+    assert!(denied.button_disabled("Submit time or fees for review"));
+    assert!(denied.button_disabled("I reviewed this document"));
+    let allowed = Live::start(Fake::sample());
+    assert!(!allowed.button_disabled("Accept invitation"));
+    assert!(!allowed.input_disabled("lp-upload"));
+    assert!(!allowed.button_disabled("Submit time or fees for review"));
+    assert!(!allowed.button_disabled("I reviewed this document"));
 }
 
 #[test]
@@ -755,7 +928,7 @@ fn enroll_renders_form() {
     has(&text, "Accept your Legal invitation");
     has(
         &text,
-        "Create an account for the email address that received this invitation. Verify that email before opening shared documents. Signing also requires MFA.",
+        "Create an account for the email address that received this invitation. Verify that email before opening shared documents.",
     );
     has(&text, "Your name");
     has(&text, "Choose a password");
@@ -861,4 +1034,886 @@ fn launch_renders_not_found_and_leaks_no_target_for_foreign_next() {
     let text = settle(&mut dom);
     has(&text, "Not found");
     lacks(&text, "/legal-portal/acme");
+}
+
+#[test]
+fn share_record_suppresses_sensitive_detail_for_forbidden_and_stale_source() {
+    let sensitive = [
+        "NDA draft · v2",
+        "SHA-256: sum1",
+        "Kind: counsel",
+        "Body text",
+        "Download original",
+        "/legal-portal/acme/s1/download",
+        "Accept invitation",
+        "Submit revised document",
+        "Please review",
+        "Send comment",
+        "Review · draft · 30 minutes · 500 minor units",
+        "Submit time or fees for review",
+        "Signature · sent",
+        "I agree",
+        "I reviewed this document",
+        "Verify MFA",
+        "/security",
+        "Signing through ERPX is unavailable in this release. Import the signed original for independent review.",
+    ];
+    let mut dom = VirtualDom::new_with_props(record, rp(Fake::sample().arc(), "s1"));
+    let allowed = settle(&mut dom);
+    for needle in sensitive {
+        has(&allowed, needle);
+    }
+    let mut dom = VirtualDom::new_with_props(record, rp(Fake::forbidden().arc(), "s1"));
+    let denied = settle(&mut dom);
+    has(&denied, "No access to this document.");
+    for needle in sensitive {
+        lacks(&denied, needle);
+    }
+    lacks(&denied, "Accept and sign");
+    lacks(&denied, "Decline");
+    let mut dom = VirtualDom::new_with_props(record, rp(Fake::mismatched().arc(), "s1"));
+    let stale = settle(&mut dom);
+    has(&stale, "The shared-document source changed.");
+    for needle in sensitive {
+        lacks(&stale, needle);
+    }
+    lacks(&stale, "Accept and sign");
+    lacks(&stale, "Decline");
+    for needle in ["MSA exhibit", "Request body", "SHA-256: sum2", "Kind: request"] {
+        lacks(&stale, needle);
+    }
+    let mut dom =
+        VirtualDom::new_with_props(home_picked, hpp(Fake::mismatched().arc(), Some("s1")));
+    let inline = settle(&mut dom);
+    has(&inline, "NDA draft · v2");
+    has(&inline, "The shared-document source changed.");
+    for needle in sensitive {
+        if needle != "NDA draft · v2" {
+            lacks(&inline, needle);
+        }
+    }
+    lacks(&inline, "Request body");
+    lacks(&inline, "Accept and sign");
+    lacks(&inline, "Decline");
+}
+
+#[test]
+fn share_record_disabled_signing_leaks_no_actions_but_keeps_authorized_detail() {
+    for fake in [Fake::signing_off(), Fake::sample()] {
+        let mut dom = VirtualDom::new_with_props(record, rp(fake.arc(), "s1"));
+        let text = settle(&mut dom);
+        for needle in [
+            "NDA draft · v2",
+            "SHA-256: sum1",
+            "Kind: counsel",
+            "Body text",
+            "Download original",
+            "/legal-portal/acme/s1/download",
+            "Accept invitation",
+            "Please review",
+            "Submitted time or fees",
+            "Review · draft · 30 minutes · 500 minor units",
+            "Signature · sent",
+            "I agree",
+            "I reviewed this document",
+            "Signing through ERPX is unavailable in this release. Import the signed original for independent review.",
+        ] {
+            has(&text, needle);
+        }
+        lacks(&text, "Accept and sign");
+        lacks(&text, "Decline");
+    }
+}
+
+#[test]
+fn share_record_download_denied_hides_link_but_keeps_authorized_detail() {
+    let mut dom = VirtualDom::new_with_props(record, rp(Fake::sample().arc(), "s1"));
+    let allowed = settle(&mut dom);
+    has(&allowed, "Download original");
+    has(&allowed, "/legal-portal/acme/s1/download");
+    let mut dom = VirtualDom::new_with_props(record, rp(Fake::download_denied().arc(), "s1"));
+    let denied = settle(&mut dom);
+    for needle in [
+        "NDA draft · v2",
+        "SHA-256: sum1",
+        "Body text",
+        "Accept invitation",
+        "Please review",
+        "Review · draft · 30 minutes · 500 minor units",
+        "Signature · sent",
+        "Signing through ERPX is unavailable in this release. Import the signed original for independent review.",
+    ] {
+        has(&denied, needle);
+    }
+    lacks(&denied, "Download original");
+    lacks(&denied, "/legal-portal/acme/s1/download");
+    lacks(&denied, "Accept and sign");
+    lacks(&denied, "Decline");
+}
+
+#[test]
+fn share_record_history_denied_for_forbidden_and_stale_but_visible_when_authorized() {
+    let history = [
+        "Please review",
+        "Submitted time or fees",
+        "Review · draft · 30 minutes · 500 minor units",
+        "Signature · sent",
+        "I agree",
+    ];
+    let mut dom = VirtualDom::new_with_props(record, rp(Fake::sample().arc(), "s1"));
+    let allowed = settle(&mut dom);
+    for needle in history {
+        has(&allowed, needle);
+    }
+    let mut dom = VirtualDom::new_with_props(record, rp(Fake::forbidden().arc(), "s1"));
+    let denied = settle(&mut dom);
+    has(&denied, "No access to this document.");
+    for needle in history {
+        lacks(&denied, needle);
+    }
+    lacks(&denied, "Download original");
+    lacks(&denied, "/legal-portal/acme/s1/download");
+    let mut dom = VirtualDom::new_with_props(record, rp(Fake::mismatched().arc(), "s1"));
+    let stale = settle(&mut dom);
+    has(&stale, "The shared-document source changed.");
+    for needle in history {
+        lacks(&stale, needle);
+    }
+    for needle in ["Request body", "SHA-256: sum2", "Kind: request"] {
+        lacks(&stale, needle);
+    }
+    lacks(&stale, "Download original");
+    lacks(&stale, "/legal-portal/acme/s1/download");
+}
+
+#[test]
+fn share_record_history_denied_keeps_authorized_detail_and_billing_action() {
+    let mut dom = VirtualDom::new_with_props(record, rp(Fake::sample().arc(), "s1"));
+    let allowed = settle(&mut dom);
+    has(&allowed, "Submitted time or fees");
+    has(&allowed, "Review · draft · 30 minutes · 500 minor units");
+    has(&allowed, "Submit time or fees for review");
+    let mut dom = VirtualDom::new_with_props(record, rp(Fake::history_denied().arc(), "s1"));
+    let denied = settle(&mut dom);
+    for needle in [
+        "NDA draft · v2",
+        "SHA-256: sum1",
+        "Kind: counsel",
+        "Body text",
+        "Download original",
+        "/legal-portal/acme/s1/download",
+        "Accept invitation",
+        "Please review",
+        "Signature · sent",
+        "Signing through ERPX is unavailable in this release. Import the signed original for independent review.",
+        "Submit time or fees for review",
+    ] {
+        has(&denied, needle);
+    }
+    has(&denied, "Submitted time or fees");
+    has(&denied, "Review · draft · 30 minutes · 500 minor units");
+    lacks(&denied, "Accept and sign");
+    lacks(&denied, "Decline");
+    let denied_disabled =
+        settle_disabled(&mut VirtualDom::new_with_props(record, rp(Fake::history_denied().arc(), "s1")));
+    assert!(
+        denied_disabled <= 2,
+        "history denial must keep billing commands enabled: {denied_disabled}"
+    );
+}
+
+#[test]
+fn share_record_unauthorized_billing_reads_remain_hidden() {
+    let billing = [
+        "Submitted time or fees",
+        "Review · draft · 30 minutes · 500 minor units",
+        "Submit time or fees for review",
+    ];
+    let mut dom =
+        VirtualDom::new_with_props(record, rp(Fake::unauthorized().arc(), "s1"));
+    let unsigned = settle(&mut dom);
+    has(&unsigned, "Sign-in required");
+    for needle in billing {
+        lacks(&unsigned, needle);
+    }
+    lacks(&unsigned, "NDA draft · v2");
+    let mut dom = VirtualDom::new_with_props(record, rp(Fake::forbidden().arc(), "s1"));
+    let denied = settle(&mut dom);
+    has(&denied, "No access to this document.");
+    for needle in billing {
+        lacks(&denied, needle);
+    }
+    lacks(&denied, "NDA draft · v2");
+    let mut dom =
+        VirtualDom::new_with_props(record, rp(Fake::request_with_billing().arc(), "s2"));
+    let request = settle(&mut dom);
+    has(&request, "MSA exhibit · v3");
+    has(&request, "Request body");
+    for needle in billing {
+        lacks(&request, needle);
+    }
+}
+
+#[derive(Clone)]
+struct SwitchP {
+    first: Arc<dyn LegalPortalPort>,
+    second: Arc<dyn LegalPortalPort>,
+    gate: Arc<Mutex<Option<Signal<bool>>>>,
+}
+
+fn switch_record(p: SwitchP) -> Element {
+    let on = use_signal(|| false);
+    {
+        let mut gate = p.gate.lock().expect("gate lock");
+        if gate.is_none() {
+            *gate = Some(on);
+        }
+    }
+    let port = if *on.read() {
+        p.second.clone()
+    } else {
+        p.first.clone()
+    };
+    ShareRecord(port, "acme".to_owned(), "s1".to_owned(), "a".repeat(64))
+}
+
+#[test]
+fn share_record_denied_switch_clears_authorized_detail_on_same_mount() {
+    let picked = Arc::new(AtomicUsize::new(0));
+    let mut fake = Fake::sample();
+    fake.snap_picked = picked.clone();
+    let gate = Arc::new(Mutex::new(None));
+    let mut forbidden = Fake::forbidden();
+    forbidden.snap_block = Arc::new(AtomicBool::new(true));
+    let hold = forbidden.snap_block.clone();
+    let wake = forbidden.snap_wake.clone();
+    let mut live = Live::start_switch(fake, forbidden, gate.clone());
+    for needle in [
+        "NDA draft · v2",
+        "SHA-256: sum1",
+        "Body text",
+        "Download original",
+        "Accept invitation",
+        "Please review",
+        "Signature · sent",
+        "I reviewed this document",
+        "Signing through ERPX is unavailable in this release. Import the signed original for independent review.",
+    ] {
+        assert!(live.showing(needle), "{needle}");
+    }
+    assert!(live_els(&live.tree).iter().any(|idx| live.tree.els[*idx]
+        .attrs
+        .iter()
+        .any(|(key, value)| key == "href" && value == "/legal-portal/acme/s1/download")));
+    assert!(!live.showing("No access to this document."));
+    assert!(!live.showing("Accept and sign"));
+    assert!(!live.showing("Decline"));
+    assert!(
+        picked.load(Ordering::SeqCst) > 0,
+        "detail must load through the selected snapshot"
+    );
+    live.dom.in_runtime(|| {
+        let mut on = gate
+            .lock()
+            .expect("gate lock")
+            .expect("switch signal");
+        on.set(true);
+    });
+    let first = live.dom.render_immediate_to_vec();
+    live.tree.apply(first);
+    assert!(live.showing("Loading…"));
+    hold.store(false, Ordering::SeqCst);
+    if let Some(waker) = wake.lock().expect("wake lock").take() {
+        waker.wake();
+    }
+    live.settle();
+    assert!(live.showing("No access to this document."));
+    for needle in [
+        "NDA draft · v2",
+        "SHA-256: sum1",
+        "Body text",
+        "Download original",
+        "/legal-portal/acme/s1/download",
+        "Accept invitation",
+        "Please review",
+        "Signature · sent",
+        "I agree",
+        "I reviewed this document",
+        "Signing through ERPX is unavailable in this release. Import the signed original for independent review.",
+        "Accept and sign",
+        "Decline",
+    ] {
+        assert!(!live.showing(needle), "{needle}");
+    }
+}
+
+struct El {
+    tag: String,
+    text: String,
+    attrs: Vec<(String, String)>,
+    kids: Vec<usize>,
+    parent: Option<usize>,
+}
+
+impl El {
+    fn blank(tag: &str) -> Self {
+        Self {
+            tag: tag.to_owned(),
+            text: String::new(),
+            attrs: Vec::new(),
+            kids: Vec::new(),
+            parent: None,
+        }
+    }
+}
+
+struct Tree {
+    els: Vec<El>,
+    by_id: HashMap<usize, usize>,
+    stack: Vec<usize>,
+}
+
+impl Tree {
+    fn new() -> Self {
+        Self {
+            els: vec![El::blank("#root")],
+            by_id: HashMap::from([(0, 0)]),
+            stack: Vec::new(),
+        }
+    }
+
+    fn top(&self) -> usize {
+        *self.stack.last().expect("mutation stack")
+    }
+
+    fn detach(&mut self, idx: usize) {
+        if let Some(parent) = self.els[idx].parent.take() {
+            self.els[parent].kids.retain(|kid| *kid != idx);
+        }
+    }
+
+    fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+        for (offset, item) in items.iter().enumerate() {
+            self.detach(*item);
+            self.els[*item].parent = Some(parent);
+            self.els[parent].kids.insert(at + offset, *item);
+        }
+    }
+
+    fn clone_sub(&mut self, idx: usize) -> usize {
+        let src = &self.els[idx];
+        let copy = El {
+            tag: src.tag.clone(),
+            text: src.text.clone(),
+            attrs: src.attrs.clone(),
+            kids: Vec::new(),
+            parent: None,
+        };
+        let at = self.els.len();
+        self.els.push(copy);
+        let kids = self.els[idx].kids.clone();
+        for kid in kids {
+            let kid_copy = self.clone_sub(kid);
+            self.els[kid_copy].parent = Some(at);
+            self.els[at].kids.push(kid_copy);
+        }
+        at
+    }
+
+    fn apply(&mut self, mutations: Mutations) {
+        for edit in mutations.edits {
+            match edit {
+                Mutation::PushId { id } => {
+                    let node = self.by_id[&id.raw()];
+                    self.stack.push(node);
+                }
+                Mutation::SetId { id } => {
+                    let node = self.top();
+                    self.by_id.insert(id.raw(), node);
+                }
+                Mutation::Child { index } => {
+                    let parent = self.top();
+                    let kid = self.els[parent].kids[index];
+                    *self.stack.last_mut().expect("mutation stack") = kid;
+                }
+                Mutation::Pop => {
+                    self.stack.pop();
+                }
+                Mutation::CreateElement { tag, .. } => {
+                    let at = self.els.len();
+                    self.els.push(El::blank(&tag));
+                    self.stack.push(at);
+                }
+                Mutation::CreateText { value } => {
+                    let at = self.els.len();
+                    let mut el = El::blank("");
+                    el.text = value;
+                    self.els.push(el);
+                    self.stack.push(at);
+                }
+                Mutation::Clone => {
+                    let node = self.top();
+                    let copy = self.clone_sub(node);
+                    *self.stack.last_mut().expect("mutation stack") = copy;
+                }
+                Mutation::AppendChildren { m } => {
+                    let parent_at = self.stack.len() - m - 1;
+                    let parent = self.stack[parent_at];
+                    let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                    let at = self.els[parent].kids.len();
+                    self.insert(parent, at, &items);
+                }
+                Mutation::ReplaceWith { m } => {
+                    let target_at = self.stack.len() - m - 1;
+                    let target = self.stack[target_at];
+                    let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                    self.stack.pop();
+                    if let Some(parent) = self.els[target].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == target)
+                            .expect("replace target");
+                        self.detach(target);
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertAfter { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor")
+                            + 1;
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertBefore { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor");
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::SetAttribute { name, value, .. } => {
+                    let node = self.top();
+                    let text = match value {
+                        AttributeValue::Text(found) => Some(found),
+                        AttributeValue::Int(found) => Some(found.to_string()),
+                        AttributeValue::Float(found) => Some(found.to_string()),
+                        AttributeValue::Bool(found) => Some(found.to_string()),
+                        AttributeValue::None | AttributeValue::Any(_) | AttributeValue::Listener(_) => None,
+                    };
+                    self.els[node].attrs.retain(|(key, _)| *key != name);
+                    if let Some(text) = text {
+                        self.els[node].attrs.push((name, text));
+                    }
+                }
+                Mutation::SetText { value } => {
+                    let node = self.top();
+                    self.els[node].text = value;
+                    let kids = std::mem::take(&mut self.els[node].kids);
+                    for kid in kids {
+                        self.els[kid].parent = None;
+                    }
+                }
+                Mutation::NewEventListener { .. } | Mutation::RemoveEventListener { .. } => {}
+                Mutation::Remove => {
+                    if let Some(node) = self.stack.pop() {
+                        self.detach(node);
+                    }
+                }
+            }
+        }
+    }
+
+    fn text_of(&self, idx: usize) -> String {
+        let mut out = self.els[idx].text.clone();
+        for kid in self.els[idx].kids.clone() {
+            out.push_str(&self.text_of(kid));
+        }
+        out
+    }
+
+    fn id_of(&self, idx: usize) -> Option<ElementId> {
+        self.by_id
+            .iter()
+            .find(|(_, node)| **node == idx)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+    }
+}
+
+fn live_els(tree: &Tree) -> Vec<usize> {
+    fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+        out.push(idx);
+        for kid in tree.els[idx].kids.clone() {
+            walk(tree, kid, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(tree, 0, &mut out);
+    out
+}
+
+fn button_idx(tree: &Tree, needle: &str) -> usize {
+    live_els(tree)
+        .into_iter()
+        .find(|idx| tree.els[*idx].tag == "button" && tree.text_of(*idx).contains(needle))
+        .expect("button not found")
+}
+
+struct Click;
+
+impl dioxus::html::InteractionLocation for Click {
+    fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
+        dioxus::html::geometry::ClientPoint::new(0.0, 0.0)
+    }
+
+    fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
+        dioxus::html::geometry::ScreenPoint::new(0.0, 0.0)
+    }
+
+    fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
+        dioxus::html::geometry::PagePoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::InteractionElementOffset for Click {
+    fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
+        dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::ModifiersInteraction for Click {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        dioxus::html::Modifiers::empty()
+    }
+}
+
+impl dioxus::html::PointerInteraction for Click {
+    fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
+        None
+    }
+
+    fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
+        dioxus::html::input_data::MouseButtonSet::empty()
+    }
+}
+
+impl dioxus::html::HasMouseData for Click {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct Conv;
+
+impl dioxus::html::HtmlEventConverter for Conv {
+    fn convert_animation_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::AnimationData { panic!("unsupported") }
+    fn convert_before_input_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::BeforeInputData { panic!("unsupported") }
+    fn convert_cancel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData { panic!("unsupported") }
+    fn convert_clipboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ClipboardData { panic!("unsupported") }
+    fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
+    fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
+    fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
+    fn convert_form_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData { panic!("unsupported") }
+    fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
+    fn convert_keyboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData { panic!("unsupported") }
+    fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
+    fn convert_mounted_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData { panic!("unsupported") }
+    fn convert_mouse_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
+        let _ = e.downcast::<Click>().expect("click events carry click data");
+        dioxus::html::MouseData::new(Click)
+    }
+    fn convert_pointer_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData { panic!("unsupported") }
+    fn convert_resize_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData { panic!("unsupported") }
+    fn convert_scroll_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData { panic!("unsupported") }
+    fn convert_selection_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::SelectionData { panic!("unsupported") }
+    fn convert_toggle_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData { panic!("unsupported") }
+    fn convert_touch_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData { panic!("unsupported") }
+    fn convert_transition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TransitionData { panic!("unsupported") }
+    fn convert_visible_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::VisibleData { panic!("unsupported") }
+    fn convert_wheel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData { panic!("unsupported") }
+}
+
+fn install_converter() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| dioxus::html::set_event_converter(Box::new(Conv)));
+}
+
+struct Live {
+    dom: VirtualDom,
+    tree: Tree,
+}
+
+impl Live {
+    fn start(fake: Fake) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(record, rp(fake.arc(), "s1")),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn start_switch(
+        first: Fake,
+        second: Fake,
+        gate: Arc<Mutex<Option<Signal<bool>>>>,
+    ) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(
+                switch_record,
+                SwitchP {
+                    first: first.arc(),
+                    second: second.arc(),
+                    gate,
+                },
+            ),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..48 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            if done {
+                break;
+            }
+        }
+    }
+
+    fn click(&mut self, needle: &str) {
+        let id = self
+            .tree
+            .id_of(button_idx(&self.tree, needle))
+            .expect("button element id");
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(Box::new(Click))) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, "click", event, id);
+        self.settle();
+    }
+
+    fn showing(&self, needle: &str) -> bool {
+        self.tree.text_of(0).contains(needle)
+    }
+
+    fn button_disabled(&self, needle: &str) -> bool {
+        let idx = button_idx(&self.tree, needle);
+        self.tree.els[idx]
+            .attrs
+            .iter()
+            .any(|(key, value)| key == "disabled" && value == "true")
+    }
+
+    fn input_disabled(&self, id: &str) -> bool {
+        let idx = live_els(&self.tree)
+            .into_iter()
+            .find(|idx| {
+                self.tree.els[*idx].tag == "input"
+                    && self.tree.els[*idx]
+                        .attrs
+                        .iter()
+                        .any(|(key, value)| key == "id" && value == id)
+            })
+            .expect("input not found");
+        self.tree.els[idx]
+            .attrs
+            .iter()
+            .any(|(key, value)| key == "disabled" && value == "true")
+    }
+
+    fn has_form(&self) -> bool {
+        live_els(&self.tree).iter().any(|idx| self.tree.els[*idx].tag == "form")
+    }
+}
+
+#[test]
+fn record_accept_fires_once_despite_repeat_clicks() {
+    let fake = Fake::gated_cmd();
+    let calls = fake.cmd_calls.clone();
+    let hold = fake.cmd_block.clone();
+    let wake = fake.cmd_wake.clone();
+    let mut live = Live::start(fake);
+    assert!(live.showing("NDA draft · v2"));
+    assert!(!live.has_form());
+    assert!(!live.button_disabled("Accept invitation"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    live.click("Accept invitation");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(live.button_disabled("Accept invitation"));
+    live.click("Accept invitation");
+    live.click("Accept invitation");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    hold.store(false, Ordering::SeqCst);
+    if let Some(waker) = wake.lock().expect("wake lock").take() {
+        waker.wake();
+    }
+    live.settle();
+    assert!(live.showing("The exact shared-document action was saved."));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn record_pending_unknown_outcome_shows_recover_only_on_originating_share() {
+    let here = Fake::unknown_outcome("s1");
+    let here_calls = here.cmd_calls.clone();
+    let live = Live::start(here);
+    assert!(live.showing("The previous action has no confirmed result. Check its original request before submitting different work."));
+    assert!(live.showing("Check previous result"));
+    assert!(live.button_disabled("Accept invitation"));
+    assert_eq!(here_calls.load(Ordering::SeqCst), 0);
+    let other = Fake::unknown_outcome("s2");
+    let other_calls = other.cmd_calls.clone();
+    let live = Live::start(other);
+    assert!(live.showing("The previous action for another shared document has no confirmed result. Open that document to check its original request before submitting different work."));
+    assert!(!live.showing("Check previous result"));
+    assert!(live.button_disabled("Accept invitation"));
+    assert_eq!(other_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn deferred_old_actor_command_after_switch_is_discarded_and_new_scope_retained() {
+    let mut old = Fake::gated_cmd();
+    old.details = vec![named_detail("Old actor shared document"), request()];
+    old.cmd_err = Some(LegalPortalError::Invalid(
+        "STALE_OLD_ACTOR_ERROR".to_owned(),
+    ));
+    let old_calls = old.cmd_calls.clone();
+    let old_scopes = old.cmd_scopes.clone();
+    let old_hold = old.cmd_block.clone();
+    let old_wake = old.cmd_wake.clone();
+    let mut new = Fake::gated_cmd();
+    new.details = vec![named_detail("New actor shared document"), request()];
+    new.snap_scope = "b".repeat(64);
+    let new_calls = new.cmd_calls.clone();
+    let new_scopes = new.cmd_scopes.clone();
+    let new_hold = new.cmd_block.clone();
+    let new_wake = new.cmd_wake.clone();
+    let gate = Arc::new(Mutex::new(None));
+    let mut live = Live::start_switch(old, new, gate.clone());
+    assert!(live.showing("Old actor shared document · v2"));
+    assert!(!live.showing("STALE_OLD_ACTOR_ERROR"));
+    assert!(!live.showing("The exact shared-document action was saved."));
+    live.click("Accept invitation");
+    assert_eq!(old_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        *old_scopes.lock().expect("scope lock"),
+        vec!["a".repeat(64)]
+    );
+    assert!(live.button_disabled("Accept invitation"));
+    live.dom.in_runtime(|| {
+        let mut on = gate.lock().expect("gate lock").expect("switch signal");
+        on.set(true);
+    });
+    live.settle();
+    assert!(live.showing("New actor shared document · v2"));
+    assert!(!live.showing("Old actor shared document"));
+    assert!(!live.button_disabled("Accept invitation"));
+    old_hold.store(false, Ordering::SeqCst);
+    if let Some(waker) = old_wake.lock().expect("wake lock").take() {
+        waker.wake();
+    }
+    live.settle();
+    assert!(live.showing("New actor shared document · v2"));
+    assert!(!live.showing("Old actor shared document"));
+    assert!(!live.showing("STALE_OLD_ACTOR_ERROR"));
+    assert!(!live.showing("The exact shared-document action was saved."));
+    assert_eq!(new_calls.load(Ordering::SeqCst), 0);
+    live.click("Accept invitation");
+    assert_eq!(new_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(old_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        *new_scopes.lock().expect("scope lock"),
+        vec!["b".repeat(64)]
+    );
+    new_hold.store(false, Ordering::SeqCst);
+    if let Some(waker) = new_wake.lock().expect("wake lock").take() {
+        waker.wake();
+    }
+    live.settle();
+    assert!(live.showing("The exact shared-document action was saved."));
+    assert!(live.showing("New actor shared document · v2"));
+    assert!(!live.showing("STALE_OLD_ACTOR_ERROR"));
+}
+
+#[test]
+fn deferred_old_actor_snapshot_after_switch_is_discarded_and_new_scope_retained() {
+    let mut old = Fake::gated_snap();
+    old.details = vec![named_detail("Old actor shared document"), request()];
+    old.fail = Some(LegalPortalError::Unavailable(
+        "STALE_OLD_SNAPSHOT_ERROR".to_owned(),
+    ));
+    let old_hold = old.snap_block.clone();
+    let old_wake = old.snap_wake.clone();
+    let mut new = Fake::gated_cmd();
+    new.details = vec![named_detail("New actor shared document"), request()];
+    new.snap_scope = "b".repeat(64);
+    let new_calls = new.cmd_calls.clone();
+    let new_scopes = new.cmd_scopes.clone();
+    let new_hold = new.cmd_block.clone();
+    let new_wake = new.cmd_wake.clone();
+    let gate = Arc::new(Mutex::new(None));
+    let mut live = Live::start_switch(old, new, gate.clone());
+    assert!(live.showing("Loading…"));
+    assert!(!live.showing("Old actor shared document"));
+    assert!(!live.showing("New actor shared document"));
+    live.dom.in_runtime(|| {
+        let mut on = gate.lock().expect("gate lock").expect("switch signal");
+        on.set(true);
+    });
+    live.settle();
+    assert!(live.showing("New actor shared document · v2"));
+    assert!(!live.showing("STALE_OLD_SNAPSHOT_ERROR"));
+    old_hold.store(false, Ordering::SeqCst);
+    if let Some(waker) = old_wake.lock().expect("wake lock").take() {
+        waker.wake();
+    }
+    live.settle();
+    assert!(live.showing("New actor shared document · v2"));
+    assert!(!live.showing("Old actor shared document"));
+    assert!(!live.showing("STALE_OLD_SNAPSHOT_ERROR"));
+    assert_eq!(new_calls.load(Ordering::SeqCst), 0);
+    live.click("Accept invitation");
+    assert_eq!(new_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        *new_scopes.lock().expect("scope lock"),
+        vec!["b".repeat(64)]
+    );
+    new_hold.store(false, Ordering::SeqCst);
+    if let Some(waker) = new_wake.lock().expect("wake lock").take() {
+        waker.wake();
+    }
+    live.settle();
+    assert!(live.showing("The exact shared-document action was saved."));
+    assert!(live.showing("New actor shared document · v2"));
+    assert!(!live.showing("STALE_OLD_SNAPSHOT_ERROR"));
 }

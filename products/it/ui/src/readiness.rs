@@ -5,7 +5,7 @@ use erpx_client::wire::{command_key, escape, valid_command_key};
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
 
-use crate::approvals::{CSS, CTX_HEADERS, fail_block, map_status};
+use crate::approvals::{CSS, CTX_HEADERS, ctx_stamp, fail_block, map_status, stamp_guard};
 use crate::port::{Fut, ItError, format_millis};
 use crate::screens::error_line;
 
@@ -249,6 +249,19 @@ pub fn rollout_key(feature: &Feature, state: &str, reason: &str) -> String {
     )
 }
 
+pub fn suite_stamp(slug: &str, port_stamp: &str) -> String {
+    format!("{slug}\u{1f}{port_stamp}")
+}
+
+pub fn attempt_current(
+    attempt_stamp: &str,
+    now_stamp: &str,
+    attempt_key: &str,
+    came_key: &str,
+) -> bool {
+    attempt_stamp == now_stamp && attempt_key == came_key
+}
+
 pub fn capability_matches(
     capability: &Capability,
     package: &str,
@@ -292,6 +305,9 @@ pub trait ReadinessPort: Send + Sync {
         key: &'a str,
     ) -> Fut<'a, RolloutReceipt>;
     fn platform_health<'a>(&'a self) -> Fut<'a, PlatformHealth>;
+    fn scope_stamp(&self) -> String {
+        String::new()
+    }
 }
 
 pub struct HttpReadiness<T: Transport> {
@@ -325,6 +341,10 @@ impl<T: Transport> HttpReadiness<T> {
     pub fn with_context(mut self, context: Context) -> Self {
         self.context = Some(context);
         self
+    }
+
+    pub fn scope_stamp(&self) -> String {
+        ctx_stamp(&self.slug, self.context.as_ref())
     }
 
     pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
@@ -720,6 +740,10 @@ fn health_of(data: &Value) -> Result<PlatformHealth, ItError> {
 }
 
 impl<T: Transport + Send + Sync> ReadinessPort for HttpReadiness<T> {
+    fn scope_stamp(&self) -> String {
+        HttpReadiness::scope_stamp(self)
+    }
+
     fn readiness<'a>(&'a self) -> Fut<'a, Readiness> {
         Box::pin(async move {
             let reply = self.get(&self.url("/business-readiness"), true)?;
@@ -842,6 +866,7 @@ struct RolloutAttempt {
     state: String,
     reason: String,
     key: String,
+    stamp: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -938,22 +963,17 @@ fn rd_fail(error: &ItError, retry: Callback<()>, not_found_text: &str) -> Elemen
 
 #[allow(non_snake_case)]
 pub fn ReadinessSuite(port: Arc<dyn ReadinessPort>, holding_slug: String) -> Element {
+    let stamp = suite_stamp(&holding_slug, &port.scope_stamp());
+    rsx! {
+        div { key: "{stamp}",
+            { ReadinessSuiteBody(port, holding_slug) }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn ReadinessSuiteBody(port: Arc<dyn ReadinessPort>, holding_slug: String) -> Element {
     let mut tab = use_signal(|| Tab::Readiness);
-    let first = port.clone();
-    let ready_r = use_resource(move || {
-        let p = first.clone();
-        async move { p.readiness().await }
-    });
-    let second = port.clone();
-    let feat_r = use_resource(move || {
-        let p = second.clone();
-        async move { p.features().await }
-    });
-    let third = port.clone();
-    let health_r = use_resource(move || {
-        let p = third.clone();
-        async move { p.platform_health().await }
-    });
     let mut picked = use_signal(|| None::<String>);
     let mut attempt = use_signal(|| None::<RolloutAttempt>);
     let mut reason = use_signal(String::new);
@@ -962,20 +982,60 @@ pub fn ReadinessSuite(port: Arc<dyn ReadinessPort>, holding_slug: String) -> Ele
     let mut pkg = use_signal(String::new);
     let mut scen = use_signal(String::new);
     let mut query = use_signal(String::new);
-    let fourth = port.clone();
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+        attempt.set(None);
+        picked.set(None);
+        reason.set(String::new());
+        notice.set(None);
+        failed.set(None);
+        pkg.set(String::new());
+        scen.set(String::new());
+        query.set(String::new());
+    }
+    let ready_r = use_resource(move || {
+        let p = bound.read().clone();
+        async move {
+            let stamp = p.scope_stamp();
+            let outcome = p.readiness().await;
+            stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+        }
+    });
+    let feat_r = use_resource(move || {
+        let p = bound.read().clone();
+        async move {
+            let stamp = p.scope_stamp();
+            let outcome = p.features().await;
+            stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+        }
+    });
+    let health_r = use_resource(move || {
+        let p = bound.read().clone();
+        async move {
+            let stamp = p.scope_stamp();
+            let outcome = p.platform_health().await;
+            stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+        }
+    });
     let trans = use_resource(move || {
-        let p = fourth.clone();
+        let p = bound.read().clone();
         async move {
             let a = attempt.read().clone();
             match a {
-                Some(a) => Some((
-                    a.key.clone(),
-                    p.set_rollout(&a.feature, &a.state, &a.reason, &a.key).await,
-                )),
+                Some(a) => {
+                    let stamp = p.scope_stamp();
+                    let outcome = p.set_rollout(&a.feature, &a.state, &a.reason, &a.key).await;
+                    Some((
+                        a.key.clone(),
+                        stamp_guard(&stamp, &bound.read().scope_stamp(), outcome),
+                    ))
+                }
                 None => None,
             }
         }
     });
+    let effect_slug = holding_slug.clone();
     use_effect(move || {
         let current = attempt.read().clone();
         let Some(current) = current else {
@@ -985,7 +1045,19 @@ pub fn ReadinessSuite(port: Arc<dyn ReadinessPort>, holding_slug: String) -> Ele
         let Some(Some((came_key, result))) = outcome else {
             return;
         };
-        if came_key != current.key {
+        if !attempt_current(
+            &current.stamp,
+            &suite_stamp(&effect_slug, &bound.read().scope_stamp()),
+            &current.key,
+            &came_key,
+        ) {
+            if attempt
+                .read()
+                .as_ref()
+                .is_some_and(|item| item.key == came_key)
+            {
+                attempt.set(None);
+            }
             return;
         }
         let mut a = attempt;
@@ -1223,6 +1295,7 @@ pub fn ReadinessSuite(port: Arc<dyn ReadinessPort>, holding_slug: String) -> Ele
             }
         }
     };
+    let now_stamp = suite_stamp(&holding_slug, &bound.read().scope_stamp());
     let pilot_tab = {
         let got = feat_r.read();
         match view((*got).as_ref()) {
@@ -1286,11 +1359,12 @@ pub fn ReadinessSuite(port: Arc<dyn ReadinessPort>, holding_slug: String) -> Ele
                                             onclick: {
                                                 let activate = feature.clone();
                                                 let activate_reason = reason_text.clone();
+                                                let attempt_stamp = now_stamp.clone();
                                                 move |_| {
                                                     let key = rollout_key(&activate, "pilot", &activate_reason);
                                                     failed.set(None);
                                                     notice.set(None);
-                                                    attempt.set(Some(RolloutAttempt { feature: activate.clone(), state: "pilot".to_owned(), reason: activate_reason.clone(), key }));
+                                                    attempt.set(Some(RolloutAttempt { feature: activate.clone(), state: "pilot".to_owned(), reason: activate_reason.clone(), key, stamp: attempt_stamp.clone() }));
                                                 }
                                             },
                                             "Activate pilot"
@@ -1301,11 +1375,12 @@ pub fn ReadinessSuite(port: Arc<dyn ReadinessPort>, holding_slug: String) -> Ele
                                             onclick: {
                                                 let deactivate = feature.clone();
                                                 let deactivate_reason = reason_text.clone();
+                                                let attempt_stamp = now_stamp.clone();
                                                 move |_| {
                                                     let key = rollout_key(&deactivate, "off", &deactivate_reason);
                                                     failed.set(None);
                                                     notice.set(None);
-                                                    attempt.set(Some(RolloutAttempt { feature: deactivate.clone(), state: "off".to_owned(), reason: deactivate_reason.clone(), key }));
+                                                    attempt.set(Some(RolloutAttempt { feature: deactivate.clone(), state: "off".to_owned(), reason: deactivate_reason.clone(), key, stamp: attempt_stamp.clone() }));
                                                 }
                                             },
                                             "Switch off"
@@ -1648,6 +1723,42 @@ mod tests {
     }
 
     #[test]
+    fn stamp_guard_rejects_swapped_readiness_port_outcome() {
+        let body = r#"{"data":{"scope":"workspace_simulation","companySignOff":true,"setupSignOff":true,"releaseSignOff":false,"releaseAcceptance":{"state":"pending","inputs":{"scopeVersion":"thai-hotel-v1-crm-analytics","softwareVersion":"1.0","configurationRevision":4,"setupVersion":2,"setupAccepted":true,"establishmentCount":1,"currencyCompatible":true},"release":null,"gates":[{"id":"hotel","label":"Hotel","owner":"Hotel manager","permission":"pms.approve","state":"pending","reviewerId":null,"reason":null,"reviewedAt":null}],"blockers":["Hotel: independent acceptance pending."]},"companyAcceptance":{"companyId":"co-1","status":"accepted","version":2,"checks":[{"id":"branches","label":"Branches","ready":true,"owner":"Organization","detail":"1 branch"}],"blockers":[],"canSubmit":false,"canReview":false,"canRevoke":true,"requestedBy":"user-1","reviewedBy":"user-2","reason":"Ready","reviewReason":null,"updatedAt":11,"events":[{"id":"ev-1","action":"accepted","actor_id":"user-2","version":2,"reason":"Done","created_at":11}]},"evidenceLedgerSha256":"abc","capabilities":[{"id":"pms/rooms","label":"Rooms","owner":"PMS","package":"F","scenarios":["S01"],"gaps":[],"implementation":{"status":"flow_accepted","gap":"gap text"},"gates":{"automated":{"state":"pending"}},"observations":[]}],"scenarios":[{"id":"S01","capabilityIds":["pms/rooms"],"observationIds":[]}]}}"#;
+        let old_port = port(Rec::new(200, body));
+        let new_port = port(Rec::new(200, body)).with_context(
+            Context::new(
+                "co-2",
+                "as-2",
+                9,
+                4,
+                Some("branch-1".to_owned()),
+                Some("dept-1".to_owned()),
+            )
+            .expect("new context"),
+        );
+        assert_ne!(old_port.scope_stamp(), new_port.scope_stamp());
+        let started_old = old_port.scope_stamp();
+        let switched = stamp_guard(
+            &started_old,
+            &new_port.scope_stamp(),
+            run(old_port.readiness()),
+        );
+        assert!(
+            matches!(switched, Err(ItError::Unavailable(ref text)) if text.contains("context changed")),
+            "{switched:?}"
+        );
+        let started_new = new_port.scope_stamp();
+        let fresh = stamp_guard(
+            &started_new,
+            &new_port.scope_stamp(),
+            run(new_port.readiness()),
+        )
+        .expect("fresh readiness");
+        assert!(fresh.company_sign_off);
+    }
+
+    #[test]
     fn features_filter_to_pilot_modules() {
         let body = r#"{"data":[{"id":"pms","name":"PMS","state":"Pilot","delivery":"partial","rollout":"off","version":2,"setupReady":true,"setupChecked":true,"productionAccepted":false,"businessAccepted":false,"permitted":true,"environment":"development"},{"id":"agent","name":"Agent","state":"Prototype","delivery":"prototype","rollout":"off","version":0,"setupReady":false,"setupChecked":false,"productionAccepted":false,"businessAccepted":false,"permitted":false,"environment":"production"}]}"#;
         let rec = Rec::new(200, body);
@@ -1808,5 +1919,157 @@ mod tests {
         assert!(!capability_matches(&cap, "A", "", ""));
         assert!(!capability_matches(&cap, "", "S02", ""));
         assert!(!capability_matches(&cap, "", "", "missing"));
+    }
+
+    #[test]
+    fn suite_stamp_differs_on_holding_switch_and_role_downgrade() {
+        assert_ne!(suite_stamp("acme", ""), suite_stamp("northstar", ""));
+        assert_eq!(suite_stamp("acme", "s"), suite_stamp("acme", "s"));
+        let old_port = port(Rec::new(200, "{}"));
+        let downgraded = port(Rec::new(200, "{}")).with_context(
+            Context::new(
+                "co-1",
+                "as-1",
+                7,
+                2,
+                Some("branch-1".to_owned()),
+                Some("dept-1".to_owned()),
+            )
+            .expect("downgraded context"),
+        );
+        assert_ne!(
+            suite_stamp("acme", &old_port.scope_stamp()),
+            suite_stamp("acme", &downgraded.scope_stamp())
+        );
+    }
+
+    #[test]
+    fn late_rollout_outcome_rejected_after_scope_change() {
+        let started = suite_stamp("acme", "stamp-a");
+        assert!(attempt_current(&started, &started, "k-1", "k-1"));
+        assert!(!attempt_current(
+            &started,
+            &suite_stamp("northstar", "stamp-a"),
+            "k-1",
+            "k-1"
+        ));
+        assert!(!attempt_current(
+            &started,
+            &suite_stamp("acme", "stamp-b"),
+            "k-1",
+            "k-1"
+        ));
+        assert!(!attempt_current(&started, &started, "k-1", "k-2"));
+    }
+
+    #[test]
+    fn late_load_outcomes_rejected_after_holding_switch() {
+        let ready_body = r#"{"data":{"scope":"workspace_simulation","companySignOff":true,"setupSignOff":true,"releaseSignOff":false,"releaseAcceptance":{"state":"pending","inputs":{"scopeVersion":"thai-hotel-v1-crm-analytics","softwareVersion":"1.0","configurationRevision":4,"setupVersion":2,"setupAccepted":true,"establishmentCount":1,"currencyCompatible":true},"release":null,"gates":[],"blockers":[]},"companyAcceptance":{"companyId":"co-1","status":"accepted","version":2,"checks":[],"blockers":[],"canSubmit":false,"canReview":false,"canRevoke":true,"requestedBy":null,"reviewedBy":null,"reason":null,"reviewReason":null,"updatedAt":null,"events":[]},"evidenceLedgerSha256":"abc","capabilities":[],"scenarios":[]}}"#;
+        let feat_body = r#"{"data":[{"id":"pms","name":"PMS","state":"Pilot","delivery":"partial","rollout":"off","version":2,"setupReady":true,"setupChecked":true,"productionAccepted":false,"businessAccepted":false,"permitted":true,"environment":"development"}]}"#;
+        let health_body = r#"{"data":{"generatedAt":100,"actorRole":"platform_admin","controlHealth":[],"holdings":[],"totals":{"holdings":0,"pendingEvents":0,"deadLetterEvents":0,"claimedEvents":0}}}"#;
+        let northstar = |body: &str| {
+            HttpReadiness::new(
+                "https://acme.example.test",
+                "northstar",
+                vec![("x-erpx-context-user".to_owned(), "user-1".to_owned())],
+                Rec::new(200, body),
+            )
+            .with_context(
+                Context::new(
+                    "co-1",
+                    "as-1",
+                    7,
+                    3,
+                    Some("branch-1".to_owned()),
+                    Some("dept-1".to_owned()),
+                )
+                .expect("northstar context"),
+            )
+        };
+        let old_ready = port(Rec::new(200, ready_body));
+        let new_ready = northstar(ready_body);
+        let old_stamp = suite_stamp("acme", &old_ready.scope_stamp());
+        let new_stamp = suite_stamp("northstar", &new_ready.scope_stamp());
+        assert_ne!(old_stamp, new_stamp);
+        let switched = stamp_guard(&old_stamp, &new_stamp, run(old_ready.readiness()));
+        assert!(
+            matches!(switched, Err(ItError::Unavailable(ref text)) if text.contains("context changed")),
+            "{switched:?}"
+        );
+        let fresh =
+            stamp_guard(&new_stamp, &new_stamp.clone(), run(new_ready.readiness()))
+                .expect("fresh readiness");
+        assert!(fresh.company_sign_off);
+        let old_feat = port(Rec::new(200, feat_body));
+        let new_feat = northstar(feat_body);
+        let switched = stamp_guard(&old_stamp, &new_stamp, run(old_feat.features()));
+        assert!(
+            matches!(switched, Err(ItError::Unavailable(ref text)) if text.contains("context changed")),
+            "{switched:?}"
+        );
+        let fresh = stamp_guard(&new_stamp, &new_stamp.clone(), run(new_feat.features()))
+            .expect("fresh features");
+        assert_eq!(fresh.len(), 1);
+        let old_health = port(Rec::new(200, health_body));
+        let new_health = northstar(health_body);
+        let switched = stamp_guard(
+            &old_stamp,
+            &new_stamp,
+            run(old_health.platform_health()),
+        );
+        assert!(
+            matches!(switched, Err(ItError::Unavailable(ref text)) if text.contains("context changed")),
+            "{switched:?}"
+        );
+        let fresh = stamp_guard(
+            &new_stamp,
+            &new_stamp.clone(),
+            run(new_health.platform_health()),
+        )
+        .expect("fresh health");
+        assert_eq!(fresh.actor_role, "platform_admin");
+    }
+
+    #[test]
+    fn late_load_outcomes_rejected_after_role_downgrade() {
+        let ready_body = r#"{"data":{"scope":"workspace_simulation","companySignOff":true,"setupSignOff":true,"releaseSignOff":false,"releaseAcceptance":{"state":"pending","inputs":{"scopeVersion":"thai-hotel-v1-crm-analytics","softwareVersion":"1.0","configurationRevision":4,"setupVersion":2,"setupAccepted":true,"establishmentCount":1,"currencyCompatible":true},"release":null,"gates":[],"blockers":[]},"companyAcceptance":{"companyId":"co-1","status":"accepted","version":2,"checks":[],"blockers":[],"canSubmit":false,"canReview":false,"canRevoke":true,"requestedBy":null,"reviewedBy":null,"reason":null,"reviewReason":null,"updatedAt":null,"events":[]},"evidenceLedgerSha256":"abc","capabilities":[],"scenarios":[]}}"#;
+        let feat_body = r#"{"data":[{"id":"pms","name":"PMS","state":"Pilot","delivery":"partial","rollout":"off","version":2,"setupReady":true,"setupChecked":true,"productionAccepted":false,"businessAccepted":false,"permitted":false,"environment":"development"}]}"#;
+        let downgraded = |body: &str| {
+            port(Rec::new(200, body)).with_context(
+                Context::new(
+                    "co-1",
+                    "as-1",
+                    7,
+                    2,
+                    Some("branch-1".to_owned()),
+                    Some("dept-1".to_owned()),
+                )
+                .expect("downgraded context"),
+            )
+        };
+        let old_ready = port(Rec::new(200, ready_body));
+        let new_ready = downgraded(ready_body);
+        let old_stamp = suite_stamp("acme", &old_ready.scope_stamp());
+        let new_stamp = suite_stamp("acme", &new_ready.scope_stamp());
+        assert_ne!(old_stamp, new_stamp);
+        let switched = stamp_guard(&old_stamp, &new_stamp, run(old_ready.readiness()));
+        assert!(
+            matches!(switched, Err(ItError::Unavailable(ref text)) if text.contains("context changed")),
+            "{switched:?}"
+        );
+        let fresh =
+            stamp_guard(&new_stamp, &new_stamp.clone(), run(new_ready.readiness()))
+                .expect("fresh readiness");
+        assert!(fresh.company_sign_off);
+        let old_feat = port(Rec::new(200, feat_body));
+        let new_feat = downgraded(feat_body);
+        let switched = stamp_guard(&old_stamp, &new_stamp, run(old_feat.features()));
+        assert!(
+            matches!(switched, Err(ItError::Unavailable(ref text)) if text.contains("context changed")),
+            "{switched:?}"
+        );
+        let fresh = stamp_guard(&new_stamp, &new_stamp.clone(), run(new_feat.features()))
+            .expect("fresh features");
+        assert!(!fresh[0].permitted);
     }
 }

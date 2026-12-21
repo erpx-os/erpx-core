@@ -1,10 +1,13 @@
+use std::any::Any;
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
-use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId};
 use dioxus::prelude::*;
 use erpx_manufacturing_product_ui::port::{
     Access, ExistingSales, ExistingView, FlowAssign, Fut, InitialBranch, InitialDecision,
@@ -18,7 +21,7 @@ use erpx_manufacturing_product_ui::port::{
 use erpx_manufacturing_product_ui::screens::{
     ExistingPostingSetup, InitialStockRecord, InitialStockSettings, ManufacturingHome,
     ManufacturingSettings, OrderList, OrderPanel, OrderRecord, PostingPreparation, PostingSettings,
-    ResourceList, ScenarioList, ScenarioRecord, SpecList, SpecRecord,
+    RecommendationRecord, ResourceList, ScenarioList, ScenarioRecord, SpecList, SpecRecord,
 };
 
 #[derive(Clone)]
@@ -57,6 +60,10 @@ fn scenario(props: RootProps) -> Element {
     ScenarioRecord(props.port.0, props.slug, props.id)
 }
 
+fn recommendation(props: RootProps) -> Element {
+    RecommendationRecord(props.port.0, props.slug, props.id)
+}
+
 fn order(props: RootProps) -> Element {
     OrderRecord(props.port.0, props.slug, props.id)
 }
@@ -80,6 +87,10 @@ fn panel_record(props: RootProps) -> Element {
 
 fn posting(props: RootProps) -> Element {
     PostingSettings(props.port.0, props.slug)
+}
+
+fn existing(props: RootProps) -> Element {
+    ExistingPostingSetup(props.port.0, props.slug)
 }
 
 fn settings(props: RootProps) -> Element {
@@ -249,6 +260,9 @@ struct Fake {
     access: Access,
     fail: Option<ManufacturingError>,
     latch: Option<Arc<Latch>>,
+    decide_keys: Arc<Mutex<Vec<String>>>,
+    decide_fail: Arc<Mutex<Option<ManufacturingError>>>,
+    decide_latch: Option<Arc<Latch>>,
 }
 
 fn initial_rendered() -> InitialView {
@@ -596,6 +610,9 @@ impl Fake {
             },
             fail: None,
             latch: None,
+            decide_keys: Arc::new(Mutex::new(Vec::new())),
+            decide_fail: Arc::new(Mutex::new(None)),
+            decide_latch: None,
         }
     }
 
@@ -795,8 +812,11 @@ impl ManufacturingPort for Fake {
         expected_version: i64,
         _reason: Option<&'a str>,
         _attachments: &'a [String],
-        _key: &'a str,
+        key: &'a str,
     ) -> Fut<'a, InitialReceipt> {
+        self.decide_keys.lock().unwrap().push(key.to_owned());
+        let fail = self.decide_fail.lock().unwrap().clone();
+        let latch = self.decide_latch.clone();
         let status = match action {
             "submit" => "submitted",
             "approve" => "approved",
@@ -804,11 +824,20 @@ impl ManufacturingPort for Fake {
             "reject" => "rejected",
             _ => "cancelled",
         };
-        self.ready(InitialReceipt {
+        let receipt = InitialReceipt {
             id: id.to_owned(),
             status: Some(status.to_owned()),
             version: expected_version + 1,
             journal_id: None,
+        };
+        Box::pin(async move {
+            if let Some(latch) = latch {
+                latch.wait().await;
+            }
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(receipt),
+            }
         })
     }
 
@@ -1149,10 +1178,31 @@ fn order_record_renders_planned_progress_and_reserve() {
 }
 
 #[test]
-fn order_record_renders_empty_for_unknown_order() {
-    let out = render(order, props(Fake::sample(), "gone"));
-    assert_has(&out, "Production progress");
-    assert_has(&out, "No production events were returned");
+fn order_record_renders_not_found_for_wrong_company_order() {
+    let out = render(order, props(Fake::sample(), "ord-other-company"));
+    assert_has(&out, "Work order not found");
+    assert_has(
+        &out,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    assert_lacks(&out, "Widget A");
+    assert_lacks(&out, "Reserve materials");
+    assert_lacks(&out, "planner1");
+}
+
+#[test]
+fn order_record_renders_denied_scope_for_forbidden() {
+    let out = render(
+        order,
+        props(Fake::failing(ManufacturingError::Forbidden), "ord1"),
+    );
+    assert_has(
+        &out,
+        "This record is unavailable in your current work scope.",
+    );
+    assert_lacks(&out, "No permission");
+    assert_lacks(&out, "Work order not found");
+    assert_lacks(&out, "Widget A");
     assert_lacks(&out, "Reserve materials");
     assert_lacks(&out, "planner1");
 }
@@ -1398,6 +1448,21 @@ fn initial_stock_settings_renders_unavailable_note() {
     assert_has(&out, "No eligible warehouse exists");
 }
 
+#[test]
+fn existing_posting_setup_hides_mapping_and_confirm_when_forbidden() {
+    let denied = render(
+        existing,
+        props(Fake::failing(ManufacturingError::Forbidden), ""),
+    );
+    assert_has(&denied, "No permission");
+    assert_lacks(&denied, "recv-1");
+    assert_lacks(&denied, "rev-1");
+    assert_lacks(&denied, "Confirm existing accounts");
+    let allowed = render(existing, props(Fake::sample(), ""));
+    assert_has(&allowed, "Confirm existing accounts");
+    assert_lacks(&allowed, "No permission");
+}
+
 #[derive(Clone)]
 struct SwitchProps {
     first: Port,
@@ -1627,6 +1692,20 @@ fn scenario_list_switch_root(props: SwitchProps) -> Element {
         props.first.clone()
     };
     ScenarioList(port.0, props.slug.clone())
+}
+
+fn recommendation_switch_root(props: SwitchProps) -> Element {
+    let port = if flipped(&props) {
+        props.second.clone()
+    } else {
+        props.first.clone()
+    };
+    let id = if flipped(&props) {
+        props.second_id.clone()
+    } else {
+        props.first_id.clone()
+    };
+    RecommendationRecord(port.0, props.slug.clone(), id)
 }
 
 fn scenario_record_switch_root(props: SwitchProps) -> Element {
@@ -2048,4 +2127,703 @@ fn home_hides_previous_tiles_while_second_port_pends() {
     settle(&mut dom, &mut ready);
     assert_has(&ready, "Loaded");
     assert_has(&ready, "25.000");
+}
+
+#[test]
+fn initial_record_delayed_old_error_never_presented_and_new_action_uses_new_port() {
+    let latch = Latch::new();
+    let mut first_fake = Fake::sample();
+    first_fake.latch = Some(latch.clone());
+    first_fake.fail = Some(ManufacturingError::Unavailable(
+        "old session exploded".to_owned(),
+    ));
+    let old_keys = first_fake.decide_keys.clone();
+    let mut second_fake = other_initial_fake();
+    let new_keys = second_fake.decide_keys.clone();
+    let props = switch_props(first_fake, second_fake, "cnt1", "cnt1");
+    let gate = props.gate.clone();
+    let (mut dom, mut tree, mut out) = start(initial_record_switch_root, props);
+    assert_lacks(&out, "old session exploded");
+    assert_lacks(&out, "Reviewer One");
+    gate.store(true, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    pump(&mut dom, &mut tree, &mut out);
+    assert_has(&out, "Other Reviewer");
+    assert_lacks(&out, "old session exploded");
+    assert_lacks(&out, "Reviewer One");
+    latch.release();
+    pump(&mut dom, &mut tree, &mut out);
+    assert_has(&out, "Other Reviewer");
+    assert_lacks(&out, "old session exploded");
+    assert_lacks(&out, "Reviewer One");
+    choose(&mut dom, &mut tree, &mut out, "mfg-init-dec-action", "approve");
+    type_text(
+        &mut dom,
+        &mut tree,
+        &mut out,
+        "mfg-init-dec-reason",
+        "looks correct",
+    );
+    press(&mut dom, &tree, "Save count decision");
+    pump(&mut dom, &mut tree, &mut out);
+    assert_has(&out, "Count decision saved");
+    assert!(
+        old_keys.lock().unwrap().is_empty(),
+        "decision after the switch must not reach the old port"
+    );
+    assert_eq!(
+        new_keys.lock().unwrap().len(),
+        1,
+        "decision after the switch must reach the new port once"
+    );
+}
+
+#[test]
+fn recommendation_record_renders_authorized_detail_and_review() {
+    let out = render(recommendation, props(Fake::sample(), "rec1"));
+    for needle in [
+        "Planning recommendation",
+        "rec1",
+        "scn1 · v2",
+        "25.000",
+        "300",
+        "2026-08-20",
+        "proposed",
+        "Review reason",
+        "Approve recommendation",
+        "Reject recommendation",
+    ] {
+        assert_has(&out, needle);
+    }
+    assert_lacks(&out, "rec2");
+    assert_lacks(&out, "cannot review it");
+    assert_lacks(&out, "Planning recommendation not found");
+}
+
+#[test]
+fn recommendation_record_readonly_hides_review_actions() {
+    let out = render(recommendation, props(Fake::readonly(), "rec1"));
+    assert_has(&out, "rec1");
+    assert_has(&out, "2026-08-20");
+    assert_has(&out, "cannot review it");
+    assert_lacks(&out, "Approve recommendation");
+    assert_lacks(&out, "Reject recommendation");
+}
+
+#[test]
+fn recommendation_record_forbidden_suppresses_detail() {
+    let out = render(
+        recommendation,
+        props(Fake::failing(ManufacturingError::Forbidden), "rec1"),
+    );
+    assert_has(&out, "No permission");
+    assert_lacks(&out, "rec1");
+    assert_lacks(&out, "2026-08-20");
+    assert_lacks(&out, "Approve recommendation");
+    assert_lacks(&out, "Reject recommendation");
+}
+
+#[test]
+fn recommendation_record_switches_id_without_remount() {
+    let shared = Port(Fake::sample().arc());
+    let (first, second) = render_switch(
+        recommendation_switch_root,
+        SwitchProps {
+            first: shared.clone(),
+            second: shared,
+            slug: "acme".to_owned(),
+            first_id: "rec1".to_owned(),
+            second_id: "rec2".to_owned(),
+            gate: Arc::new(AtomicBool::new(false)),
+        },
+    );
+    assert_has(&first, "rec1");
+    assert_has(&first, "2026-08-20");
+    assert_lacks(&first, "rec2");
+    assert_lacks(&first, "2026-08-21");
+    assert_has(&second, "rec2");
+    assert_has(&second, "2026-08-21");
+    assert_has(&second, "scn-other · v1");
+    assert_lacks(&second, "rec1");
+    assert_lacks(&second, "2026-08-20");
+}
+
+struct El {
+    tag: String,
+    text: String,
+    attrs: Vec<(String, String)>,
+    kids: Vec<usize>,
+    parent: Option<usize>,
+}
+
+struct Tree {
+    els: Vec<El>,
+    by_id: HashMap<usize, usize>,
+    stack: Vec<usize>,
+}
+
+impl Tree {
+    fn new() -> Self {
+        Self {
+            els: vec![El {
+                tag: String::new(),
+                text: String::new(),
+                attrs: Vec::new(),
+                kids: Vec::new(),
+                parent: None,
+            }],
+            by_id: HashMap::from([(0, 0)]),
+            stack: Vec::new(),
+        }
+    }
+
+    fn top(&self) -> usize {
+        *self.stack.last().expect("mutation stack")
+    }
+
+    fn detach(&mut self, idx: usize) {
+        if let Some(parent) = self.els[idx].parent.take() {
+            self.els[parent].kids.retain(|kid| *kid != idx);
+        }
+    }
+
+    fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+        for (offset, item) in items.iter().enumerate() {
+            self.detach(*item);
+            self.els[*item].parent = Some(parent);
+            self.els[parent].kids.insert(at + offset, *item);
+        }
+    }
+
+    fn clone_sub(&mut self, idx: usize) -> usize {
+        let src = &self.els[idx];
+        let copy = El {
+            tag: src.tag.clone(),
+            text: src.text.clone(),
+            attrs: src.attrs.clone(),
+            kids: Vec::new(),
+            parent: None,
+        };
+        let at = self.els.len();
+        self.els.push(copy);
+        let kids = self.els[idx].kids.clone();
+        for kid in kids {
+            let kid_copy = self.clone_sub(kid);
+            self.els[kid_copy].parent = Some(at);
+            self.els[at].kids.push(kid_copy);
+        }
+        at
+    }
+
+    fn apply(&mut self, mutations: Mutations) {
+        for edit in mutations.edits {
+            match edit {
+                Mutation::PushId { id } => {
+                    let node = self.by_id[&id.raw()];
+                    self.stack.push(node);
+                }
+                Mutation::SetId { id } => {
+                    let node = self.top();
+                    self.by_id.insert(id.raw(), node);
+                }
+                Mutation::Child { index } => {
+                    let parent = self.top();
+                    let kid = self.els[parent].kids[index];
+                    *self.stack.last_mut().expect("mutation stack") = kid;
+                }
+                Mutation::Pop => {
+                    self.stack.pop();
+                }
+                Mutation::CreateElement { tag, .. } => {
+                    let at = self.els.len();
+                    self.els.push(El {
+                        tag,
+                        text: String::new(),
+                        attrs: Vec::new(),
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::CreateText { value } => {
+                    let at = self.els.len();
+                    self.els.push(El {
+                        tag: String::new(),
+                        text: value,
+                        attrs: Vec::new(),
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::Clone => {
+                    let node = self.top();
+                    let copy = self.clone_sub(node);
+                    *self.stack.last_mut().expect("mutation stack") = copy;
+                }
+                Mutation::AppendChildren { m } => {
+                    let parent_at = self.stack.len() - m - 1;
+                    let parent = self.stack[parent_at];
+                    let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                    let at = self.els[parent].kids.len();
+                    self.insert(parent, at, &items);
+                }
+                Mutation::ReplaceWith { m } => {
+                    let target_at = self.stack.len() - m - 1;
+                    let target = self.stack[target_at];
+                    let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                    self.stack.pop();
+                    if let Some(parent) = self.els[target].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == target)
+                            .expect("replace target");
+                        self.detach(target);
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertAfter { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor")
+                            + 1;
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertBefore { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert before");
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::SetAttribute {
+                    name, value, ..
+                } => {
+                    let node = self.top();
+                    let text = match value {
+                        AttributeValue::Text(found) => Some(found),
+                        AttributeValue::Int(found) => Some(found.to_string()),
+                        AttributeValue::Float(found) => Some(found.to_string()),
+                        AttributeValue::Bool(found) => Some(found.to_string()),
+                        AttributeValue::None | AttributeValue::Any(_) | AttributeValue::Listener(_) => {
+                            None
+                        }
+                    };
+                    self.els[node].attrs.retain(|(key, _)| *key != name);
+                    if let Some(text) = text {
+                        self.els[node].attrs.push((name, text));
+                    }
+                }
+                Mutation::SetText { value } => {
+                    let node = self.top();
+                    self.els[node].text = value;
+                }
+                Mutation::NewEventListener { .. } | Mutation::RemoveEventListener { .. } => {}
+                Mutation::Remove => {
+                    if let Some(node) = self.stack.pop() {
+                        self.detach(node);
+                    }
+                }
+            }
+        }
+    }
+
+    fn text_of(&self, idx: usize) -> String {
+        let mut text = self.els[idx].text.clone();
+        for kid in self.els[idx].kids.clone() {
+            text.push_str(&self.text_of(kid));
+        }
+        text
+    }
+
+    fn live(&self) -> Vec<usize> {
+        fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+            out.push(idx);
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, out);
+            }
+        }
+        let mut live = Vec::new();
+        walk(self, 0, &mut live);
+        live
+    }
+
+    fn id_of(&self, node: usize) -> ElementId {
+        self.by_id
+            .iter()
+            .find(|(_, found)| **found == node)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+            .expect("element id")
+    }
+
+    fn button_id(&self, label: &str) -> ElementId {
+        let node = self
+            .live()
+            .into_iter()
+            .find(|idx| self.els[*idx].tag == "button" && self.text_of(*idx).trim() == label)
+            .expect("button element");
+        self.id_of(node)
+    }
+
+    fn attr_id(&self, name: &str) -> ElementId {
+        let node = self
+            .live()
+            .into_iter()
+            .find(|idx| {
+                self.els[*idx]
+                    .attrs
+                    .iter()
+                    .any(|(key, value)| key == "id" && value == name)
+            })
+            .expect("element by id attr");
+        self.id_of(node)
+    }
+}
+
+struct FormText {
+    value: String,
+}
+
+impl dioxus::html::HasFileData for FormText {
+    fn files(&self) -> Vec<dioxus::html::FileData> {
+        Vec::new()
+    }
+}
+
+impl dioxus::html::HasFormData for FormText {
+    fn value(&self) -> String {
+        self.value.clone()
+    }
+
+    fn valid(&self) -> bool {
+        true
+    }
+
+    fn values(&self) -> Vec<(String, dioxus::html::FormValue)> {
+        vec![(
+            "value".to_owned(),
+            dioxus::html::FormValue::Text(self.value.clone()),
+        )]
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct ClickData;
+
+impl dioxus::html::InteractionLocation for ClickData {
+    fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
+        dioxus::html::geometry::ClientPoint::new(0.0, 0.0)
+    }
+
+    fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
+        dioxus::html::geometry::ScreenPoint::new(0.0, 0.0)
+    }
+
+    fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
+        dioxus::html::geometry::PagePoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::InteractionElementOffset for ClickData {
+    fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
+        dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::ModifiersInteraction for ClickData {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        dioxus::html::Modifiers::empty()
+    }
+}
+
+impl dioxus::html::PointerInteraction for ClickData {
+    fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
+        None
+    }
+
+    fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
+        dioxus::html::input_data::MouseButtonSet::empty()
+    }
+}
+
+impl dioxus::html::HasMouseData for ClickData {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct KeyData {
+    key: dioxus::html::Key,
+    code: dioxus::html::Code,
+}
+
+impl dioxus::html::ModifiersInteraction for KeyData {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        dioxus::html::Modifiers::empty()
+    }
+}
+
+impl dioxus::html::HasKeyboardData for KeyData {
+    fn key(&self) -> dioxus::html::Key {
+        self.key.clone()
+    }
+
+    fn code(&self) -> dioxus::html::Code {
+        self.code
+    }
+
+    fn location(&self) -> dioxus::html::Location {
+        dioxus::html::Location::Standard
+    }
+
+    fn is_auto_repeating(&self) -> bool {
+        false
+    }
+
+    fn is_composing(&self) -> bool {
+        false
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct Conv;
+
+impl dioxus::html::HtmlEventConverter for Conv {
+    fn convert_animation_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::AnimationData { panic!("unsupported") }
+    fn convert_before_input_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::BeforeInputData { panic!("unsupported") }
+    fn convert_cancel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData { panic!("unsupported") }
+    fn convert_clipboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ClipboardData { panic!("unsupported") }
+    fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
+    fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
+    fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
+    fn convert_form_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData {
+        let data = e.downcast::<FormText>().expect("form events carry text");
+        dioxus::html::FormData::new(FormText {
+            value: data.value.clone(),
+        })
+    }
+    fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
+    fn convert_keyboard_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData {
+        let data = e.downcast::<KeyData>().expect("key events carry key data");
+        dioxus::html::KeyboardData::new(KeyData {
+            key: data.key.clone(),
+            code: data.code,
+        })
+    }
+    fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
+    fn convert_mounted_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData { panic!("unsupported") }
+    fn convert_mouse_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
+        let _ = e.downcast::<ClickData>().expect("click events carry click data");
+        dioxus::html::MouseData::new(ClickData)
+    }
+    fn convert_pointer_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData { panic!("unsupported") }
+    fn convert_resize_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData { panic!("unsupported") }
+    fn convert_scroll_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData { panic!("unsupported") }
+    fn convert_selection_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::SelectionData { panic!("unsupported") }
+    fn convert_toggle_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData { panic!("unsupported") }
+    fn convert_touch_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData { panic!("unsupported") }
+    fn convert_transition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TransitionData { panic!("unsupported") }
+    fn convert_visible_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::VisibleData { panic!("unsupported") }
+    fn convert_wheel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData { panic!("unsupported") }
+}
+
+fn install() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| dioxus::html::set_event_converter(Box::new(Conv)));
+}
+
+fn pump(dom: &mut VirtualDom, tree: &mut Tree, out: &mut Rendered) {
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect(out, &mutations);
+        tree.apply(mutations);
+        if done {
+            break;
+        }
+    }
+}
+
+fn start<P: Clone + PartialEq + 'static>(
+    root: fn(P) -> Element,
+    props: P,
+) -> (VirtualDom, Tree, Rendered) {
+    install();
+    let mut dom = VirtualDom::new_with_props(root, props);
+    let mut tree = Tree::new();
+    let mut out = Rendered::default();
+    let mutations = dom.rebuild_to_vec();
+    collect(&mut out, &mutations);
+    tree.apply(mutations);
+    pump(&mut dom, &mut tree, &mut out);
+    (dom, tree, out)
+}
+
+fn press(dom: &mut VirtualDom, tree: &Tree, label: &str) {
+    let id = tree.button_id(label);
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(ClickData))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "click", event, id);
+}
+
+fn enter(dom: &mut VirtualDom, tree: &Tree, label: &str) {
+    let id = tree.button_id(label);
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(KeyData {
+            key: Key::Named(NamedKey::Enter),
+            code: dioxus::html::Code::Enter,
+        }))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "keydown", event, id);
+}
+
+fn choose(dom: &mut VirtualDom, tree: &mut Tree, out: &mut Rendered, attr: &str, value: &str) {
+    let id = tree.attr_id(attr);
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+            value: value.to_owned(),
+        }))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "change", event, id);
+    pump(dom, tree, out);
+}
+
+fn type_text(dom: &mut VirtualDom, tree: &mut Tree, out: &mut Rendered, attr: &str, value: &str) {
+    let id = tree.attr_id(attr);
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+            value: value.to_owned(),
+        }))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "input", event, id);
+    pump(dom, tree, out);
+}
+
+#[test]
+fn initial_decision_pending_double_submit_reuses_one_key() {
+    let mut fake = Fake::sample();
+    let keys = fake.decide_keys.clone();
+    let latch = Latch::new();
+    fake.decide_latch = Some(latch.clone());
+    let (mut dom, mut tree, mut out) = start(initial_record, props(fake, "cnt1"));
+    assert_has(&out, "Save count decision");
+    choose(&mut dom, &mut tree, &mut out, "mfg-init-dec-action", "approve");
+    type_text(
+        &mut dom,
+        &mut tree,
+        &mut out,
+        "mfg-init-dec-reason",
+        "looks correct",
+    );
+    press(&mut dom, &tree, "Save count decision");
+    pump(&mut dom, &mut tree, &mut out);
+    enter(&mut dom, &tree, "Save count decision");
+    press(&mut dom, &tree, "Save count decision");
+    pump(&mut dom, &mut tree, &mut out);
+    let recorded = keys.lock().unwrap().clone();
+    assert!(
+        !recorded.is_empty(),
+        "first submit must reach the port before the second submit"
+    );
+    assert!(
+        recorded.iter().all(|key| key == &recorded[0]),
+        "pending resubmit minted a second key: {recorded:?}"
+    );
+    latch.release();
+    pump(&mut dom, &mut tree, &mut out);
+    assert_has(&out, "Count decision saved");
+    let recorded = keys.lock().unwrap().clone();
+    assert!(
+        !recorded.is_empty()
+            && recorded.iter().all(|key| key == &recorded[0]),
+        "settled decision used more than one key: {recorded:?}"
+    );
+}
+
+#[test]
+fn initial_decision_unknown_outcome_retry_reuses_held_key() {
+    let mut fake = Fake::sample();
+    let keys = fake.decide_keys.clone();
+    let fail = fake.decide_fail.clone();
+    *fail.lock().unwrap() = Some(ManufacturingError::Unavailable(
+        "outcome unknown".to_owned(),
+    ));
+    let (mut dom, mut tree, mut out) = start(initial_record, props(fake, "cnt1"));
+    choose(&mut dom, &mut tree, &mut out, "mfg-init-dec-action", "approve");
+    type_text(
+        &mut dom,
+        &mut tree,
+        &mut out,
+        "mfg-init-dec-reason",
+        "looks correct",
+    );
+    press(&mut dom, &tree, "Save count decision");
+    pump(&mut dom, &mut tree, &mut out);
+    assert_has(&out, "outcome unknown");
+    let first = keys.lock().unwrap().clone();
+    assert_eq!(first.len(), 1, "ambiguous failure must call the port once");
+    type_text(
+        &mut dom,
+        &mut tree,
+        &mut out,
+        "mfg-init-dec-reason",
+        "changed reason",
+    );
+    press(&mut dom, &tree, "Save count decision");
+    pump(&mut dom, &mut tree, &mut out);
+    assert_has(&out, "Retry the submitted change first");
+    assert_eq!(
+        keys.lock().unwrap().len(),
+        1,
+        "changed intent during unknown outcome must not call the port"
+    );
+    type_text(
+        &mut dom,
+        &mut tree,
+        &mut out,
+        "mfg-init-dec-reason",
+        "looks correct",
+    );
+    *fail.lock().unwrap() = None;
+    press(&mut dom, &tree, "Save count decision");
+    pump(&mut dom, &mut tree, &mut out);
+    assert_has(&out, "Count decision saved");
+    let recorded = keys.lock().unwrap().clone();
+    assert!(
+        recorded.len() >= 2 && recorded.iter().all(|key| key == &first[0]),
+        "explicit retry must reuse the held key: {recorded:?}"
+    );
 }

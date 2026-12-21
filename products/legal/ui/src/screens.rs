@@ -102,6 +102,14 @@ pub fn retryable(error: &LegalError) -> bool {
     )
 }
 
+fn denied(error: &LegalError) -> bool {
+    matches!(error, LegalError::Unauthorized | LegalError::Forbidden)
+}
+
+pub fn abandon_blocked(submitting: bool, uncertain: bool) -> bool {
+    submitting || uncertain
+}
+
 pub fn record_row(record: &LegalRecord) -> Row {
     Row {
         id: record.id.clone(),
@@ -238,6 +246,51 @@ fn picked_is(want: &Option<(String, String)>, kind: &str, id: &str) -> bool {
         .is_some_and(|(seen_kind, seen_id)| seen_kind == kind && seen_id == id)
 }
 
+fn kept_pick<T>(want: Option<T>, error: Option<&LegalError>) -> Option<T> {
+    match error {
+        Some(error) if denied(error) => None,
+        _ => want,
+    }
+}
+
+fn board_err(mut errs: Vec<LegalError>) -> Option<LegalError> {
+    if let Some(at) = errs.iter().position(|err| denied(err)) {
+        return Some(errs.swap_remove(at));
+    }
+    errs.into_iter().next()
+}
+
+fn port_stale(live: &Signal<Arc<dyn LegalPort>>, port: &Arc<dyn LegalPort>) -> bool {
+    let cur = live.peek();
+    !Arc::ptr_eq(&*cur, port)
+}
+
+fn route_stale(
+    live: &Signal<(Arc<dyn LegalPort>, String)>,
+    port: &Arc<dyn LegalPort>,
+    route: &str,
+) -> bool {
+    let cur = live.peek();
+    !Arc::ptr_eq(&cur.0, port) || cur.1.as_str() != route
+}
+
+fn fresh_scope<T>(
+    want: &str,
+    live: &str,
+    out: Result<Option<T>, LegalError>,
+) -> Result<Option<T>, LegalError> {
+    if want == live {
+        out
+    } else {
+        Ok(None)
+    }
+}
+
+fn clear<T: 'static>(r: dioxus::hooks::Resource<T>) {
+    let mut r = r;
+    r.clear();
+}
+
 fn tile<T>(value: View<T>, of: impl Fn(&T) -> (usize, bool)) -> (String, String) {
     match value {
         View::Wait => ("…".to_owned(), "Loading".to_owned()),
@@ -333,6 +386,7 @@ fn CreateForm(port: FormPort, kind: &'static str, on_saved: Callback<String>) ->
 fn create_form(port: Arc<dyn LegalPort>, kind: &'static str, on_saved: Callback<String>) -> Element {
     let specs = create_fields(kind);
     let name = kind_name(kind);
+    let mut live_route = use_signal(|| (port.clone(), kind.to_owned()));
     let mut open = use_signal(|| true);
     let mut title = use_signal(String::new);
     let mut description = use_signal(String::new);
@@ -349,19 +403,37 @@ fn create_form(port: Arc<dyn LegalPort>, kind: &'static str, on_saved: Callback<
     let mut values = use_signal(move || vec![String::new(); field_count]);
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<CreateRequest>);
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .create_exact(&request.create, &request.key)
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let submit = use_resource(move || async move {
+        let p = live_route.read().clone().0;
+        let stamp = p.scope_stamp();
+        let want = intent.read().clone();
+        let out = match want {
+            Some(request) => p
+                .create_exact(&request.create, &request.key)
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_route.read().clone().0.scope_stamp(), out)
     });
+    if route_stale(&live_route, &port, kind) {
+        live_route.set((port.clone(), kind.to_owned()));
+        clear(submit);
+        intent.set(None);
+        validation.set(None);
+        title.set(String::new());
+        description.set(String::new());
+        owner.set(String::new());
+        due.set(String::new());
+        classification.set("confidential".to_owned());
+        priority.set("normal".to_owned());
+        jurisdiction.set("Thailand".to_owned());
+        country.set("TH".to_owned());
+        language.set("th".to_owned());
+        currency.set("THB".to_owned());
+        timezone.set("Asia/Bangkok".to_owned());
+        values.set(vec![String::new(); field_count]);
+    }
     let got_submit = submit.read();
     let intent_now = intent.read().clone();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent_now.as_ref()) {
@@ -382,6 +454,7 @@ fn create_form(port: Arc<dyn LegalPort>, kind: &'static str, on_saved: Callback<
     let open_now = open.read().clone();
     let held = intent_now.clone();
     let retry_submit = Callback::new(move |_: ()| {
+        clear(submit);
         let mut s = submit;
         s.restart();
     });
@@ -438,6 +511,7 @@ fn create_form(port: Arc<dyn LegalPort>, kind: &'static str, on_saved: Callback<
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| reset.call(()),
                             "Start over"
                         }
@@ -450,6 +524,7 @@ fn create_form(port: Arc<dyn LegalPort>, kind: &'static str, on_saved: Callback<
                     class: "leg-input",
                     value: "{title_now}",
                     disabled: locked,
+                    aria_required: "true",
                     oninput: move |event| title.set(event.value()),
                 }
             }
@@ -562,6 +637,7 @@ fn create_form(port: Arc<dyn LegalPort>, kind: &'static str, on_saved: Callback<
                         type: if spec.date { "date" } else { "text" },
                         value: "{at(&values_now, index)}",
                         disabled: locked,
+                        aria_required: if spec.required { "true" } else { "false" },
                         oninput: move |event| {
                             let mut next = values.read().clone();
                             set_at(&mut next, index, event.value());
@@ -582,6 +658,7 @@ fn create_form(port: Arc<dyn LegalPort>, kind: &'static str, on_saved: Callback<
                     onclick: move |_| {
                         if uncertain && held.is_some() {
                             validation.set(None);
+                            clear(submit);
                             let mut s = submit;
                             s.restart();
                             return;
@@ -647,6 +724,7 @@ fn create_form(port: Arc<dyn LegalPort>, kind: &'static str, on_saved: Callback<
                                 Some(key) => {
                                     validation.set(None);
                                     intent.set(Some(CreateRequest { create, key }));
+                                    clear(submit);
                                     let mut s = submit;
                                     s.restart();
                                 }
@@ -662,6 +740,7 @@ fn create_form(port: Arc<dyn LegalPort>, kind: &'static str, on_saved: Callback<
                 button {
                     class: "leg-btn leg-btn-ghost",
                     type: "button",
+                    disabled: abandon_blocked(submitting, uncertain),
                     onclick: move |_| {
                         open.set(false);
                         reset.call(());
@@ -709,37 +788,41 @@ fn transition_form(
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<TransitionRequest>);
     let mut want_facts = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want_facts.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_facts.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .transition_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.state,
-                        &request.reason,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .transition_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.state,
+                    &request.reason,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(submit);
+    }
     let record = detail.record.clone();
     let options = next_states(&record.kind, &record.state);
     let got_facts = facts.read();
@@ -1010,6 +1093,7 @@ fn transition_form(
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -1061,37 +1145,41 @@ fn revision_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callba
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<RevisionRequest>);
     let mut want_facts = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want_facts.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_facts.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .revision_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.title,
-                        &request.reason,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .revision_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.title,
+                    &request.reason,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(submit);
+    }
     let record = detail.record.clone();
     let eligible = revisionable_kind(&record.kind);
     let got_facts = facts.read();
@@ -1349,6 +1437,7 @@ fn revision_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callba
                             button {
                                 class: "leg-btn leg-btn-ghost",
                                 type: "button",
+                                disabled: abandon_blocked(submitting, uncertain),
                                 onclick: move |_| {
                                     open.set(false);
                                     intent.set(None);
@@ -1420,36 +1509,40 @@ fn convert_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callbac
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<ConvertRequest>);
     let mut want_facts = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want_facts.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_facts.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .convert_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.create,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .convert_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.create,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(submit);
+    }
     let eligible = record.kind == "request";
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
@@ -1877,6 +1970,7 @@ fn convert_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callbac
                             button {
                                 class: "leg-btn leg-btn-ghost",
                                 type: "button",
+                                disabled: abandon_blocked(submitting, uncertain),
                                 onclick: move |_| {
                                     open.set(false);
                                     intent.set(None);
@@ -1930,20 +2024,20 @@ fn template_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callba
     let mut want_templates = use_signal(|| false);
     let mut want_template = use_signal(|| None::<String>);
     let mut values = use_signal(BTreeMap::<String, String>::new);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want_facts.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_facts.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let list_port = port.clone();
-    let templates = use_resource(move || {
-        let p = list_port.clone();
-        async move {
+    let templates = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = async move {
             if !want_templates.read().clone() {
                 return Ok(None);
             }
@@ -1951,38 +2045,45 @@ fn template_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callba
             let active = p.list_filtered("template", 1, "active").await?;
             Ok(Some((approved, active)))
         }
+        .await;
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let detail_port = port.clone();
-    let template = use_resource(move || {
-        let p = detail_port.clone();
-        async move {
-            match want_template.read().clone() {
-                Some(id) => p.template_detail(&id).await,
-                None => Ok(None),
-            }
-        }
+    let template = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_template.read().clone() {
+            Some(id) => p.template_detail(&id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .template_apply_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.template_id,
-                        &request.values,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .template_apply_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.template_id,
+                    &request.values,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(templates);
+        clear(template);
+        clear(submit);
+    }
     let record = detail.record.clone();
     let eligible = record.state == "draft";
     let got_facts = facts.read();
@@ -2340,6 +2441,7 @@ fn template_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callba
                             button {
                                 class: "leg-btn leg-btn-ghost",
                                 type: "button",
+                                disabled: abandon_blocked(submitting, uncertain),
                                 onclick: move |_| {
                                     open.set(false);
                                     intent.set(None);
@@ -2369,6 +2471,85 @@ fn template_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callba
     }
 }
 
+#[component]
+fn TemplatePreview(port: FormPort, detail: LegalDetail, on_saved: Callback<()>) -> Element {
+    template_preview(port.0, detail, on_saved)
+}
+
+fn template_preview(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<()>) -> Element {
+    let mut live_port = use_signal(|| port.clone());
+    let mut seen_record =
+        use_signal(|| (detail.record.kind.clone(), detail.record.id.clone()));
+    let mut want_id = use_signal(|| detail.record.id.clone());
+    let template = use_resource(move || {
+        async move {
+            let p = live_port.read().clone();
+            let stamp = p.scope_stamp();
+            let want_id = want_id.read().clone();
+            let out = p.template_detail(&want_id).await;
+            fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
+        }
+    });
+    let record = detail.record.clone();
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        seen_record.set((record.kind.clone(), record.id.clone()));
+        want_id.set(record.id.clone());
+        clear(template);
+    }
+    if (*seen_record.peek()).clone() != (record.kind.clone(), record.id.clone()) {
+        seen_record.set((record.kind.clone(), record.id.clone()));
+        want_id.set(record.id.clone());
+        clear(template);
+    }
+    let got = template.read();
+    let (found_now, load_error, waiting) = match view((*got).as_ref()) {
+        View::Ready(Some(found)) => (Some(found.clone()), None, false),
+        View::Ready(None) => (None, None, false),
+        View::Fail(error) => (None, Some(error.clone()), true),
+        View::Wait => (None, None, true),
+    };
+    let current =
+        found_now.filter(|found| found.record.id == record.id && found.record.kind == "template");
+    let retry = Callback::new(move |_: ()| {
+        let mut t = template;
+        t.restart();
+    });
+    let reload = Callback::new(move |_: ()| on_saved.call(()));
+    rsx! {
+        div { class: "leg-transition", aria_label: "Template content",
+            h3 { class: "leg-h3", "Template content" }
+            if let Some(error) = &load_error {
+                {fail_block(error, retry)}
+            }
+            if load_error.is_none() && waiting {
+                p { class: "leg-muted", "Loading…" }
+            }
+            if load_error.is_none() && !waiting && current.is_none() {
+                div {
+                    p { class: "leg-muted", role: "status", "This template is no longer available in your current scope." }
+                    button {
+                        class: "leg-btn leg-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload.call(()),
+                        "Reload record"
+                    }
+                }
+            }
+            if let Some(found) = &current {
+                p { class: "leg-muted", "{found.record.title} · v{found.version}" }
+                if found.variables.is_empty() {
+                    p { class: "leg-muted", "This template has no variables." }
+                }
+                for name in &found.variables {
+                    p { class: "leg-muted", "{name}" }
+                }
+                pre { class: "leg-muted", "{found.body}" }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AssignRequest {
     kind: String,
@@ -2392,37 +2573,41 @@ fn assign_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<AssignRequest>);
     let mut want_facts = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want_facts.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_facts.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .assign_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.owner,
-                        &request.reason,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .assign_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.owner,
+                    &request.reason,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(submit);
+    }
     let record = detail.record.clone();
     let assignable = assignable_state(&record.state);
     let got_facts = facts.read();
@@ -2696,6 +2881,7 @@ fn assign_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -2745,37 +2931,41 @@ fn comment_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callbac
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<CommentRequest>);
     let mut want_facts = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want_facts.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_facts.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => {
-                    p.comment_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.body,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some)
-                }
-                None => Ok(None),
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => {
+                p.comment_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.body,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some)
             }
-        }
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(submit);
+    }
     let record = detail.record.clone();
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
@@ -3016,6 +3206,7 @@ fn comment_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callbac
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -3067,38 +3258,42 @@ fn link_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<(
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<LinkRequest>);
     let mut want_facts = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want_facts.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_facts.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => {
-                    p.link_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.target,
-                        &request.relation,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some)
-                }
-                None => Ok(None),
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => {
+                p.link_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.target,
+                    &request.relation,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some)
             }
-        }
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(submit);
+    }
     let record = detail.record.clone();
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
@@ -3366,6 +3561,7 @@ fn link_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<(
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -3417,47 +3613,51 @@ fn reference_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callb
     let mut intent = use_signal(|| None::<ReferenceRequest>);
     let mut want_facts = use_signal(|| None::<(String, String)>);
     let mut want_refs = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want_facts.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_facts.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let refs_port = port.clone();
-    let refs = use_resource(move || {
-        let p = refs_port.clone();
-        async move {
-            match want_refs.read().clone() {
-                Some((kind, id)) => p.references_kind(&kind, &id).await.map(Some),
-                None => Ok(None),
-            }
-        }
+    let refs = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_refs.read().clone() {
+            Some((kind, id)) => p.references_kind(&kind, &id).await.map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => {
-                    p.reference_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.target_kind,
-                        &request.target_id,
-                        request.expected_version,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some)
-                }
-                None => Ok(None),
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => {
+                p.reference_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.target_kind,
+                    &request.target_id,
+                    request.expected_version,
+                    &request.key,
+                )
+                .await
+                .map(Some)
             }
-        }
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(refs);
+        clear(submit);
+    }
     let record = detail.record.clone();
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
@@ -3756,6 +3956,7 @@ fn reference_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callb
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -3807,39 +4008,61 @@ fn doc_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<()
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<DocRequest>);
     let mut want_facts = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want_facts.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut seen_record = use_signal(|| (detail.record.kind.clone(), detail.record.id.clone()));
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_facts.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => {
-                    p.doc_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.name,
-                        &request.body,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some)
-                }
-                None => Ok(None),
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => {
+                p.doc_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.name,
+                    &request.body,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some)
             }
-        }
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(submit);
+        open.set(false);
+        intent.set(None);
+        validation.set(None);
+        name.set(String::new());
+        text.set(String::new());
+        want_facts.set(None);
+    }
     let record = detail.record.clone();
+    if (*seen_record.peek()).clone() != (record.kind.clone(), record.id.clone()) {
+        seen_record.set((record.kind.clone(), record.id.clone()));
+        clear(facts);
+        clear(submit);
+        open.set(false);
+        intent.set(None);
+        validation.set(None);
+        name.set(String::new());
+        text.set(String::new());
+        want_facts.set(None);
+    }
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
         View::Ready(Some(facts)) => (Some(facts.clone()), None, false),
@@ -3939,6 +4162,23 @@ fn doc_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<()
                 }
             }
             if is_draft && receipt.is_none() && open_now {
+                section { class: "leg-drawer", role: "dialog", aria_modal: "true", aria_label: "Add a document",
+                    div { class: "leg-drawer-head",
+                        h3 { class: "leg-h3", "Add a document" }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
+                            onclick: move |_| {
+                                open.set(false);
+                                intent.set(None);
+                                validation.set(None);
+                                let mut s = submit;
+                                s.restart();
+                            },
+                            "Close"
+                        }
+                    }
                 if let Some(error) = &facts_error {
                     {fail_block(error, retry_facts)}
                 }
@@ -4103,6 +4343,7 @@ fn doc_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<()
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -4113,6 +4354,7 @@ fn doc_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<()
                             "Cancel"
                         }
                     }
+                }
                 }
             }
             if let Some(done) = &receipt {
@@ -4152,37 +4394,41 @@ fn hold_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<(
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<HoldRequest>);
     let mut want_facts = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want_facts.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_facts.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => {
-                    p.hold_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.reason,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some)
-                }
-                None => Ok(None),
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => {
+                p.hold_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.reason,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some)
             }
-        }
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(submit);
+    }
     let record = detail.record.clone();
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
@@ -4424,6 +4670,7 @@ fn hold_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<(
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -4480,51 +4727,55 @@ fn hold_release_form(
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<HoldActionRequest>);
     let mut want_activity = use_signal(|| None::<(String, String)>);
-    let activity_port = port.clone();
-    let activity = use_resource(move || {
-        let p = activity_port.clone();
-        async move {
-            match want_activity.read().clone() {
-                Some((kind, id)) => p.activity_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let activity = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_activity.read().clone() {
+            Some((kind, id)) => p.activity_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => {
-                    let done = if request.release {
-                        p.hold_release_exact(
-                            &request.kind,
-                            &request.id,
-                            &request.hold_id,
-                            &request.reason,
-                            request.expected_version,
-                            &request.expected_state,
-                            &request.key,
-                        )
-                        .await
-                    } else {
-                        p.hold_request_exact(
-                            &request.kind,
-                            &request.id,
-                            &request.hold_id,
-                            &request.reason,
-                            request.expected_version,
-                            &request.expected_state,
-                            &request.key,
-                        )
-                        .await
-                    };
-                    done.map(Some)
-                }
-                None => Ok(None),
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => {
+                let done = if request.release {
+                    p.hold_release_exact(
+                        &request.kind,
+                        &request.id,
+                        &request.hold_id,
+                        &request.reason,
+                        request.expected_version,
+                        &request.expected_state,
+                        &request.key,
+                    )
+                    .await
+                } else {
+                    p.hold_request_exact(
+                        &request.kind,
+                        &request.id,
+                        &request.hold_id,
+                        &request.reason,
+                        request.expected_version,
+                        &request.expected_state,
+                        &request.key,
+                    )
+                    .await
+                };
+                done.map(Some)
             }
-        }
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(activity);
+        clear(submit);
+    }
     let record = detail.record.clone();
     let got_activity = activity.read();
     let (activity_now, activity_error, activity_waiting) = match view((*got_activity).as_ref()) {
@@ -4877,6 +5128,7 @@ fn hold_release_form(
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -4933,37 +5185,41 @@ fn member_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<MemberRequest>);
     let mut want_activity = use_signal(|| None::<(String, String)>);
-    let activity_port = port.clone();
-    let activity = use_resource(move || {
-        let p = activity_port.clone();
-        async move {
-            match want_activity.read().clone() {
-                Some((kind, id)) => p.activity_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let activity = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_activity.read().clone() {
+            Some((kind, id)) => p.activity_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .member_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.user_id,
-                        &request.access,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .member_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.user_id,
+                    &request.access,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(activity);
+        clear(submit);
+    }
     let record = detail.record.clone();
     let got_activity = activity.read();
     let (activity_now, activity_error, activity_waiting) = match view((*got_activity).as_ref()) {
@@ -5235,6 +5491,7 @@ fn member_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -5299,58 +5556,62 @@ fn share_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<ShareRequest>);
     let mut want_activity = use_signal(|| None::<(String, String)>);
-    let activity_port = port.clone();
-    let activity = use_resource(move || {
-        let p = activity_port.clone();
-        async move {
-            match want_activity.read().clone() {
-                Some((kind, id)) => p.activity_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let activity = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_activity.read().clone() {
+            Some((kind, id)) => p.activity_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => {
-                    let done = match &request.action {
-                        ShareAction::Share {
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => {
+                let done = match &request.action {
+                    ShareAction::Share {
+                        document_id,
+                        email,
+                        expires_at,
+                    } => {
+                        p.share_exact(
+                            &request.kind,
+                            &request.id,
                             document_id,
                             email,
-                            expires_at,
-                        } => {
-                            p.share_exact(
-                                &request.kind,
-                                &request.id,
-                                document_id,
-                                email,
-                                *expires_at,
-                                request.expected_version,
-                                &request.expected_state,
-                                &request.key,
-                            )
-                            .await
-                        }
-                        ShareAction::Revoke { share_id } => {
-                            p.share_revoke_exact(
-                                &request.kind,
-                                &request.id,
-                                share_id,
-                                request.expected_version,
-                                &request.expected_state,
-                                &request.key,
-                            )
-                            .await
-                        }
-                    };
-                    done.map(Some)
-                }
-                None => Ok(None),
+                            *expires_at,
+                            request.expected_version,
+                            &request.expected_state,
+                            &request.key,
+                        )
+                        .await
+                    }
+                    ShareAction::Revoke { share_id } => {
+                        p.share_revoke_exact(
+                            &request.kind,
+                            &request.id,
+                            share_id,
+                            request.expected_version,
+                            &request.expected_state,
+                            &request.key,
+                        )
+                        .await
+                    }
+                };
+                done.map(Some)
             }
-        }
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(activity);
+        clear(submit);
+    }
     let record = detail.record.clone();
     let got_activity = activity.read();
     let (activity_now, activity_error, activity_waiting) = match view((*got_activity).as_ref()) {
@@ -5714,6 +5975,7 @@ fn share_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<
                             button {
                                 class: "leg-btn leg-btn-ghost",
                                 type: "button",
+                                disabled: abandon_blocked(submitting, uncertain),
                                 onclick: move |_| {
                                     open.set(false);
                                     intent.set(None);
@@ -5894,37 +6156,41 @@ fn hold_ack_form(
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<HoldAckRequest>);
     let mut want_activity = use_signal(|| None::<(String, String)>);
-    let activity_port = port.clone();
-    let activity = use_resource(move || {
-        let p = activity_port.clone();
-        async move {
-            match want_activity.read().clone() {
-                Some((kind, id)) => p.activity_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let activity = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_activity.read().clone() {
+            Some((kind, id)) => p.activity_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .hold_ack_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.hold_id,
-                        &request.note,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .hold_ack_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.hold_id,
+                    &request.note,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(activity);
+        clear(submit);
+    }
     let record = detail.record.clone();
     let got_activity = activity.read();
     let (activity_now, activity_error, activity_waiting) = match view((*got_activity).as_ref()) {
@@ -6237,6 +6503,7 @@ fn hold_ack_form(
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -6280,6 +6547,21 @@ pub fn executed_reviewable(record: &LegalRecord) -> bool {
 
 pub fn executed_copy_reviewable(copy: &ExecutedCopy) -> bool {
     copy.state != "confirmed"
+}
+
+pub fn executed_copies_current(
+    list: &[ExecutedCopy],
+    item_id: &str,
+) -> Option<Vec<ExecutedCopy>> {
+    if list.iter().all(|copy| copy.item_id == item_id) {
+        Some(list.to_vec())
+    } else {
+        None
+    }
+}
+
+pub fn executed_review_locked(locked: bool, facts_current: bool) -> bool {
+    locked || !facts_current
 }
 
 pub fn executed_check_labels(checks: &Value) -> Vec<&'static str> {
@@ -6389,74 +6671,78 @@ fn retention_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callb
     let mut intent = use_signal(|| None::<RetentionIntent>);
     let mut want_activity = use_signal(|| None::<(String, String)>);
     let mut want_retention = use_signal(|| None::<String>);
-    let activity_port = port.clone();
-    let activity = use_resource(move || {
-        let p = activity_port.clone();
-        async move {
-            match want_activity.read().clone() {
-                Some((kind, id)) => p.activity_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let activity = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_activity.read().clone() {
+            Some((kind, id)) => p.activity_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let retention_port = port.clone();
-    let retention = use_resource(move || {
-        let p = retention_port.clone();
-        async move {
-            match want_retention.read().clone() {
-                Some(id) => p.retention_state(&id).await.map(Some),
-                None => Ok(None),
-            }
-        }
+    let retention = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_retention.read().clone() {
+            Some(id) => p.retention_state(&id).await.map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => {
-                    let call = match request.action.as_str() {
-                        "assign" => p
-                            .retention_assign_exact(
-                                &request.kind,
-                                &request.id,
-                                &request.policy_id,
-                                &request.reason,
-                                request.expected_version,
-                                &request.expected_state,
-                                &request.key,
-                            )
-                            .await,
-                        "request" => p
-                            .retention_request_exact(
-                                &request.kind,
-                                &request.id,
-                                &request.reason,
-                                request.expected_version,
-                                &request.expected_state,
-                                &request.key,
-                            )
-                            .await,
-                        _ => p
-                            .retention_decide_exact(
-                                &request.kind,
-                                &request.id,
-                                &request.request_id,
-                                &request.action,
-                                &request.confirmation,
-                                &request.reason,
-                                request.expected_version,
-                                &request.expected_state,
-                                &request.key,
-                            )
-                            .await,
-                    };
-                    call.map(Some)
-                }
-                None => Ok(None),
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => {
+                let call = match request.action.as_str() {
+                    "assign" => p
+                        .retention_assign_exact(
+                            &request.kind,
+                            &request.id,
+                            &request.policy_id,
+                            &request.reason,
+                            request.expected_version,
+                            &request.expected_state,
+                            &request.key,
+                        )
+                        .await,
+                    "request" => p
+                        .retention_request_exact(
+                            &request.kind,
+                            &request.id,
+                            &request.reason,
+                            request.expected_version,
+                            &request.expected_state,
+                            &request.key,
+                        )
+                        .await,
+                    _ => p
+                        .retention_decide_exact(
+                            &request.kind,
+                            &request.id,
+                            &request.request_id,
+                            &request.action,
+                            &request.confirmation,
+                            &request.reason,
+                            request.expected_version,
+                            &request.expected_state,
+                            &request.key,
+                        )
+                        .await,
+                };
+                call.map(Some)
             }
-        }
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(activity);
+        clear(retention);
+        clear(submit);
+    }
     let record = detail.record.clone();
     let got_activity = activity.read();
     let (activity_now, activity_error, activity_waiting) = match view((*got_activity).as_ref()) {
@@ -6913,6 +7199,7 @@ fn retention_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callb
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -7020,61 +7307,58 @@ fn governance_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: C
     let mut auth_reason = use_signal(String::new);
     let mut decide_reason = use_signal(String::new);
     let mut decide_pick = use_signal(String::new);
-    let gov_port = port.clone();
-    let governance = use_resource(move || {
-        let p = gov_port.clone();
-        async move {
-            match want_governance.read().clone() {
-                Some(id) => p.governance_state(&id).await.map(Some),
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let governance = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_governance.read().clone() {
+            Some(id) => p.governance_state(&id).await.map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want_facts.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_facts.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let form_submit_port = port.clone();
-    let form_submit = use_resource(move || {
-        let p = form_submit_port.clone();
-        async move {
-            match form_intent.read().clone() {
-                Some(request) => {
-                    let call = if request.action == "form_approve" {
-                        p.form_approve_exact(
-                            &request.form_id,
-                            request.form_version,
-                            &request.reason,
-                            &request.key,
-                        )
-                        .await
-                    } else {
-                        p.form_create_exact(
-                            &request.name,
-                            request.sla_days,
-                            &request.fields,
-                            &request.reason,
-                            &request.key,
-                        )
-                        .await
-                    };
-                    call.map(Some)
-                }
-                None => Ok(None),
+    let form_submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match form_intent.read().clone() {
+            Some(request) => {
+                let call = if request.action == "form_approve" {
+                    p.form_approve_exact(
+                        &request.form_id,
+                        request.form_version,
+                        &request.reason,
+                        &request.key,
+                    )
+                    .await
+                } else {
+                    p.form_create_exact(
+                        &request.name,
+                        request.sla_days,
+                        &request.fields,
+                        &request.reason,
+                        &request.key,
+                    )
+                    .await
+                };
+                call.map(Some)
             }
-        }
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let record_submit_port = port.clone();
-    let record_submit = use_resource(move || {
-        let p = record_submit_port.clone();
-        async move {
-            match record_intent.read().clone() {
+    let record_submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match record_intent.read().clone() {
                 Some(request) => {
                     let call = match request.action.as_str() {
                         "intake_apply" => {
@@ -7126,9 +7410,16 @@ fn governance_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: C
                     call.map(Some)
                 }
                 None => Ok(None),
-            }
-        }
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(governance);
+        clear(facts);
+        clear(form_submit);
+        clear(record_submit);
+    }
     let got_governance = governance.read();
     let (governance_now, governance_error, governance_waiting) =
         match view((*got_governance).as_ref()) {
@@ -8427,50 +8718,58 @@ fn feature_section(
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<FeatureIntent>);
     let mut want_facts = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want_facts.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_facts.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let groups_port = port.clone();
     let groups_kind = record.kind.clone();
     let groups_id = record.id.clone();
     let groups = use_resource(move || {
-        let p = groups_port.clone();
         let kind = groups_kind.clone();
         let id = groups_id.clone();
         async move {
-            if !open.read().clone() {
-                return Ok(Vec::new());
+            let p = live_port.read().clone();
+            let stamp = p.scope_stamp();
+            let out = async move {
+                if !open.read().clone() {
+                    return Ok(Vec::new());
+                }
+                let cat = category.read().clone();
+                if cat.is_empty() {
+                    return Ok(Vec::new());
+                }
+                p.feature_groups_kind(
+                    &kind,
+                    &id,
+                    &cat,
+                    page_no.read().clone(),
+                    &search_sub.read().clone(),
+                )
+                .await
             }
-            let cat = category.read().clone();
-            if cat.is_empty() {
-                return Ok(Vec::new());
+            .await;
+            if stamp == live_port.read().clone().scope_stamp() {
+                out
+            } else {
+                Ok(Vec::new())
             }
-            p.feature_groups_kind(
-                &kind,
-                &id,
-                &cat,
-                page_no.read().clone(),
-                &search_sub.read().clone(),
-            )
-            .await
         }
     });
-    let submit_port = port.clone();
     let submit_kind = record.kind.clone();
     let submit_id = record.id.clone();
     let submit = use_resource(move || {
-        let p = submit_port.clone();
         let kind = submit_kind.clone();
         let id = submit_id.clone();
         async move {
-            match intent.read().clone() {
+            let p = live_port.read().clone();
+            let stamp = p.scope_stamp();
+            let out = match intent.read().clone() {
                 Some(FeatureIntent::Create {
                     title,
                     owner,
@@ -8546,9 +8845,16 @@ fn feature_section(
                     .map(Some)
                 }
                 None => Ok(None),
-            }
+            };
+            fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
         }
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(groups);
+        clear(submit);
+    }
     let category_now = category.read().clone();
     let spec_now = feature_spec(&category_now);
     let got_groups = groups.read();
@@ -9511,36 +9817,40 @@ fn edit_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<(
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<EditRequest>);
     let mut want_data = use_signal(|| None::<(String, String)>);
-    let data_port = port.clone();
-    let data = use_resource(move || {
-        let p = data_port.clone();
-        async move {
-            match want_data.read().clone() {
-                Some((kind, id)) => p.record_data_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let data = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_data.read().clone() {
+            Some((kind, id)) => p.record_data_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .update_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.create,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .update_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.create,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(data);
+        clear(submit);
+    }
     let seed_id = record.id.clone();
     let seed_specs = specs.clone();
     use_effect(move || {
@@ -9987,6 +10297,7 @@ fn edit_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<(
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -10039,37 +10350,41 @@ fn finance_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callbac
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<FinanceRequest>);
     let mut want_facts = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want_facts.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_facts.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .finance_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.summary,
-                        &request.estimated_cost,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .finance_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.summary,
+                    &request.estimated_cost,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(submit);
+    }
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
         View::Ready(Some(found)) => (Some(found.clone()), None, false),
@@ -10322,6 +10637,7 @@ fn finance_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callbac
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -10373,36 +10689,40 @@ fn source_attach_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: C
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<SourceAttachRequest>);
     let mut want_facts = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want_facts.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_facts.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .source_attach_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.attachment_id,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .source_attach_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.attachment_id,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(submit);
+    }
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
         View::Ready(Some(found)) => (Some(found.clone()), None, false),
@@ -10635,6 +10955,7 @@ fn source_attach_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: C
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -10674,20 +10995,29 @@ fn RuleImpactSection(port: FormPort, detail: LegalDetail) -> Element {
 fn rule_impact_section(port: Arc<dyn LegalPort>, detail: LegalDetail) -> Element {
     let record = detail.record.clone();
     let mut want = use_signal(|| false);
-    let impact_port = port.clone();
+    let mut live_port = use_signal(|| port.clone());
     let impact_kind = record.kind.clone();
     let impact_id = record.id.clone();
     let impact = use_resource(move || {
-        let p = impact_port.clone();
         let kind = impact_kind.clone();
         let id = impact_id.clone();
         async move {
-            if !want.read().clone() {
-                return Ok(None);
+            let p = live_port.read().clone();
+            let stamp = p.scope_stamp();
+            let out = async move {
+                if !want.read().clone() {
+                    return Ok(None);
+                }
+                p.rule_impact_kind(&kind, &id).await
             }
-            p.rule_impact_kind(&kind, &id).await
+            .await;
+            fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
         }
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(impact);
+    }
     let got = impact.read();
     let want_now = want.read().clone();
     let retry = Callback::new(move |_: ()| {
@@ -10773,38 +11103,47 @@ fn settings_form(port: Arc<dyn LegalPort>, detail: LegalDetail) -> Element {
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<SettingsRequest>);
     let mut want_settings = use_signal(|| false);
-    let settings_port = port.clone();
+    let mut live_port = use_signal(|| port.clone());
     let settings_kind = record.kind.clone();
     let settings_id = record.id.clone();
     let settings = use_resource(move || {
-        let p = settings_port.clone();
         let kind = settings_kind.clone();
         let id = settings_id.clone();
         async move {
-            if !want_settings.read().clone() {
-                return Ok(None);
+            let p = live_port.read().clone();
+            let stamp = p.scope_stamp();
+            let out = async move {
+                if !want_settings.read().clone() {
+                    return Ok(None);
+                }
+                p.company_settings_kind(&kind, &id).await
             }
-            p.company_settings_kind(&kind, &id).await
+            .await;
+            fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
         }
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .settings_save_exact(
-                        request.enabled,
-                        request.ai_enabled,
-                        &request.reminder_days,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .settings_save_exact(
+                    request.enabled,
+                    request.ai_enabled,
+                    &request.reminder_days,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(settings);
+        clear(submit);
+    }
     use_effect(move || {
         if seeded.read().clone() || dirty.read().clone() {
             return;
@@ -11023,6 +11362,7 @@ fn settings_form(port: Arc<dyn LegalPort>, detail: LegalDetail) -> Element {
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -11089,70 +11429,79 @@ fn ai_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<
     let mut apply_body = use_signal(String::new);
     let mut want_facts = use_signal(|| None::<(String, String)>);
     let mut want_history = use_signal(|| false);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want_facts.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_facts.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let history_port = port.clone();
     let history_kind = record.kind.clone();
     let history_id = record.id.clone();
     let history = use_resource(move || {
-        let p = history_port.clone();
         let kind = history_kind.clone();
         let id = history_id.clone();
         async move {
-            if !want_history.read().clone() {
-                return Ok(None);
+            let p = live_port.read().clone();
+            let stamp = p.scope_stamp();
+            let out = async move {
+                if !want_history.read().clone() {
+                    return Ok(None);
+                }
+                p.ai_history_kind(&kind, &id).await
             }
-            p.ai_history_kind(&kind, &id).await
+            .await;
+            fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
         }
     });
-    let queue_port = port.clone();
-    let queue_submit = use_resource(move || {
-        let p = queue_port.clone();
-        async move {
-            match queue_intent.read().clone() {
-                Some(request) => p
-                    .ai_queue_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.question,
-                        request.expected_version,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let queue_submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match queue_intent.read().clone() {
+            Some(request) => p
+                .ai_queue_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.question,
+                    request.expected_version,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let apply_port = port.clone();
-    let apply_submit = use_resource(move || {
-        let p = apply_port.clone();
-        async move {
-            match apply_intent.read().clone() {
-                Some(request) => p
-                    .ai_apply_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.proposal_id,
-                        &request.name,
-                        &request.body,
-                        request.expected_version,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let apply_submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match apply_intent.read().clone() {
+            Some(request) => p
+                .ai_apply_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.proposal_id,
+                    &request.name,
+                    &request.body,
+                    request.expected_version,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(history);
+        clear(queue_submit);
+        clear(apply_submit);
+    }
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
         View::Ready(Some(found)) => (Some(found.clone()), None, false),
@@ -11573,6 +11922,7 @@ fn ai_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<
                                 button {
                                     class: "leg-btn leg-btn-ghost",
                                     type: "button",
+                                    disabled: abandon_blocked(apply_submitting, apply_uncertain),
                                     onclick: move |_| {
                                         selected.set(None);
                                         apply_intent.set(None);
@@ -11671,21 +12021,20 @@ fn signing_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Call
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<SigningRequest>);
     let mut want_facts = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want_facts.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_facts.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
                 Some(request) => {
                     let done = match request.action.as_str() {
                         "signing.send" => {
@@ -11737,9 +12086,14 @@ fn signing_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Call
                     done.map(Some)
                 }
                 None => Ok(None),
-            }
-        }
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(submit);
+    }
     let record = detail.record.clone();
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
@@ -12067,6 +12421,7 @@ fn signing_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Call
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -12132,53 +12487,62 @@ fn executed_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Cal
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<ExecutedReviewRequest>);
     let mut want_facts = use_signal(|| None::<(String, String)>);
-    let copies_port = port.clone();
+    let mut live_port = use_signal(|| port.clone());
     let copies_kind = record.kind.clone();
     let copies_id = record.id.clone();
     let copies = use_resource(move || {
-        let p = copies_port.clone();
         let kind = copies_kind.clone();
         let id = copies_id.clone();
         async move {
-            if !eligible {
-                return Ok(None);
+            let p = live_port.read().clone();
+            let stamp = p.scope_stamp();
+            let out = async move {
+                if !eligible {
+                    return Ok(None);
+                }
+                p.executed_copies_kind(&kind, &id).await.map(Some)
             }
-            p.executed_copies_kind(&kind, &id).await.map(Some)
+            .await;
+            fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
         }
     });
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want_facts.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_facts.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .executed_review_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.copy_id,
-                        &request.decision,
-                        &request.checks,
-                        &request.reason,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .executed_review_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.copy_id,
+                    &request.decision,
+                    &request.checks,
+                    &request.reason,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(copies);
+        clear(facts);
+        clear(submit);
+    }
     let got_copies = copies.read();
     let (copies_now, copies_error, copies_waiting) = match view((*got_copies).as_ref()) {
         View::Ready(Some(list)) => (Some(list.clone()), None, false),
@@ -12237,8 +12601,13 @@ fn executed_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Cal
         }
         _ => None,
     };
+    let review_locked = executed_review_locked(locked, facts_current.is_some());
     let selected_now = selected.read().clone();
-    let copies_list = copies_now.clone().unwrap_or_default();
+    let copies_current = copies_now
+        .as_ref()
+        .and_then(|list| executed_copies_current(list, &record.id));
+    let copies_mismatch = copies_now.is_some() && copies_current.is_none();
+    let copies_list = copies_current.clone().unwrap_or_default();
     let picked_copy = selected_now
         .as_ref()
         .and_then(|id| copies_list.iter().find(|copy| &copy.id == id).cloned());
@@ -12302,8 +12671,19 @@ fn executed_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Cal
                 if copies_error.is_none() && copies_waiting {
                     p { class: "leg-muted", "Loading…" }
                 }
-                if copies_error.is_none() && !copies_waiting && copies_now.is_some() && copies_list.is_empty() {
+                if copies_error.is_none() && !copies_waiting && copies_now.is_some() && copies_list.is_empty() && !copies_mismatch {
                     p { class: "leg-muted", "No signed original is recorded for this contract yet." }
+                }
+                if copies_mismatch {
+                    div {
+                        p { class: "leg-muted", role: "status", "Check the current state of this record before reviewing signed originals." }
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| reload.call(()),
+                            "Reload record"
+                        }
+                    }
                 }
                 for copy in copies_list.clone() {
                     div { key: "{copy.id}",
@@ -12535,7 +12915,7 @@ fn executed_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Cal
                                     button {
                                         class: "leg-btn",
                                         type: "button",
-                                        disabled: locked,
+                                        disabled: review_locked,
                                         onclick: move |_| {
                                             let checks_now = [
                                                 check0.read().clone(),
@@ -12628,6 +13008,7 @@ fn executed_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Cal
                                     button {
                                         class: "leg-btn leg-btn-ghost",
                                         type: "button",
+                                        disabled: abandon_blocked(submitting, uncertain),
                                         onclick: move |_| {
                                             selected.set(None);
                                             intent.set(None);
@@ -12669,6 +13050,15 @@ pub fn approval_decidable(record: &LegalRecord) -> bool {
 
 pub fn approval_pending(state: &ApprovalState) -> bool {
     state.pending()
+}
+
+pub fn approval_open_visible(
+    record: &LegalRecord,
+    route_failed: bool,
+    route_waiting: bool,
+    route_available: bool,
+) -> bool {
+    route_available && !route_failed && !route_waiting && approval_openable(record)
 }
 
 pub fn approval_people(text: &str, max: usize) -> Option<Vec<String>> {
@@ -12762,20 +13152,22 @@ fn approval_section(
 ) -> Element {
     let record = detail.record.clone();
     let eligible = record.kind == "contract";
-    let read_port = port.clone();
-    let read_kind = record.kind.clone();
-    let read_id = record.id.clone();
-    let state_read = use_resource(move || {
-        let p = read_port.clone();
-        let kind = read_kind.clone();
-        let id = read_id.clone();
-        async move {
-            if !eligible {
-                return Ok(None);
-            }
-            p.approval_kind(&kind, &id).await
+    let mut live_route = use_signal(|| (port.clone(), record.kind.clone(), record.id.clone()));
+    let state_read = use_resource(move || async move {
+        let (p, kind, id) = live_route.read().clone();
+        if kind != "contract" {
+            return Ok(None);
         }
+        p.approval_kind(&kind, &id).await
     });
+    let route_stale_now = {
+        let cur = live_route.peek();
+        !Arc::ptr_eq(&cur.0, &port) || cur.1 != record.kind || cur.2 != record.id
+    };
+    if route_stale_now {
+        live_route.set((port.clone(), record.kind.clone(), record.id.clone()));
+        clear(state_read);
+    }
     let got = state_read.read();
     let (route_now, route_error, route_waiting) = match view((*got).as_ref()) {
         View::Ready(found) => (found.clone(), None, false),
@@ -12815,7 +13207,7 @@ fn approval_section(
                         }
                     }
                 }
-                if approval_openable(&record) {
+                if approval_open_visible(&record, route_error.is_some(), route_waiting, route_now.is_some()) {
                     ApprovalOpenForm {
                         port: FormPort(port.clone()),
                         detail: detail.clone(),
@@ -12869,39 +13261,43 @@ fn approval_open_form(
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<ApprovalOpenRequest>);
     let mut want_facts = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want_facts.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_facts.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .approval_open_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.document_id,
-                        &request.signers,
-                        &request.approvers,
-                        &request.reason,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .approval_open_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.document_id,
+                    &request.signers,
+                    &request.approvers,
+                    &request.reason,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(submit);
+    }
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
         View::Ready(Some(facts)) => (Some(facts.clone()), None, false),
@@ -13211,6 +13607,7 @@ fn approval_open_form(
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -13266,37 +13663,41 @@ fn approval_decide_form(
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<ApprovalDecideRequest>);
     let mut want_facts = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want_facts.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_facts.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .approval_decide_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.decision,
-                        &request.reason,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .approval_decide_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.decision,
+                    &request.reason,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(submit);
+    }
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
         View::Ready(Some(facts)) => (Some(facts.clone()), None, false),
@@ -13545,6 +13946,7 @@ fn approval_decide_form(
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -13600,37 +14002,41 @@ fn approval_reroute_form(
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<ApprovalRerouteRequest>);
     let mut want_facts = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want_facts.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_facts.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .approval_reroute_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.approver_id,
-                        &request.reason,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .approval_reroute_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.approver_id,
+                    &request.reason,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(submit);
+    }
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
         View::Ready(Some(facts)) => (Some(facts.clone()), None, false),
@@ -13875,6 +14281,7 @@ fn approval_reroute_form(
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -13915,6 +14322,14 @@ fn approval_reroute_form(
 
 fn section_allows(section: Option<&'static str>, group: &'static str) -> bool {
     section.is_none_or(|active| active == group)
+}
+
+pub fn supplement_section(section: Option<&'static str>) -> Option<&'static str> {
+    if section_allows(section, "documents") {
+        Some("documents")
+    } else {
+        None
+    }
 }
 
 fn record_actions(
@@ -13986,6 +14401,13 @@ fn record_actions_in(
             }
         }
         if section_allows(section, "overview") {
+            if detail.record.kind == "template" {
+                TemplatePreview {
+                    port: FormPort(port.clone()),
+                    detail: detail.clone(),
+                    on_saved,
+                }
+            }
             EditForm {
                 port: FormPort(port.clone()),
                 detail: detail.clone(),
@@ -14021,7 +14443,7 @@ fn record_actions_in(
                 detail: detail.clone(),
             }
         }
-        if section_allows(section, "documents") {
+        if supplement_section(section).is_some() {
             DocForm {
                 port: FormPort(port.clone()),
                 detail: detail.clone(),
@@ -14103,24 +14525,79 @@ fn record_actions_in(
     }
 }
 
+#[component]
+fn HomeKindList(port: FormPort, holding_slug: String, kind: &'static str) -> Element {
+    record_list(port.0, holding_slug, kind)
+}
+
+#[component]
+fn HomeMineList(port: FormPort, holding_slug: String) -> Element {
+    MineList(port.0, holding_slug)
+}
+
+#[component]
+fn HomeCitationList(port: FormPort, holding_slug: String) -> Element {
+    CitationList(port.0, holding_slug)
+}
+
+#[component]
+fn HomeLawsList(port: FormPort, holding_slug: String) -> Element {
+    LawsList(port.0, holding_slug)
+}
+
+#[component]
+fn HomeReportsList(port: FormPort, holding_slug: String) -> Element {
+    ReportsList(port.0, holding_slug)
+}
+
+#[component]
+fn HomeKnowledgeList(port: FormPort, holding_slug: String) -> Element {
+    KnowledgeList(port.0, holding_slug)
+}
+
+#[component]
+fn HomeThailandList(port: FormPort, holding_slug: String) -> Element {
+    ThailandList(port.0, holding_slug)
+}
+
+#[component]
+fn HomeReleasesList(port: FormPort, holding_slug: String) -> Element {
+    ReleasesList(port.0, holding_slug)
+}
+
+#[component]
+fn HomeDeadlineList(port: FormPort, holding_slug: String) -> Element {
+    DeadlineList(port.0, holding_slug)
+}
+
+#[component]
+fn HomeMatterList(port: FormPort, holding_slug: String) -> Element {
+    MatterList(port.0, holding_slug)
+}
+
 #[allow(non_snake_case)]
 pub fn LegalHome(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let mut board = use_signal(String::new);
-    let first = port.clone();
-    let requests = use_resource(move || {
-        let p = first.clone();
-        async move { p.list_requests(1).await }
+    let requests = use_resource(move || async move {
+        let p = live_port.read().clone();
+        p.list_requests(1).await
     });
-    let second = port.clone();
-    let contracts = use_resource(move || {
-        let p = second.clone();
-        async move { p.list_contracts(1).await }
+    let contracts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        p.list_contracts(1).await
     });
-    let third = port.clone();
-    let matters = use_resource(move || {
-        let p = third.clone();
-        async move { p.list_kind("matter", 1).await }
+    let matters = use_resource(move || async move {
+        let p = live_port.read().clone();
+        p.list_kind("matter", 1).await
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(requests);
+        clear(contracts);
+        clear(matters);
+        board.set(String::new());
+    }
     let got_requests = requests.read();
     let (req_value, req_caption) = tile(view((*got_requests).as_ref()), |page: &RecordPage| {
         (page.items.len(), page.has_more)
@@ -14183,6 +14660,24 @@ pub fn LegalHome(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                     onclick: move |_| board.set("reports".to_owned()),
                     "Reports"
                 }
+                button {
+                    class: "leg-toggle",
+                    aria_pressed: if board_now == "knowledge" { "true" } else { "false" },
+                    onclick: move |_| board.set("knowledge".to_owned()),
+                    "Knowledge"
+                }
+                button {
+                    class: "leg-toggle",
+                    aria_pressed: if board_now == "thailand" { "true" } else { "false" },
+                    onclick: move |_| board.set("thailand".to_owned()),
+                    "Thailand"
+                }
+                button {
+                    class: "leg-toggle",
+                    aria_pressed: if board_now == "releases" { "true" } else { "false" },
+                    onclick: move |_| board.set("releases".to_owned()),
+                    "Releases"
+                }
                 for kind in KINDS {
                     button {
                         key: "{kind}",
@@ -14203,7 +14698,7 @@ pub fn LegalHome(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                             "Back to Legal home"
                         }
                     }
-                    { record_list(port.clone(), holding_slug.clone(), kind) }
+                    HomeKindList { port: FormPort(port.clone()), holding_slug: holding_slug.clone(), kind }
                 },
                 None if board_now == "mine" => rsx! {
                     div { class: "leg-tools",
@@ -14214,7 +14709,7 @@ pub fn LegalHome(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                             "Back to Legal home"
                         }
                     }
-                    { MineList(port.clone(), holding_slug.clone()) }
+                    HomeMineList { port: FormPort(port.clone()), holding_slug: holding_slug.clone() }
                 },
                 None if board_now == "citations" => rsx! {
                     div { class: "leg-tools",
@@ -14225,7 +14720,7 @@ pub fn LegalHome(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                             "Back to Legal home"
                         }
                     }
-                    { CitationList(port.clone(), holding_slug.clone()) }
+                    HomeCitationList { port: FormPort(port.clone()), holding_slug: holding_slug.clone() }
                 },
                 None if board_now == "laws" => rsx! {
                     div { class: "leg-tools",
@@ -14236,7 +14731,7 @@ pub fn LegalHome(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                             "Back to Legal home"
                         }
                     }
-                    { LawsList(port.clone(), holding_slug.clone()) }
+                    HomeLawsList { port: FormPort(port.clone()), holding_slug: holding_slug.clone() }
                 },
                 None if board_now == "reports" => rsx! {
                     div { class: "leg-tools",
@@ -14247,11 +14742,44 @@ pub fn LegalHome(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                             "Back to Legal home"
                         }
                     }
-                    { ReportsList(port.clone(), holding_slug.clone()) }
+                    HomeReportsList { port: FormPort(port.clone()), holding_slug: holding_slug.clone() }
+                },
+                None if board_now == "knowledge" => rsx! {
+                    div { class: "leg-tools",
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| board.set(String::new()),
+                            "Back to Legal home"
+                        }
+                    }
+                    HomeKnowledgeList { port: FormPort(port.clone()), holding_slug: holding_slug.clone() }
+                },
+                None if board_now == "thailand" => rsx! {
+                    div { class: "leg-tools",
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| board.set(String::new()),
+                            "Back to Legal home"
+                        }
+                    }
+                    HomeThailandList { port: FormPort(port.clone()), holding_slug: holding_slug.clone() }
+                },
+                None if board_now == "releases" => rsx! {
+                    div { class: "leg-tools",
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| board.set(String::new()),
+                            "Back to Legal home"
+                        }
+                    }
+                    HomeReleasesList { port: FormPort(port.clone()), holding_slug: holding_slug.clone() }
                 },
                 None => rsx! {
-                    { DeadlineList(port.clone(), holding_slug.clone()) }
-                    { MatterList(port.clone(), holding_slug.clone()) }
+                    HomeDeadlineList { port: FormPort(port.clone()), holding_slug: holding_slug.clone() }
+                    HomeMatterList { port: FormPort(port.clone()), holding_slug: holding_slug.clone() }
                 },
             }
         }
@@ -14285,20 +14813,32 @@ fn record_detail_at(
 ) -> Element {
     let name = kind_name(kind);
     let missing = format!("{name} not found");
-    let first = port.clone();
+    let route = format!("{kind}:{id}");
+    let mut live_route = use_signal(|| (port.clone(), route.clone()));
+    let want_kind = kind;
     let want = id.clone();
+    let activity_want = want.clone();
     let record = use_resource(move || {
-        let p = first.clone();
+        let want_kind = want_kind;
         let want = want.clone();
-        async move { p.get_kind(kind, &want).await }
+        async move {
+            let p = live_route.read().clone().0;
+            p.get_kind(want_kind, &want).await
+        }
     });
-    let activity_port = port.clone();
-    let activity_want = id.clone();
     let activity = use_resource(move || {
-        let p = activity_port.clone();
+        let want_kind = want_kind;
         let want = activity_want.clone();
-        async move { p.activity_kind(kind, &want).await }
+        async move {
+            let p = live_route.read().clone().0;
+            p.activity_kind(want_kind, &want).await
+        }
     });
+    if route_stale(&live_route, &port, &route) {
+        live_route.set((port.clone(), route.clone()));
+        clear(record);
+        clear(activity);
+    }
     let got = record.read();
     let got_activity = activity.read();
     let activity_now = activity_for((*got_activity).as_ref(), &id);
@@ -14365,39 +14905,43 @@ fn saved_views_panel(
     state: String,
     on_apply: Callback<String>,
 ) -> Element {
+    let mut live_route = use_signal(|| (port.clone(), kind.to_owned()));
     let mut open = use_signal(|| false);
     let mut name = use_signal(String::new);
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<ViewSaveRequest>);
-    let views_port = port.clone();
-    let views = use_resource(move || {
-        let p = views_port.clone();
-        async move {
-            if !open.read().clone() {
-                return Ok(Vec::new());
-            }
-            p.saved_views().await
+    let views = use_resource(move || async move {
+        let p = live_route.read().clone().0;
+        if !open.read().clone() {
+            return Ok(Vec::new());
+        }
+        p.saved_views().await
+    });
+    let submit = use_resource(move || async move {
+        let p = live_route.read().clone().0;
+        match intent.read().clone() {
+            Some(request) => p
+                .view_save_exact(
+                    &request.name,
+                    &request.kind,
+                    &request.search,
+                    &request.state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
         }
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .view_save_exact(
-                        &request.name,
-                        &request.kind,
-                        &request.search,
-                        &request.state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
-    });
+    if route_stale(&live_route, &port, kind) {
+        live_route.set((port.clone(), kind.to_owned()));
+        clear(views);
+        clear(submit);
+        open.set(false);
+        name.set(String::new());
+        validation.set(None);
+        intent.set(None);
+    }
     let got_views = views.read();
     let got_submit = submit.read();
     let intent_now = intent.read().clone();
@@ -14566,6 +15110,7 @@ fn saved_views_panel(
                     button {
                         class: "leg-btn leg-btn-ghost",
                         type: "button",
+                        disabled: abandon_blocked(submitting, uncertain),
                         onclick: move |_| {
                             open.set(false);
                             intent.set(None);
@@ -14607,34 +15152,39 @@ fn ImportPanel(port: FormPort, on_done: Callback<()>) -> Element {
 }
 
 fn import_panel(port: Arc<dyn LegalPort>, on_done: Callback<()>) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let mut open = use_signal(|| false);
     let mut text = use_signal(String::new);
     let mut validation = use_signal(|| None::<String>);
     let mut preview_rows = use_signal(|| None::<Value>);
     let mut commit_intent = use_signal(|| None::<ImportCommitRequest>);
-    let preview_port = port.clone();
-    let preview = use_resource(move || {
-        let p = preview_port.clone();
-        async move {
-            match preview_rows.read().clone() {
-                Some(rows) => p.import_preview(&rows).await.map(Some),
-                None => Ok(None),
-            }
+    let preview = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match preview_rows.read().clone() {
+            Some(rows) => p.import_preview(&rows).await.map(Some),
+            None => Ok(None),
         }
     });
-    let commit_port = port.clone();
-    let commit = use_resource(move || {
-        let p = commit_port.clone();
-        async move {
-            match commit_intent.read().clone() {
-                Some(request) => p
-                    .import_commit_exact(&request.rows, &request.digest, &request.key)
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
+    let commit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match commit_intent.read().clone() {
+            Some(request) => p
+                .import_commit_exact(&request.rows, &request.digest, &request.key)
+                .await
+                .map(Some),
+            None => Ok(None),
         }
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(preview);
+        clear(commit);
+        open.set(false);
+        text.set(String::new());
+        validation.set(None);
+        preview_rows.set(None);
+        commit_intent.set(None);
+    }
     let got_preview = preview.read();
     let preview_ready = match view((*got_preview).as_ref()) {
         View::Ready(Some(found)) => Some(found.clone()),
@@ -14729,6 +15279,7 @@ fn import_panel(port: Arc<dyn LegalPort>, on_done: Callback<()>) -> Element {
                     button {
                         class: "leg-btn leg-btn-ghost",
                         type: "button",
+                        disabled: abandon_blocked(committing, uncertain_commit),
                         onclick: move |_| {
                             open.set(false);
                             commit_intent.set(None);
@@ -14764,6 +15315,7 @@ fn import_panel(port: Arc<dyn LegalPort>, on_done: Callback<()>) -> Element {
                             button {
                                 class: "leg-btn leg-btn-ghost",
                                 type: "button",
+                                disabled: abandon_blocked(committing, uncertain_commit),
                                 onclick: move |_| clear_commit.call(()),
                                 "Start over"
                             }
@@ -14852,47 +15404,51 @@ fn record_list(
     let name = kind_name(kind);
     let lower = title.to_lowercase();
     let missing = format!("{name} not found");
-    let first = port.clone();
+    let mut live_route = use_signal(|| (port.clone(), kind.to_owned()));
     let mut page_no = use_signal(|| 1i64);
     let mut contract_filter = use_signal(String::new);
-    let list = use_resource(move || {
-        let p = first.clone();
-        async move {
-            let page = page_no.read().clone();
-            let filter = contract_filter.read().clone();
-            match filter_state(&filter) {
-                Some(state) => p.list_filtered(kind, page, state).await,
-                None => Err(LegalError::Invalid(
-                    "choose a current contract filter".to_owned(),
-                )),
-            }
+    let list = use_resource(move || async move {
+        let p = live_route.read().clone().0;
+        let page = page_no.read().clone();
+        let filter = contract_filter.read().clone();
+        match filter_state(&filter) {
+            Some(state) => p.list_filtered(kind, page, state).await,
+            None => Err(LegalError::Invalid(
+                "choose a current contract filter".to_owned(),
+            )),
         }
     });
     let mut picked = use_signal(|| None::<String>);
-    let second = port.clone();
-    let record = use_resource(move || {
-        let p = second.clone();
-        async move {
-            let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_kind(kind, &id).await,
-                None => Ok(None),
-            }
+    let record = use_resource(move || async move {
+        let p = live_route.read().clone().0;
+        let want = picked.read().clone();
+        match want {
+            Some(id) => p.get_kind(kind, &id).await,
+            None => Ok(None),
         }
     });
-    let third = port.clone();
-    let activity = use_resource(move || {
-        let p = third.clone();
-        async move {
-            match picked.read().clone() {
-                Some(id) => p.activity_kind(kind, &id).await,
-                None => Ok(None),
-            }
+    let activity = use_resource(move || async move {
+        let p = live_route.read().clone().0;
+        match picked.read().clone() {
+            Some(id) => p.activity_kind(kind, &id).await,
+            None => Ok(None),
         }
     });
     let mut show_create = use_signal(|| false);
     let mut due_only = use_signal(|| false);
     let mut soonest = use_signal(|| false);
+    if route_stale(&live_route, &port, kind) {
+        live_route.set((port.clone(), kind.to_owned()));
+        clear(list);
+        clear(record);
+        clear(activity);
+        page_no.set(1);
+        contract_filter.set(String::new());
+        picked.set(None);
+        show_create.set(false);
+        due_only.set(false);
+        soonest.set(false);
+    }
     let due_now = due_only.read().clone();
     let soon_now = soonest.read().clone();
     let is_contract = kind == "contract";
@@ -14918,7 +15474,12 @@ fn record_list(
         View::Wait => (Vec::new(), None, 0, page_no.read().clone(), false, 0),
     };
     let waiting = (*got).is_none();
-    let want = picked.read().clone();
+    if list_error.as_ref().is_some_and(denied) && picked.peek().is_some() {
+        picked.set(None);
+        clear(record);
+        clear(activity);
+    }
+    let want = kept_pick(picked.read().clone(), list_error.as_ref());
     let got_record = record.read();
     let got_activity = activity.read();
     let activity_now = match &want {
@@ -15112,6 +15673,18 @@ fn record_list(
             if let Some(id) = &want {
                 section { class: "leg-card", aria_label: "{name} record",
                     h2 { class: "leg-h2", "{name} {id}" }
+                    div { class: "leg-tools",
+                        button {
+                            class: "leg-btn leg-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                picked.set(None);
+                                clear(record);
+                                clear(activity);
+                            },
+                            "Close record"
+                        }
+                    }
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "leg-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
@@ -15130,55 +15703,53 @@ fn record_list(
 
 #[allow(non_snake_case)]
 pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let mut matter_page = use_signal(|| 1i64);
     let mut contract_page = use_signal(|| 1i64);
     let mut request_page = use_signal(|| 1i64);
-    let first = port.clone();
-    let matters = use_resource(move || {
-        let p = first.clone();
-        async move {
-            let page = matter_page.read().clone();
-            p.list_kind("matter", page).await
-        }
+    let matters = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let page = matter_page.read().clone();
+        p.list_kind("matter", page).await
     });
-    let second = port.clone();
-    let contracts = use_resource(move || {
-        let p = second.clone();
-        async move {
-            let page = contract_page.read().clone();
-            p.list_kind("contract", page).await
-        }
+    let contracts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let page = contract_page.read().clone();
+        p.list_kind("contract", page).await
     });
-    let third = port.clone();
-    let requests = use_resource(move || {
-        let p = third.clone();
-        async move {
-            let page = request_page.read().clone();
-            p.list_kind("request", page).await
-        }
+    let requests = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let page = request_page.read().clone();
+        p.list_kind("request", page).await
     });
     let mut picked = use_signal(|| None::<(String, String)>);
-    let fourth = port.clone();
-    let record = use_resource(move || {
-        let p = fourth.clone();
-        async move {
-            let want = picked.read().clone();
-            match want {
-                Some((kind, id)) => p.get_kind(&kind, &id).await,
-                None => Ok(None),
-            }
+    let record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let want = picked.read().clone();
+        match want {
+            Some((kind, id)) => p.get_kind(&kind, &id).await,
+            None => Ok(None),
         }
     });
-    let fifth = port.clone();
-    let activity = use_resource(move || {
-        let p = fifth.clone();
-        async move {
-            match picked.read().clone() {
-                Some((kind, id)) => p.activity_kind(&kind, &id).await,
-                None => Ok(None),
-            }
+    let activity = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match picked.read().clone() {
+            Some((kind, id)) => p.activity_kind(&kind, &id).await,
+            None => Ok(None),
         }
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(matters);
+        clear(contracts);
+        clear(requests);
+        clear(record);
+        clear(activity);
+        matter_page.set(1);
+        contract_page.set(1);
+        request_page.set(1);
+        picked.set(None);
+    }
     let matter_want = matter_page.read().clone();
     let contract_want = contract_page.read().clone();
     let request_want = request_page.read().clone();
@@ -15191,22 +15762,18 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
     let mut matter_shown: Option<RecordPage> = None;
     let mut contract_shown: Option<RecordPage> = None;
     let mut request_shown: Option<RecordPage> = None;
-    let mut board_error: Option<LegalError> = None;
+    let mut errs: Vec<LegalError> = Vec::new();
     match view((*got_matters).as_ref()) {
         View::Ready(page) if deadline_page_ok(page, "matter", matter_want) => {
             matter_shown = Some(page.clone());
         }
         View::Ready(_) => {
-            if board_error.is_none() {
-                board_error = Some(LegalError::Unavailable(
-                    "A Legal list returned a different page than requested. Try again.".into(),
-                ));
-            }
+            errs.push(LegalError::Unavailable(
+                "A Legal list returned a different page than requested. Try again.".into(),
+            ));
         }
         View::Fail(error) => {
-            if board_error.is_none() {
-                board_error = Some(error.clone());
-            }
+            errs.push(error.clone());
         }
         View::Wait => {}
     }
@@ -15215,16 +15782,12 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
             contract_shown = Some(page.clone());
         }
         View::Ready(_) => {
-            if board_error.is_none() {
-                board_error = Some(LegalError::Unavailable(
-                    "A Legal list returned a different page than requested. Try again.".into(),
-                ));
-            }
+            errs.push(LegalError::Unavailable(
+                "A Legal list returned a different page than requested. Try again.".into(),
+            ));
         }
         View::Fail(error) => {
-            if board_error.is_none() {
-                board_error = Some(error.clone());
-            }
+            errs.push(error.clone());
         }
         View::Wait => {}
     }
@@ -15233,19 +15796,16 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
             request_shown = Some(page.clone());
         }
         View::Ready(_) => {
-            if board_error.is_none() {
-                board_error = Some(LegalError::Unavailable(
-                    "A Legal list returned a different page than requested. Try again.".into(),
-                ));
-            }
+            errs.push(LegalError::Unavailable(
+                "A Legal list returned a different page than requested. Try again.".into(),
+            ));
         }
         View::Fail(error) => {
-            if board_error.is_none() {
-                board_error = Some(error.clone());
-            }
+            errs.push(error.clone());
         }
         View::Wait => {}
     }
+    let board_error = board_err(errs);
     let pages: Vec<RecordPage> = [
         matter_shown.clone(),
         contract_shown.clone(),
@@ -15259,7 +15819,12 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
     } else {
         deadline_rows(&pages)
     };
-    let want = picked.read().clone();
+    if board_error.as_ref().is_some_and(denied) && picked.peek().is_some() {
+        picked.set(None);
+        clear(record);
+        clear(activity);
+    }
+    let want = kept_pick(picked.read().clone(), board_error.as_ref());
     let got_record = record.read();
     let got_activity = activity.read();
     let activity_now = match &want {
@@ -15414,43 +15979,44 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn MineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let mut board = use_signal(|| "request".to_owned());
     let mut page_no = use_signal(|| 1i64);
-    let first = port.clone();
-    let list = use_resource(move || {
-        let p = first.clone();
-        async move {
-            let page = page_no.read().clone();
-            match board_kind(&board.read().clone()) {
-                Some(kind) => p.list_mine(kind, page).await,
-                None => Err(LegalError::Invalid(
-                    "choose a current Legal record type".to_owned(),
-                )),
-            }
+    let list = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let page = page_no.read().clone();
+        match board_kind(&board.read().clone()) {
+            Some(kind) => p.list_mine(kind, page).await,
+            None => Err(LegalError::Invalid(
+                "choose a current Legal record type".to_owned(),
+            )),
         }
     });
     let mut picked = use_signal(|| None::<(String, String)>);
-    let second = port.clone();
-    let record = use_resource(move || {
-        let p = second.clone();
-        async move {
-            let want = picked.read().clone();
-            match want {
-                Some((kind, id)) => p.get_kind(&kind, &id).await,
-                None => Ok(None),
-            }
+    let record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let want = picked.read().clone();
+        match want {
+            Some((kind, id)) => p.get_kind(&kind, &id).await,
+            None => Ok(None),
         }
     });
-    let third = port.clone();
-    let activity = use_resource(move || {
-        let p = third.clone();
-        async move {
-            match picked.read().clone() {
-                Some((kind, id)) => p.activity_kind(&kind, &id).await,
-                None => Ok(None),
-            }
+    let activity = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match picked.read().clone() {
+            Some((kind, id)) => p.activity_kind(&kind, &id).await,
+            None => Ok(None),
         }
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(list);
+        clear(record);
+        clear(activity);
+        board.set("request".to_owned());
+        page_no.set(1);
+        picked.set(None);
+    }
     let board_now = board.read().clone();
     let got = list.read();
     let (rows, list_error, total, shown, more) = match view((*got).as_ref()) {
@@ -15465,7 +16031,12 @@ pub fn MineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
         View::Wait => (Vec::new(), None, 0, page_no.read().clone(), false),
     };
     let waiting = (*got).is_none();
-    let want = picked.read().clone();
+    if list_error.as_ref().is_some_and(denied) && picked.peek().is_some() {
+        picked.set(None);
+        clear(record);
+        clear(activity);
+    }
+    let want = kept_pick(picked.read().clone(), list_error.as_ref());
     let got_record = record.read();
     let got_activity = activity.read();
     let activity_now = match &want {
@@ -15640,13 +16211,19 @@ fn citation_block(citation: &LegalCitation) -> Element {
 
 #[allow(non_snake_case)]
 pub fn CitationRecord(port: Arc<dyn LegalPort>, holding_slug: String, source_id: String) -> Element {
-    let first = port.clone();
+    let mut live_route = use_signal(|| (port.clone(), source_id.clone()));
     let want = source_id.clone();
     let citation = use_resource(move || {
-        let p = first.clone();
         let want = want.clone();
-        async move { p.get_citation(&want, "").await }
+        async move {
+            let p = live_route.read().clone().0;
+            p.get_citation(&want, "").await
+        }
     });
+    if route_stale(&live_route, &port, &source_id) {
+        live_route.set((port.clone(), source_id.clone()));
+        clear(citation);
+    }
     let got = citation.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = citation;
@@ -15670,20 +16247,26 @@ pub fn CitationRecord(port: Arc<dyn LegalPort>, holding_slug: String, source_id:
 
 #[allow(non_snake_case)]
 pub fn CitationList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let mut source = use_signal(String::new);
     let mut as_of = use_signal(String::new);
     let mut validation = use_signal(|| None::<String>);
     let mut picked = use_signal(|| None::<(String, String)>);
-    let first = port.clone();
-    let citation = use_resource(move || {
-        let p = first.clone();
-        async move {
-            match picked.read().clone() {
-                Some((source_id, as_of)) => p.get_citation(&source_id, &as_of).await,
-                None => Ok(None),
-            }
+    let citation = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match picked.read().clone() {
+            Some((source_id, as_of)) => p.get_citation(&source_id, &as_of).await,
+            None => Ok(None),
         }
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(citation);
+        source.set(String::new());
+        as_of.set(String::new());
+        validation.set(None);
+        picked.set(None);
+    }
     let got = citation.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = citation;
@@ -15800,22 +16383,28 @@ fn knowledge_block(source: &LegalKnowledgeSource) -> Element {
 
 #[allow(non_snake_case)]
 pub fn KnowledgeList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let mut query = use_signal(String::new);
     let mut as_of = use_signal(String::new);
     let mut validation = use_signal(|| None::<String>);
     let mut submitted = use_signal(|| None::<(String, String)>);
-    let first = port.clone();
-    let found = use_resource(move || {
-        let p = first.clone();
-        async move {
-            match submitted.read().clone() {
-                Some((want_query, want_as_of)) => {
-                    p.search_knowledge(&want_query, &want_as_of).await.map(Some)
-                }
-                None => Ok(None),
+    let found = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match submitted.read().clone() {
+            Some((want_query, want_as_of)) => {
+                p.search_knowledge(&want_query, &want_as_of).await.map(Some)
             }
+            None => Ok(None),
         }
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(found);
+        query.set(String::new());
+        as_of.set(String::new());
+        validation.set(None);
+        submitted.set(None);
+    }
     let got = found.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = found;
@@ -16044,38 +16633,42 @@ fn law_source_form(port: Arc<dyn LegalPort>, rule: LegalRecord, on_saved: Callba
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<LawSourceRequest>);
     let mut want_facts = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want_facts.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want_facts.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => {
-                    p.register_law_source_exact(
-                        &request.rule_id,
-                        &request.title,
-                        &request.source_url,
-                        &request.reason,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some)
-                }
-                None => Ok(None),
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => {
+                p.register_law_source_exact(
+                    &request.rule_id,
+                    &request.title,
+                    &request.source_url,
+                    &request.reason,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some)
             }
-        }
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(submit);
+    }
     let record = rule.clone();
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
@@ -16351,6 +16944,7 @@ fn law_source_form(port: Arc<dyn LegalPort>, rule: LegalRecord, on_saved: Callba
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -16431,42 +17025,50 @@ fn law_import_form(
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<LawImportRequest>);
     let mut want = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let act_port = port.clone();
     let act_want = rule.id.clone();
     let activity = use_resource(move || {
-        let p = act_port.clone();
         let want_id = act_want.clone();
-        async move { p.activity_kind("rule", &want_id).await }
-    });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
         async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .import_law_revision_exact(
-                        &request.rule_id,
-                        &request.import,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
+            let p = live_port.read().clone();
+            let stamp = p.scope_stamp();
+            let out = p.activity_kind("rule", &want_id).await;
+            fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
         }
     });
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .import_law_revision_exact(
+                    &request.rule_id,
+                    &request.import,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
+    });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(activity);
+        clear(submit);
+    }
     let record = rule.clone();
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
@@ -16951,6 +17553,7 @@ fn law_import_form(
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -17014,37 +17617,41 @@ fn law_revision_approve_form(
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<LawApproveRequest>);
     let mut want = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .approve_law_revision_exact(
-                        &request.rule_id,
-                        &request.revision_id,
-                        request.revision_version,
-                        &request.reason,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .approve_law_revision_exact(
+                    &request.rule_id,
+                    &request.revision_id,
+                    request.revision_version,
+                    &request.reason,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(submit);
+    }
     let record = rule.clone();
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
@@ -17333,6 +17940,7 @@ fn law_revision_approve_form(
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -17382,37 +17990,41 @@ fn law_revision_retire_form(
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<LawApproveRequest>);
     let mut want = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .retire_law_revision_exact(
-                        &request.rule_id,
-                        &request.revision_id,
-                        request.revision_version,
-                        &request.reason,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .retire_law_revision_exact(
+                    &request.rule_id,
+                    &request.revision_id,
+                    request.revision_version,
+                    &request.reason,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(submit);
+    }
     let record = rule.clone();
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
@@ -17652,6 +18264,7 @@ fn law_revision_retire_form(
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -17715,38 +18328,42 @@ fn law_propose_form(
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<LawProposeRequest>);
     let mut want = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .propose_applicability_exact(
-                        &request.rule_id,
-                        &request.revision_id,
-                        request.applies,
-                        &request.basis,
-                        &request.reason,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .propose_applicability_exact(
+                    &request.rule_id,
+                    &request.revision_id,
+                    request.applies,
+                    &request.basis,
+                    &request.reason,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(submit);
+    }
     let record = rule.clone();
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
@@ -18023,6 +18640,7 @@ fn law_propose_form(
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -18083,37 +18701,41 @@ fn law_applicability_form(
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<LawApplicabilityRequest>);
     let mut want = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .approve_applicability_exact(
-                        &request.rule_id,
-                        &request.applicability_id,
-                        request.applicability_version,
-                        &request.reason,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .approve_applicability_exact(
+                    &request.rule_id,
+                    &request.applicability_id,
+                    request.applicability_version,
+                    &request.reason,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(submit);
+    }
     let record = rule.clone();
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
@@ -18353,6 +18975,7 @@ fn law_applicability_form(
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -18403,6 +19026,14 @@ struct TextReviewApproveRequest {
     key: String,
 }
 
+pub fn text_review_current(review: &TextReview, item_id: &str) -> bool {
+    review.item_id == item_id
+}
+
+pub fn text_review_approve_locked(locked: bool, facts_current: bool, can_edit: bool) -> bool {
+    locked || !facts_current || !can_edit
+}
+
 #[component]
 fn KnowledgeTextSection(
     port: FormPort,
@@ -18418,15 +19049,27 @@ fn knowledge_text_section(
     on_saved: Callback<()>,
 ) -> Element {
     let record = detail.record.clone();
-    let reviews_port = port.clone();
+    let mut live_port = use_signal(|| port.clone());
     let want_kind = record.kind.clone();
     let want_id = record.id.clone();
     let reviews = use_resource(move || {
-        let p = reviews_port.clone();
         let kind = want_kind.clone();
         let id = want_id.clone();
-        async move { p.reviews_kind(&kind, &id).await }
+        async move {
+            let p = live_port.read().clone();
+            let stamp = p.scope_stamp();
+            let out = p.reviews_kind(&kind, &id).await;
+            if stamp == live_port.read().clone().scope_stamp() {
+                out
+            } else {
+                Ok(Vec::new())
+            }
+        }
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(reviews);
+    }
     let reload = Callback::new(move |_: ()| {
         let mut r = reviews;
         r.restart();
@@ -18437,17 +19080,42 @@ fn knowledge_text_section(
         r.restart();
     });
     let got = reviews.read();
+    let current_reviews: Vec<TextReview> = match view((*got).as_ref()) {
+        View::Ready(list) => list
+            .iter()
+            .filter(|review| text_review_current(review, &record.id))
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    };
+    let reviews_mismatch = matches!(
+        view((*got).as_ref()),
+        View::Ready(list) if list
+            .iter()
+            .any(|review| !text_review_current(review, &record.id))
+    );
     rsx! {
         div { class: "leg-transition", aria_label: "Document text reviews",
             h3 { class: "leg-h3", "Document text reviews" }
             match view((*got).as_ref()) {
                 View::Wait => rsx! { p { class: "leg-muted", "Loading…" } },
                 View::Fail(error) => fail_block(error, retry),
-                View::Ready(list) => rsx! {
-                    if list.is_empty() {
+                View::Ready(_list) => rsx! {
+                    if current_reviews.is_empty() && !reviews_mismatch {
                         p { class: "leg-muted", "No document text has been imported for {record.title} yet. Import transcribed passages from an attached original to make them searchable once independently approved." }
                     }
-                    for review in list.clone() {
+                    if reviews_mismatch {
+                        div {
+                            p { class: "leg-muted", role: "status", "Check the current state of this record before approving document text." }
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| reload.call(()),
+                                "Reload record"
+                            }
+                        }
+                    }
+                    for review in current_reviews.clone() {
                         if review.state == "pending" {
                             div {
                                 p { class: "leg-muted", "Pending text review {review.id} from {review.document_id} ({review.extraction_method})" }
@@ -18503,45 +19171,53 @@ fn knowledge_import_form(
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<KnowledgeImportRequest>);
     let mut want = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let act_port = port.clone();
     let act_kind = record.kind.clone();
     let act_want = record.id.clone();
     let activity = use_resource(move || {
-        let p = act_port.clone();
         let kind = act_kind.clone();
         let want_id = act_want.clone();
-        async move { p.activity_kind(&kind, &want_id).await }
-    });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
         async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .import_knowledge_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.import,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
+            let p = live_port.read().clone();
+            let stamp = p.scope_stamp();
+            let out = p.activity_kind(&kind, &want_id).await;
+            fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
         }
     });
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .import_knowledge_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.import,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
+    });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(activity);
+        clear(submit);
+    }
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
         View::Ready(Some(facts)) => (Some(facts.clone()), None, false),
@@ -18962,6 +19638,7 @@ fn knowledge_import_form(
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -19013,38 +19690,42 @@ fn text_review_approve_form(
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<TextReviewApproveRequest>);
     let mut want = use_signal(|| None::<(String, String)>);
-    let facts_port = port.clone();
-    let facts = use_resource(move || {
-        let p = facts_port.clone();
-        async move {
-            match want.read().clone() {
-                Some((kind, id)) => p.facts_kind(&kind, &id).await,
-                None => Ok(None),
-            }
-        }
+    let mut live_port = use_signal(|| port.clone());
+    let facts = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match want.read().clone() {
+            Some((kind, id)) => p.facts_kind(&kind, &id).await,
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
-    let submit_port = port.clone();
-    let submit = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match intent.read().clone() {
-                Some(request) => p
-                    .approve_text_review_exact(
-                        &request.kind,
-                        &request.id,
-                        &request.text_review_id,
-                        request.text_review_version,
-                        &request.reason,
-                        request.expected_version,
-                        &request.expected_state,
-                        &request.key,
-                    )
-                    .await
-                    .map(Some),
-                None => Ok(None),
-            }
-        }
+    let submit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let out = match intent.read().clone() {
+            Some(request) => p
+                .approve_text_review_exact(
+                    &request.kind,
+                    &request.id,
+                    &request.text_review_id,
+                    request.text_review_version,
+                    &request.reason,
+                    request.expected_version,
+                    &request.expected_state,
+                    &request.key,
+                )
+                .await
+                .map(Some),
+            None => Ok(None),
+        };
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(facts);
+        clear(submit);
+    }
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
         View::Ready(Some(facts)) => (Some(facts.clone()), None, false),
@@ -19087,6 +19768,11 @@ fn text_review_approve_form(
         }
         _ => None,
     };
+    let editable = facts_current
+        .as_ref()
+        .is_some_and(|facts| facts.can_edit);
+    let approve_locked =
+        text_review_approve_locked(locked, facts_current.is_some(), editable);
     let retry_facts = Callback::new(move |_: ()| {
         let mut f = facts;
         f.restart();
@@ -19177,6 +19863,9 @@ fn text_review_approve_form(
                         }
                     }
                 }
+                if facts_current.is_some() && !editable {
+                    p { class: "leg-muted", role: "status", "You can view this record, but your role cannot approve its document text." }
+                }
                 if facts_current.is_some() {
                     if let Some(error) = &submit_error {
                         div { class: "leg-load-error",
@@ -19229,7 +19918,7 @@ fn text_review_approve_form(
                         button {
                             class: "leg-btn",
                             type: "button",
-                            disabled: locked,
+                            disabled: approve_locked,
                             onclick: move |_| {
                                 let clean_reason = checked_reason(&reason.read().clone());
                                 let held_same = uncertain
@@ -19255,7 +19944,8 @@ fn text_review_approve_form(
                                                 Some(facts) => {
                                                     let held_fresh = matches!(&held_intent, Some(held)
                                                         if held.expected_version == facts.version
-                                                            && held.expected_state == facts.state);
+                                                            && held.expected_state == facts.state
+                                                            && facts.can_edit);
                                                     if held_same && held_fresh {
                                                         validation.set(None);
                                                         let mut s = submit;
@@ -19306,6 +19996,7 @@ fn text_review_approve_form(
                         button {
                             class: "leg-btn leg-btn-ghost",
                             type: "button",
+                            disabled: abandon_blocked(submitting, uncertain),
                             onclick: move |_| {
                                 open.set(false);
                                 intent.set(None);
@@ -19336,38 +20027,41 @@ fn text_review_approve_form(
 
 #[allow(non_snake_case)]
 pub fn LawsList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let mut rule_input = use_signal(String::new);
     let mut rule_want = use_signal(String::new);
     let mut validation = use_signal(|| None::<String>);
-    let first = port.clone();
-    let corpus = use_resource(move || {
-        let p = first.clone();
-        async move {
-            let rule = rule_want.read().clone();
-            p.list_laws(&rule).await
+    let corpus = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let rule = rule_want.read().clone();
+        p.list_laws(&rule).await
+    });
+    let rules = use_resource(move || async move {
+        let p = live_port.read().clone();
+        p.list_kind("rule", 1).await
+    });
+    let selected = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let rule = rule_want.read().clone();
+        if rule.is_empty() {
+            Ok(None)
+        } else {
+            p.get_kind("rule", &rule).await
         }
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(corpus);
+        clear(rules);
+        clear(selected);
+        rule_input.set(String::new());
+        rule_want.set(String::new());
+        validation.set(None);
+    }
     let got = corpus.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = corpus;
         r.restart();
-    });
-    let rules_port = port.clone();
-    let rules = use_resource(move || {
-        let p = rules_port.clone();
-        async move { p.list_kind("rule", 1).await }
-    });
-    let selected_port = port.clone();
-    let selected = use_resource(move || {
-        let p = selected_port.clone();
-        async move {
-            let rule = rule_want.read().clone();
-            if rule.is_empty() {
-                Ok(None)
-            } else {
-                p.get_kind("rule", &rule).await
-            }
-        }
     });
     let reload_all = Callback::new(move |_: ()| {
         let mut c = corpus;
@@ -19640,47 +20334,66 @@ struct ThailandCommitIntent {
     key: String,
 }
 
+fn thailand_relist_current(verify_ids: Option<&[String]>, done_ids: &[String]) -> bool {
+    matches!(verify_ids, Some(ids) if ids == done_ids)
+}
+
+fn thailand_listed_count(
+    found: Option<usize>,
+    verify_ids: Option<&[String]>,
+    done_ids: &[String],
+) -> Option<usize> {
+    if thailand_relist_current(verify_ids, done_ids) {
+        found
+    } else {
+        None
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn ThailandList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let mut owner_input = use_signal(String::new);
     let mut preview_want = use_signal(|| None::<String>);
     let mut commit_intent = use_signal(|| None::<ThailandCommitIntent>);
     let mut validation = use_signal(|| None::<String>);
-    let preview_port = port.clone();
-    let preview = use_resource(move || {
-        let p = preview_port.clone();
-        async move {
-            match preview_want.read().clone() {
-                Some(owner) => p.preview_thailand(&owner).await.map(Some),
-                None => Ok(None),
-            }
+    let preview = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match preview_want.read().clone() {
+            Some(owner) => p.preview_thailand(&owner).await.map(Some),
+            None => Ok(None),
         }
     });
-    let commit_port = port.clone();
-    let commit = use_resource(move || {
-        let p = commit_port.clone();
-        async move {
-            match commit_intent.read().clone() {
-                Some(intent) => {
-                    p.commit_thailand_exact(&intent.owner, &intent.rows, &intent.digest, &intent.key)
-                        .await
-                        .map(Some)
-                }
-                None => Ok(None),
+    let commit = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match commit_intent.read().clone() {
+            Some(intent) => {
+                p.commit_thailand_exact(&intent.owner, &intent.rows, &intent.digest, &intent.key)
+                    .await
+                    .map(Some)
             }
+            None => Ok(None),
         }
     });
     let mut verify_want = use_signal(|| None::<Vec<String>>);
-    let verify_port = port.clone();
-    let listed = use_resource(move || {
-        let p = verify_port.clone();
-        async move {
-            match verify_want.read().clone() {
-                Some(ids) => p.relist_thailand(&ids).await.map(Some),
-                None => Ok(None),
-            }
+    let listed = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match verify_want.read().clone() {
+            Some(ids) => p.relist_thailand(&ids).await.map(Some),
+            None => Ok(None),
         }
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(preview);
+        clear(commit);
+        clear(listed);
+        owner_input.set(String::new());
+        preview_want.set(None);
+        commit_intent.set(None);
+        validation.set(None);
+        verify_want.set(None);
+    }
     use_effect(move || {
         let got = commit.read();
         let intent = commit_intent.read().clone();
@@ -19888,20 +20601,25 @@ pub fn ThailandList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                     p { class: "leg-muted", "Imported {done.ids.len()} Thailand drafts: {done.ids.join(\", \")}" }
                     match view((*got_listed).as_ref()) {
                         View::Wait => {
-                            if verify_now.is_some() {
+                            if thailand_relist_current(verify_now.as_deref(), &done.ids) {
                                 rsx! { p { class: "leg-muted", "Verifying imported drafts on re-read…" } }
                             } else {
                                 rsx! {}
                             }
                         }
-                        View::Fail(error) if verify_now.is_some() => fail_block(error, retry_listed),
+                        View::Fail(error) if thailand_relist_current(verify_now.as_deref(), &done.ids) => fail_block(error, retry_listed),
                         View::Fail(_) => rsx! {},
                         View::Ready(Some(found)) => {
-                            let want = thailand_want_count(&done.ids);
-                            if *found == want {
-                                rsx! { p { class: "leg-muted", "Verified on re-read: {found} of {want} Thailand drafts." } }
-                            } else {
-                                rsx! { p { class: "leg-error", role: "alert", "Imported drafts verified on re-read: {found} of {want}. Open the Rules and Templates lists to review the drafts." } }
+                            match thailand_listed_count(Some(*found), verify_now.as_deref(), &done.ids) {
+                                Some(found) => {
+                                    let want = thailand_want_count(&done.ids);
+                                    if found == want {
+                                        rsx! { p { class: "leg-muted", "Verified on re-read: {found} of {want} Thailand drafts." } }
+                                    } else {
+                                        rsx! { p { class: "leg-error", role: "alert", "Imported drafts verified on re-read: {found} of {want}. Open the Rules and Templates lists to review the drafts." } }
+                                    }
+                                }
+                                None => rsx! {},
                             }
                         }
                         View::Ready(None) => rsx! {},
@@ -20014,11 +20732,15 @@ fn report_invitation_block(row: &ReportInvitation) -> Element {
 
 #[allow(non_snake_case)]
 pub fn ReportsList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
-    let first = port.clone();
-    let reports = use_resource(move || {
-        let p = first.clone();
-        async move { p.list_reports().await }
+    let mut live_port = use_signal(|| port.clone());
+    let reports = use_resource(move || async move {
+        let p = live_port.read().clone();
+        p.list_reports().await
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(reports);
+    }
     let got = reports.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = reports;
@@ -20231,15 +20953,14 @@ fn runtime_block(health: &RuntimeHealth) -> Element {
 
 #[allow(non_snake_case)]
 pub fn ReleasesList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
-    let status_port = port.clone();
-    let status = use_resource(move || {
-        let p = status_port.clone();
-        async move { p.release_status().await }
+    let mut live_port = use_signal(|| port.clone());
+    let status = use_resource(move || async move {
+        let p = live_port.read().clone();
+        p.release_status().await
     });
-    let runtime_port = port.clone();
-    let runtime = use_resource(move || {
-        let p = runtime_port.clone();
-        async move { p.runtime_health().await }
+    let runtime = use_resource(move || async move {
+        let p = live_port.read().clone();
+        p.runtime_health().await
     });
     let mut summaries = use_signal(Vec::<String>::new);
     let mut references = use_signal(Vec::<String>::new);
@@ -20254,68 +20975,80 @@ pub fn ReleasesList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
     let mut revoke_reason = use_signal(String::new);
     let mut revoke_validation = use_signal(|| None::<String>);
     let mut revoke_intent = use_signal(|| None::<RevokeIntent>);
-    let submit_port = port.clone();
-    let submitted = use_resource(move || {
-        let p = submit_port.clone();
-        async move {
-            match submit_intent.read().clone() {
-                Some(intent) => {
-                    p.submit_release_exact(
-                        &intent.scope_version,
-                        &intent.software_version,
-                        intent.configuration_revision,
-                        intent.setup_version,
-                        &intent.reason,
-                        &intent.evidence,
-                        &intent.key,
-                    )
-                    .await
-                    .map(Some)
-                }
-                None => Ok(None),
+    let submitted = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match submit_intent.read().clone() {
+            Some(intent) => {
+                p.submit_release_exact(
+                    &intent.scope_version,
+                    &intent.software_version,
+                    intent.configuration_revision,
+                    intent.setup_version,
+                    &intent.reason,
+                    &intent.evidence,
+                    &intent.key,
+                )
+                .await
+                .map(Some)
             }
+            None => Ok(None),
         }
     });
-    let review_port = port.clone();
-    let reviewed = use_resource(move || {
-        let p = review_port.clone();
-        async move {
-            match review_intent.read().clone() {
-                Some(intent) => {
-                    p.review_release_exact(
-                        &intent.id,
-                        &intent.criterion_id,
-                        &intent.state,
-                        &intent.reason,
-                        intent.expected_version,
-                        &intent.key,
-                    )
-                    .await
-                    .map(Some)
-                }
-                None => Ok(None),
+    let reviewed = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match review_intent.read().clone() {
+            Some(intent) => {
+                p.review_release_exact(
+                    &intent.id,
+                    &intent.criterion_id,
+                    &intent.state,
+                    &intent.reason,
+                    intent.expected_version,
+                    &intent.key,
+                )
+                .await
+                .map(Some)
             }
+            None => Ok(None),
         }
     });
-    let revoke_port = port.clone();
-    let revoked = use_resource(move || {
-        let p = revoke_port.clone();
-        async move {
-            match revoke_intent.read().clone() {
-                Some(intent) => {
-                    p.revoke_release_exact(
-                        &intent.id,
-                        &intent.reason,
-                        intent.expected_version,
-                        &intent.key,
-                    )
-                    .await
-                    .map(Some)
-                }
-                None => Ok(None),
+    let revoked = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match revoke_intent.read().clone() {
+            Some(intent) => {
+                p.revoke_release_exact(
+                    &intent.id,
+                    &intent.reason,
+                    intent.expected_version,
+                    &intent.key,
+                )
+                .await
+                .map(Some)
             }
+            None => Ok(None),
         }
     });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(status);
+        clear(runtime);
+        clear(submitted);
+        clear(reviewed);
+        clear(revoked);
+        summaries.set(Vec::new());
+        references.set(Vec::new());
+        digests.set(Vec::new());
+        submit_reason.set(String::new());
+        submit_validation.set(None);
+        submit_intent.set(None);
+        review_reasons.set(Vec::new());
+        review_states.set(Vec::new());
+        review_validation.set(None);
+        review_intent.set(None);
+        revoke_reason.set(String::new());
+        revoke_validation.set(None);
+        revoke_intent.set(None);
+    }
     let got_status = status.read();
     let got_runtime = runtime.read();
     let status_now: Option<ReleaseStatus> = match (*got_status).as_ref() {
@@ -20880,6 +21613,51 @@ pub fn ContractRecord(port: Arc<dyn LegalPort>, holding_slug: String, id: String
 }
 
 #[allow(non_snake_case)]
+pub fn ComplianceRecord(port: Arc<dyn LegalPort>, holding_slug: String, id: String) -> Element {
+    record_detail(port, holding_slug, "compliance", id)
+}
+
+#[allow(non_snake_case)]
+pub fn ComplianceSectionRecord(
+    port: Arc<dyn LegalPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    KindSectionRecord(port, holding_slug, "compliance", id, section)
+}
+
+#[allow(non_snake_case)]
+pub fn LicenseRecord(port: Arc<dyn LegalPort>, holding_slug: String, id: String) -> Element {
+    record_detail(port, holding_slug, "license", id)
+}
+
+#[allow(non_snake_case)]
+pub fn LicenseSectionRecord(
+    port: Arc<dyn LegalPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    KindSectionRecord(port, holding_slug, "license", id, section)
+}
+
+#[allow(non_snake_case)]
+pub fn TemplateRecord(port: Arc<dyn LegalPort>, holding_slug: String, id: String) -> Element {
+    record_detail(port, holding_slug, "template", id)
+}
+
+#[allow(non_snake_case)]
+pub fn TemplateSectionRecord(
+    port: Arc<dyn LegalPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    KindSectionRecord(port, holding_slug, "template", id, section)
+}
+
+#[allow(non_snake_case)]
 pub fn KindList(port: Arc<dyn LegalPort>, holding_slug: String, kind: &'static str) -> Element {
     record_list(port, holding_slug, kind)
 }
@@ -20923,7 +21701,12 @@ pub fn KindSectionRecord(
 pub fn KindCreate(port: Arc<dyn LegalPort>, holding_slug: String, kind: &'static str) -> Element {
     let name = kind_name(kind);
     let title = kind_title(kind);
+    let mut live_port = use_signal(|| port.clone());
     let mut created = use_signal(|| None::<String>);
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        created.set(None);
+    }
     let created_now = created.read().clone();
     let on_created = Callback::new(move |id: String| created.set(Some(id)));
     rsx! {
@@ -20949,8 +21732,8 @@ mod tests {
     use super::*;
     use crate::port::{
         DestructionRequest, Fut, LawCorpus, LawSource, RecordComment, RecordDocument,
-        RecordEvent, RecordHold, RecordLink, RecordMember, RecordShare, RetentionPolicy,
-        RetentionState,
+        RecordEvent, RecordFacts, RecordHold, RecordLink, RecordMember, RecordShare,
+        RetentionPolicy, RetentionState, TemplateDetail, TextReview,
     };
     use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 
@@ -21154,6 +21937,520 @@ mod tests {
     }
 
     #[test]
+    fn fresh_scope_drops_stale_data_and_error() {
+        let data: Result<Option<String>, LegalError> = Ok(Some("old".to_owned()));
+        assert_eq!(fresh_scope("scope-a", "scope-b", data), Ok(None));
+        let failed: Result<Option<String>, LegalError> =
+            Err(LegalError::Unavailable("old scope".to_owned()));
+        assert_eq!(fresh_scope("scope-a", "scope-b", failed), Ok(None));
+        let kept: Result<Option<String>, LegalError> = Ok(Some("new".to_owned()));
+        assert_eq!(
+            fresh_scope("scope-b", "scope-b", kept),
+            Ok(Some("new".to_owned()))
+        );
+        let kept_err: Result<Option<String>, LegalError> = Err(LegalError::Forbidden);
+        assert_eq!(
+            fresh_scope("scope-b", "scope-b", kept_err),
+            Err(LegalError::Forbidden)
+        );
+    }
+
+    #[test]
+    fn denial_drops_picked_detail() {
+        let pick = Some(("request".to_owned(), "r1".to_owned()));
+        assert!(denied(&LegalError::Forbidden));
+        assert!(denied(&LegalError::Unauthorized));
+        assert!(!denied(&LegalError::NotFound));
+        assert_eq!(
+            kept_pick(pick.clone(), Some(&LegalError::Forbidden)),
+            None
+        );
+        assert_eq!(
+            kept_pick(pick.clone(), Some(&LegalError::Unauthorized)),
+            None
+        );
+        assert_eq!(
+            kept_pick(
+                pick.clone(),
+                Some(&LegalError::Unavailable("list unavailable".to_owned()))
+            ),
+            pick.clone()
+        );
+        assert_eq!(kept_pick(pick.clone(), None), pick);
+        assert_eq!(
+            kept_pick::<(String, String)>(None, Some(&LegalError::Forbidden)),
+            None
+        );
+    }
+
+    struct DeadlineFake {
+        mode: Arc<std::sync::atomic::AtomicU8>,
+    }
+
+    impl LegalPort for DeadlineFake {
+        fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            let denied_board =
+                self.mode.load(std::sync::atomic::Ordering::Relaxed) == 1;
+            let out = match kind {
+                "matter" if denied_board => {
+                    Err(LegalError::Unavailable("matters unavailable".to_owned()))
+                }
+                "contract" if denied_board => Err(LegalError::Forbidden),
+                "request" => Ok(RecordPage {
+                    total: 1,
+                    items: vec![sample_record()],
+                    page,
+                    has_more: false,
+                }),
+                _ => Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                }),
+            };
+            Box::pin(async move { out })
+        }
+
+        fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            let found = if kind == "request" && id == "r1" {
+                Some(LegalDetail {
+                    record: sample_record(),
+                    doc_count: 1,
+                    event_count: 1,
+                    comment_count: 1,
+                })
+            } else {
+                None
+            };
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(Some(sample_activity())) })
+        }
+
+        fn facts_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordFacts>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    struct El {
+        tag: String,
+        text: String,
+        attrs: Vec<(String, String)>,
+        kids: Vec<usize>,
+        parent: Option<usize>,
+    }
+
+    struct Tree {
+        els: Vec<El>,
+        by_id: std::collections::HashMap<usize, usize>,
+        stack: Vec<usize>,
+    }
+
+    impl Tree {
+        fn new() -> Self {
+            Self {
+                els: vec![El {
+                    tag: String::new(),
+                    text: String::new(),
+                    attrs: Vec::new(),
+                    kids: Vec::new(),
+                    parent: None,
+                }],
+                by_id: std::collections::HashMap::from([(0, 0)]),
+                stack: Vec::new(),
+            }
+        }
+
+        fn top(&self) -> usize {
+            *self.stack.last().expect("mutation stack")
+        }
+
+        fn detach(&mut self, idx: usize) {
+            if let Some(parent) = self.els[idx].parent.take() {
+                let par = &mut self.els[parent];
+                par.kids.retain(|kid| *kid != idx);
+            }
+        }
+
+        fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+            for (offset, item) in items.iter().enumerate() {
+                self.detach(*item);
+                self.els[*item].parent = Some(parent);
+                self.els[parent].kids.insert(at + offset, *item);
+            }
+        }
+
+        fn clone_sub(&mut self, idx: usize) -> usize {
+            let src = &self.els[idx];
+            let copy = El {
+                tag: src.tag.clone(),
+                text: src.text.clone(),
+                attrs: src.attrs.clone(),
+                kids: Vec::new(),
+                parent: None,
+            };
+            let at = self.els.len();
+            self.els.push(copy);
+            let kids = self.els[idx].kids.clone();
+            for kid in kids {
+                let copy_at = self.clone_sub(kid);
+                self.els[copy_at].parent = Some(at);
+                self.els[at].kids.push(copy_at);
+            }
+            at
+        }
+
+        fn apply(&mut self, mutations: Mutations) {
+            for edit in mutations.edits {
+                match edit {
+                    Mutation::PushId { id } => {
+                        let node = self.by_id[&id.raw()];
+                        self.stack.push(node);
+                    }
+                    Mutation::SetId { id } => {
+                        let node = self.top();
+                        self.by_id.insert(id.raw(), node);
+                    }
+                    Mutation::Child { index } => {
+                        let parent = self.top();
+                        let kid = self.els[parent].kids[index];
+                        *self.stack.last_mut().expect("mutation stack") = kid;
+                    }
+                    Mutation::Pop => {
+                        self.stack.pop();
+                    }
+                    Mutation::CreateElement { tag, .. } => {
+                        let at = self.els.len();
+                        self.els.push(El {
+                            tag,
+                            text: String::new(),
+                            attrs: Vec::new(),
+                            kids: Vec::new(),
+                            parent: None,
+                        });
+                        self.stack.push(at);
+                    }
+                    Mutation::CreateText { value } => {
+                        let at = self.els.len();
+                        self.els.push(El {
+                            tag: String::new(),
+                            text: value,
+                            attrs: Vec::new(),
+                            kids: Vec::new(),
+                            parent: None,
+                        });
+                        self.stack.push(at);
+                    }
+                    Mutation::Clone => {
+                        let node = self.top();
+                        let copy = self.clone_sub(node);
+                        *self.stack.last_mut().expect("mutation stack") = copy;
+                    }
+                    Mutation::AppendChildren { m } => {
+                        let parent_at = self.stack.len() - m - 1;
+                        let parent = self.stack[parent_at];
+                        let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                        let at = self.els[parent].kids.len();
+                        self.insert(parent, at, &items);
+                    }
+                    Mutation::ReplaceWith { m } => {
+                        let target_at = self.stack.len() - m - 1;
+                        let target = self.stack[target_at];
+                        let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                        self.stack.pop();
+                        if let Some(parent) = self.els[target].parent {
+                            let at = self.els[parent]
+                                .kids
+                                .iter()
+                                .position(|kid| *kid == target)
+                                .expect("replace target");
+                            self.detach(target);
+                            self.insert(parent, at, &items);
+                        }
+                    }
+                    Mutation::InsertAfter { m } => {
+                        let anchor_at = self.stack.len() - m - 1;
+                        let anchor = self.stack[anchor_at];
+                        let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                        if let Some(parent) = self.els[anchor].parent {
+                            let at = self.els[parent]
+                                .kids
+                                .iter()
+                                .position(|kid| *kid == anchor)
+                                .expect("insert anchor")
+                                + 1;
+                            self.insert(parent, at, &items);
+                        }
+                    }
+                    Mutation::InsertBefore { m } => {
+                        let anchor_at = self.stack.len() - m - 1;
+                        let anchor = self.stack[anchor_at];
+                        let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                        if let Some(parent) = self.els[anchor].parent {
+                            let at = self.els[parent]
+                                .kids
+                                .iter()
+                                .position(|kid| *kid == anchor)
+                                .expect("insert anchor");
+                            self.insert(parent, at, &items);
+                        }
+                    }
+                    Mutation::SetAttribute { name, value, .. } => {
+                        let node = self.top();
+                        let text = match value {
+                            AttributeValue::Text(found) => Some(found),
+                            AttributeValue::Int(found) => Some(found.to_string()),
+                            AttributeValue::Float(found) => Some(found.to_string()),
+                            AttributeValue::Bool(found) => Some(found.to_string()),
+                            AttributeValue::None | AttributeValue::Any(_) | AttributeValue::Listener(_) => None,
+                        };
+                        let el = &mut self.els[node];
+                        el.attrs.retain(|(key, _)| *key != name);
+                        if let Some(text) = text {
+                            el.attrs.push((name, text));
+                        }
+                    }
+                    Mutation::SetText { value } => {
+                        let node = self.top();
+                        self.els[node].text = value;
+                    }
+                    Mutation::NewEventListener { .. } | Mutation::RemoveEventListener { .. } => {}
+                    Mutation::Remove => {
+                        if let Some(node) = self.stack.pop() {
+                            self.detach(node);
+                        }
+                    }
+                }
+            }
+        }
+
+        fn text_of(&self, idx: usize) -> String {
+            let mut out = self.els[idx].text.clone();
+            for kid in self.els[idx].kids.clone() {
+                out.push_str(&self.text_of(kid));
+            }
+            out
+        }
+
+        fn live(&self) -> Vec<usize> {
+            fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+                out.push(idx);
+                for kid in tree.els[idx].kids.clone() {
+                    walk(tree, kid, out);
+                }
+            }
+            let mut out = Vec::new();
+            walk(self, 0, &mut out);
+            out
+        }
+
+        fn id_of(&self, idx: usize) -> dioxus::dioxus_vdom::ElementId {
+            self.by_id
+                .iter()
+                .find(|(_, found)| **found == idx)
+                .map(|(raw, _)| dioxus::dioxus_vdom::ElementId::from_raw(*raw))
+                .expect("element id")
+        }
+
+        fn button_id(&self, needle: &str) -> dioxus::dioxus_vdom::ElementId {
+            let node = self
+                .live()
+                .into_iter()
+                .find(|idx| self.els[*idx].tag == "button" && self.text_of(*idx).contains(needle))
+                .expect("button");
+            self.id_of(node)
+        }
+    }
+
+    struct Click;
+
+    impl dioxus::html::InteractionLocation for Click {
+        fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
+            dioxus::html::geometry::ClientPoint::new(0.0, 0.0)
+        }
+
+        fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
+            dioxus::html::geometry::ScreenPoint::new(0.0, 0.0)
+        }
+
+        fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
+            dioxus::html::geometry::PagePoint::new(0.0, 0.0)
+        }
+    }
+
+    impl dioxus::html::InteractionElementOffset for Click {
+        fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
+            dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
+        }
+    }
+
+    impl dioxus::html::ModifiersInteraction for Click {
+        fn modifiers(&self) -> dioxus::html::Modifiers {
+            dioxus::html::Modifiers::empty()
+        }
+    }
+
+    impl dioxus::html::PointerInteraction for Click {
+        fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
+            None
+        }
+
+        fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
+            dioxus::html::input_data::MouseButtonSet::empty()
+        }
+    }
+
+    impl dioxus::html::HasMouseData for Click {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    struct Conv;
+
+    impl dioxus::html::HtmlEventConverter for Conv {
+        fn convert_animation_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::AnimationData { panic!("unsupported") }
+        fn convert_before_input_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::BeforeInputData { panic!("unsupported") }
+        fn convert_cancel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData { panic!("unsupported") }
+        fn convert_clipboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ClipboardData { panic!("unsupported") }
+        fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
+        fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
+        fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
+        fn convert_form_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData { panic!("unsupported") }
+        fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
+        fn convert_keyboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData { panic!("unsupported") }
+        fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
+        fn convert_mounted_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData { panic!("unsupported") }
+        fn convert_mouse_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
+            let _ = e.downcast::<Click>().expect("click events carry click data");
+            dioxus::html::MouseData::new(Click)
+        }
+        fn convert_pointer_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData { panic!("unsupported") }
+        fn convert_resize_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData { panic!("unsupported") }
+        fn convert_scroll_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData { panic!("unsupported") }
+        fn convert_selection_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::SelectionData { panic!("unsupported") }
+        fn convert_toggle_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData { panic!("unsupported") }
+        fn convert_touch_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData { panic!("unsupported") }
+        fn convert_transition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TransitionData { panic!("unsupported") }
+        fn convert_visible_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::VisibleData { panic!("unsupported") }
+        fn convert_wheel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData { panic!("unsupported") }
+    }
+
+    fn install() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| dioxus::html::set_event_converter(Box::new(Conv)));
+    }
+
+    fn deadline_root(props: Props) -> Element {
+        DeadlineList(props.port.0, "acme".to_owned())
+    }
+
+    struct Live {
+        dom: dioxus::dioxus_vdom::VirtualDom,
+        tree: Tree,
+    }
+
+    impl Live {
+        fn start(mode: Arc<std::sync::atomic::AtomicU8>) -> Self {
+            install();
+            let props = Props {
+                port: Port(Arc::new(DeadlineFake { mode })),
+            };
+            let mut live = Self {
+                dom: dioxus::dioxus_vdom::VirtualDom::new_with_props(deadline_root, props),
+                tree: Tree::new(),
+            };
+            let mutations = live.dom.rebuild_to_vec();
+            live.tree.apply(mutations);
+            live.settle();
+            live
+        }
+
+        fn settle(&mut self) {
+            for _ in 0..48 {
+                self.dom.process_events();
+                let mutations = self.dom.render_immediate_to_vec();
+                let done = mutations.edits.is_empty();
+                self.tree.apply(mutations);
+                if done {
+                    break;
+                }
+            }
+        }
+
+        fn click(&mut self, needle: &str) {
+            let id = self.tree.button_id(needle);
+            let event = dioxus::dioxus_vdom::Event::new(
+                std::rc::Rc::new(dioxus::html::PlatformEventData::new(Box::new(Click)))
+                    as std::rc::Rc<dyn std::any::Any>,
+                true,
+            );
+            self.dom.runtime().handle_event_for_target(
+                dioxus::dioxus_vdom::RenderTargetId::ROOT,
+                "click",
+                event,
+                id,
+            );
+            self.settle();
+        }
+
+        fn showing(&self, needle: &str) -> bool {
+            self.tree.text_of(0).contains(needle)
+        }
+    }
+
+    #[test]
+    fn deadline_denial_drops_picked_detail() {
+        let pick = Some(("request".to_owned(), "r1".to_owned()));
+        let err = board_err(vec![
+            LegalError::Unavailable("matters unavailable".to_owned()),
+            LegalError::Forbidden,
+        ]);
+        assert_eq!(err, Some(LegalError::Forbidden));
+        assert_eq!(kept_pick(pick.clone(), err.as_ref()), None);
+        let err = board_err(vec![
+            LegalError::Unavailable(
+                "A Legal list returned a different page than requested. Try again.".to_owned(),
+            ),
+            LegalError::Unauthorized,
+        ]);
+        assert_eq!(err, Some(LegalError::Unauthorized));
+        assert_eq!(kept_pick(pick.clone(), err.as_ref()), None);
+        let err = board_err(vec![LegalError::Unavailable(
+            "matters unavailable".to_owned(),
+        )]);
+        assert_eq!(kept_pick(pick.clone(), err.as_ref()), pick.clone());
+        let mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let mut live = Live::start(mode.clone());
+        assert!(live.showing("Review NDA"));
+        live.click("Review NDA");
+        assert!(live.showing("Review NDA description"));
+        assert!(live.showing("Change state"));
+        assert!(live.showing("Add a comment…"));
+        live.click("Add a comment…");
+        assert!(live.showing("Reload record"));
+        mode.store(1, std::sync::atomic::Ordering::Relaxed);
+        live.click("Reload record");
+        assert!(live.showing("does not include Legal"));
+        assert!(!live.showing("matters unavailable"));
+        assert!(!live.showing("Review NDA description"));
+        assert!(!live.showing("Change state"));
+        assert!(!live.showing("Record activity"));
+        assert!(!live.showing("Add a comment…"));
+    }
+
+    #[test]
     fn record_detail_renders_activity_and_all_action_forms() {
         let texts = render(Fake {
             activity: Ok(Some(sample_activity())),
@@ -21262,6 +22559,248 @@ mod tests {
         assert_has(&texts, "Create revision draft…");
     }
 
+    fn sample_license_record() -> LegalRecord {
+        LegalRecord {
+            id: "l1".to_owned(),
+            kind: "license".to_owned(),
+            title: "Operating license".to_owned(),
+            description: "Operating license description".to_owned(),
+            classification: "confidential".to_owned(),
+            jurisdiction: "Thailand".to_owned(),
+            priority: "normal".to_owned(),
+            due_date: "2026-04-01".to_owned(),
+            owner_id: "u1".to_owned(),
+            state: "active".to_owned(),
+        }
+    }
+
+    struct LicenseFake {
+        error: Option<LegalError>,
+        stale: bool,
+    }
+
+    impl LegalPort for LicenseFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            let out = match &self.error {
+                Some(error) => Err(error.clone()),
+                None if kind == "license" && id == "l1" => {
+                    let mut record = sample_license_record();
+                    if self.stale {
+                        record.id = "other".to_owned();
+                    }
+                    Ok(Some(LegalDetail {
+                        record,
+                        doc_count: 0,
+                        event_count: 0,
+                        comment_count: 0,
+                    }))
+                }
+                None => Ok(None),
+            };
+            Box::pin(async move { out })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    fn license_root(props: Props) -> Element {
+        LicenseRecord(props.port.0, "acme".to_owned(), "l1".to_owned())
+    }
+
+    fn license_missing_root(props: Props) -> Element {
+        LicenseRecord(props.port.0, "acme".to_owned(), "gone".to_owned())
+    }
+
+    fn license_holds_root(props: Props) -> Element {
+        LicenseSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "l1".to_owned(),
+            "holds".to_owned(),
+        )
+    }
+
+    fn license_bogus_section_root(props: Props) -> Element {
+        LicenseSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "l1".to_owned(),
+            "bogus".to_owned(),
+        )
+    }
+
+    fn render_license(root_fn: fn(Props) -> Element, fake: LicenseFake) -> Vec<String> {
+        let props = Props {
+            port: Port(Arc::new(fake)),
+        };
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(root_fn, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn license_record_renders_detail_and_overview_forms() {
+        let texts = render_license(
+            license_root,
+            LicenseFake {
+                error: None,
+                stale: false,
+            },
+        );
+        assert_has(&texts, "Operating license");
+        assert_has(&texts, "Operating license description");
+        assert_has(&texts, "confidential");
+        assert_has(&texts, "Thailand");
+        assert_has(&texts, "2026-04-01");
+        assert_has(&texts, "Edit record");
+        assert_has(&texts, "Edit record…");
+        assert_has(&texts, "Owner");
+        assert_has(&texts, "Comments");
+        assert_has(&texts, "Change state");
+        assert_lacks(&texts, "Review NDA");
+        assert_lacks(&texts, "MSA Acme");
+        assert_lacks(&texts, "License not found");
+    }
+
+    #[test]
+    fn license_record_denied_renders_denied_message_without_record_details() {
+        let forbidden = render_license(
+            license_root,
+            LicenseFake {
+                error: Some(LegalError::Forbidden),
+                stale: false,
+            },
+        );
+        assert_has(&forbidden, "Access denied");
+        assert_has(&forbidden, "does not include Legal");
+        assert_lacks(&forbidden, "Operating license");
+        assert_lacks(&forbidden, "Operating license description");
+        assert_lacks(&forbidden, "confidential");
+        assert_lacks(&forbidden, "Edit record");
+        assert_lacks(&forbidden, "Change state");
+        let unauthorized = render_license(
+            license_root,
+            LicenseFake {
+                error: Some(LegalError::Unauthorized),
+                stale: false,
+            },
+        );
+        assert_has(&unauthorized, "Sign-in required");
+        assert_has(&unauthorized, "session has expired");
+        assert_lacks(&unauthorized, "Operating license");
+        assert_lacks(&unauthorized, "Operating license description");
+        assert_lacks(&unauthorized, "confidential");
+        assert_lacks(&unauthorized, "Edit record");
+        assert_lacks(&unauthorized, "Change state");
+    }
+
+    #[test]
+    fn license_record_missing_shows_not_found() {
+        let texts = render_license(
+            license_missing_root,
+            LicenseFake {
+                error: None,
+                stale: false,
+            },
+        );
+        assert_has(&texts, "License not found");
+        assert_has(&texts, "It may belong to another workspace");
+        assert_lacks(&texts, "Operating license");
+        assert_lacks(&texts, "Edit record");
+    }
+
+    #[test]
+    fn license_section_record_shows_only_holds_group() {
+        let texts = render_license(
+            license_holds_root,
+            LicenseFake {
+                error: None,
+                stale: false,
+            },
+        );
+        assert_has(&texts, "Operating license");
+        assert_has(&texts, "Operating license description");
+        assert_has(&texts, "Preservation hold");
+        assert_has(&texts, "Hold release");
+        assert_lacks(&texts, "Edit record");
+        assert_lacks(&texts, "Change state");
+        assert_lacks(&texts, "AI proposals");
+        assert_lacks(&texts, "Record section not found");
+    }
+
+    #[test]
+    fn license_section_record_bogus_section_shows_not_found_without_reading_record() {
+        let texts = render_license(
+            license_bogus_section_root,
+            LicenseFake {
+                error: None,
+                stale: false,
+            },
+        );
+        assert_has(&texts, "Record section not found");
+        assert_lacks(&texts, "Operating license");
+        assert_lacks(&texts, "Preservation hold");
+        assert_lacks(&texts, "Edit record");
+    }
+
+    #[test]
+    fn license_section_record_denied_shows_denied_without_record_details() {
+        let texts = render_license(
+            license_holds_root,
+            LicenseFake {
+                error: Some(LegalError::Forbidden),
+                stale: false,
+            },
+        );
+        assert_has(&texts, "Access denied");
+        assert_has(&texts, "does not include Legal");
+        assert_lacks(&texts, "Operating license");
+        assert_lacks(&texts, "Operating license description");
+        assert_lacks(&texts, "Preservation hold");
+    }
+
+    #[test]
+    fn license_section_record_stale_detail_is_not_rendered() {
+        let texts = render_license(
+            license_holds_root,
+            LicenseFake {
+                error: None,
+                stale: true,
+            },
+        );
+        assert_has(&texts, "Loading…");
+        assert_lacks(&texts, "Operating license");
+        assert_lacks(&texts, "Preservation hold");
+        assert_lacks(&texts, "License not found");
+    }
+
     fn sample_record_with(id: &str, kind: &str, state: &str) -> LegalRecord {
         LegalRecord {
             id: id.to_owned(),
@@ -21314,6 +22853,22 @@ mod tests {
         ) -> Fut<'a, Option<RecordActivity>> {
             Box::pin(async move { Ok(None) })
         }
+
+        fn approval_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<ApprovalState>> {
+            Box::pin(async move {
+                Ok(Some(ApprovalState {
+                    instance_id: String::new(),
+                    instance_state: String::new(),
+                    current_step: 0,
+                    steps: Vec::new(),
+                    history: Vec::new(),
+                }))
+            })
+        }
     }
 
     fn render_draft_contract() -> Vec<String> {
@@ -21350,6 +22905,105 @@ mod tests {
         assert_lacks(&texts, "Prepare from approved template");
     }
 
+    struct OtherRequestFake;
+
+    impl LegalPort for OtherRequestFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            let found = if kind == "request" && id == "r1" {
+                Some(LegalDetail {
+                    record: sample_record_with("r1", "request", "active"),
+                    doc_count: 0,
+                    event_count: 0,
+                    comment_count: 0,
+                })
+            } else {
+                None
+            };
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    #[derive(Clone)]
+    struct SwitchProps {
+        first: Port,
+        second: Port,
+        gate: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl PartialEq for SwitchProps {
+        fn eq(&self, other: &Self) -> bool {
+            self.first == other.first
+                && self.second == other.second
+                && Arc::ptr_eq(&self.gate, &other.gate)
+        }
+    }
+
+    fn switch_root(props: SwitchProps) -> Element {
+        let flipped = props.gate.load(std::sync::atomic::Ordering::Relaxed);
+        let port = if flipped {
+            props.second.clone()
+        } else {
+            props.first.clone()
+        };
+        KindRecord(port.0, "acme".to_owned(), "request", "r1".to_owned())
+    }
+
+    fn settle_switch(dom: &mut dioxus::dioxus_vdom::VirtualDom, out: &mut Vec<String>) {
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(out, &mutations);
+            if done {
+                break;
+            }
+        }
+        collect(out, &dom.rebuild_to_vec());
+    }
+
+    #[test]
+    fn record_switches_port_without_remount() {
+        let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let props = SwitchProps {
+            first: Port(Arc::new(Fake {
+                activity: Ok(None),
+            })),
+            second: Port(Arc::new(OtherRequestFake)),
+            gate: gate.clone(),
+        };
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(switch_root, props);
+        let mut first = Vec::new();
+        collect(&mut first, &dom.rebuild_to_vec());
+        settle_switch(&mut dom, &mut first);
+        gate.store(true, std::sync::atomic::Ordering::Relaxed);
+        dom.mark_all_dirty();
+        let mut second = Vec::new();
+        settle_switch(&mut dom, &mut second);
+        assert_has(&first, "Review NDA");
+        assert_lacks(&first, "Title r1");
+        assert_has(&second, "Title r1");
+        assert_lacks(&second, "Review NDA");
+    }
+
     #[test]
     fn request_record_lacks_template_form() {
         let texts = render(Fake {
@@ -21382,6 +23036,105 @@ mod tests {
         let ids: Vec<&str> = choices.iter().map(|record| record.id.as_str()).collect();
         assert_eq!(ids, vec!["t1", "t3"]);
         assert!(template_choices(&[]).is_empty());
+    }
+
+    struct TemplateRecordFake {
+        denied: bool,
+    }
+
+    impl LegalPort for TemplateRecordFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            let found = if kind == "template" && id == "t1" {
+                Some(LegalDetail {
+                    record: sample_record_with("t1", "template", "approved"),
+                    doc_count: 0,
+                    event_count: 0,
+                    comment_count: 0,
+                })
+            } else {
+                None
+            };
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn template_detail<'a>(
+            &'a self,
+            template_id: &'a str,
+        ) -> Fut<'a, Option<TemplateDetail>> {
+            let denied = self.denied;
+            let template_id = template_id.to_owned();
+            Box::pin(async move {
+                if denied {
+                    return Err(LegalError::Forbidden);
+                }
+                Ok(Some(TemplateDetail {
+                    record: sample_record_with(&template_id, "template", "approved"),
+                    version: 2,
+                    body: "For {{company}} at {{city}}".to_owned(),
+                    variables: vec!["company".to_owned(), "city".to_owned()],
+                }))
+            })
+        }
+    }
+
+    fn template_root(props: Props) -> Element {
+        KindRecord(props.port.0, "acme".to_owned(), "template", "t1".to_owned())
+    }
+
+    fn render_template(denied: bool) -> Vec<String> {
+        let props = Props {
+            port: Port(Arc::new(TemplateRecordFake { denied })),
+        };
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(template_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn approved_template_record_renders_content() {
+        let texts = render_template(false);
+        assert_has(&texts, "Template content");
+        assert_has(&texts, "For {{company}} at {{city}}");
+        assert_has(&texts, "company");
+        assert_has(&texts, "city");
+        assert_lacks(&render_draft_contract(), "Template content");
+    }
+
+    #[test]
+    fn template_record_shows_denial_state() {
+        let texts = render_template(true);
+        assert_has(&texts, "Template content");
+        assert_has(&texts, "Access denied");
+        assert_lacks(&texts, "For {{company}} at {{city}}");
     }
 
     #[test]
@@ -21723,6 +23476,49 @@ mod tests {
         assert_lacks(&texts, "Preservation hold");
     }
 
+    #[test]
+    fn supplement_section_allows_only_documents() {
+        assert_eq!(supplement_section(None), Some("documents"));
+        assert_eq!(supplement_section(Some("documents")), Some("documents"));
+        assert_eq!(supplement_section(Some("overview")), None);
+        assert_eq!(supplement_section(Some("holds")), None);
+        assert_eq!(supplement_section(Some("bogus")), None);
+    }
+
+    fn documents_root(props: Props) -> Element {
+        KindSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "counsel",
+            "co1".to_owned(),
+            "documents".to_owned(),
+        )
+    }
+
+    #[test]
+    fn documents_section_shows_document_supplement_trigger() {
+        let props = Props {
+            port: Port(Arc::new(CounselFake)),
+        };
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(documents_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        assert_has(&out, "Documents");
+        assert_has(&out, "Add a document…");
+        assert_lacks(&out, "Change state");
+        assert_lacks(&out, "Preservation hold");
+        assert_lacks(&out, "Record section not found");
+    }
+
     struct CounselFake;
 
     impl LegalPort for CounselFake {
@@ -21929,6 +23725,186 @@ mod tests {
         assert_eq!(
             executed_signing_line(&copy.metadata),
             "2026-01-20 · 12 pages · Ann"
+        );
+    }
+
+    #[test]
+    fn executed_copies_current_rejects_other_contract_response() {
+        let mut copy = sample_executed_copy();
+        assert_eq!(
+            executed_copies_current(&[copy.clone()], "c1").map(|list| list.len()),
+            Some(1)
+        );
+        assert_eq!(
+            executed_copies_current(&[], "c1").map(|list| list.len()),
+            Some(0)
+        );
+        copy.item_id = "c2".to_owned();
+        assert_eq!(executed_copies_current(&[copy], "c1"), None);
+    }
+
+    #[test]
+    fn executed_review_locked_on_mismatch_or_lost_facts() {
+        assert!(executed_review_locked(false, false));
+        assert!(executed_review_locked(true, true));
+        assert!(!executed_review_locked(false, true));
+    }
+
+    #[test]
+    fn mismatched_executed_copies_render_no_party_fields_or_review_entry() {
+        let mut copy = sample_executed_copy();
+        copy.item_id = "c2".to_owned();
+        let texts = render_executed(ExecutedFake {
+            state: "active".to_owned(),
+            copies: vec![copy],
+        });
+        assert_has(&texts, "Executed copies");
+        assert_has(
+            &texts,
+            "Check the current state of this record before reviewing signed originals.",
+        );
+        assert_lacks(&texts, "Signed MSA.pdf");
+        assert_lacks(&texts, "Review this signed original…");
+        assert_lacks(&texts, "2026-01-20");
+    }
+
+    fn sample_text_review(item_id: &str) -> TextReview {
+        TextReview {
+            id: "rev1".to_owned(),
+            item_id: item_id.to_owned(),
+            document_id: "doc1".to_owned(),
+            extraction_method: "manual".to_owned(),
+            state: "pending".to_owned(),
+            version: 1,
+            record_title: "Review NDA".to_owned(),
+        }
+    }
+
+    struct TextReviewFake {
+        review_item_id: String,
+        can_edit: bool,
+    }
+
+    impl LegalPort for TextReviewFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            let found = if kind == "request" && id == "r1" {
+                Some(LegalDetail {
+                    record: sample_record(),
+                    doc_count: 0,
+                    event_count: 0,
+                    comment_count: 0,
+                })
+            } else {
+                None
+            };
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn reviews_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Vec<TextReview>> {
+            let review = sample_text_review(&self.review_item_id);
+            Box::pin(async move { Ok(vec![review]) })
+        }
+
+        fn facts_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<RecordFacts>> {
+            let found = if kind == "request" && id == "r1" {
+                Some(RecordFacts {
+                    id: "r1".to_owned(),
+                    version: 4,
+                    state: "active".to_owned(),
+                    can_edit: self.can_edit,
+                    can_hold: false,
+                })
+            } else {
+                None
+            };
+            Box::pin(async move { Ok(found) })
+        }
+    }
+
+    fn render_text_review(fake: TextReviewFake) -> Vec<String> {
+        let props = Props {
+            port: Port(Arc::new(fake)),
+        };
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn text_review_current_rejects_other_record_selection() {
+        let review = sample_text_review("r1");
+        assert!(text_review_current(&review, "r1"));
+        assert!(!text_review_current(&review, "r2"));
+        assert!(!text_review_current(&review, ""));
+    }
+
+    #[test]
+    fn text_review_approve_locked_on_mismatch_or_unauthorized() {
+        assert!(text_review_approve_locked(false, false, true));
+        assert!(text_review_approve_locked(false, true, false));
+        assert!(text_review_approve_locked(false, false, false));
+        assert!(text_review_approve_locked(true, true, true));
+        assert!(!text_review_approve_locked(false, true, true));
+    }
+
+    #[test]
+    fn abandon_blocked_while_pending_or_uncertain_only() {
+        assert!(abandon_blocked(true, false));
+        assert!(abandon_blocked(false, true));
+        assert!(abandon_blocked(true, true));
+        assert!(!abandon_blocked(false, false));
+        assert!(!abandon_blocked(false, retryable(&LegalError::Invalid("x".to_owned()))));
+        assert!(abandon_blocked(false, retryable(&LegalError::Unavailable("x".to_owned()))));
+    }
+
+    #[test]
+    fn stale_text_review_from_other_selection_renders_no_approve_entry() {
+        let texts = render_text_review(TextReviewFake {
+            review_item_id: "r2".to_owned(),
+            can_edit: true,
+        });
+        assert_has(&texts, "Review NDA");
+        assert_has(
+            &texts,
+            "Check the current state of this record before approving document text.",
+        );
+        assert_lacks(&texts, "Pending text review rev1");
+        assert_lacks(&texts, "Approve this text review…");
+    }
+
+    #[test]
+    fn current_text_review_renders_approve_entry() {
+        let texts = render_text_review(TextReviewFake {
+            review_item_id: "r1".to_owned(),
+            can_edit: true,
+        });
+        assert_has(&texts, "Review NDA");
+        assert_has(&texts, "Pending text review rev1");
+        assert_has(&texts, "Approve this text review…");
+        assert_lacks(
+            &texts,
+            "Check the current state of this record before approving document text.",
         );
     }
 
@@ -22235,6 +24211,99 @@ mod tests {
     }
 
     #[test]
+    fn approval_open_hidden_until_route_settles_without_error() {
+        let draft = sample_record_with("c1", "contract", "draft");
+        let active = sample_record_with("c1", "contract", "active");
+        assert!(approval_open_visible(&draft, false, false, true));
+        assert!(!approval_open_visible(&draft, true, false, true));
+        assert!(!approval_open_visible(&draft, false, true, true));
+        assert!(!approval_open_visible(&draft, true, true, true));
+        assert!(!approval_open_visible(&draft, false, false, false));
+        assert!(!approval_open_visible(&active, false, false, true));
+    }
+
+    struct MalformedApprovalFake;
+
+    impl LegalPort for MalformedApprovalFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            let found = if kind == "contract" && id == "c1" {
+                let mut record = sample_contract_record();
+                record.state = "approval".to_owned();
+                Some(LegalDetail {
+                    record,
+                    doc_count: 0,
+                    event_count: 0,
+                    comment_count: 0,
+                })
+            } else {
+                None
+            };
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn approval_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<ApprovalState>> {
+            Box::pin(async move {
+                Err(LegalError::Unavailable(
+                    "malformed approval route in Legal response".to_owned(),
+                ))
+            })
+        }
+    }
+
+    fn render_malformed_approval() -> Vec<String> {
+        let props = Props {
+            port: Port(Arc::new(MalformedApprovalFake)),
+        };
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(contract_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn malformed_approval_route_hides_approval_mutations() {
+        let texts = render_malformed_approval();
+        assert_has(&texts, "Contract approval");
+        assert_has(&texts, "malformed approval route in Legal response");
+        assert_has(&texts, "Try again");
+        assert_lacks(&texts, "Open approval route");
+        assert_lacks(&texts, "Record approval decision…");
+        assert_lacks(&texts, "Replace current reviewer…");
+    }
+
+    #[test]
     fn request_record_lacks_approval_section() {
         let texts = render(Fake {
             activity: Err(LegalError::Unavailable("activity unavailable".to_owned())),
@@ -22266,6 +24335,26 @@ mod tests {
         assert_eq!(thailand_want_count(&ids), 2);
         assert_eq!(thailand_want_count(&[]), 0);
         assert_eq!(thailand_want_count(&[String::new()]), 0);
+    }
+
+    #[test]
+    fn thailand_relist_current_requires_exact_done_ids() {
+        let done = vec!["th1".to_owned(), "th2".to_owned()];
+        assert!(thailand_relist_current(Some(&done), &done));
+        assert!(!thailand_relist_current(None, &done));
+        assert!(!thailand_relist_current(Some(&["th1".to_owned()]), &done));
+        assert!(!thailand_relist_current(Some(&[]), &done));
+        assert!(!thailand_relist_current(Some(&done), &[]));
+    }
+
+    #[test]
+    fn thailand_listed_count_suppresses_stale_relist() {
+        let done = vec!["th3".to_owned()];
+        let stale = vec!["th1".to_owned(), "th2".to_owned()];
+        assert_eq!(thailand_listed_count(Some(2), Some(&stale), &done), None);
+        assert_eq!(thailand_listed_count(Some(2), None, &done), None);
+        assert_eq!(thailand_listed_count(Some(1), Some(&done), &done), Some(1));
+        assert_eq!(thailand_listed_count(None, Some(&done), &done), None);
     }
 
     #[derive(Clone, PartialEq)]
@@ -22313,6 +24402,48 @@ mod tests {
         assert_lacks(&texts, "Exposure (minor currency units)");
     }
 
+    fn collect_attrs(out: &mut Vec<String>, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::SetAttribute {
+                    name,
+                    value: AttributeValue::Text(value),
+                    ..
+                } => out.push(format!("{name}={value}")),
+                _ => {}
+            }
+        }
+    }
+
+    fn render_create_attrs(kind: &'static str) -> Vec<String> {
+        let props = CreateProps {
+            port: Port(Arc::new(Fake {
+                activity: Ok(None),
+            })),
+            kind,
+        };
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(create_root, props);
+        let mut out = Vec::new();
+        collect_attrs(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect_attrs(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn kind_create_marks_required_fields() {
+        let attrs = render_create_attrs("request");
+        assert_has(&attrs, "aria-required=true");
+        assert_has(&attrs, "aria-required=false");
+    }
+
     fn thailand_root(props: Props) -> Element {
         ThailandList(props.port.0, "acme".to_owned())
     }
@@ -22347,5 +24478,375 @@ mod tests {
         assert_has(&texts, "Preview Thailand drafts");
         assert_lacks(&texts, "Verified on re-read");
         assert_lacks(&texts, "Imported 10 Thailand drafts");
+    }
+
+    fn home_root(props: Props) -> Element {
+        LegalHome(props.port.0, "acme".to_owned())
+    }
+
+    fn knowledge_root(props: Props) -> Element {
+        KnowledgeList(props.port.0, "acme".to_owned())
+    }
+
+    fn releases_root(props: Props) -> Element {
+        ReleasesList(props.port.0, "acme".to_owned())
+    }
+
+    fn render_screen(root: fn(Props) -> Element) -> Vec<String> {
+        let props = Props {
+            port: Port(Arc::new(Fake {
+                activity: Ok(None),
+            })),
+        };
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn legal_home_offers_knowledge_search() {
+        let texts = render_screen(home_root);
+        assert_has(&texts, "Knowledge");
+        let texts = render_screen(knowledge_root);
+        assert_has(&texts, "Search term");
+        assert_has(&texts, "Applicable as of (Gregorian)");
+        assert_has(&texts, "Search documents and laws");
+    }
+
+    #[test]
+    fn legal_home_offers_thailand_and_releases() {
+        let texts = render_screen(home_root);
+        assert_has(&texts, "Thailand");
+        assert_has(&texts, "Releases");
+        let texts = render_screen(thailand_root);
+        assert_has(&texts, "Thailand legal resources");
+        assert_has(&texts, "Preview Thailand drafts");
+        let texts = render_screen(releases_root);
+        assert_has(&texts, "Releases");
+    }
+
+    struct ComplianceFake;
+
+    impl LegalPort for ComplianceFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            let found = if kind == "compliance" && id == "k1" {
+                let mut record = sample_record();
+                record.id = "k1".to_owned();
+                record.kind = "compliance".to_owned();
+                record.title = "Compliance review".to_owned();
+                Some(LegalDetail {
+                    record,
+                    doc_count: 0,
+                    event_count: 0,
+                    comment_count: 0,
+                })
+            } else {
+                None
+            };
+            Box::pin(async move { Ok(found) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            let mut activity = sample_activity();
+            activity.id = "k1".to_owned();
+            Box::pin(async move { Ok(Some(activity)) })
+        }
+    }
+
+    struct ComplianceDeniedFake;
+
+    impl LegalPort for ComplianceDeniedFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            Box::pin(async move { Err(LegalError::Forbidden) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    fn render_port(root_fn: fn(Props) -> Element, port: Arc<dyn LegalPort>) -> Vec<String> {
+        let props = Props { port: Port(port) };
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(root_fn, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    fn compliance_holds_root(props: Props) -> Element {
+        ComplianceSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "k1".to_owned(),
+            "holds".to_owned(),
+        )
+    }
+
+    fn compliance_bogus_root(props: Props) -> Element {
+        ComplianceSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "k1".to_owned(),
+            "bogus".to_owned(),
+        )
+    }
+
+    fn compliance_denied_root(props: Props) -> Element {
+        ComplianceSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "k1".to_owned(),
+            "overview".to_owned(),
+        )
+    }
+
+    #[test]
+    fn compliance_section_shows_only_its_group() {
+        let texts = render_port(compliance_holds_root, Arc::new(ComplianceFake));
+        assert_has(&texts, "Compliance review");
+        assert_has(&texts, "Preservation hold");
+        assert_has(&texts, "Hold release");
+        assert_lacks(&texts, "Edit record");
+        assert_lacks(&texts, "Change state");
+        assert_lacks(&texts, "AI proposals");
+        assert_lacks(&texts, "Record section not found");
+        let texts = render_port(compliance_bogus_root, Arc::new(ComplianceFake));
+        assert_has(&texts, "Record section not found");
+        assert_lacks(&texts, "Compliance review");
+        assert_lacks(&texts, "Preservation hold");
+    }
+
+    #[test]
+    fn compliance_section_denied_without_legal_access() {
+        let texts = render_port(compliance_denied_root, Arc::new(ComplianceDeniedFake));
+        assert_has(&texts, "Access denied");
+        assert_lacks(&texts, "Compliance review");
+        assert_lacks(&texts, "Preservation hold");
+        assert_lacks(&texts, "Edit record");
+    }
+
+    struct TemplateDeniedFake;
+
+    impl LegalPort for TemplateDeniedFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            Box::pin(async move { Err(LegalError::Forbidden) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    fn template_overview_root(props: Props) -> Element {
+        TemplateSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "t1".to_owned(),
+            "overview".to_owned(),
+        )
+    }
+
+    fn template_bogus_root(props: Props) -> Element {
+        TemplateSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "t1".to_owned(),
+            "bogus".to_owned(),
+        )
+    }
+
+    fn template_denied_root(props: Props) -> Element {
+        TemplateSectionRecord(
+            props.port.0,
+            "acme".to_owned(),
+            "t1".to_owned(),
+            "overview".to_owned(),
+        )
+    }
+
+    #[test]
+    fn template_section_overview_shows_content() {
+        let texts = render_port(
+            template_overview_root,
+            Arc::new(TemplateRecordFake { denied: false }),
+        );
+        assert_has(&texts, "Template content");
+        assert_has(&texts, "For {{company}} at {{city}}");
+        assert_has(&texts, "company");
+        assert_has(&texts, "city");
+        assert_lacks(&texts, "Record section not found");
+        let texts = render_port(
+            template_bogus_root,
+            Arc::new(TemplateRecordFake { denied: false }),
+        );
+        assert_has(&texts, "Record section not found");
+        assert_lacks(&texts, "Template content");
+    }
+
+    #[test]
+    fn template_section_denied_without_legal_access() {
+        let texts = render_port(template_denied_root, Arc::new(TemplateDeniedFake));
+        assert_has(&texts, "Access denied");
+        assert_lacks(&texts, "Template content");
+        assert_lacks(&texts, "Record section not found");
+    }
+
+    struct TemplateSwitchFake;
+
+    impl LegalPort for TemplateSwitchFake {
+        fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+            Box::pin(async move {
+                Ok(RecordPage {
+                    total: 0,
+                    items: Vec::new(),
+                    page,
+                    has_more: false,
+                })
+            })
+        }
+
+        fn get_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn activity_kind<'a>(
+            &'a self,
+            _kind: &'a str,
+            _id: &'a str,
+        ) -> Fut<'a, Option<RecordActivity>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn template_detail<'a>(
+            &'a self,
+            template_id: &'a str,
+        ) -> Fut<'a, Option<TemplateDetail>> {
+            let template_id = template_id.to_owned();
+            Box::pin(async move {
+                let (body, variables) = if template_id == "t2" {
+                    ("Body {{city}}".to_owned(), vec!["city".to_owned()])
+                } else {
+                    ("Body {{company}}".to_owned(), vec!["company".to_owned()])
+                };
+                Ok(Some(TemplateDetail {
+                    record: sample_record_with(&template_id, "template", "approved"),
+                    version: 1,
+                    body,
+                    variables,
+                }))
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct TemplateSwitchProps {
+        port: Port,
+        gate: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl PartialEq for TemplateSwitchProps {
+        fn eq(&self, other: &Self) -> bool {
+            self.port == other.port && Arc::ptr_eq(&self.gate, &other.gate)
+        }
+    }
+
+    fn template_switch_root(props: TemplateSwitchProps) -> Element {
+        let flipped = props.gate.load(std::sync::atomic::Ordering::Relaxed);
+        let id = if flipped { "t2" } else { "t1" };
+        template_preview(
+            props.port.0,
+            LegalDetail {
+                record: sample_record_with(id, "template", "approved"),
+                doc_count: 0,
+                event_count: 0,
+                comment_count: 0,
+            },
+            Callback::new(|_: ()| {}),
+        )
+    }
+
+    #[test]
+    fn template_preview_refetches_when_record_id_switches() {
+        let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let props = TemplateSwitchProps {
+            port: Port(Arc::new(TemplateSwitchFake)),
+            gate: gate.clone(),
+        };
+        let mut dom =
+            dioxus::dioxus_vdom::VirtualDom::new_with_props(template_switch_root, props);
+        let mut first = Vec::new();
+        collect(&mut first, &dom.rebuild_to_vec());
+        settle_switch(&mut dom, &mut first);
+        gate.store(true, std::sync::atomic::Ordering::Relaxed);
+        dom.mark_all_dirty();
+        let mut second = Vec::new();
+        settle_switch(&mut dom, &mut second);
+        assert_has(&first, "Body {{company}}");
+        assert_has(&second, "Body {{city}}");
+        assert_lacks(&second, "no longer available");
     }
 }

@@ -21,10 +21,12 @@ use erpx_supply_product_ui::screens::{
     capture_replay_held, count_input, count_problems, count_ready, count_save_input,
     count_save_problems, count_save_ready, create_input, create_problems, current_offer_options,
     decide_input, decide_problems, decide_ready, decide_replay_held, error_line, money,
-    next_count_status, promise_input, promise_problems, promise_ready, promise_replay_held,
+    next_count_status, product_by_id, product_rows, promise_input, promise_problems,
+    promise_ready, promise_replay_held,
     retryable, rfq_actions, rfq_act_replay_held, rfq_offer_input, rfq_offer_line_label,
     rfq_offer_problems, rfq_offer_ready, rfq_rows, rfq_transition_input, rfq_transition_problems,
-    stock_row, supplier_options, tax_bps_of, transfer_actions, transfer_input, transfer_lot_options,
+    scope_key, stock_row, supplier_options, tax_bps_of, transfer_actions, transfer_input,
+    transfer_lot_options,
     transfer_problems, transfer_product_options, transfer_ready, transfer_rows, transfer_save_input,
     transfer_save_problems, transfer_source_options, transfer_warehouse_options,
     transit_cancel_input, transit_cancel_problems, transit_decide_input, transit_decide_problems,
@@ -335,7 +337,7 @@ const STAMP_NAMES: [&str; 9] = [
     "x-erpx-context-proof",
 ];
 
-const OWNER_NAMES: [&str; 8] = [
+const OWNER_NAMES: [&str; 11] = [
     "x-erpx-context-user",
     "x-erpx-context-permissions",
     "x-erpx-context-modules",
@@ -344,6 +346,9 @@ const OWNER_NAMES: [&str; 8] = [
     "x-erpx-context-department-id",
     "x-erpx-context-branch",
     "x-erpx-context-department",
+    "x-erpx-context-role",
+    "x-erpx-context-roles",
+    "x-erpx-requested-company",
 ];
 
 fn stamped_ctx() -> Context {
@@ -387,6 +392,12 @@ fn forged_headers() -> Vec<(String, String)> {
             "x-erpx-context-department".to_owned(),
             "department-evil".to_owned(),
         ),
+        ("x-erpx-context-role".to_owned(), "owner".to_owned()),
+        ("x-erpx-context-roles".to_owned(), "owner".to_owned()),
+        (
+            "x-erpx-requested-company".to_owned(),
+            "company-evil".to_owned(),
+        ),
     ]
 }
 
@@ -419,6 +430,9 @@ fn assert_signed_in_stamps(headers: &[(String, String)]) {
         "x-erpx-context-department-id",
         "x-erpx-context-branch",
         "x-erpx-context-department",
+        "x-erpx-context-role",
+        "x-erpx-context-roles",
+        "x-erpx-requested-company",
     ] {
         assert!(stamp_values(headers, name).is_empty(), "{name}");
     }
@@ -546,7 +560,10 @@ fn signed_in_stamps_present_once_on_read_and_write() {
         "Demand from facilities team",
         &lines,
     );
-    let write_rec = Rec::new(201, r#"{"data":{"id":"rfq-new-1","version":1}}"#);
+    let write_rec = Rec::new(
+        201,
+        r#"{"data":{"id":"rfq-supply-rfq-stamp-key-1","version":1}}"#,
+    );
     let write_port = HttpSupplyPort::new(
         "http://127.0.0.1:4100",
         "acme",
@@ -923,6 +940,139 @@ fn http_validation_errors_stay_local() {
     assert_eq!(err, SupplyError::Invalid("rfq id is required".to_owned()));
     let err = run(port.get_bill("")).expect_err("empty id must fail");
     assert_eq!(err, SupplyError::Invalid("bill id is required".to_owned()));
+}
+
+#[test]
+fn cross_window_authority_propagates_selection_and_denies_role() {
+    let window = Context::new(
+        "co9",
+        "asg9",
+        11,
+        5,
+        Some("cnx".to_owned()),
+        Some("ops".to_owned()),
+    )
+    .expect("selected window");
+    assert!(
+        Context::new(
+            "co9",
+            "asg9",
+            11,
+            0,
+            Some("cnx".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .is_none()
+    );
+    assert!(
+        Context::new(
+            "co9",
+            "asg9",
+            11,
+            5,
+            Some("CNX".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .is_none()
+    );
+    let allowed_rec = Rec::new(
+        200,
+        r#"{"data":{"rfqs":[],"products":[],"warehouses":[],"suppliers":[],"currency":"THB"}}"#,
+    );
+    let allowed = HttpSupplyPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        forged_headers(),
+        allowed_rec.clone(),
+    )
+    .with_context(window.clone());
+    run(allowed.list_rfqs()).expect("authorized read");
+    let allowed_calls = allowed_rec.calls();
+    assert_eq!(allowed_calls.len(), 1);
+    assert_eq!(stamp_values(&allowed_calls[0].2, "x-erpx-context-company"), vec!["co9"]);
+    assert_eq!(
+        stamp_values(&allowed_calls[0].2, "x-erpx-context-assignment"),
+        vec!["asg9"]
+    );
+    assert_eq!(
+        stamp_values(&allowed_calls[0].2, "x-erpx-workspace-branch"),
+        vec!["cnx"]
+    );
+    assert_eq!(
+        stamp_values(&allowed_calls[0].2, "x-erpx-workspace-department"),
+        vec!["ops"]
+    );
+    for name in OWNER_NAMES {
+        assert!(stamp_values(&allowed_calls[0].2, name).is_empty(), "{name}");
+    }
+    let denied_rec = Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant procurement read access."}}"#,
+    );
+    let denied = HttpSupplyPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        forged_headers(),
+        denied_rec.clone(),
+    )
+    .with_context(window.clone());
+    let err = run(denied.list_rfqs()).expect_err("selected role lacks procurement read");
+    assert_eq!(err, SupplyError::Forbidden);
+    assert!(error_line(&err).contains("permission"));
+    let denied_calls = denied_rec.calls();
+    assert_eq!(denied_calls.len(), 1);
+    assert_eq!(header(&denied_calls[0].2, "x-erpx-context-company"), Some("co9"));
+    assert_eq!(header(&denied_calls[0].2, "x-erpx-workspace-branch"), Some("cnx"));
+    for name in OWNER_NAMES {
+        assert!(stamp_values(&denied_calls[0].2, name).is_empty(), "{name}");
+    }
+    let invalid_rec = Rec::new(200, "{}");
+    let invalid = HttpSupplyPort::new("http://127.0.0.1:4100", "", Vec::new(), invalid_rec.clone())
+        .with_context(window);
+    let err = run(invalid.list_rfqs()).expect_err("invalid holding window must fail");
+    assert_eq!(
+        err,
+        SupplyError::Invalid("holding slug is required".to_owned())
+    );
+    assert!(invalid_rec.calls().is_empty());
+}
+
+#[test]
+fn http_product_navigation_rows_restore_by_id_and_deny_foreign() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"orders":[],"parties":[],"products":[{"id":"prod-1","sku":"AB-1","name":"Widget","unit":"each","tracking_mode":"lot","item_type":"stock","price_minor":990,"tax_bps":700,"status":"active","version":2},{"id":"prod-2","sku":"AB-2","name":"Gadget","unit":"each","tracking_mode":"none","item_type":"stock","price_minor":2500,"tax_bps":700,"status":"active","version":1}],"warehouses":[],"currency":"THB"}}"#,
+    );
+    let port = http(rec.clone());
+    let page = run(port.list_products()).expect("product page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/commerce"
+    );
+    let rows = product_rows(&page);
+    assert_eq!(
+        rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+        vec!["prod-1", "prod-2"]
+    );
+    assert_eq!(rows[1].title, "Gadget");
+    assert_eq!(rows[1].tag, "25.00 THB");
+    let restored = product_by_id(&page.items, &rows[1].id).expect("picked product");
+    assert_eq!(restored.sku, "AB-2");
+    assert_eq!(restored.version, 1);
+    assert!(product_by_id(&page.items, "prod-9").is_none());
+    assert!(product_by_id(&page.items, "PROD-2").is_none());
+    let picked_port: Arc<dyn SupplyPort> = Arc::new(Mock::sample());
+    let alias = Arc::clone(&picked_port);
+    let record_scope = scope_key("acme", &picked_port, &rows[1].id);
+    assert_eq!(record_scope, scope_key("acme", &alias, "prod-2"));
+    assert_ne!(
+        record_scope,
+        scope_key("northstar", &picked_port, &rows[1].id)
+    );
+    assert_ne!(record_scope, scope_key("acme", &picked_port, &rows[0].id));
 }
 
 #[test]
@@ -1337,10 +1487,16 @@ fn http_create_rfq_success_shape_receipt_and_confirmation() {
         &lines,
     );
     let key = "supply-rfq-0123456789abcdef0123456789abcdef-1";
-    let rec = Rec::new(201, r#"{"data":{"id":"rfq-new-1","version":1}}"#);
+    let rec = Rec::new(
+        201,
+        r#"{"data":{"id":"rfq-supply-rfq-0123456789abcdef0123456789abcdef-1","version":1}}"#,
+    );
     let port = http(rec.clone());
     let receipt = run(port.create_rfq(&input, key)).expect("created rfq");
-    assert_eq!(receipt.id, "rfq-new-1");
+    assert_eq!(
+        receipt.id,
+        "rfq-supply-rfq-0123456789abcdef0123456789abcdef-1"
+    );
     assert_eq!(receipt.version, 1);
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
@@ -1368,7 +1524,7 @@ fn http_create_rfq_success_shape_receipt_and_confirmation() {
     );
     assert_eq!(
         confirmation,
-        "Quotation request created — rfq-new-1 (version 1). It is selected in the list below."
+        "Quotation request created — rfq-supply-rfq-0123456789abcdef0123456789abcdef-1 (version 1). It is selected in the list below."
     );
 }
 
@@ -3637,6 +3793,8 @@ fn http_create_rfq_result_unknown_transport_and_receipt_hold_retry() {
         r#"{"data":{"version":1}}"#,
         r#"{"data":{"id":"rfq-new-1"}}"#,
         r#"{"data":{"id":"","version":1}}"#,
+        r#"{"data":{"id":"rfq-new-1","version":1}}"#,
+        r#"{"data":{"id":"rfq-supply-rfq-0123456789abcdef0123456789abcdef-3","version":2}}"#,
     ];
     for body in bodies {
         let port = http(Rec::new(201, body));

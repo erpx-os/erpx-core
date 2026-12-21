@@ -3,8 +3,11 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
 
-use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
-use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::legal_wire::scoped_headers;
+use erpx_client::wire::{
+    data_envelope, error_code, error_message, escape, public_headers, valid_command_key,
+};
+use erpx_client::{Context, ContextIdentity, Transport, TransportResponse};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -479,6 +482,8 @@ pub const TECH_VERSION_LIMIT: i64 = 1_000_000_000;
 pub const TECH_FIELD_CHANGE_LIMIT: usize = 100;
 pub const TECH_FIELD_VALUE_LIMIT: usize = 2000;
 pub const TECH_FIELD_NAME_LIMIT: usize = 500;
+pub const TECH_ORG_ROW_LIMIT: usize = 4000;
+pub const TECH_ORG_LEVEL_LIMIT: usize = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TechnologyApplication {
@@ -521,6 +526,78 @@ impl TechnologyOperation {
 pub struct TechnologyWorkspace {
     pub applications: Vec<TechnologyApplication>,
     pub operations: Vec<TechnologyOperation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TechnologyOrganizationPerson {
+    pub person_id: String,
+    pub user_id: Option<String>,
+    pub legal_name: String,
+    pub email: Option<String>,
+    pub engagement_id: String,
+    pub engagement_version: i64,
+    pub person_version: i64,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub position_id: Option<String>,
+    pub manager_person_id: Option<String>,
+    pub level_id: Option<String>,
+    pub level_number: Option<i64>,
+    pub level_name: Option<String>,
+    pub status: String,
+    pub person_status: String,
+    pub start_date: String,
+    pub end_date: Option<String>,
+    pub job_title: String,
+    pub issues: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TechnologyOrganizationPosition {
+    pub id: String,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub title: String,
+    pub level_id: String,
+    pub level_number: i64,
+    pub reports_to_position_id: Option<String>,
+    pub requirements: Option<String>,
+    pub is_ceo: bool,
+    pub roster_required: bool,
+    pub active: bool,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TechnologyOrganizationNode {
+    pub id: String,
+    pub kind: String,
+    pub slug: String,
+    pub display_name: String,
+    pub branch_id: Option<String>,
+    pub status: String,
+    pub hierarchy_revision: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TechnologyOrganizationLevel {
+    pub id: String,
+    pub name: String,
+    pub level_number: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TechnologyOrganizationWorkspace {
+    pub company_id: String,
+    pub actor_id: String,
+    pub can_manage: bool,
+    pub can_move_people: bool,
+    pub people: Vec<TechnologyOrganizationPerson>,
+    pub positions: Vec<TechnologyOrganizationPosition>,
+    pub nodes: Vec<TechnologyOrganizationNode>,
+    pub levels: Vec<TechnologyOrganizationLevel>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -927,12 +1004,59 @@ pub struct BillingChange {
 
 pub const USAGE_COMPANY_LIMIT: usize = 200;
 pub const USAGE_GENERATION_LIMIT: i64 = 1_000_000_000;
+pub const USAGE_ITEM_LIMIT: usize = 10_000;
+pub const USAGE_HOLDING_LIMIT: usize = 1_000;
+pub const USAGE_ID_LIMIT: usize = 500;
+pub const USAGE_NAME_LIMIT: usize = 500;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecutiveUsage {
     pub company_id: String,
     pub month: String,
     pub generation_jobs: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageItem {
+    pub id: String,
+    pub holding_id: String,
+    pub company_id: String,
+    pub company_name: String,
+    pub branch_id: Option<String>,
+    pub branch_name: Option<String>,
+    pub kind: String,
+    pub quantity: i64,
+    pub unit: String,
+    pub period: String,
+    pub source: String,
+    pub pricing_status: String,
+    pub funding_source: String,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub average_daily_bytes: i64,
+    pub request_status: Option<String>,
+    pub gateway_status: Option<String>,
+    pub provider: Option<String>,
+    pub cost_status: String,
+    pub verified_cost_satang: Option<i64>,
+    pub cost_evidence_key: Option<String>,
+    pub cost_reconciled_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageGroup {
+    pub id: String,
+    pub name: String,
+    pub period: String,
+    pub holding_id: String,
+    pub company_id: Option<String>,
+    pub branch_id: Option<String>,
+    pub unassigned: bool,
+}
+
+struct UsageReport {
+    items: Vec<UsageItem>,
+    groups: Vec<UsageGroup>,
 }
 
 pub const READINESS_REASON_LIMIT: usize = 2_000;
@@ -1273,6 +1397,111 @@ pub struct RunMigrationResult {
     pub finished_at: i64,
 }
 
+pub const COMMERCIAL_ID_LIMIT: usize = 100;
+pub const COMMERCIAL_GRANT_LIMIT: usize = 500;
+pub const COMMERCIAL_PACKAGE_LIMIT: usize = 500;
+pub const COMMERCIAL_CHANGE_LIMIT: usize = 100;
+pub const COMMERCIAL_CAPABILITY_LIMIT: usize = 256;
+pub const COMMERCIAL_TEXT_LIMIT: usize = 1000;
+pub const COMMERCIAL_COMPANY_LIMIT: usize = 1000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommercialPackageDefinition {
+    pub id: String,
+    pub version: i64,
+    pub product_id: String,
+    pub kind: String,
+    pub visible_capabilities: Vec<String>,
+    pub included_capabilities: Vec<String>,
+    pub dependencies: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommercialPackageGrant {
+    pub company_id: String,
+    pub package_id: String,
+    pub package_version: i64,
+    pub state: String,
+    pub starts_at: i64,
+    pub ends_at: Option<i64>,
+    pub version: i64,
+    pub reason: String,
+    pub evidence: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommercialPackageHistoryRight {
+    pub company_id: String,
+    pub package_id: String,
+    pub package_version: i64,
+    pub source_grant_version: i64,
+    pub source_event_id: String,
+    pub retained_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommercialPackagesOverview {
+    pub company_id: String,
+    pub revision: String,
+    pub grants: Vec<CommercialPackageGrant>,
+    pub history: Vec<CommercialPackageHistoryRight>,
+    pub packages: Vec<CommercialPackageDefinition>,
+    pub billing_mode: String,
+    pub observed_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommercialCompany {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+    pub holding_id: String,
+    pub holding: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommercialCompanies {
+    pub companies: Vec<CommercialCompany>,
+    pub can_apply: bool,
+}
+
+pub fn selected_commercial_company<'a>(
+    list: &'a CommercialCompanies,
+    holding_id: Option<&str>,
+    company_id: Option<&str>,
+) -> Option<&'a CommercialCompany> {
+    list.companies
+        .iter()
+        .find(|company| {
+            company_id.is_none_or(|value| company.id == value)
+                && holding_id.is_none_or(|value| company.holding_id == value)
+        })
+        .or_else(|| list.companies.first())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommercialPackageChange {
+    pub expected_version: i64,
+    pub grant: CommercialPackageGrant,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommercialPackageBatchDraft {
+    pub company_id: String,
+    pub expected_revision: String,
+    pub changes: Vec<CommercialPackageChange>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommercialPackagesPreview {
+    pub company_id: String,
+    pub expected_revision: String,
+    pub before: Vec<CommercialPackageGrant>,
+    pub after: Vec<CommercialPackageGrant>,
+    pub review_token: String,
+    pub review_expires_at: i64,
+}
+
 pub fn usage_company_ok(value: &str) -> bool {
     !value.is_empty()
         && value.chars().count() <= USAGE_COMPANY_LIMIT
@@ -1505,6 +1734,10 @@ impl RecordKind {
         matches!(self, Self::BillingCost | Self::BillingStatement)
     }
 
+    pub fn usage_kind(self) -> bool {
+        matches!(self, Self::UsageGroup | Self::UsageItem)
+    }
+
     pub fn parse(value: &str) -> Option<Self> {
         KINDS.iter().copied().find(|kind| kind.as_str() == value)
     }
@@ -1549,6 +1782,8 @@ pub enum RecordDetail {
     BrandVersion(BrandVersion),
     BillingCost(BillingCost),
     BillingStatement(BillingInvoice),
+    UsageItem(UsageItem),
+    UsageGroup(UsageGroup),
 }
 
 impl RecordDetail {
@@ -1564,6 +1799,8 @@ impl RecordDetail {
             Self::BrandVersion(row) => &row.id,
             Self::BillingCost(row) => &row.id,
             Self::BillingStatement(row) => &row.id,
+            Self::UsageItem(row) => &row.id,
+            Self::UsageGroup(row) => &row.id,
         }
     }
 }
@@ -2125,6 +2362,14 @@ pub trait AdminPort: Send + Sync {
         })
     }
 
+    fn get_technology_organization<'a>(&'a self) -> Fut<'a, TechnologyOrganizationWorkspace> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "technology organization read is not available in this workspace.".into(),
+            ))
+        })
+    }
+
     fn preview_provisioning<'a>(
         &'a self,
         _draft: &'a ProvisioningDraft,
@@ -2193,6 +2438,44 @@ pub trait AdminPort: Send + Sync {
             Err(AdminError::Unavailable(
                 "executive usage is not available in this workspace.".into(),
             ))
+        })
+    }
+
+    fn get_usage_item<'a>(&'a self, month: &'a str, id: &'a str) -> Fut<'a, Option<UsageItem>> {
+        Box::pin(async move {
+            match self.get_record(RecordKind::UsageItem, id).await? {
+                None => Ok(None),
+                Some(RecordDetail::UsageItem(row)) => {
+                    if row.period != month {
+                        return Err(AdminError::Unavailable(
+                            "usage item month mismatch".into(),
+                        ));
+                    }
+                    Ok(Some(row))
+                }
+                Some(_) => Err(AdminError::Unavailable(
+                    "record kind mismatch in Usage response".into(),
+                )),
+            }
+        })
+    }
+
+    fn get_usage_group<'a>(&'a self, month: &'a str, id: &'a str) -> Fut<'a, Option<UsageGroup>> {
+        Box::pin(async move {
+            match self.get_record(RecordKind::UsageGroup, id).await? {
+                None => Ok(None),
+                Some(RecordDetail::UsageGroup(row)) => {
+                    if row.period != month {
+                        return Err(AdminError::Unavailable(
+                            "usage group month mismatch".into(),
+                        ));
+                    }
+                    Ok(Some(row))
+                }
+                Some(_) => Err(AdminError::Unavailable(
+                    "record kind mismatch in Usage response".into(),
+                )),
+            }
         })
     }
 
@@ -2285,16 +2568,40 @@ pub trait AdminPort: Send + Sync {
             ))
         })
     }
-}
 
-const CTX_HEADERS: [&str; 6] = [
-    "x-erpx-context-company",
-    "x-erpx-context-assignment",
-    "x-erpx-context-revision",
-    "x-erpx-context-assignment-version",
-    "x-erpx-workspace-branch",
-    "x-erpx-workspace-department",
-];
+    fn get_commercial_companies<'a>(&'a self) -> Fut<'a, CommercialCompanies> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "commercial companies read is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn get_commercial_packages<'a>(
+        &'a self,
+        _holding_id: &'a str,
+        _company_id: &'a str,
+    ) -> Fut<'a, CommercialPackagesOverview> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "commercial packages read is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn preview_commercial_packages<'a>(
+        &'a self,
+        _holding_id: &'a str,
+        _draft: &'a CommercialPackageBatchDraft,
+        _key: &'a str,
+    ) -> Fut<'a, CommercialPackagesPreview> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "commercial packages preview is not available in this workspace.".into(),
+            ))
+        })
+    }
+}
 
 pub struct HttpAdminPort<T: Transport> {
     base: String,
@@ -2304,6 +2611,7 @@ pub struct HttpAdminPort<T: Transport> {
     context_user: Option<String>,
     transport: T,
     seen: Mutex<Option<Access>>,
+    sent: Mutex<std::collections::BTreeMap<String, (String, Value)>>,
 }
 
 impl<T: Transport> HttpAdminPort<T> {
@@ -2321,62 +2629,57 @@ impl<T: Transport> HttpAdminPort<T> {
             context_user: None,
             transport,
             seen: Mutex::new(None),
+            sent: Mutex::new(std::collections::BTreeMap::new()),
         }
     }
 
     pub fn with_context(mut self, context: Context) -> Self {
+        let before =
+            ContextIdentity::stamp_with_user(&self.context, self.context_user.as_deref());
         self.context = Some(context);
+        if before
+            != ContextIdentity::stamp_with_user(&self.context, self.context_user.as_deref())
+        {
+            self.seen = Mutex::new(None);
+        }
         self
     }
 
     pub fn with_context_user(mut self, user_id: impl Into<String>) -> Self {
         let user_id = user_id.into();
-        if !user_id.is_empty()
-            && user_id.len() <= 256
-            && user_id.chars().all(|ch| (' '..='~').contains(&ch))
+        let before =
+            ContextIdentity::stamp_with_user(&self.context, self.context_user.as_deref());
+        self.context_user =
+            if !user_id.is_empty()
+                && user_id.len() <= 256
+                && user_id.chars().all(|ch| (' '..='~').contains(&ch))
+            {
+                Some(user_id)
+            } else {
+                None
+            };
+        if before
+            != ContextIdentity::stamp_with_user(&self.context, self.context_user.as_deref())
         {
-            self.context_user = Some(user_id);
+            self.seen = Mutex::new(None);
         }
         self
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
-        if let Some(context) = &self.context {
-            out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
-            out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((CTX_HEADERS[2].to_owned(), context.revision().to_string()));
-            out.push((
-                CTX_HEADERS[3].to_owned(),
-                context.assignment_version().to_string(),
-            ));
-            if let Some(branch) = context.branch() {
-                out.push((CTX_HEADERS[4].to_owned(), branch.to_owned()));
-            }
-            if let Some(department) = context.department() {
-                out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
-            }
-        }
-        if let Some(user_id) = &self.context_user {
-            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
-            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
-        }
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
-        }
-        out
+        let base = public_headers(
+            &self.headers,
+            &[
+                "x-erpx-context-module",
+                "x-erpx-context-destination",
+                "x-erpx-context-proof",
+                "x-erpx-context-role",
+                "x-erpx-context-roles",
+                "x-erpx-context-record",
+                "x-erpx-requested-company",
+            ],
+        );
+        scoped_headers(&base, self.context.as_ref(), self.context_user.as_deref())
     }
 
     fn url(&self, suffix: &str) -> String {
@@ -2430,6 +2733,14 @@ impl<T: Transport> HttpAdminPort<T> {
             self.base,
             escape(&self.slug),
             suffix
+        )
+    }
+
+    fn people_access_url(&self) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/people/access",
+            self.base,
+            escape(&self.slug)
         )
     }
 
@@ -2578,12 +2889,43 @@ impl<T: Transport> HttpAdminPort<T> {
         if self.slug.is_empty() {
             return Err(AdminError::Invalid("holding slug is required".into()));
         }
+        let company = self
+            .expected_company()
+            .filter(|value| text(value, 200))
+            .ok_or_else(|| {
+                AdminError::Invalid(
+                    "Company context is required for technology workspace.".into(),
+                )
+            })?
+            .to_owned();
         let reply = match self.send_url(&self.technology_url("")) {
             Ok(reply) => reply,
             Err(error) => return Err(error.into_error()),
         };
         let data = data_of(&reply.body)?;
-        technology_workspace_of(&data, self.expected_company())
+        technology_workspace_of(&data, &company)
+    }
+
+    fn technology_organization(&self) -> Result<TechnologyOrganizationWorkspace, AdminError> {
+        if self.slug.is_empty() {
+            return Err(AdminError::Invalid("holding slug is required".into()));
+        }
+        let company = self
+            .expected_company()
+            .filter(|value| text(value, 200))
+            .ok_or_else(|| {
+                AdminError::Invalid(
+                    "Company context is required for technology organization.".into(),
+                )
+            })?
+            .to_owned();
+        let actor = self.context_user.clone();
+        let reply = match self.send_url(&self.people_access_url()) {
+            Ok(reply) => reply,
+            Err(error) => return Err(error.into_error()),
+        };
+        let data = data_of(&reply.body)?;
+        technology_organization_of(&data, &company, actor.as_deref())
     }
 
     fn brand_workspace(&self) -> Result<BrandWorkspace, AdminError> {
@@ -2645,6 +2987,26 @@ impl<T: Transport> HttpAdminPort<T> {
         executive_usage_of(&reply.body, company, month)
     }
 
+    fn usage_report(&self, month: &str) -> Result<UsageReport, AdminError> {
+        if self.slug.is_empty() {
+            return Err(AdminError::Invalid("holding slug is required".into()));
+        }
+        if !usage_month_ok(month) {
+            return Err(AdminError::Invalid("Use a UTC month as YYYY-MM.".into()));
+        }
+        let url = format!(
+            "{}?month={}",
+            self.platform_url("/billing/usage"),
+            escape(month)
+        );
+        let reply = match self.send_url(&url) {
+            Ok(reply) => reply,
+            Err(error) => return Err(error.into_error()),
+        };
+        let data = data_of(&reply.body)?;
+        usage_report_of(&data, month)
+    }
+
     fn readiness_workspace(&self) -> Result<ReadinessWorkspace, AdminError> {
         if self.slug.is_empty() {
             return Err(AdminError::Invalid("holding slug is required".into()));
@@ -2674,6 +3036,51 @@ impl<T: Transport> HttpAdminPort<T> {
         };
         let data = data_of(&reply.body)?;
         operations_workspace_of(&data)
+    }
+
+    fn commercial_checked(&self) -> Result<(), AdminError> {
+        if self.slug.is_empty() {
+            return Err(AdminError::Invalid("holding slug is required".into()));
+        }
+        if self.context.is_some() {
+            return Err(AdminError::Forbidden);
+        }
+        Ok(())
+    }
+
+    fn commercial_companies(&self) -> Result<CommercialCompanies, AdminError> {
+        self.commercial_checked()?;
+        let reply = match self.send_url(&self.platform_url("/commercial")) {
+            Ok(reply) => reply,
+            Err(error) => return Err(error.into_error()),
+        };
+        let data = data_of(&reply.body)?;
+        commercial_companies_of(&data)
+    }
+
+    fn commercial_packages(
+        &self,
+        holding_id: &str,
+        company_id: &str,
+    ) -> Result<CommercialPackagesOverview, AdminError> {
+        self.commercial_checked()?;
+        if !text(holding_id, COMMERCIAL_ID_LIMIT) || !text(company_id, COMMERCIAL_ID_LIMIT) {
+            return Err(AdminError::Invalid(
+                "Select one Holding and Company for Company packages.".into(),
+            ));
+        }
+        let url = format!(
+            "{}?holdingId={}&companyId={}",
+            self.platform_url("/commercial/packages"),
+            escape(holding_id),
+            escape(company_id)
+        );
+        let reply = match self.send_url(&url) {
+            Ok(reply) => reply,
+            Err(error) => return Err(error.into_error()),
+        };
+        let data = data_of(&reply.body)?;
+        commercial_packages_overview_of(&data, company_id)
     }
 
     fn post_command(&self, body: &Value, key: &str) -> Result<Value, AdminError> {
@@ -2879,6 +3286,31 @@ impl<T: Transport> HttpAdminPort<T> {
         Ok(body)
     }
 
+    fn bind_key(&self, url: &str, body: &Value, key: &str) -> Result<(), AdminError> {
+        if !valid_command_key(key) {
+            return Err(AdminError::Invalid("valid command key is required".into()));
+        }
+        let mut sent = self.sent.lock().map_err(|_| {
+            AdminError::Unavailable("command key ledger unavailable".into())
+        })?;
+        match sent.entry(key.to_owned()) {
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                let (seen_url, seen_body) = entry.get();
+                if seen_url.as_str() == url && seen_body == body {
+                    Ok(())
+                } else {
+                    Err(AdminError::Conflict(
+                        "This command key belongs to a different request.".into(),
+                    ))
+                }
+            }
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert((url.to_owned(), body.clone()));
+                Ok(())
+            }
+        }
+    }
+
     fn post_to(
         &self,
         url: &str,
@@ -2886,6 +3318,7 @@ impl<T: Transport> HttpAdminPort<T> {
         key: &str,
         json_body: bool,
     ) -> Result<Value, AdminError> {
+        self.bind_key(url, body, key)?;
         let mut headers: Vec<(String, String)> = self
             .send_headers()
             .into_iter()
@@ -3054,6 +3487,11 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
                     if parsed.id != id {
                         return Err(AdminError::Unavailable("invocation id mismatch".into()));
                     }
+                    company_check(
+                        self.expected_company(),
+                        std::iter::once(parsed.company_id.as_str()),
+                        "company mismatch in Agent evidence response",
+                    )?;
                     Ok(Some(RecordDetail::Invocation(parsed)))
                 }
                 RecordKind::AgentSession => {
@@ -3062,6 +3500,11 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
                     if parsed.id != id {
                         return Err(AdminError::Unavailable("session id mismatch".into()));
                     }
+                    company_check(
+                        self.expected_company(),
+                        std::iter::once(parsed.company_id.as_str()),
+                        "company mismatch in Agent evidence response",
+                    )?;
                     Ok(Some(RecordDetail::Session(parsed)))
                 }
                 _ => Err(AdminError::Unavailable(format!(
@@ -3129,42 +3572,19 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
             if !valid_command_key(key) {
                 return Err(AdminError::Invalid("valid command key is required".into()));
             }
-            let mut headers: Vec<(String, String)> = self
-                .send_headers()
-                .into_iter()
-                .filter(|(name, _)| !name.eq_ignore_ascii_case("idempotency-key"))
-                .collect();
-            headers.push(("idempotency-key".to_owned(), key.to_owned()));
             let body = serde_json::json!({
                 "entity": "session",
                 "id": id,
                 "action": action.as_str(),
                 "expectedVersion": expected_version,
                 "reason": reason,
-            })
-            .to_string();
+            });
             let url = format!(
                 "{}/api/v1/holdings/{}/agents",
                 self.base,
                 escape(&self.slug)
             );
-            let reply = self
-                .transport
-                .post(&url, &headers, &body)
-                .map_err(FetchError::Transport)
-                .map_err(|error| error.into_error())?;
-            if !(200..300).contains(&reply.status) {
-                let status = reply.status;
-                return Err(FetchError::Http {
-                    status,
-                    code: error_code(&reply.body),
-                    message: error_message(&reply.body)
-                        .unwrap_or_else(|| format!("http {status}")),
-                }
-                .into_error());
-            }
-            self.capture_access(&url, &reply.body);
-            let data = data_of(&reply.body)?;
+            let data = self.post_to(&url, &body, key, false)?;
             session_change_of(&data, id, action, expected_version)
         })
     }
@@ -3887,6 +4307,22 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
         Box::pin(async move { self.executive_usage(month) })
     }
 
+    fn get_usage_item<'a>(&'a self, month: &'a str, id: &'a str) -> Fut<'a, Option<UsageItem>> {
+        Box::pin(async move {
+            self.check_record(id, "record id is required")?;
+            let report = self.usage_report(month)?;
+            usage_item_in(&report, id)
+        })
+    }
+
+    fn get_usage_group<'a>(&'a self, month: &'a str, id: &'a str) -> Fut<'a, Option<UsageGroup>> {
+        Box::pin(async move {
+            self.check_record(id, "record id is required")?;
+            let report = self.usage_report(month)?;
+            usage_group_in(&report, id)
+        })
+    }
+
     fn get_readiness_workspace<'a>(&'a self) -> Fut<'a, ReadinessWorkspace> {
         Box::pin(async move { self.readiness_workspace() })
     }
@@ -4055,6 +4491,64 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
         })
     }
 
+    fn get_commercial_companies<'a>(&'a self) -> Fut<'a, CommercialCompanies> {
+        Box::pin(async move { self.commercial_companies() })
+    }
+
+    fn get_commercial_packages<'a>(
+        &'a self,
+        holding_id: &'a str,
+        company_id: &'a str,
+    ) -> Fut<'a, CommercialPackagesOverview> {
+        Box::pin(async move { self.commercial_packages(holding_id, company_id) })
+    }
+
+    fn preview_commercial_packages<'a>(
+        &'a self,
+        holding_id: &'a str,
+        draft: &'a CommercialPackageBatchDraft,
+        key: &'a str,
+    ) -> Fut<'a, CommercialPackagesPreview> {
+        Box::pin(async move {
+            self.commercial_checked()?;
+            if !text(holding_id, COMMERCIAL_ID_LIMIT) {
+                return Err(AdminError::Invalid(
+                    "Select one Holding for Company packages.".into(),
+                ));
+            }
+            if !valid_command_key(key) {
+                return Err(AdminError::Invalid("valid command key is required".into()));
+            }
+            let checked = commercial_batch_checked(draft)?;
+            let changes: Vec<Value> = checked
+                .changes
+                .iter()
+                .map(|change| {
+                    serde_json::json!({
+                        "expectedVersion": change.expected_version,
+                        "grant": commercial_grant_json(&change.grant),
+                    })
+                })
+                .collect();
+            let body = serde_json::json!({
+                "holdingId": holding_id,
+                "request": {
+                    "companyId": checked.company_id,
+                    "expectedRevision": checked.expected_revision,
+                    "changes": changes,
+                    "idempotencyKey": key,
+                },
+            });
+            let data = self.post_to(
+                &self.platform_url("/commercial/packages/preview"),
+                &body,
+                key,
+                true,
+            )?;
+            commercial_packages_preview_of(&data, &checked)
+        })
+    }
+
     fn record_billing_cost<'a>(
         &'a self,
         draft: &'a BillingCostDraft,
@@ -4165,6 +4659,10 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
 
     fn get_technology_workspace<'a>(&'a self) -> Fut<'a, TechnologyWorkspace> {
         Box::pin(async move { self.technology_workspace() })
+    }
+
+    fn get_technology_organization<'a>(&'a self) -> Fut<'a, TechnologyOrganizationWorkspace> {
+        Box::pin(async move { self.technology_organization() })
     }
 
     fn preview_provisioning<'a>(
@@ -4815,11 +5313,7 @@ fn session_change_of(
 }
 
 fn data_of(body: &str) -> Result<Value, AdminError> {
-    let root: Value =
-        serde_json::from_str(body).map_err(|error| AdminError::Unavailable(error.to_string()))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| AdminError::Unavailable("missing data envelope".into()))
+    data_envelope(body).map_err(AdminError::Unavailable)
 }
 
 fn text(value: &str, max: usize) -> bool {
@@ -5959,6 +6453,10 @@ fn technology_application_of(row: &Value) -> Option<TechnologyApplication> {
     if ended_at.is_some_and(|ended| ended < valid_from) {
         return None;
     }
+    let active = row.get("active")?.as_bool()?;
+    if active && ended_at.is_some() {
+        return None;
+    }
     Some(TechnologyApplication {
         id: req_text(row, "id", 200)?,
         company_id: req_text(row, "company_id", 200)?,
@@ -5972,7 +6470,7 @@ fn technology_application_of(row: &Value) -> Option<TechnologyApplication> {
         valid_until,
         ended_at,
         created_at: req_int(row, "created_at", 0)?,
-        active: row.get("active")?.as_bool()?,
+        active,
     })
 }
 
@@ -6004,9 +6502,17 @@ fn technology_operation_of(row: &Value) -> Option<TechnologyOperation> {
 
 fn technology_workspace_of(
     data: &Value,
-    expected: Option<&str>,
+    company: &str,
 ) -> Result<TechnologyWorkspace, AdminError> {
     let malformed = || AdminError::Unavailable("malformed technology workspace".into());
+    let object = data.as_object().ok_or_else(malformed)?;
+    if object.len() != 2
+        || !["applications", "operations"]
+            .iter()
+            .all(|key| object.contains_key(*key))
+    {
+        return Err(malformed());
+    }
     let raw_applications = data
         .get("applications")
         .and_then(Value::as_array)
@@ -6039,13 +6545,237 @@ fn technology_workspace_of(
         return Err(malformed());
     }
     company_check(
-        expected,
+        Some(company),
         applications.iter().map(|row| row.company_id.as_str()),
         "company mismatch in technology workspace",
     )?;
     Ok(TechnologyWorkspace {
         applications,
         operations,
+    })
+}
+
+fn org_bounded_text(row: &Value, key: &str, max: usize) -> Option<String> {
+    let value = row.get(key)?.as_str()?;
+    (value.chars().count() <= max
+        && !value
+            .chars()
+            .any(|c| matches!(c, '\u{0000}'..='\u{001f}' | '\u{007f}')))
+    .then(|| value.to_owned())
+}
+
+fn org_bounded_opt_text(row: &Value, key: &str, max: usize) -> Option<Option<String>> {
+    match row.get(key)? {
+        Value::Null => Some(None),
+        Value::String(_) => org_bounded_text(row, key, max).map(Some),
+        _ => None,
+    }
+}
+
+fn org_flag(row: &Value, key: &str) -> Option<bool> {
+    match row.get(key)?.as_i64()? {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+fn technology_organization_person_of(row: &Value) -> Option<TechnologyOrganizationPerson> {
+    let raw_issues = row.get("issues")?.as_array()?;
+    if raw_issues.len() > 20 {
+        return None;
+    }
+    let mut issues = Vec::with_capacity(raw_issues.len());
+    for item in raw_issues {
+        issues.push(item.as_str().filter(|value| text(value, 400))?.to_owned());
+    }
+    let level_number = opt_int(row, "level_number")?;
+    if level_number == Some(0) {
+        return None;
+    }
+    Some(TechnologyOrganizationPerson {
+        person_id: req_text(row, "person_id", 200)?,
+        user_id: opt_text(row, "user_id", 200)?,
+        legal_name: req_text(row, "legal_name", 300)?,
+        email: org_bounded_opt_text(row, "email", 320)?,
+        engagement_id: req_text(row, "engagement_id", 200)?,
+        engagement_version: req_int(row, "engagement_version", 1)?,
+        person_version: req_int(row, "person_version", 1)?,
+        company_id: req_text(row, "company_id", 200)?,
+        branch_id: opt_text(row, "branch_id", 200)?,
+        department_id: opt_text(row, "department_id", 200)?,
+        position_id: opt_text(row, "position_id", 200)?,
+        manager_person_id: opt_text(row, "manager_person_id", 200)?,
+        level_id: opt_text(row, "level_id", 200)?,
+        level_number,
+        level_name: org_bounded_opt_text(row, "level_name", 120)?,
+        status: req_text(row, "status", 40)?,
+        person_status: req_text(row, "person_status", 40)?,
+        start_date: org_bounded_text(row, "start_date", 20)?,
+        end_date: org_bounded_opt_text(row, "end_date", 20)?,
+        job_title: org_bounded_text(row, "job_title", 200)?,
+        issues,
+    })
+}
+
+fn technology_organization_position_of(row: &Value) -> Option<TechnologyOrganizationPosition> {
+    let requirements = match row.get("requirements") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value))
+            if value.chars().count() <= 4000
+                && !value
+                    .chars()
+                    .any(|c| matches!(c, '\u{0000}'..='\u{001f}' | '\u{007f}')) =>
+        {
+            Some(value.clone())
+        }
+        _ => return None,
+    };
+    Some(TechnologyOrganizationPosition {
+        id: req_text(row, "id", 200)?,
+        company_id: req_text(row, "company_id", 200)?,
+        branch_id: opt_text(row, "branch_id", 200)?,
+        department_id: opt_text(row, "department_id", 200)?,
+        title: req_text(row, "title", 200)?,
+        level_id: req_text(row, "level_id", 200)?,
+        level_number: req_int(row, "level_number", 1)?,
+        reports_to_position_id: opt_text(row, "reports_to_position_id", 200)?,
+        requirements,
+        is_ceo: org_flag(row, "is_ceo")?,
+        roster_required: org_flag(row, "roster_required")?,
+        active: org_flag(row, "active")?,
+        version: req_int(row, "version", 1)?,
+    })
+}
+
+fn technology_organization_node_of(row: &Value) -> Option<TechnologyOrganizationNode> {
+    Some(TechnologyOrganizationNode {
+        id: req_text(row, "id", 200)?,
+        kind: req_text(row, "kind", 40)?,
+        slug: req_text(row, "slug", 80)?,
+        display_name: req_text(row, "display_name", 120)?,
+        branch_id: opt_text(row, "branch_id", 200)?,
+        status: req_text(row, "status", 20)?,
+        hierarchy_revision: req_int(row, "hierarchy_revision", 1)?,
+    })
+}
+
+fn technology_organization_level_of(row: &Value) -> Option<TechnologyOrganizationLevel> {
+    Some(TechnologyOrganizationLevel {
+        id: req_text(row, "id", 200)?,
+        name: req_text(row, "name", 120)?,
+        level_number: req_int(row, "level_number", 1)?,
+    })
+}
+
+fn technology_organization_of(
+    data: &Value,
+    company: &str,
+    actor: Option<&str>,
+) -> Result<TechnologyOrganizationWorkspace, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed technology organization".into());
+    let object = data.as_object().ok_or_else(malformed)?;
+    if object.len() != 7
+        || !["positions", "people", "nodes", "levels", "canManage", "canMovePeople", "actorId"]
+            .iter()
+            .all(|key| object.contains_key(*key))
+    {
+        return Err(malformed());
+    }
+    let actor_id = req_text(data, "actorId", 200).ok_or_else(malformed)?;
+    if actor.is_some_and(|want| want != actor_id) {
+        return Err(AdminError::Unavailable(
+            "technology organization actor mismatch".into(),
+        ));
+    }
+    let can_manage = data
+        .get("canManage")
+        .and_then(Value::as_bool)
+        .ok_or_else(malformed)?;
+    let can_move_people = data
+        .get("canMovePeople")
+        .and_then(Value::as_bool)
+        .ok_or_else(malformed)?;
+    let raw_people = data
+        .get("people")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let raw_positions = data
+        .get("positions")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let raw_nodes = data
+        .get("nodes")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let raw_levels = data
+        .get("levels")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if raw_people.len() > TECH_ORG_ROW_LIMIT
+        || raw_positions.len() > TECH_ORG_ROW_LIMIT
+        || raw_nodes.len() > TECH_ORG_ROW_LIMIT
+        || raw_levels.len() > TECH_ORG_LEVEL_LIMIT
+    {
+        return Err(malformed());
+    }
+    let mut people = Vec::with_capacity(raw_people.len());
+    for row in raw_people {
+        people.push(technology_organization_person_of(row).ok_or_else(|| {
+            AdminError::Unavailable("malformed technology organization person".into())
+        })?);
+    }
+    let mut positions = Vec::with_capacity(raw_positions.len());
+    for row in raw_positions {
+        positions.push(technology_organization_position_of(row).ok_or_else(|| {
+            AdminError::Unavailable("malformed technology organization position".into())
+        })?);
+    }
+    let mut nodes = Vec::with_capacity(raw_nodes.len());
+    for row in raw_nodes {
+        nodes.push(technology_organization_node_of(row).ok_or_else(|| {
+            AdminError::Unavailable("malformed technology organization node".into())
+        })?);
+    }
+    let mut levels = Vec::with_capacity(raw_levels.len());
+    for row in raw_levels {
+        levels.push(technology_organization_level_of(row).ok_or_else(|| {
+            AdminError::Unavailable("malformed technology organization level".into())
+        })?);
+    }
+    let mut seen = std::collections::HashSet::new();
+    if !people.iter().all(|row| seen.insert(row.engagement_id.as_str())) {
+        return Err(malformed());
+    }
+    seen.clear();
+    if !positions.iter().all(|row| seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    seen.clear();
+    if !nodes.iter().all(|row| seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    seen.clear();
+    if !levels.iter().all(|row| seen.insert(row.id.as_str())) {
+        return Err(malformed());
+    }
+    company_check(
+        Some(company),
+        people
+            .iter()
+            .map(|row| row.company_id.as_str())
+            .chain(positions.iter().map(|row| row.company_id.as_str())),
+        "company mismatch in technology organization",
+    )?;
+    Ok(TechnologyOrganizationWorkspace {
+        company_id: company.to_owned(),
+        actor_id,
+        can_manage,
+        can_move_people,
+        people,
+        positions,
+        nodes,
+        levels,
     })
 }
 
@@ -6778,6 +7508,175 @@ fn executive_usage_of(body: &str, company: &str, month: &str) -> Result<Executiv
         month: got_month,
         generation_jobs,
     })
+}
+
+fn usage_item_of(row: &Value, month: &str) -> Option<UsageItem> {
+    let kind = req_text(row, "type", 16)?;
+    let unit = req_text(row, "unit", 16)?;
+    if !matches!(
+        (kind.as_str(), unit.as_str()),
+        ("ai", "tokens") | ("storage", "bytes")
+    ) {
+        return None;
+    }
+    let period = req_text(row, "period", 7)?;
+    if period != month {
+        return None;
+    }
+    let request_status = match row.get("requestStatus") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if matches!(value.as_str(), "succeeded" | "failed") => {
+            Some(value.clone())
+        }
+        Some(_) => return None,
+    };
+    Some(UsageItem {
+        id: req_text(row, "id", USAGE_ID_LIMIT)?,
+        holding_id: req_text(row, "holdingId", 200)?,
+        company_id: req_text(row, "companyId", 200)?,
+        company_name: req_text(row, "companyName", USAGE_NAME_LIMIT)?,
+        branch_id: opt_text(row, "branchId", 200)?,
+        branch_name: opt_text(row, "branchName", USAGE_NAME_LIMIT)?,
+        kind,
+        quantity: req_int(row, "quantity", 0)?,
+        unit,
+        period,
+        source: req_text(row, "source", 1000)?,
+        pricing_status: req_text(row, "pricingStatus", 40)?,
+        funding_source: req_text(row, "fundingSource", 40)?,
+        input_tokens: req_int(row, "inputTokens", 0)?,
+        output_tokens: req_int(row, "outputTokens", 0)?,
+        average_daily_bytes: req_int(row, "averageDailyBytes", 0)?,
+        request_status,
+        gateway_status: opt_text(row, "gatewayStatus", 40)?,
+        provider: opt_text(row, "provider", 200)?,
+        cost_status: req_text(row, "costStatus", 40)?,
+        verified_cost_satang: opt_int(row, "verifiedCostSatang")?,
+        cost_evidence_key: opt_text(row, "costEvidenceKey", 200)?,
+        cost_reconciled_at: opt_int(row, "costReconciledAt")?,
+    })
+}
+
+fn usage_report_of(data: &Value, month: &str) -> Result<UsageReport, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed usage report".into());
+    if data.get("scope").and_then(Value::as_str) != Some("platform") {
+        return Err(malformed());
+    }
+    let got_month = req_text(data, "month", 7).ok_or_else(malformed)?;
+    if got_month != month {
+        return Err(AdminError::Unavailable("usage report month mismatch".into()));
+    }
+    let raw_items = data
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let raw_holdings = data
+        .get("holdings")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if raw_items.len() > USAGE_ITEM_LIMIT || raw_holdings.len() > USAGE_HOLDING_LIMIT {
+        return Err(malformed());
+    }
+    let mut items = Vec::with_capacity(raw_items.len());
+    for row in raw_items {
+        items.push(
+            usage_item_of(row, month)
+                .ok_or_else(|| AdminError::Unavailable("malformed usage item row".into()))?,
+        );
+    }
+    let mut groups = Vec::new();
+    for holding in raw_holdings {
+        let holding_id = req_text(holding, "holdingId", 200).ok_or_else(malformed)?;
+        let holding_name =
+            req_text(holding, "holdingName", USAGE_NAME_LIMIT).ok_or_else(malformed)?;
+        groups.push(UsageGroup {
+            id: holding_id.clone(),
+            name: holding_name,
+            period: got_month.clone(),
+            holding_id: holding_id.clone(),
+            company_id: None,
+            branch_id: None,
+            unassigned: false,
+        });
+        let companies = holding
+            .get("companies")
+            .and_then(Value::as_array)
+            .ok_or_else(malformed)?;
+        if companies.len() > USAGE_HOLDING_LIMIT {
+            return Err(malformed());
+        }
+        for company in companies {
+            let company_id = req_text(company, "companyId", 200).ok_or_else(malformed)?;
+            let company_name =
+                req_text(company, "companyName", USAGE_NAME_LIMIT).ok_or_else(malformed)?;
+            groups.push(UsageGroup {
+                id: company_id.clone(),
+                name: company_name,
+                period: got_month.clone(),
+                holding_id: holding_id.clone(),
+                company_id: Some(company_id.clone()),
+                branch_id: None,
+                unassigned: false,
+            });
+            groups.push(UsageGroup {
+                id: format!("{company_id}:unassigned"),
+                name: "Company-wide / unassigned Branch".into(),
+                period: got_month.clone(),
+                holding_id: holding_id.clone(),
+                company_id: Some(company_id.clone()),
+                branch_id: None,
+                unassigned: true,
+            });
+            let branches = company
+                .get("branches")
+                .and_then(Value::as_array)
+                .ok_or_else(malformed)?;
+            if branches.len() > USAGE_HOLDING_LIMIT {
+                return Err(malformed());
+            }
+            for branch in branches {
+                let branch_id = req_text(branch, "branchId", 200).ok_or_else(malformed)?;
+                let branch_name =
+                    req_text(branch, "branchName", USAGE_NAME_LIMIT).ok_or_else(malformed)?;
+                groups.push(UsageGroup {
+                    id: branch_id.clone(),
+                    name: branch_name,
+                    period: got_month.clone(),
+                    holding_id: holding_id.clone(),
+                    company_id: Some(company_id.clone()),
+                    branch_id: Some(branch_id),
+                    unassigned: false,
+                });
+            }
+        }
+    }
+    Ok(UsageReport { items, groups })
+}
+
+fn usage_item_in(report: &UsageReport, id: &str) -> Result<Option<UsageItem>, AdminError> {
+    let mut found: Option<UsageItem> = None;
+    for item in &report.items {
+        if item.id == id {
+            if found.is_some() {
+                return Err(AdminError::Unavailable("duplicate usage item record".into()));
+            }
+            found = Some(item.clone());
+        }
+    }
+    Ok(found)
+}
+
+fn usage_group_in(report: &UsageReport, id: &str) -> Result<Option<UsageGroup>, AdminError> {
+    let mut found: Option<UsageGroup> = None;
+    for group in &report.groups {
+        if group.id == id {
+            if found.is_some() {
+                return Err(AdminError::Unavailable("duplicate usage group record".into()));
+            }
+            found = Some(group.clone());
+        }
+    }
+    Ok(found)
 }
 
 fn billing_multiline_text(value: &str, max: usize) -> bool {
@@ -7651,6 +8550,308 @@ fn run_migration_result_of(
     Ok(result)
 }
 
+fn commercial_grant_json(grant: &CommercialPackageGrant) -> Value {
+    serde_json::json!({
+        "companyId": grant.company_id,
+        "packageId": grant.package_id,
+        "packageVersion": grant.package_version,
+        "state": grant.state,
+        "startsAt": grant.starts_at,
+        "endsAt": grant.ends_at,
+        "version": grant.version,
+        "reason": grant.reason,
+        "evidence": grant.evidence,
+    })
+}
+
+fn commercial_grant_checked(
+    grant: &CommercialPackageGrant,
+    company_id: &str,
+) -> Result<CommercialPackageGrant, AdminError> {
+    let invalid = || AdminError::Invalid("Use the reviewed Company package request.".into());
+    let reason = grant.reason.trim();
+    let evidence = grant.evidence.trim();
+    if grant.company_id != company_id
+        || !text(&grant.package_id, COMMERCIAL_ID_LIMIT)
+        || grant.package_version < 1
+        || grant.version < 1
+        || grant.starts_at < 0
+        || grant.ends_at.is_some_and(|value| value < 0)
+        || !matches!(grant.state.as_str(), "active" | "draining" | "inactive")
+        || !(3..=COMMERCIAL_TEXT_LIMIT).contains(&reason.encode_utf16().count())
+        || !text(reason, COMMERCIAL_TEXT_LIMIT)
+        || !(3..=COMMERCIAL_TEXT_LIMIT).contains(&evidence.encode_utf16().count())
+        || !text(evidence, COMMERCIAL_TEXT_LIMIT)
+    {
+        return Err(invalid());
+    }
+    Ok(CommercialPackageGrant {
+        company_id: grant.company_id.clone(),
+        package_id: grant.package_id.clone(),
+        package_version: grant.package_version,
+        state: grant.state.clone(),
+        starts_at: grant.starts_at,
+        ends_at: grant.ends_at,
+        version: grant.version,
+        reason: reason.to_owned(),
+        evidence: evidence.to_owned(),
+    })
+}
+
+fn commercial_batch_checked(
+    draft: &CommercialPackageBatchDraft,
+) -> Result<CommercialPackageBatchDraft, AdminError> {
+    let invalid = || AdminError::Invalid("Use the reviewed Company package request.".into());
+    if !text(&draft.company_id, COMMERCIAL_ID_LIMIT)
+        || digest(
+            &serde_json::json!({"expectedRevision": draft.expected_revision}),
+            "expectedRevision",
+        )
+        .is_none()
+        || draft.changes.is_empty()
+        || draft.changes.len() > COMMERCIAL_CHANGE_LIMIT
+    {
+        return Err(invalid());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut changes = Vec::with_capacity(draft.changes.len());
+    for change in &draft.changes {
+        if change.expected_version < 0 || !seen.insert(change.grant.package_id.as_str()) {
+            return Err(invalid());
+        }
+        changes.push(CommercialPackageChange {
+            expected_version: change.expected_version,
+            grant: commercial_grant_checked(&change.grant, &draft.company_id)?,
+        });
+    }
+    Ok(CommercialPackageBatchDraft {
+        company_id: draft.company_id.clone(),
+        expected_revision: draft.expected_revision.clone(),
+        changes,
+    })
+}
+
+fn commercial_definition_of(row: &Value) -> Option<CommercialPackageDefinition> {
+    let kind = req_text(row, "kind", 16)?;
+    if !matches!(kind.as_str(), "base" | "addon") {
+        return None;
+    }
+    Some(CommercialPackageDefinition {
+        id: req_text(row, "id", COMMERCIAL_ID_LIMIT)?,
+        version: req_int(row, "version", 1)?,
+        product_id: req_text(row, "productId", COMMERCIAL_ID_LIMIT)?,
+        kind,
+        visible_capabilities: tech_text_list(
+            row,
+            "visibleCapabilities",
+            COMMERCIAL_CAPABILITY_LIMIT,
+            COMMERCIAL_ID_LIMIT,
+        )?,
+        included_capabilities: tech_text_list(
+            row,
+            "includedCapabilities",
+            COMMERCIAL_CAPABILITY_LIMIT,
+            COMMERCIAL_ID_LIMIT,
+        )?,
+        dependencies: tech_text_list(
+            row,
+            "dependencies",
+            COMMERCIAL_PACKAGE_LIMIT,
+            COMMERCIAL_ID_LIMIT,
+        )?,
+    })
+}
+
+fn commercial_grant_of(row: &Value, company_id: &str) -> Option<CommercialPackageGrant> {
+    let grant = CommercialPackageGrant {
+        company_id: req_text(row, "companyId", COMMERCIAL_ID_LIMIT)?,
+        package_id: req_text(row, "packageId", COMMERCIAL_ID_LIMIT)?,
+        package_version: req_int(row, "packageVersion", 1)?,
+        state: req_text(row, "state", 16)?,
+        starts_at: req_int(row, "startsAt", 0)?,
+        ends_at: opt_int(row, "endsAt")?,
+        version: req_int(row, "version", 1)?,
+        reason: req_text(row, "reason", COMMERCIAL_TEXT_LIMIT)?,
+        evidence: req_text(row, "evidence", COMMERCIAL_TEXT_LIMIT)?,
+    };
+    if grant.company_id != company_id
+        || !matches!(grant.state.as_str(), "active" | "draining" | "inactive")
+    {
+        return None;
+    }
+    Some(grant)
+}
+
+fn commercial_history_of(
+    row: &Value,
+    company_id: &str,
+) -> Option<CommercialPackageHistoryRight> {
+    let right = CommercialPackageHistoryRight {
+        company_id: req_text(row, "companyId", COMMERCIAL_ID_LIMIT)?,
+        package_id: req_text(row, "packageId", COMMERCIAL_ID_LIMIT)?,
+        package_version: req_int(row, "packageVersion", 1)?,
+        source_grant_version: req_int(row, "sourceGrantVersion", 1)?,
+        source_event_id: req_text(row, "sourceEventId", 200)?,
+        retained_at: req_int(row, "retainedAt", 0)?,
+    };
+    (right.company_id == company_id).then_some(right)
+}
+
+fn commercial_company_of(row: &Value) -> Option<CommercialCompany> {
+    Some(CommercialCompany {
+        id: req_text(row, "id", COMMERCIAL_ID_LIMIT)?,
+        slug: req_text(row, "slug", COMMERCIAL_ID_LIMIT)?,
+        name: req_text(row, "name", COMMERCIAL_TEXT_LIMIT)?,
+        holding_id: req_text(row, "holdingId", COMMERCIAL_ID_LIMIT)?,
+        holding: req_text(row, "holding", COMMERCIAL_TEXT_LIMIT)?,
+    })
+}
+
+fn commercial_companies_of(data: &Value) -> Result<CommercialCompanies, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed commercial companies".into());
+    let can_apply = data
+        .get("canApply")
+        .and_then(Value::as_bool)
+        .ok_or_else(malformed)?;
+    let raw = data
+        .get("companies")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if raw.len() > COMMERCIAL_COMPANY_LIMIT {
+        return Err(malformed());
+    }
+    let mut companies = Vec::with_capacity(raw.len());
+    let mut seen = std::collections::HashSet::new();
+    for row in raw {
+        let company = commercial_company_of(row)
+            .ok_or_else(|| AdminError::Unavailable("malformed commercial company".into()))?;
+        if !seen.insert((company.holding_id.clone(), company.id.clone())) {
+            return Err(malformed());
+        }
+        companies.push(company);
+    }
+    Ok(CommercialCompanies {
+        companies,
+        can_apply,
+    })
+}
+
+fn commercial_packages_overview_of(
+    data: &Value,
+    company_id: &str,
+) -> Result<CommercialPackagesOverview, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed commercial packages".into());
+    let got_company = req_text(data, "companyId", COMMERCIAL_ID_LIMIT).ok_or_else(malformed)?;
+    if got_company != company_id {
+        return Err(AdminError::Unavailable(
+            "commercial packages company mismatch".into(),
+        ));
+    }
+    let raw_grants = data
+        .get("grants")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let raw_history = data
+        .get("history")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let raw_packages = data
+        .get("packages")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if raw_grants.len() > COMMERCIAL_GRANT_LIMIT
+        || raw_history.len() > COMMERCIAL_GRANT_LIMIT
+        || raw_packages.len() > COMMERCIAL_PACKAGE_LIMIT
+        || raw_packages.is_empty()
+    {
+        return Err(malformed());
+    }
+    let mut grants = Vec::with_capacity(raw_grants.len());
+    for row in raw_grants {
+        grants.push(
+            commercial_grant_of(row, company_id)
+                .ok_or_else(|| AdminError::Unavailable("malformed commercial package grant".into()))?,
+        );
+    }
+    let mut history = Vec::with_capacity(raw_history.len());
+    for row in raw_history {
+        history.push(
+            commercial_history_of(row, company_id)
+                .ok_or_else(|| AdminError::Unavailable("malformed commercial package history".into()))?,
+        );
+    }
+    let mut packages = Vec::with_capacity(raw_packages.len());
+    for row in raw_packages {
+        packages.push(
+            commercial_definition_of(row)
+                .ok_or_else(|| AdminError::Unavailable("malformed commercial package definition".into()))?,
+        );
+    }
+    Ok(CommercialPackagesOverview {
+        company_id: got_company,
+        revision: digest(data, "revision").ok_or_else(malformed)?,
+        grants,
+        history,
+        packages,
+        billing_mode: req_text(data, "billingMode", 16).ok_or_else(malformed)?,
+        observed_at: req_int(data, "observedAt", 0).ok_or_else(malformed)?,
+    })
+}
+
+fn commercial_packages_preview_of(
+    data: &Value,
+    checked: &CommercialPackageBatchDraft,
+) -> Result<CommercialPackagesPreview, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed commercial packages preview".into());
+    let comparison = data.get("comparison").ok_or_else(malformed)?;
+    let got_company =
+        req_text(comparison, "companyId", COMMERCIAL_ID_LIMIT).ok_or_else(malformed)?;
+    let got_revision = digest(comparison, "expectedRevision").ok_or_else(malformed)?;
+    if got_company != checked.company_id || got_revision != checked.expected_revision {
+        return Err(AdminError::Unavailable(
+            "commercial packages preview scope mismatch".into(),
+        ));
+    }
+    let raw_before = comparison
+        .get("before")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let raw_after = comparison
+        .get("after")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if raw_before.len() > COMMERCIAL_GRANT_LIMIT || raw_after.len() > COMMERCIAL_GRANT_LIMIT {
+        return Err(malformed());
+    }
+    let mut before = Vec::with_capacity(raw_before.len());
+    for row in raw_before {
+        before.push(
+            commercial_grant_of(row, &checked.company_id)
+                .ok_or_else(|| AdminError::Unavailable("malformed commercial package grant".into()))?,
+        );
+    }
+    let mut after = Vec::with_capacity(raw_after.len());
+    for row in raw_after {
+        after.push(
+            commercial_grant_of(row, &checked.company_id)
+                .ok_or_else(|| AdminError::Unavailable("malformed commercial package grant".into()))?,
+        );
+    }
+    let review = data.get("review").ok_or_else(malformed)?;
+    let token = req_text(review, "token", 8192).ok_or_else(malformed)?;
+    if token.is_empty() {
+        return Err(malformed());
+    }
+    Ok(CommercialPackagesPreview {
+        company_id: got_company,
+        expected_revision: got_revision,
+        before,
+        after,
+        review_token: token,
+        review_expires_at: req_int(review, "expiresAt", 0).ok_or_else(malformed)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7904,6 +9105,86 @@ mod tests {
         .is_err());
     }
 
+    #[test]
+    fn session_key_reuse_with_different_payload_is_blocked_locally() {
+        let rec = Rec::posting(
+            200,
+            r#"{"data":{"id":"s-1","version":4,"action":"hold"}}"#,
+        );
+        let port = http(rec.clone());
+        let first = run(port.change_session(
+            "s-1",
+            SessionAction::Hold,
+            3,
+            "legal review",
+            "session-key-1",
+        ))
+        .expect("first session change");
+        assert_eq!(first.version, 4);
+        assert!(run(port.change_session(
+            "s-1",
+            SessionAction::Hold,
+            3,
+            "legal review",
+            "session-key-1",
+        ))
+        .is_ok());
+        assert_eq!(rec.calls().len(), 2);
+        assert_eq!(
+            run(port.change_session(
+                "s-1",
+                SessionAction::Hold,
+                3,
+                "changed reason",
+                "session-key-1",
+            ))
+            .expect_err("same key with a different payload must fail"),
+            AdminError::Conflict(
+                "This command key belongs to a different request.".into()
+            )
+        );
+        assert_eq!(rec.calls().len(), 2);
+        let down = Rec {
+            calls: std::sync::Arc::new(Mutex::new(Vec::new())),
+            reply: std::sync::Arc::new(Err("connection refused".to_owned())),
+        };
+        let port = http(down.clone());
+        assert_eq!(
+            run(port.change_session(
+                "s-1",
+                SessionAction::Hold,
+                3,
+                "legal review",
+                "session-key-2",
+            ))
+            .expect_err("lost response must fail"),
+            AdminError::Unavailable("connection refused".into())
+        );
+        assert_eq!(
+            run(port.change_session(
+                "s-1",
+                SessionAction::Expire,
+                3,
+                "legal review",
+                "session-key-2",
+            ))
+            .expect_err("same key with a different payload must fail after a lost response"),
+            AdminError::Conflict(
+                "This command key belongs to a different request.".into()
+            )
+        );
+        assert_eq!(down.calls().len(), 1);
+        assert!(run(port.change_session(
+            "s-1",
+            SessionAction::Hold,
+            3,
+            "legal review",
+            "session-key-2",
+        ))
+        .is_err());
+        assert_eq!(down.calls().len(), 2);
+    }
+
     #[derive(Clone)]
     struct GetRec {
         calls: std::sync::Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
@@ -7990,6 +9271,345 @@ mod tests {
             .2
             .iter()
             .any(|(name, value)| name == "x-erpx-context-company" && value == "co1"));
+    }
+
+    const USAGE_REPORT_BODY: &str = r#"{"data":{"month":"2026-06","scope":"platform","holdings":[{"holdingId":"h001","holdingName":"Acme Group","companies":[{"companyId":"c1","companyName":"Acme Co","branches":[{"branchId":"b1","branchName":"Bangkok"}]}]}],"items":[{"id":"key-ai-1","holdingId":"h001","companyId":"c1","companyName":"Acme Co","branchId":"b1","branchName":"Bangkok","type":"ai","quantity":8,"unit":"tokens","period":"2026-06","source":"AI provider","pricingStatus":"unpriced","estimatedSatang":null,"fundingSource":"erpx","inputTokens":5,"outputTokens":3,"averageDailyBytes":0,"gatewayStatus":"succeeded","provider":"prov","unitsJson":"{}","costStatus":"verified","verifiedCostSatang":120,"costEvidenceKey":"ev1","costReconciledAt":null,"requestStatus":"succeeded"}],"measured":true,"coverage":"partial","accounts":[],"unavailable":[]}}"#;
+
+    #[test]
+    fn usage_item_scoped_read_uses_platform_billing_route() {
+        let rec = GetRec::new(200, USAGE_REPORT_BODY);
+        let port = http_get(rec.clone()).with_context(usage_ctx());
+        assert_eq!(
+            run(port.get_usage_item("2026-06", "key-ai-1")).expect("usage item"),
+            Some(UsageItem {
+                id: "key-ai-1".into(),
+                holding_id: "h001".into(),
+                company_id: "c1".into(),
+                company_name: "Acme Co".into(),
+                branch_id: Some("b1".into()),
+                branch_name: Some("Bangkok".into()),
+                kind: "ai".into(),
+                quantity: 8,
+                unit: "tokens".into(),
+                period: "2026-06".into(),
+                source: "AI provider".into(),
+                pricing_status: "unpriced".into(),
+                funding_source: "erpx".into(),
+                input_tokens: 5,
+                output_tokens: 3,
+                average_daily_bytes: 0,
+                request_status: Some("succeeded".into()),
+                gateway_status: Some("succeeded".into()),
+                provider: Some("prov".into()),
+                cost_status: "verified".into(),
+                verified_cost_satang: Some(120),
+                cost_evidence_key: Some("ev1".into()),
+                cost_reconciled_at: None,
+            })
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/platform/billing/usage?month=2026-06"
+        );
+        let port = http_get(GetRec::new(200, USAGE_REPORT_BODY)).with_context(usage_ctx());
+        assert_eq!(run(port.get_usage_item("2026-06", "missing")).expect("missing"), None);
+        let rec = GetRec::new(200, USAGE_REPORT_BODY);
+        let port = http_get(rec.clone()).with_context(usage_ctx());
+        assert_eq!(
+            run(port.get_usage_item("2026-13", "key-ai-1")).expect_err("invalid month must fail"),
+            AdminError::Invalid("Use a UTC month as YYYY-MM.".into())
+        );
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn usage_group_scoped_reads_cover_holding_company_branch_and_unassigned() {
+        let port = http_get(GetRec::new(200, USAGE_REPORT_BODY)).with_context(usage_ctx());
+        assert_eq!(
+            run(port.get_usage_group("2026-06", "h001")).expect("holding group"),
+            Some(UsageGroup {
+                id: "h001".into(),
+                name: "Acme Group".into(),
+                period: "2026-06".into(),
+                holding_id: "h001".into(),
+                company_id: None,
+                branch_id: None,
+                unassigned: false,
+            })
+        );
+        let port = http_get(GetRec::new(200, USAGE_REPORT_BODY)).with_context(usage_ctx());
+        assert_eq!(
+            run(port.get_usage_group("2026-06", "b1")).expect("branch group"),
+            Some(UsageGroup {
+                id: "b1".into(),
+                name: "Bangkok".into(),
+                period: "2026-06".into(),
+                holding_id: "h001".into(),
+                company_id: Some("c1".into()),
+                branch_id: Some("b1".into()),
+                unassigned: false,
+            })
+        );
+        let port = http_get(GetRec::new(200, USAGE_REPORT_BODY)).with_context(usage_ctx());
+        assert_eq!(
+            run(port.get_usage_group("2026-06", "c1:unassigned")).expect("unassigned group"),
+            Some(UsageGroup {
+                id: "c1:unassigned".into(),
+                name: "Company-wide / unassigned Branch".into(),
+                period: "2026-06".into(),
+                holding_id: "h001".into(),
+                company_id: Some("c1".into()),
+                branch_id: None,
+                unassigned: true,
+            })
+        );
+        let port = http_get(GetRec::new(200, USAGE_REPORT_BODY)).with_context(usage_ctx());
+        assert_eq!(run(port.get_usage_group("2026-06", "missing")).expect("missing"), None);
+    }
+
+    #[test]
+    fn usage_scoped_reads_reject_mismatched_and_duplicate_records() {
+        let wrong_month =
+            USAGE_REPORT_BODY.replacen(r#""month":"2026-06""#, r#""month":"2026-05""#, 1);
+        assert_ne!(wrong_month, USAGE_REPORT_BODY);
+        let port = http_get(GetRec::new(200, &wrong_month)).with_context(usage_ctx());
+        assert_eq!(
+            run(port.get_usage_item("2026-06", "key-ai-1"))
+                .expect_err("month mismatch must fail"),
+            AdminError::Unavailable("usage report month mismatch".into())
+        );
+        let wrong_period =
+            USAGE_REPORT_BODY.replace(r#""period":"2026-06""#, r#""period":"2026-05""#);
+        assert_ne!(wrong_period, USAGE_REPORT_BODY);
+        let port = http_get(GetRec::new(200, &wrong_period)).with_context(usage_ctx());
+        assert_eq!(
+            run(port.get_usage_item("2026-06", "key-ai-1")).expect_err("period mismatch must fail"),
+            AdminError::Unavailable("malformed usage item row".into())
+        );
+        let item = r#""items":[{"id":"key-ai-1""#;
+        let duplicated = USAGE_REPORT_BODY.replacen(
+            r#""requestStatus":"succeeded"}]"#,
+            r#""requestStatus":"succeeded"},{"id":"key-ai-1","holdingId":"h001","companyId":"c1","companyName":"Acme Co","branchId":"b1","branchName":"Bangkok","type":"ai","quantity":1,"unit":"tokens","period":"2026-06","source":"AI provider","pricingStatus":"unpriced","estimatedSatang":null,"fundingSource":"erpx","inputTokens":1,"outputTokens":0,"averageDailyBytes":0,"gatewayStatus":"succeeded","provider":"prov","unitsJson":"{}","costStatus":"verified","verifiedCostSatang":null,"costEvidenceKey":null,"costReconciledAt":null,"requestStatus":"succeeded"}]"#,
+            1,
+        );
+        assert_ne!(duplicated, USAGE_REPORT_BODY);
+        assert!(duplicated.contains(item));
+        let port = http_get(GetRec::new(200, &duplicated)).with_context(usage_ctx());
+        assert_eq!(
+            run(port.get_usage_item("2026-06", "key-ai-1")).expect_err("duplicate item must fail"),
+            AdminError::Unavailable("duplicate usage item record".into())
+        );
+        let dup_group = USAGE_REPORT_BODY.replacen(
+            r#""holdings":[{"holdingId":"h001""#,
+            r#""holdings":[{"holdingId":"h002","holdingName":"Other","companies":[{"companyId":"c1","companyName":"Acme Co","branches":[]}]},{"holdingId":"h001""#,
+            1,
+        );
+        assert_ne!(dup_group, USAGE_REPORT_BODY);
+        let port = http_get(GetRec::new(200, &dup_group)).with_context(usage_ctx());
+        assert_eq!(
+            run(port.get_usage_group("2026-06", "c1")).expect_err("duplicate group must fail"),
+            AdminError::Unavailable("duplicate usage group record".into())
+        );
+    }
+
+    #[test]
+    fn send_headers_drop_stale_window_authority_headers() {
+        fn values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        let stale = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let rec = GetRec::new(200, USAGE_BODY);
+        let port = HttpAdminPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                stale("x-erpx-context-company", "stale-co"),
+                stale("x-erpx-requested-company", "stale-req"),
+                stale("x-erpx-workspace-branch", "stale-branch"),
+                stale("x-erpx-workspace-department", "stale-dept"),
+                stale("X-ERPX-Context-Module", "stale-module"),
+                stale("x-erpx-context-destination", "stale-dest"),
+                stale("x-erpx-context-proof", "stale-proof"),
+                stale("x-erpx-context-role", "stale-role"),
+                stale("x-erpx-context-roles", "stale-roles"),
+                stale("x-erpx-context-record", "stale-record"),
+                stale("X-ERPX-CONTEXT-RECORD", "stale-record-2"),
+                stale("x-erpx-context-user", "stale-user"),
+                stale("authorization", "Bearer kept"),
+                stale("x-custom", "kept"),
+            ],
+            rec.clone(),
+        )
+        .with_context(
+            Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), Some("ops".to_owned()))
+                .expect("context")
+                .with_module("sales"),
+        )
+        .with_context_user("u-1");
+        let _ = run(port.get_executive_usage("2026-06")).expect("usage");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        let headers = &calls[0].2;
+        assert_eq!(values(headers, "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(values(headers, "x-erpx-workspace-branch"), vec!["bkk"]);
+        assert_eq!(values(headers, "x-erpx-workspace-department"), vec!["ops"]);
+        assert_eq!(values(headers, "x-erpx-context-user"), vec!["u-1"]);
+        for name in [
+            "x-erpx-requested-company",
+            "x-erpx-context-module",
+            "x-erpx-context-destination",
+            "x-erpx-context-proof",
+            "x-erpx-context-role",
+            "x-erpx-context-roles",
+            "x-erpx-context-record",
+        ] {
+            assert!(values(headers, name).is_empty(), "{name}");
+        }
+        assert_eq!(values(headers, "authorization"), vec!["Bearer kept"]);
+        assert_eq!(values(headers, "x-custom"), vec!["kept"]);
+        let bare = HttpAdminPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                stale("x-erpx-requested-company", "stale-req"),
+                stale("x-erpx-context-role", "stale-role"),
+                stale("x-erpx-context-company", "stale-co"),
+                stale("x-erpx-context-record", "stale-record"),
+            ],
+            GetRec::new(200, USAGE_BODY),
+        );
+        let headers = bare.send_headers();
+        assert!(values(&headers, "x-erpx-requested-company").is_empty());
+        assert!(values(&headers, "x-erpx-context-role").is_empty());
+        assert!(values(&headers, "x-erpx-context-company").is_empty());
+        assert!(values(&headers, "x-erpx-context-record").is_empty());
+    }
+
+    #[test]
+    fn post_drops_stale_context_record() {
+        fn values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        let body = format!(
+            "{{\"data\":{{\"previewToken\":\"{TOKEN}\",\"personName\":\"Ada Lovelace\",\"changes\":[{{\"label\":\"Title\",\"from\":\"Engineer\",\"to\":\"Director\"}}]}}}}"
+        );
+        let rec = Rec::posting(200, &body);
+        let port = HttpAdminPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("x-erpx-context-record".to_owned(), "stale-record".to_owned()),
+                ("X-ERPX-CONTEXT-RECORD".to_owned(), "stale-record-2".to_owned()),
+                ("authorization".to_owned(), "Bearer kept".to_owned()),
+            ],
+            rec.clone(),
+        )
+        .with_context(usage_ctx())
+        .with_context_user("u-1");
+        let _ = run(port.preview_field_sync(
+            &draft(FieldSyncDirection::Write),
+            "field-preview-key-1",
+        ))
+        .expect("field preview");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        let headers = &calls[0].2;
+        assert!(values(headers, "x-erpx-context-record").is_empty());
+        assert_eq!(values(headers, "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(values(headers, "x-erpx-context-user"), vec!["u-1"]);
+        assert_eq!(values(headers, "authorization"), vec!["Bearer kept"]);
+        assert_eq!(
+            values(headers, "idempotency-key"),
+            vec!["field-preview-key-1"]
+        );
+    }
+
+    #[test]
+    fn context_user_rejected_replacement_clears_prior_actor() {
+        fn values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        let base = || {
+            HttpAdminPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![
+                    ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+                    ("authorization".to_owned(), "Bearer kept".to_owned()),
+                ],
+                GetRec::new(200, USAGE_BODY),
+            )
+            .with_context(usage_ctx())
+        };
+        let emptied = base().with_context_user("u-1").with_context_user("");
+        assert!(values(&emptied.send_headers(), "x-erpx-context-user").is_empty());
+        assert_eq!(
+            values(&emptied.send_headers(), "authorization"),
+            vec!["Bearer kept"]
+        );
+        let invalid = base()
+            .with_context_user("u-1")
+            .with_context_user("bad\nuser");
+        assert!(values(&invalid.send_headers(), "x-erpx-context-user").is_empty());
+        let too_long = base()
+            .with_context_user("u-1")
+            .with_context_user("x".repeat(257));
+        assert!(values(&too_long.send_headers(), "x-erpx-context-user").is_empty());
+        let preserved = base().with_context_user("u-1").with_context(usage_ctx());
+        assert_eq!(
+            values(&preserved.send_headers(), "x-erpx-context-user"),
+            vec!["u-1"]
+        );
+        let governed_body = r#"{"data":{"agents":[],"pools":[],"assignments":[],"versions":[]},"context":{"permissions":["ai.manage"],"modules":[],"assignmentScopeKind":"holding","edition":"community","role":"platform_admin"}}"#;
+        let governed = http_get(GetRec::new(200, governed_body))
+            .with_context(usage_ctx())
+            .with_context_user("u-1");
+        run(governed.get_governance_workspace()).expect("governance");
+        assert!(run(governed.access()).expect("access").ai_manage);
+        let cleared = governed.with_context_user("x".repeat(257));
+        assert!(values(&cleared.send_headers(), "x-erpx-context-user").is_empty());
+        assert_eq!(run(cleared.access()).expect("access"), Access::none());
+        let replaced = base().with_context_user("u-1").with_context_user("u-2");
+        assert_eq!(
+            values(&replaced.send_headers(), "x-erpx-context-user"),
+            vec!["u-2"]
+        );
+    }
+
+    #[test]
+    fn scope_switch_clears_captured_access() {
+        let body = r#"{"data":{"agents":[],"pools":[],"assignments":[],"versions":[]},"context":{"permissions":["ai.manage"],"modules":[],"assignmentScopeKind":"holding","edition":"community","role":"platform_admin"}}"#;
+        let rec = GetRec::new(200, body);
+        let port = http_get(rec.clone())
+            .with_context(usage_ctx())
+            .with_context_user("u-1");
+        run(port.get_governance_workspace()).expect("governance");
+        assert!(run(port.access()).expect("access").ai_manage);
+        let same = port.with_context(usage_ctx()).with_context_user("u-1");
+        assert!(run(same.access()).expect("access").ai_manage);
+        let switched = same.with_context(
+            Context::new("co2", "asg2", 7, 3, Some("dxb".to_owned()), None).expect("context"),
+        );
+        assert_eq!(run(switched.access()).expect("access"), Access::none());
+        let actor = switched.with_context_user("u-2");
+        run(actor.get_governance_workspace()).expect("governance");
+        assert!(run(actor.access()).expect("access").ai_manage);
+        let acted = actor.with_context_user("u-3");
+        assert_eq!(run(acted.access()).expect("access"), Access::none());
     }
 
     #[test]
@@ -8190,6 +9810,202 @@ mod tests {
         assert!(rec.calls().is_empty());
     }
 
+    fn commercial_draft() -> CommercialPackageBatchDraft {
+        CommercialPackageBatchDraft {
+            company_id: "company-1".into(),
+            expected_revision: TOKEN.into(),
+            changes: vec![CommercialPackageChange {
+                expected_version: 2,
+                grant: CommercialPackageGrant {
+                    company_id: "company-1".into(),
+                    package_id: "service".into(),
+                    package_version: 1,
+                    state: "active".into(),
+                    starts_at: 100,
+                    ends_at: None,
+                    version: 3,
+                    reason: "Reviewed company package change".into(),
+                    evidence: "Signed company order".into(),
+                },
+            }],
+        }
+    }
+
+    fn commercial_grant_json(state: &str) -> String {
+        format!(
+            "{{\"companyId\":\"company-1\",\"packageId\":\"service\",\"packageVersion\":1,\"state\":\"{state}\",\"startsAt\":100,\"endsAt\":null,\"version\":3,\"reason\":\"Reviewed company package change\",\"evidence\":\"Signed company order\"}}"
+        )
+    }
+
+    #[test]
+    fn commercial_preview_posts_scoped_and_parses_compare() {
+        let before = commercial_grant_json("draining");
+        let after = commercial_grant_json("active");
+        let body = format!(
+            "{{\"data\":{{\"comparison\":{{\"companyId\":\"company-1\",\"expectedRevision\":\"{TOKEN}\",\"changes\":[],\"before\":[{before}],\"after\":[{after}]}},\"review\":{{\"token\":\"review-token-1\",\"expiresAt\":900}}}}}}"
+        );
+        let rec = Rec::posting(200, &body);
+        let port = http(rec.clone());
+        let got = run(port.preview_commercial_packages(
+            "h001",
+            &commercial_draft(),
+            "commercial-preview-1",
+        ))
+        .expect("commercial preview");
+        assert_eq!(got.company_id, "company-1");
+        assert_eq!(got.expected_revision, TOKEN);
+        assert_eq!(got.before[0].state, "draining");
+        assert_eq!(got.after[0].state, "active");
+        assert_eq!(got.review_token, "review-token-1");
+        assert_eq!(got.review_expires_at, 900);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/platform/commercial/packages/preview"
+        );
+        assert!(calls[0].0.contains(r#""holdingId":"h001""#), "{}", calls[0].0);
+        assert!(
+            calls[0].0.contains(r#""idempotencyKey":"commercial-preview-1""#),
+            "{}",
+            calls[0].0
+        );
+        assert!(!calls[0].0.contains("/apply"), "{}", calls[0].0);
+    }
+
+    #[test]
+    fn commercial_read_parses_scoped_overview() {
+        let grant = commercial_grant_json("active");
+        let body = format!(
+            "{{\"data\":{{\"companyId\":\"company-1\",\"revision\":\"{TOKEN}\",\"grants\":[{grant}],\"history\":[],\"packages\":[{{\"id\":\"service\",\"version\":1,\"productId\":\"field_service\",\"kind\":\"base\",\"visibleCapabilities\":[\"service.read\"],\"includedCapabilities\":[],\"dependencies\":[]}}],\"billingMode\":\"sandbox\",\"observedAt\":42}}}}"
+        );
+        let port = HttpAdminPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            EvidenceRec {
+                reply: (200, body),
+            },
+        );
+        let got = run(port.get_commercial_packages("h001", "company-1")).expect("commercial read");
+        assert_eq!(got.company_id, "company-1");
+        assert_eq!(got.revision, TOKEN);
+        assert_eq!(got.grants.len(), 1);
+        assert_eq!(got.packages[0].id, "service");
+        assert_eq!(got.billing_mode, "sandbox");
+        assert_eq!(got.observed_at, 42);
+    }
+
+    #[test]
+    fn commercial_companies_reads_scoped_list_and_selects_company() {
+        let body = "{\"data\":{\"companies\":[{\"id\":\"company-1\",\"slug\":\"acme-ops\",\"name\":\"Acme Ops\",\"holdingId\":\"h001\",\"holding\":\"Acme\"},{\"id\":\"company-2\",\"slug\":\"north-ops\",\"name\":\"North Ops\",\"holdingId\":\"h002\",\"holding\":\"North\"}],\"canApply\":true}}";
+        let rec = OrgRec::new(body);
+        let port = HttpAdminPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            OrgRec {
+                calls: rec.calls.clone(),
+                body: rec.body.clone(),
+            },
+        );
+        let got = run(port.get_commercial_companies()).expect("commercial companies read");
+        assert!(got.can_apply);
+        assert_eq!(got.companies.len(), 2);
+        assert_eq!(got.companies[1].holding_id, "h002");
+        assert_eq!(got.companies[1].holding, "North");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].0,
+            "http://127.0.0.1:4100/api/v1/platform/commercial"
+        );
+        assert_eq!(
+            selected_commercial_company(&got, Some("h002"), Some("company-2"))
+                .expect("scoped company")
+                .id,
+            "company-2"
+        );
+        assert_eq!(
+            selected_commercial_company(&got, Some("h002"), None)
+                .expect("holding company")
+                .id,
+            "company-2"
+        );
+        assert_eq!(
+            selected_commercial_company(&got, None, Some("missing"))
+                .expect("fallback company")
+                .id,
+            "company-1"
+        );
+        let empty = commercial_companies_of(&serde_json::json!({
+            "companies": [],
+            "canApply": false,
+        }))
+        .expect("empty companies");
+        assert!(empty.companies.is_empty());
+        assert!(!empty.can_apply);
+        assert!(selected_commercial_company(&empty, None, None).is_none());
+        let duplicate = serde_json::json!({
+            "companies": [
+                {"id":"company-1","slug":"acme-ops","name":"Acme Ops","holdingId":"h001","holding":"Acme"},
+                {"id":"company-1","slug":"acme-ops","name":"Acme Ops","holdingId":"h001","holding":"Acme"},
+            ],
+            "canApply": true,
+        });
+        assert_eq!(
+            commercial_companies_of(&duplicate).expect_err("duplicate company"),
+            AdminError::Unavailable("malformed commercial companies".into())
+        );
+        let denied_rec = OrgRec::new(body);
+        let denied = HttpAdminPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            OrgRec {
+                calls: denied_rec.calls.clone(),
+                body: denied_rec.body.clone(),
+            },
+        )
+        .with_context(record_ctx());
+        assert_eq!(
+            run(denied.get_commercial_companies()).expect_err("holding companies denied"),
+            AdminError::Forbidden
+        );
+        assert!(denied_rec.calls().is_empty());
+    }
+
+    #[test]
+    fn commercial_port_denies_holding_context_without_transport() {
+        let rec = Rec::posting(200, "{}");
+        let port = http(rec.clone()).with_context(record_ctx());
+        assert_eq!(
+            run(port.get_commercial_packages("h001", "company-1")).expect_err("holding read denied"),
+            AdminError::Forbidden
+        );
+        assert_eq!(
+            run(port.preview_commercial_packages(
+                "h001",
+                &commercial_draft(),
+                "commercial-preview-2",
+            ))
+            .expect_err("holding preview denied"),
+            AdminError::Forbidden
+        );
+        assert!(rec.calls().is_empty());
+        let rec = Rec::posting(200, "{}");
+        let port = http(rec.clone());
+        let mut bad = commercial_draft();
+        bad.changes[0].grant.reason = "no".into();
+        assert!(run(port.preview_commercial_packages(
+            "h001",
+            &bad,
+            "commercial-preview-3",
+        ))
+        .is_err());
+        assert!(rec.calls().is_empty());
+    }
+
     #[test]
     fn usage_inputs_match_server_bounds() {
         assert!(usage_company_ok("company-001"));
@@ -8200,5 +10016,324 @@ mod tests {
         assert!(usage_month_ok("2026-12"));
         assert!(!usage_month_ok("2026-13"));
         assert!(!usage_month_ok("0000-01"));
+    }
+
+    struct EvidenceRec {
+        reply: (u16, String),
+    }
+
+    impl Transport for EvidenceRec {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: self.reply.0,
+                body: self.reply.1.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("post is not used by evidence records".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used by evidence records".to_owned())
+        }
+    }
+
+    fn record_ctx() -> Context {
+        Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context")
+    }
+
+    fn evidence_record_port(body: String) -> HttpAdminPort<EvidenceRec> {
+        HttpAdminPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            EvidenceRec { reply: (200, body) },
+        )
+        .with_context(record_ctx())
+    }
+
+    #[test]
+    fn evidence_record_rejects_foreign_company() {
+        let mismatch =
+            AdminError::Unavailable("company mismatch in Agent evidence response".into());
+        let foreign_invocation = format!(
+            "{{\"data\":{{\"kind\":\"invocation\",\"record\":{{\"id\":\"ai-1\",\"session_id\":\"s-1\",\"turn_id\":\"t-1\",\"company_id\":\"co2\",\"user_id\":\"u1\",\"agent_version_id\":\"v1\",\"question_digest\":\"{TOKEN}\",\"sources_digest\":\"{TOKEN}\",\"outcome\":\"succeeded\",\"input_tokens\":120,\"output_tokens\":45,\"error\":null,\"created_at\":1730000000000}}}},\"context\":{{}}}}"
+        );
+        let port = evidence_record_port(foreign_invocation);
+        assert_eq!(
+            run(port.get_invocation("ai-1")).expect_err("foreign invocation must fail"),
+            mismatch
+        );
+        let foreign_session = "{\"data\":{\"kind\":\"session\",\"record\":{\"id\":\"s-1\",\"company_id\":\"co2\",\"user_id\":\"u1\",\"assignment_id\":\"asg1\",\"conversation_key\":\"conv-1\",\"generation\":2,\"created_at\":1730000000000,\"status\":\"active\",\"expires_at\":1730003600000,\"legal_hold\":false,\"hold_reason\":null,\"version\":3,\"last_used_at\":1730001000000,\"updated_at\":1730001000000,\"effective_status\":\"active\"}},\"context\":{}}".to_owned();
+        let port = evidence_record_port(foreign_session);
+        assert_eq!(
+            run(port.get_session("s-1")).expect_err("foreign session must fail"),
+            AdminError::Unavailable("company mismatch in Agent evidence response".into())
+        );
+        let local_invocation = format!(
+            "{{\"data\":{{\"kind\":\"invocation\",\"record\":{{\"id\":\"ai-1\",\"session_id\":\"s-1\",\"turn_id\":\"t-1\",\"company_id\":\"co1\",\"user_id\":\"u1\",\"agent_version_id\":\"v1\",\"question_digest\":\"{TOKEN}\",\"sources_digest\":\"{TOKEN}\",\"outcome\":\"succeeded\",\"input_tokens\":120,\"output_tokens\":45,\"error\":null,\"created_at\":1730000000000}}}},\"context\":{{}}}}"
+        );
+        let port = evidence_record_port(local_invocation);
+        assert!(run(port.get_invocation("ai-1"))
+            .expect("local invocation")
+            .is_some());
+    }
+
+    struct OrgRec {
+        calls: std::sync::Arc<Mutex<Vec<(String, Vec<(String, String)>)>>>,
+        body: String,
+    }
+
+    impl OrgRec {
+        fn new(body: &str) -> Self {
+            Self {
+                calls: std::sync::Arc::new(Mutex::new(Vec::new())),
+                body: body.to_owned(),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, Vec<(String, String)>)> {
+            self.calls.lock().expect("calls").clone()
+        }
+    }
+
+    impl Transport for OrgRec {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.calls
+                .lock()
+                .expect("calls")
+                .push((url.to_owned(), headers.to_vec()));
+            Ok(TransportResponse {
+                status: 200,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("post is not used by technology organization".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used by technology organization".to_owned())
+        }
+    }
+
+    fn org_body(person_company: &str, position_company: &str, actor: &str) -> String {
+        format!(
+            "{{\"data\":{{\"positions\":[{{\"id\":\"pos-1\",\"company_id\":\"{position_company}\",\"branch_id\":null,\"department_id\":null,\"title\":\"Clerk\",\"level_id\":\"lvl-6\",\"level_number\":6,\"reports_to_position_id\":null,\"is_ceo\":0,\"roster_required\":1,\"active\":1,\"version\":3}}],\"people\":[{{\"person_id\":\"person-1\",\"user_id\":\"u-1\",\"legal_name\":\"Ada Lovelace\",\"email\":null,\"engagement_id\":\"eng-1\",\"engagement_version\":1,\"person_version\":2,\"company_id\":\"{person_company}\",\"branch_id\":null,\"department_id\":null,\"position_id\":\"pos-1\",\"manager_person_id\":null,\"level_id\":\"lvl-6\",\"level_number\":6,\"level_name\":\"Staff\",\"status\":\"active\",\"person_status\":\"active\",\"start_date\":\"2026-01-05\",\"end_date\":null,\"job_title\":\"Clerk\",\"issues\":[]}}],\"nodes\":[{{\"id\":\"co1\",\"kind\":\"company\",\"slug\":\"acme-co\",\"display_name\":\"Acme Co\",\"branch_id\":null,\"status\":\"active\",\"hierarchy_revision\":1}}],\"levels\":[{{\"id\":\"lvl-6\",\"name\":\"Staff\",\"level_number\":6}}],\"canManage\":true,\"canMovePeople\":false,\"actorId\":\"{actor}\"}}}}"
+        )
+    }
+
+    fn org_port(body: String) -> (HttpAdminPort<OrgRec>, OrgRec) {
+        let rec = OrgRec::new(&body);
+        let port = HttpAdminPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            OrgRec {
+                calls: rec.calls.clone(),
+                body,
+            },
+        )
+        .with_context(record_ctx())
+        .with_context_user("u-1");
+        (port, rec)
+    }
+
+    #[test]
+    fn technology_organization_read_validates_requested_org() {
+        let (port, rec) = org_port(org_body("co1", "co1", "u-1"));
+        let got = run(port.get_technology_organization()).expect("technology organization");
+        assert_eq!(got.company_id, "co1");
+        assert_eq!(got.actor_id, "u-1");
+        assert!(got.can_manage);
+        assert!(!got.can_move_people);
+        assert_eq!(got.people.len(), 1);
+        assert_eq!(got.people[0].person_id, "person-1");
+        assert_eq!(got.people[0].company_id, "co1");
+        assert_eq!(got.positions.len(), 1);
+        assert_eq!(got.positions[0].id, "pos-1");
+        assert_eq!(got.nodes.len(), 1);
+        assert_eq!(got.levels.len(), 1);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].0,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/people/access"
+        );
+        assert!(calls[0]
+            .1
+            .iter()
+            .any(|(name, value)| name.as_str() == "x-erpx-context-company" && value.as_str() == "co1"));
+        assert!(calls[0]
+            .1
+            .iter()
+            .any(|(name, value)| name.as_str() == "x-erpx-context-user" && value.as_str() == "u-1"));
+    }
+
+    #[test]
+    fn technology_organization_rejects_cross_company_and_stale_actor() {
+        let mismatch =
+            AdminError::Unavailable("company mismatch in technology organization".into());
+        let (port, _) = org_port(org_body("co2", "co1", "u-1"));
+        assert_eq!(
+            run(port.get_technology_organization())
+                .expect_err("foreign person company must fail"),
+            mismatch
+        );
+        let (port, _) = org_port(org_body("co1", "co2", "u-1"));
+        assert_eq!(
+            run(port.get_technology_organization())
+                .expect_err("foreign position company must fail"),
+            mismatch
+        );
+        let (port, _) = org_port(org_body("co1", "co1", "u-2"));
+        assert_eq!(
+            run(port.get_technology_organization())
+                .expect_err("stale actor must fail"),
+            AdminError::Unavailable("technology organization actor mismatch".into())
+        );
+        let rec = OrgRec::new(&org_body("co1", "co1", "u-1"));
+        let port = HttpAdminPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            OrgRec {
+                calls: rec.calls.clone(),
+                body: org_body("co1", "co1", "u-1"),
+            },
+        )
+        .with_context_user("u-1");
+        assert_eq!(
+            run(port.get_technology_organization())
+                .expect_err("missing company context must fail"),
+            AdminError::Invalid(
+                "Company context is required for technology organization.".into()
+            )
+        );
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn technology_organization_allows_multiple_engagements_per_person() {
+        let second_person = |engagement_id: &str| {
+            format!(
+                "{{\"person_id\":\"person-1\",\"user_id\":\"u-1\",\"legal_name\":\"Ada Lovelace\",\"email\":null,\"engagement_id\":\"{engagement_id}\",\"engagement_version\":1,\"person_version\":2,\"company_id\":\"co1\",\"branch_id\":null,\"department_id\":null,\"position_id\":\"pos-1\",\"manager_person_id\":null,\"level_id\":\"lvl-6\",\"level_number\":6,\"level_name\":\"Staff\",\"status\":\"active\",\"person_status\":\"active\",\"start_date\":\"2026-01-05\",\"end_date\":null,\"job_title\":\"Clerk\",\"issues\":[]}}"
+            )
+        };
+        let two_engagements = org_body("co1", "co1", "u-1").replacen(
+            "],\"nodes\"",
+            &format!(",{}],\"nodes\"", second_person("eng-2")),
+            1,
+        );
+        let (port, _) = org_port(two_engagements);
+        let got = run(port.get_technology_organization())
+            .expect("one person with two engagements must be valid");
+        assert_eq!(got.people.len(), 2);
+        assert_eq!(got.people[0].person_id, "person-1");
+        assert_eq!(got.people[1].person_id, "person-1");
+        assert_eq!(got.people[0].engagement_id, "eng-1");
+        assert_eq!(got.people[1].engagement_id, "eng-2");
+        let duplicate_engagement = org_body("co1", "co1", "u-1").replacen(
+            "],\"nodes\"",
+            &format!(",{}],\"nodes\"", second_person("eng-1")),
+            1,
+        );
+        let (port, _) = org_port(duplicate_engagement);
+        assert_eq!(
+            run(port.get_technology_organization())
+                .expect_err("duplicate engagement must fail"),
+            AdminError::Unavailable("malformed technology organization".into())
+        );
+    }
+
+    fn tech_body(company: &str, ended_at: &str, active: &str) -> String {
+        format!(
+            "{{\"data\":{{\"applications\":[{{\"id\":\"app-1\",\"company_id\":\"{company}\",\"person_id\":\"p-1\",\"engagement_id\":\"e-1\",\"position_id\":null,\"package_id\":\"pkg-1\",\"package_revision\":2,\"source_kind\":\"position\",\"valid_from\":1000,\"valid_until\":2000,\"ended_at\":{ended_at},\"created_at\":900,\"active\":{active}}}],\"operations\":[{{\"id\":\"op-1\",\"status\":\"completed\",\"version\":3,\"last_error\":null,\"steps\":[],\"created_at\":950,\"reviewsPending\":0}}]}},\"context\":{{}}}}"
+        )
+    }
+
+    #[test]
+    fn technology_workspace_requires_company_and_rejects_inconsistent_rows() {
+        let rec = GetRec::new(200, &tech_body("co1", "null", "true"));
+        let port = http_get(rec.clone()).with_context(usage_ctx());
+        let got = run(port.get_technology_workspace()).expect("technology workspace");
+        assert_eq!(got.applications.len(), 1);
+        assert_eq!(got.applications[0].company_id, "co1");
+        assert!(got.applications[0].active);
+        assert_eq!(got.operations.len(), 1);
+        assert_eq!(got.operations[0].id, "op-1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/technology"
+        );
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name.as_str() == "x-erpx-context-company" && value.as_str() == "co1"));
+        let rec = GetRec::new(200, &tech_body("co1", "null", "true"));
+        let bare = http_get(rec.clone());
+        assert_eq!(
+            run(bare.get_technology_workspace())
+                .expect_err("missing company context must fail"),
+            AdminError::Invalid(
+                "Company context is required for technology workspace.".into()
+            )
+        );
+        assert!(rec.calls().is_empty());
+        let foreign = http_get(GetRec::new(200, &tech_body("co2", "null", "true")))
+            .with_context(usage_ctx());
+        assert_eq!(
+            run(foreign.get_technology_workspace())
+                .expect_err("foreign company must fail"),
+            AdminError::Unavailable("company mismatch in technology workspace".into())
+        );
+        let ended_active =
+            http_get(GetRec::new(200, &tech_body("co1", "1500", "true")))
+                .with_context(usage_ctx());
+        assert_eq!(
+            run(ended_active.get_technology_workspace())
+                .expect_err("ended active application must fail"),
+            AdminError::Unavailable("malformed technology application row".into())
+        );
+        let extra_body = tech_body("co1", "null", "true")
+            .replacen("\"operations\"", "\"extra\":true,\"operations\"", 1);
+        let extra = http_get(GetRec::new(200, &extra_body)).with_context(usage_ctx());
+        assert_eq!(
+            run(extra.get_technology_workspace())
+                .expect_err("extra top-level key must fail"),
+            AdminError::Unavailable("malformed technology workspace".into())
+        );
     }
 }

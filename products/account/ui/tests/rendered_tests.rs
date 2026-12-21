@@ -1,7 +1,21 @@
-use std::sync::Arc;
+use std::any::Any;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
-use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
-use dioxus::prelude::{Element, VirtualDom};
+use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId};
+use dioxus::html::geometry::{ClientPoint, ElementPoint, PagePoint, ScreenPoint};
+use dioxus::html::input_data::{MouseButton, MouseButtonSet};
+use dioxus::html::{
+    AnimationData, BeforeInputData, CancelData, ClipboardData, Code, CompositionData, DragData,
+    FileData, FocusData, FormData, FormValue, HasFileData, HasFormData, HasKeyboardData,
+    HasMouseData, HtmlEventConverter, ImageData, InteractionElementOffset, InteractionLocation,
+    Key, KeyboardData, Location, MediaData, Modifiers, ModifiersInteraction, MountedData,
+    MouseData, NamedKey, PlatformEventData, PointerData, PointerInteraction, ResizeData,
+    ScrollData, SelectionData, ToggleData, TouchData, TransitionData, VisibleData, WheelData,
+    set_event_converter,
+};
+use dioxus::prelude::{Element, ReadableExt, VirtualDom, WritableExt, use_effect, use_signal};
 use erpx_account_product_ui::port::{
     AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, DeviceAccount,
     DeviceAccounts, DeviceInitializeInput, DeviceSelection, EmergencyAccessRow, EmergencyActivated,
@@ -9,12 +23,14 @@ use erpx_account_product_ui::port::{
     ListedSession, MfaEnrollInput, MfaEnrollment, MfaVerified, MfaVerifyInput, Profile, ProfileSave,
     ProviderChoice, ProviderContext, QuickAccess, QuickArea, QuickSave, RevokeInput, Revoked,
     RoleSelected, RoleSelection, RoleVersion, Security, SessionInfo, SessionReceipt, SessionRevoke,
+    SignInInput,
     SwitcherContext, SwitcherRole, SwitcherUser, SwitcherWorkspace, TimePreference,
     TimePreferenceSave,
 };
 use erpx_account_product_ui::screens::{
-    ActivateRecord, DeviceAccountsRecord, FirstAdministratorRecord, MyAccess, ProfileRecord,
-    QuickAccessShelf, RoleContext, SecurityRecord, SessionsRecord, TimePreferenceRecord,
+    ActivateRecord, AssignmentDetailRecord, DeviceAccountsRecord, FirstAdministratorRecord,
+    MyAccess, ProfileRecord, QuickAccessShelf, RoleContext, SecurityRecord, SessionsRecord,
+    TimePreferenceRecord,
 };
 
 #[derive(Clone)]
@@ -57,7 +73,7 @@ fn security(p: P) -> Element {
 }
 
 fn access(p: P) -> Element {
-    MyAccess(p.port)
+    MyAccess(p.port, true)
 }
 
 fn activate(p: ActivateP) -> Element {
@@ -711,6 +727,130 @@ fn profile_shows_error_and_retry() {
     assert_lacks(&rendered, "Save profile");
 }
 
+struct HomeGateStub {
+    session: Result<Option<SessionInfo>, AccountError>,
+    profile: Result<Profile, AccountError>,
+    pending_profile: bool,
+}
+
+impl AccountPort for HomeGateStub {
+    fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+        if self.pending_profile {
+            return Box::pin(
+                async move { std::future::pending::<Result<Profile, AccountError>>().await },
+            );
+        }
+        let profile = self.profile.clone();
+        Box::pin(async move { profile })
+    }
+
+    fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+        Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+    }
+
+    fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+        Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+    }
+
+    fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+        Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+    }
+
+    fn get_current_session<'a>(&'a self) -> Fut<'a, Option<SessionInfo>> {
+        let session = self.session.clone();
+        Box::pin(async move { session })
+    }
+
+    fn get_switcher_context<'a>(
+        &'a self,
+        _workspace: Option<&'a str>,
+    ) -> Fut<'a, SwitcherContext> {
+        Box::pin(async move { Ok(sample_switcher()) })
+    }
+}
+
+fn home_gate(stub: HomeGateStub) -> Rendered {
+    render(
+        profile,
+        ProfileP {
+            port: Arc::new(stub),
+        },
+    )
+}
+
+#[test]
+fn home_gate_anonymous_hides_ready_profile() {
+    let rendered = home_gate(HomeGateStub {
+        session: Ok(None),
+        profile: Ok(sample_profile()),
+        pending_profile: false,
+    });
+    assert_has(
+        &rendered,
+        "Sign-in required — your session has expired. Sign in again, then try again.",
+    );
+    assert_has(&rendered, "/login?next=%2Fmy-profile");
+    for needle in [
+        "Retry",
+        "Ada Lovelace",
+        "ada@example.test",
+        "Save profile",
+        "Your organizations",
+        "Operations Co",
+    ] {
+        assert_lacks(&rendered, needle);
+    }
+}
+
+#[test]
+fn home_gate_profile_unauthorized_anonymous_shows_sign_in() {
+    let rendered = home_gate(HomeGateStub {
+        session: Ok(None),
+        profile: Err(AccountError::Unauthorized),
+        pending_profile: false,
+    });
+    assert_has(
+        &rendered,
+        "Sign-in required — your session has expired. Sign in again, then try again.",
+    );
+    assert_has(&rendered, "/login?next=%2Fmy-profile");
+    for needle in [
+        "Retry",
+        "Ada Lovelace",
+        "ada@example.test",
+        "Save profile",
+        "Your organizations",
+        "Operations Co",
+    ] {
+        assert_lacks(&rendered, needle);
+    }
+}
+
+#[test]
+fn home_gate_pending_profile_session_error_shows_sign_in_and_retry() {
+    let rendered = home_gate(HomeGateStub {
+        session: Err(AccountError::Unauthorized),
+        profile: Err(AccountError::Unavailable("profile down".to_owned())),
+        pending_profile: true,
+    });
+    assert_has(
+        &rendered,
+        "Sign-in required — your session has expired. Sign in again, then try again.",
+    );
+    assert_has(&rendered, "/login?next=%2Fmy-profile");
+    assert_has(&rendered, "Retry");
+    for needle in [
+        "profile down",
+        "Ada Lovelace",
+        "ada@example.test",
+        "Save profile",
+        "Your organizations",
+        "Operations Co",
+    ] {
+        assert_lacks(&rendered, needle);
+    }
+}
+
 #[test]
 fn security_shows_mfa_sessions_and_sign_out_controls() {
     let rendered = render(security, p(Fake::sample()));
@@ -887,6 +1027,59 @@ fn quick_gates_work_role_without_from() {
         "Select a current workspace to save your shortcuts.",
     );
     assert_lacks(&rendered, "Save shortcuts");
+}
+
+#[test]
+fn quick_work_role_platform_window_hides_catalogue_and_save() {
+    let rendered = render(
+        quick,
+        qp(
+            Fake::sample(),
+            QuickArea::WorkRole,
+            Some("/platform/manage"),
+            true,
+            true,
+        ),
+    );
+    assert_has(
+        &rendered,
+        "Select a current workspace to save your shortcuts.",
+    );
+    for needle in [
+        "Save shortcuts",
+        "Choose a role",
+        "Available workspaces",
+        "Select an active work assignment",
+        "#available-workspaces",
+    ] {
+        assert_lacks(&rendered, needle);
+    }
+}
+
+#[test]
+fn quick_work_role_holding_window_shows_catalogue_and_save() {
+    let rendered = render(
+        quick,
+        qp(
+            Fake::sample(),
+            QuickArea::WorkRole,
+            Some("/holdings/acme/front"),
+            true,
+            true,
+        ),
+    );
+    for needle in [
+        "Choose a role",
+        "Available workspaces",
+        "Select an active work assignment",
+        "Save shortcuts",
+    ] {
+        assert_has(&rendered, needle);
+    }
+    assert_lacks(
+        &rendered,
+        "Select a current workspace to save your shortcuts.",
+    );
 }
 
 #[test]
@@ -1081,4 +1274,1111 @@ fn sessions_shows_error_and_retry() {
     );
     assert_has(&rendered, "Retry");
     assert_lacks(&rendered, "Sign out all sign-ins");
+}
+
+#[derive(Clone)]
+struct DetailP {
+    port: Arc<dyn AccountPort>,
+    assignment_id: String,
+}
+
+fn detail(p: DetailP) -> Element {
+    AssignmentDetailRecord(p.port, p.assignment_id)
+}
+
+#[derive(Clone)]
+struct DetailSwitchP {
+    port: Arc<dyn AccountPort>,
+    first: String,
+    second: String,
+}
+
+fn detail_switch(p: DetailSwitchP) -> Element {
+    let mut id = use_signal(|| p.first.clone());
+    let mut flipped = use_signal(|| false);
+    let second = p.second.clone();
+    use_effect(move || {
+        if flipped.read().clone() {
+            return;
+        }
+        let mut f = flipped;
+        f.set(true);
+        let mut i = id;
+        i.set(second.clone());
+    });
+    AssignmentDetailRecord(p.port, id.read().clone())
+}
+
+struct DetailStub {
+    assignments: Vec<Assignment>,
+    pending: Option<String>,
+    error: Option<AccountError>,
+    calls: Arc<Mutex<Vec<String>>>,
+}
+
+impl AccountPort for DetailStub {
+    fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "detail stub profile is unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "detail stub profile save is unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "detail stub security is unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "detail stub invitation is unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn get_assignment<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Assignment>> {
+        self.calls
+            .lock()
+            .expect("calls lock")
+            .push(id.to_owned());
+        if self.pending.as_deref() == Some(id) {
+            return Box::pin(std::future::pending::<Result<Option<Assignment>, AccountError>>());
+        }
+        let found = self
+            .assignments
+            .iter()
+            .find(|seen| seen.id == id)
+            .cloned();
+        let error = self.error.clone();
+        Box::pin(async move {
+            match error {
+                Some(error) => Err(error),
+                None => Ok(found),
+            }
+        })
+    }
+}
+
+fn second_assignment() -> Assignment {
+    let mut assignment = sample_assignment();
+    assignment.id = "assignment-2".to_owned();
+    assignment.company = "Northstar Ltd".to_owned();
+    assignment.role = "People lead".to_owned();
+    assignment.decisions = vec![Decision {
+        permission: "people.read".to_owned(),
+        result: "allowed".to_owned(),
+        reasons: vec!["Granted by the selected role.".to_owned()],
+        conditions: Vec::new(),
+    }];
+    assignment
+}
+
+#[test]
+fn assignment_detail_stale_switch_shows_authorized_assignment_only() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let port: Arc<dyn AccountPort> = Arc::new(DetailStub {
+        assignments: vec![sample_assignment(), second_assignment()],
+        pending: Some("assignment-1".to_owned()),
+        error: None,
+        calls: calls.clone(),
+    });
+    let rendered = render(
+        detail_switch,
+        DetailSwitchP {
+            port,
+            first: "assignment-1".to_owned(),
+            second: "assignment-2".to_owned(),
+        },
+    );
+    for needle in [
+        "Assignment details",
+        "People lead",
+        "Northstar Ltd · Company · Active · local",
+        "people.read: allowed. Granted by the selected role.",
+        "All my access",
+    ] {
+        assert_has(&rendered, needle);
+    }
+    assert_lacks(&rendered, "Finance");
+    assert_lacks(&rendered, "Assignment not found");
+    assert_eq!(
+        calls.lock().expect("calls lock").clone(),
+        vec!["assignment-1".to_owned(), "assignment-2".to_owned()]
+    );
+}
+
+#[test]
+fn assignment_detail_denied_suppresses_assignment_data() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let port: Arc<dyn AccountPort> = Arc::new(DetailStub {
+        assignments: vec![second_assignment()],
+        pending: None,
+        error: Some(AccountError::Unauthorized),
+        calls: calls.clone(),
+    });
+    let rendered = render(
+        detail,
+        DetailP {
+            port,
+            assignment_id: "assignment-2".to_owned(),
+        },
+    );
+    assert_has(
+        &rendered,
+        "Sign-in required — your session has expired. Sign in again, then try again.",
+    );
+    assert_has(&rendered, "Retry");
+    for needle in ["People lead", "people.read", "All my access"] {
+        assert_lacks(&rendered, needle);
+    }
+}
+
+struct El {
+    tag: String,
+    text: String,
+    attrs: Vec<(String, String)>,
+    kids: Vec<usize>,
+    parent: Option<usize>,
+}
+
+impl El {
+    fn blank(tag: &str) -> Self {
+        Self {
+            tag: tag.to_owned(),
+            text: String::new(),
+            attrs: Vec::new(),
+            kids: Vec::new(),
+            parent: None,
+        }
+    }
+}
+
+struct Tree {
+    els: Vec<El>,
+    by_id: HashMap<usize, usize>,
+    stack: Vec<usize>,
+}
+
+impl Tree {
+    fn new() -> Self {
+        Self {
+            els: vec![El::blank("#root")],
+            by_id: HashMap::from([(0, 0)]),
+            stack: Vec::new(),
+        }
+    }
+
+    fn top(&self) -> usize {
+        *self.stack.last().expect("mutation stack")
+    }
+
+    fn detach(&mut self, idx: usize) {
+        if let Some(parent) = self.els[idx].parent.take() {
+            self.els[parent].kids.retain(|kid| *kid != idx);
+        }
+    }
+
+    fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+        for (offset, item) in items.iter().enumerate() {
+            self.detach(*item);
+            self.els[*item].parent = Some(parent);
+            self.els[parent].kids.insert(at + offset, *item);
+        }
+    }
+
+    fn clone_sub(&mut self, idx: usize) -> usize {
+        let src = &self.els[idx];
+        let copy = El {
+            tag: src.tag.clone(),
+            text: src.text.clone(),
+            attrs: src.attrs.clone(),
+            kids: Vec::new(),
+            parent: None,
+        };
+        let at = self.els.len();
+        self.els.push(copy);
+        let kids = self.els[idx].kids.clone();
+        for kid in kids {
+            let kid_copy = self.clone_sub(kid);
+            self.els[kid_copy].parent = Some(at);
+            self.els[at].kids.push(kid_copy);
+        }
+        at
+    }
+
+    fn apply(&mut self, mutations: Mutations) {
+        for edit in mutations.edits {
+            match edit {
+                Mutation::PushId { id } => {
+                    let node = self.by_id[&id.raw()];
+                    self.stack.push(node);
+                }
+                Mutation::SetId { id } => {
+                    let node = self.top();
+                    self.by_id.insert(id.raw(), node);
+                }
+                Mutation::Child { index } => {
+                    let parent = self.top();
+                    let kid = self.els[parent].kids[index];
+                    *self.stack.last_mut().expect("mutation stack") = kid;
+                }
+                Mutation::Pop => {
+                    self.stack.pop();
+                }
+                Mutation::CreateElement { tag, .. } => {
+                    let at = self.els.len();
+                    self.els.push(El::blank(&tag));
+                    self.stack.push(at);
+                }
+                Mutation::CreateText { value } => {
+                    let at = self.els.len();
+                    let mut el = El::blank("");
+                    el.text = value;
+                    self.els.push(el);
+                    self.stack.push(at);
+                }
+                Mutation::Clone => {
+                    let node = self.top();
+                    let copy = self.clone_sub(node);
+                    *self.stack.last_mut().expect("mutation stack") = copy;
+                }
+                Mutation::AppendChildren { m } => {
+                    let parent_at = self.stack.len() - m - 1;
+                    let parent = self.stack[parent_at];
+                    let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                    let at = self.els[parent].kids.len();
+                    self.insert(parent, at, &items);
+                }
+                Mutation::ReplaceWith { m } => {
+                    let target_at = self.stack.len() - m - 1;
+                    let target = self.stack[target_at];
+                    let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                    self.stack.pop();
+                    if let Some(parent) = self.els[target].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == target)
+                            .expect("replace target");
+                        self.detach(target);
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertAfter { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor")
+                            + 1;
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertBefore { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor");
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::SetAttribute { name, value, .. } => {
+                    let node = self.top();
+                    let text = match value {
+                        AttributeValue::Text(found) => Some(found),
+                        AttributeValue::Int(found) => Some(found.to_string()),
+                        AttributeValue::Float(found) => Some(found.to_string()),
+                        AttributeValue::Bool(found) => Some(found.to_string()),
+                        AttributeValue::None | AttributeValue::Any(_) | AttributeValue::Listener(_) => None,
+                    };
+                    self.els[node].attrs.retain(|(key, _)| *key != name);
+                    if let Some(text) = text {
+                        self.els[node].attrs.push((name, text));
+                    }
+                }
+                Mutation::SetText { value } => {
+                    let node = self.top();
+                    self.els[node].text = value;
+                    let kids = std::mem::take(&mut self.els[node].kids);
+                    for kid in kids {
+                        self.els[kid].parent = None;
+                    }
+                }
+                Mutation::NewEventListener { .. } | Mutation::RemoveEventListener { .. } => {}
+                Mutation::Remove => {
+                    if let Some(node) = self.stack.pop() {
+                        self.detach(node);
+                    }
+                }
+            }
+        }
+    }
+
+    fn text_of(&self, idx: usize) -> String {
+        let mut out = self.els[idx].text.clone();
+        for (_, value) in &self.els[idx].attrs {
+            out.push_str(value);
+        }
+        for kid in self.els[idx].kids.clone() {
+            out.push_str(&self.text_of(kid));
+        }
+        out
+    }
+
+    fn attr(&self, idx: usize, name: &str) -> Option<&str> {
+        self.els[idx]
+            .attrs
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn id_of(&self, idx: usize) -> Option<ElementId> {
+        self.by_id
+            .iter()
+            .find(|(_, node)| **node == idx)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+    }
+
+    fn live(&self) -> Vec<usize> {
+        fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+            out.push(idx);
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, 0, &mut out);
+        out
+    }
+
+    fn field(&self, id: &str) -> usize {
+        self.live()
+            .into_iter()
+            .find(|idx| self.attr(*idx, "id") == Some(id))
+            .expect("field not found")
+    }
+
+    fn button(&self, needle: &str) -> usize {
+        self.live()
+            .into_iter()
+            .find(|idx| {
+                self.els[*idx].tag == "button" && self.text_of(*idx).contains(needle)
+            })
+            .expect("button not found")
+    }
+}
+
+struct ClickData;
+
+impl InteractionLocation for ClickData {
+    fn client_coordinates(&self) -> ClientPoint {
+        ClientPoint::new(0.0, 0.0)
+    }
+
+    fn screen_coordinates(&self) -> ScreenPoint {
+        ScreenPoint::new(0.0, 0.0)
+    }
+
+    fn page_coordinates(&self) -> PagePoint {
+        PagePoint::new(0.0, 0.0)
+    }
+}
+
+impl InteractionElementOffset for ClickData {
+    fn element_coordinates(&self) -> ElementPoint {
+        ElementPoint::new(0.0, 0.0)
+    }
+}
+
+impl ModifiersInteraction for ClickData {
+    fn modifiers(&self) -> Modifiers {
+        Modifiers::empty()
+    }
+}
+
+impl PointerInteraction for ClickData {
+    fn trigger_button(&self) -> Option<MouseButton> {
+        Some(MouseButton::Primary)
+    }
+
+    fn held_buttons(&self) -> MouseButtonSet {
+        MouseButtonSet::new()
+    }
+}
+
+impl HasMouseData for ClickData {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct KeyData {
+    key: Key,
+    code: Code,
+}
+
+impl ModifiersInteraction for KeyData {
+    fn modifiers(&self) -> Modifiers {
+        Modifiers::empty()
+    }
+}
+
+impl HasKeyboardData for KeyData {
+    fn key(&self) -> Key {
+        self.key.clone()
+    }
+
+    fn code(&self) -> Code {
+        self.code
+    }
+
+    fn location(&self) -> Location {
+        Location::Standard
+    }
+
+    fn is_auto_repeating(&self) -> bool {
+        false
+    }
+
+    fn is_composing(&self) -> bool {
+        false
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct Text {
+    value: String,
+}
+
+impl HasFileData for Text {
+    fn files(&self) -> Vec<FileData> {
+        Vec::new()
+    }
+}
+
+impl HasFormData for Text {
+    fn value(&self) -> String {
+        self.value.clone()
+    }
+
+    fn valid(&self) -> bool {
+        true
+    }
+
+    fn values(&self) -> Vec<(String, FormValue)> {
+        vec![("value".to_owned(), FormValue::Text(self.value.clone()))]
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct Conv;
+
+impl HtmlEventConverter for Conv {
+    fn convert_animation_data(&self, _event: &PlatformEventData) -> AnimationData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_before_input_data(&self, _event: &PlatformEventData) -> BeforeInputData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_cancel_data(&self, _event: &PlatformEventData) -> CancelData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_clipboard_data(&self, _event: &PlatformEventData) -> ClipboardData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_composition_data(&self, _event: &PlatformEventData) -> CompositionData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_drag_data(&self, _event: &PlatformEventData) -> DragData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_focus_data(&self, _event: &PlatformEventData) -> FocusData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_form_data(&self, event: &PlatformEventData) -> FormData {
+        let data = event.downcast::<Text>().expect("test text events carry text");
+        FormData::new(Text {
+            value: data.value.clone(),
+        })
+    }
+
+    fn convert_image_data(&self, _event: &PlatformEventData) -> ImageData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_keyboard_data(&self, event: &PlatformEventData) -> KeyboardData {
+        let data = event
+            .downcast::<KeyData>()
+            .expect("test key events carry key data");
+        KeyboardData::new(KeyData {
+            key: data.key.clone(),
+            code: data.code,
+        })
+    }
+
+    fn convert_media_data(&self, _event: &PlatformEventData) -> MediaData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_mounted_data(&self, _event: &PlatformEventData) -> MountedData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_mouse_data(&self, event: &PlatformEventData) -> MouseData {
+        event
+            .downcast::<MouseData>()
+            .expect("test clicks carry mouse data");
+        MouseData::new(ClickData)
+    }
+
+    fn convert_pointer_data(&self, _event: &PlatformEventData) -> PointerData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_resize_data(&self, _event: &PlatformEventData) -> ResizeData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_scroll_data(&self, _event: &PlatformEventData) -> ScrollData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_selection_data(&self, _event: &PlatformEventData) -> SelectionData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_toggle_data(&self, _event: &PlatformEventData) -> ToggleData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_touch_data(&self, _event: &PlatformEventData) -> TouchData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_transition_data(&self, _event: &PlatformEventData) -> TransitionData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_visible_data(&self, _event: &PlatformEventData) -> VisibleData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_wheel_data(&self, _event: &PlatformEventData) -> WheelData {
+        panic!("unsupported test event conversion")
+    }
+}
+
+fn install_converter() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| set_event_converter(Box::new(Conv)));
+}
+
+struct Live {
+    dom: VirtualDom,
+    tree: Tree,
+}
+
+impl Live {
+    fn start(port: Arc<dyn AccountPort>) -> Self {
+        Self::start_with(device_accounts, P { port })
+    }
+
+    fn start_with<Props: Clone + 'static>(root: fn(Props) -> Element, props: Props) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(root, props),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn settle(&mut self) {
+        let mut empty = 0;
+        for _ in 0..128 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            if done {
+                empty += 1;
+                if empty >= 3 {
+                    break;
+                }
+            } else {
+                empty = 0;
+            }
+        }
+    }
+
+    fn send(&mut self, name: &str, data: Box<dyn Any>, idx: usize) {
+        let id = self.tree.id_of(idx).expect("element id");
+        let event = Event::new(
+            Rc::new(PlatformEventData::new(data)) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, name, event, id);
+        self.settle();
+    }
+
+    fn type_in(&mut self, field: &str, value: &str) {
+        let idx = self.tree.field(field);
+        self.send(
+            "input",
+            Box::new(Text {
+                value: value.to_owned(),
+            }),
+            idx,
+        );
+    }
+
+    fn click_button(&mut self, needle: &str) {
+        let idx = self.tree.button(needle);
+        self.send("click", Box::new(MouseData::new(ClickData)), idx);
+    }
+
+    fn press_enter(&mut self, field: &str) {
+        let idx = self.tree.field(field);
+        self.send(
+            "keydown",
+            Box::new(KeyData {
+                key: Key::Named(NamedKey::Enter),
+                code: Code::Enter,
+            }),
+            idx,
+        );
+    }
+
+    fn showing(&self, needle: &str) -> bool {
+        self.tree.text_of(0).contains(needle)
+    }
+}
+
+struct DeviceSignInStub {
+    pending: bool,
+    keys: Arc<Mutex<Vec<String>>>,
+}
+
+impl AccountPort for DeviceSignInStub {
+    fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "device sign-in stub profile is unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "device sign-in stub profile save is unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "device sign-in stub security is unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "device sign-in stub invitation is unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn list_device_accounts<'a>(&'a self) -> Fut<'a, DeviceAccounts> {
+        Box::pin(async move {
+            Ok(DeviceAccounts {
+                initialized: true,
+                revision: 3,
+                maximum: 5,
+                accounts: Vec::new(),
+            })
+        })
+    }
+
+    fn sign_in_device_account<'a>(
+        &'a self,
+        input: &'a SignInInput,
+    ) -> Fut<'a, DeviceAccounts> {
+        self.keys
+            .lock()
+            .expect("keys lock")
+            .push(input.key.clone());
+        if self.pending {
+            return Box::pin(std::future::pending::<Result<DeviceAccounts, AccountError>>());
+        }
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "device sign-in store is down".to_owned(),
+            ))
+        })
+    }
+}
+
+fn fill_device_sign_in(live: &mut Live) {
+    live.type_in("acc-device-signin-email", "ada@example.test");
+    live.type_in("acc-device-signin-password", "correct horse battery staple");
+}
+
+#[test]
+fn device_sign_in_pending_submit_ignores_repeated_click_and_enter() {
+    let keys = Arc::new(Mutex::new(Vec::new()));
+    let port: Arc<dyn AccountPort> = Arc::new(DeviceSignInStub {
+        pending: true,
+        keys: keys.clone(),
+    });
+    let mut live = Live::start(port);
+    assert!(live.showing("Sign in on this device"), "{}", live.tree.text_of(0));
+    fill_device_sign_in(&mut live);
+    live.click_button("Sign in on this device");
+    assert_eq!(keys.lock().expect("keys lock").len(), 1);
+    assert!(live.showing("Working…"), "{}", live.tree.text_of(0));
+    live.click_button("Sign in on this device");
+    live.press_enter("acc-device-signin-password");
+    live.press_enter("acc-device-signin-email");
+    assert_eq!(keys.lock().expect("keys lock").len(), 1);
+}
+
+#[test]
+fn device_sign_in_unknown_outcome_holds_attempt_without_second_key() {
+    let keys = Arc::new(Mutex::new(Vec::new()));
+    let port: Arc<dyn AccountPort> = Arc::new(DeviceSignInStub {
+        pending: false,
+        keys: keys.clone(),
+    });
+    let mut live = Live::start(port);
+    fill_device_sign_in(&mut live);
+    live.click_button("Sign in on this device");
+    assert_eq!(keys.lock().expect("keys lock").len(), 1);
+    assert!(
+        live.showing("device sign-in store is down"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(live.showing("Retry device sign-in"), "{}", live.tree.text_of(0));
+    live.click_button("Sign in on this device");
+    live.press_enter("acc-device-signin-password");
+    assert_eq!(keys.lock().expect("keys lock").len(), 1);
+    live.click_button("Retry device sign-in");
+    let held = keys.lock().expect("keys lock").clone();
+    assert_eq!(held.len(), 2);
+    assert_eq!(held[0], held[1]);
+    assert!(
+        live.showing("device sign-in store is down"),
+        "{}",
+        live.tree.text_of(0)
+    );
+}
+
+struct ActorGate {
+    open: Mutex<bool>,
+    waker: Mutex<Option<std::task::Waker>>,
+}
+
+impl ActorGate {
+    fn new() -> Self {
+        Self {
+            open: Mutex::new(false),
+            waker: Mutex::new(None),
+        }
+    }
+
+    fn release(&self) {
+        *self.open.lock().expect("actor gate") = true;
+        if let Some(waker) = self.waker.lock().expect("actor gate").take() {
+            waker.wake();
+        }
+    }
+
+    async fn wait(&self) {
+        std::future::poll_fn(|cx| {
+            let open = self.open.lock().expect("actor gate");
+            if *open {
+                std::task::Poll::Ready(())
+            } else {
+                *self.waker.lock().expect("actor gate") = Some(cx.waker().clone());
+                std::task::Poll::Pending
+            }
+        })
+        .await;
+    }
+}
+
+struct ActorStub {
+    profile: Profile,
+    account_key: String,
+    user_id: String,
+    gate: Option<Arc<ActorGate>>,
+    security_error: Option<AccountError>,
+    orgs_error: Option<AccountError>,
+    saves: Arc<Mutex<Vec<ProfileSave>>>,
+}
+
+impl ActorStub {
+    async fn hold(&self) {
+        if let Some(gate) = &self.gate {
+            gate.wait().await;
+        }
+    }
+}
+
+impl AccountPort for ActorStub {
+    fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+        Box::pin(async move {
+            self.hold().await;
+            Ok(self.profile.clone())
+        })
+    }
+
+    fn save_profile<'a>(&'a self, input: &'a ProfileSave) -> Fut<'a, Profile> {
+        self.saves
+            .lock()
+            .expect("actor saves")
+            .push(input.clone());
+        let mut saved = self.profile.clone();
+        saved.name = input.name.clone();
+        saved.language = input.language.clone();
+        saved.appearance = input.appearance.clone();
+        saved.version = input.expected_version + 1;
+        Box::pin(async move { Ok(saved) })
+    }
+
+    fn get_security<'a>(&'a self) -> Fut<'a, Security> {
+        Box::pin(async move {
+            self.hold().await;
+            if let Some(error) = &self.security_error {
+                return Err(error.clone());
+            }
+            Ok(Security {
+                account_key: self.account_key.clone(),
+                revision: "b".repeat(64),
+                mfa_enabled: true,
+                mfa_fresh_until: Some(1_800_000_300_000),
+                families: Vec::new(),
+                legacy_sessions: 0,
+            })
+        })
+    }
+
+    fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+        Box::pin(async move {
+            self.hold().await;
+            Err(AccountError::Unavailable(
+                "actor stub invitation is unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn get_current_session<'a>(&'a self) -> Fut<'a, Option<SessionInfo>> {
+        Box::pin(async move {
+            self.hold().await;
+            Ok(Some(SessionInfo {
+                user_id: self.user_id.clone(),
+                name: self.profile.name.clone(),
+                email: self.profile.email.clone(),
+                email_verified: true,
+                image: None,
+                session_id: "session-actor".to_owned(),
+                expires_at: "2027-01-15T20:30:00.000Z".to_owned(),
+                created_at: "2027-01-15T08:30:00.000Z".to_owned(),
+                updated_at: "2027-01-15T08:30:00.000Z".to_owned(),
+            }))
+        })
+    }
+
+    fn get_switcher_context<'a>(&'a self, _workspace: Option<&'a str>) -> Fut<'a, SwitcherContext> {
+        Box::pin(async move {
+            self.hold().await;
+            if let Some(error) = &self.orgs_error {
+                return Err(error.clone());
+            }
+            Ok(SwitcherContext {
+                user: SwitcherUser {
+                    id: self.user_id.clone(),
+                    name: self.profile.name.clone(),
+                    email: self.profile.email.clone(),
+                },
+                workspaces: Vec::new(),
+                workspace: None,
+                roles: Vec::new(),
+                revision: 0,
+                provider: None,
+            })
+        })
+    }
+}
+
+#[derive(Clone)]
+struct ActorSwitchP {
+    old: Arc<dyn AccountPort>,
+    new: Arc<dyn AccountPort>,
+}
+
+fn actor_switch(p: ActorSwitchP) -> Element {
+    let mut port = use_signal(|| p.old.clone());
+    let mut flipped = use_signal(|| false);
+    let new = p.new.clone();
+    use_effect(move || {
+        if flipped.read().clone() {
+            return;
+        }
+        let mut f = flipped;
+        f.set(true);
+        let mut cur = port;
+        cur.set(new.clone());
+    });
+    ProfileRecord(port.read().clone())
+}
+
+#[test]
+fn profile_actor_switch_drops_old_in_flight_and_saves_under_new_actor() {
+    let gate = Arc::new(ActorGate::new());
+    let old_saves = Arc::new(Mutex::new(Vec::new()));
+    let new_saves = Arc::new(Mutex::new(Vec::new()));
+    let old: Arc<dyn AccountPort> = Arc::new(ActorStub {
+        profile: Profile {
+            name: "Old Actor Person".to_owned(),
+            email: "old-actor@example.test".to_owned(),
+            language: "en".to_owned(),
+            appearance: "system".to_owned(),
+            version: 41,
+        },
+        account_key: "a".repeat(64),
+        user_id: "user-old".to_owned(),
+        gate: Some(gate.clone()),
+        security_error: Some(AccountError::Unavailable(
+            "old actor security store down".to_owned(),
+        )),
+        orgs_error: Some(AccountError::Unavailable(
+            "old actor organizations store down".to_owned(),
+        )),
+        saves: old_saves.clone(),
+    });
+    let new: Arc<dyn AccountPort> = Arc::new(ActorStub {
+        profile: Profile {
+            name: "New Actor Person".to_owned(),
+            email: "new-actor@example.test".to_owned(),
+            language: "en".to_owned(),
+            appearance: "system".to_owned(),
+            version: 7,
+        },
+        account_key: "e".repeat(64),
+        user_id: "user-new".to_owned(),
+        gate: None,
+        security_error: None,
+        orgs_error: None,
+        saves: new_saves.clone(),
+    });
+    let mut live = Live::start_with(
+        actor_switch,
+        ActorSwitchP {
+            old: old.clone(),
+            new: new.clone(),
+        },
+    );
+    let shown = |live: &Live, needle: &str| {
+        assert!(
+            live.showing(needle),
+            "missing {needle:?} in {}",
+            live.tree.text_of(0)
+        );
+    };
+    let hidden = |live: &Live, needle: &str| {
+        assert!(
+            !live.showing(needle),
+            "unexpected {needle:?} in {}",
+            live.tree.text_of(0)
+        );
+    };
+    shown(&live, "New Actor Person");
+    shown(&live, "new-actor@example.test");
+    for needle in [
+        "Old Actor Person",
+        "old-actor@example.test",
+        "old actor security store down",
+        "old actor organizations store down",
+    ] {
+        hidden(&live, needle);
+    }
+    gate.release();
+    live.settle();
+    shown(&live, "New Actor Person");
+    shown(&live, "new-actor@example.test");
+    for needle in [
+        "Old Actor Person",
+        "old-actor@example.test",
+        "old actor security store down",
+        "old actor organizations store down",
+    ] {
+        hidden(&live, needle);
+    }
+    live.type_in("acc-profile-name", "New Actor Renamed");
+    live.click_button("Save profile");
+    let recorded = new_saves.lock().expect("new actor saves").clone();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].account_key, "e".repeat(64));
+    assert_eq!(recorded[0].expected_name, "New Actor Person");
+    assert_eq!(recorded[0].expected_version, 7);
+    assert_eq!(recorded[0].name, "New Actor Renamed");
+    assert!(old_saves.lock().expect("old actor saves").is_empty());
+    shown(&live, "Profile saved. Preferences version 8.");
+    shown(&live, "new-actor@example.test");
+    for needle in [
+        "Old Actor Person",
+        "old-actor@example.test",
+        "old actor security store down",
+        "old actor organizations store down",
+    ] {
+        hidden(&live, needle);
+    }
 }

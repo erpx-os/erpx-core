@@ -6,16 +6,21 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_client::wire::valid_command_key;
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_legal_product_ui::port::{
-    Fut, HttpLegalPort, KINDS, LEGAL_RELEASE_SCOPE, LegalDetail, LegalError, LegalPort,
-    LegalRecord, RELATIONS, RecordFacts, RecordPage, ReleaseEvidence, THAILAND_PACK_VERSION,
+    Fut, HttpLegalPort, KINDS, RECORD_SECTIONS, LEGAL_RELEASE_SCOPE, LegalDetail, LegalError,
+    LegalPort,
+    LegalRecord, RELATIONS, RecordActivity, RecordFacts, RecordHold, RecordPage, ReleaseEvidence,
+    THAILAND_PACK_VERSION,
     THAILAND_REVIEW_PACK, THAILAND_TEMPLATES,
     assign_key, checked_digest, checked_knowledge_query, checked_name, checked_owner,
     checked_reason, checked_rule_id, checked_source, checked_target, checked_text, comment_key,
     doc_key, hold_key, link_key, release_review_key, release_revoke_key, release_submit_key,
-    import_commit_key, thailand_commit_key, thailand_preview_key, thailand_rows,
-    transition_key, valid_citation_date, valid_relation,
+    import_commit_key, record_section, thailand_commit_key, thailand_preview_key, thailand_rows,
+    transition_key, valid_citation_date, valid_kind, valid_record_section, valid_relation,
 };
-use erpx_legal_product_ui::screens::{board_kind, error_line, kind_title, record_rows, retryable};
+use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+use erpx_legal_product_ui::screens::{
+    ComplianceSectionRecord, board_kind, error_line, kind_title, record_rows, retryable,
+};
 
 fn run<T>(future: impl Future<Output = T>) -> T {
     let mut future = Box::pin(future);
@@ -382,6 +387,63 @@ fn http_get_contract_kind_mismatch_is_none() {
     );
     let port = http(rec);
     assert_eq!(run(port.get_contract("r1")).expect("read"), None);
+}
+
+#[test]
+fn http_wrong_kind_identical_id_is_none_on_bridge_activity_and_record_data() {
+    let rec = Rec::new(200, &det("contract", "x1", "active"));
+    let port = http(rec.clone());
+    assert_eq!(run(port.get_request("x1")).expect("kind mismatch"), None);
+    assert_eq!(rec.calls()[0].1, api("/records/x1"));
+    for kind in KINDS {
+        let port = http(Rec::new(200, &det(other(kind), "x1", "active")));
+        assert_eq!(
+            run(port.activity_kind(kind, "x1")).expect("kind mismatch"),
+            None
+        );
+        let port = http(Rec::new(200, &det(other(kind), "x1", "active")));
+        assert_eq!(
+            run(port.record_data_kind(kind, "x1")).expect("kind mismatch"),
+            None
+        );
+    }
+}
+
+#[test]
+fn http_approval_read_scoped_to_requested_record() {
+    let malformed =
+        LegalError::Unavailable("malformed approval route in Legal response".to_owned());
+    let scoped = r#"{"data":{"instance":{"id":"ap1","record_type":"legal","record_id":"c1","state":"pending","current_step":0},"steps":[{"ordinal":0,"approver_user_id":"u9","state":"pending"}],"history":[]},"context":{}}"#;
+    let rec = Rec::new(200, scoped);
+    let port = http(rec.clone());
+    let state = run(port.approval_kind("contract", "c1"))
+        .expect("approval read")
+        .expect("route present");
+    assert_eq!(state.instance_id, "ap1");
+    assert_eq!(state.instance_state, "pending");
+    assert_eq!(state.steps.len(), 1);
+    assert_eq!(state.steps[0].approver_id, "u9");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].1.ends_with("/legal/approval/c1"));
+    let wrong_record = scoped.replace("\"record_id\":\"c1\"", "\"record_id\":\"c2\"");
+    let port = http(Rec::new(200, &wrong_record));
+    assert_eq!(
+        run(port.approval_kind("contract", "c1")).expect_err("wrong record must fail"),
+        malformed
+    );
+    let wrong_type = scoped.replace("\"record_type\":\"legal\"", "\"record_type\":\"other\"");
+    let port = http(Rec::new(200, &wrong_type));
+    assert_eq!(
+        run(port.approval_kind("contract", "c1")).expect_err("wrong type must fail"),
+        malformed
+    );
+    let unscoped = scoped.replace("\"record_id\":\"c1\",", "");
+    let port = http(Rec::new(200, &unscoped));
+    assert_eq!(
+        run(port.approval_kind("contract", "c1")).expect_err("unscoped record must fail"),
+        malformed
+    );
 }
 
 #[test]
@@ -1086,6 +1148,63 @@ fn home_board_covers_every_kind() {
 }
 
 #[test]
+fn home_board_denies_every_non_kind_board() {
+    for board in [
+        "mine",
+        "citations",
+        "laws",
+        "reports",
+        "knowledge",
+        "thailand",
+        "releases",
+        "citation",
+        "release",
+    ] {
+        assert_eq!(board_kind(board), None, "{board} must not route as a kind");
+    }
+}
+
+#[test]
+fn record_section_identity_covers_every_section_and_denies_foreign() {
+    for section in RECORD_SECTIONS {
+        assert!(valid_record_section(section), "{section} must be a section");
+        assert_eq!(record_section(section), Some(section));
+        assert!(!valid_kind(section), "{section} must not be a kind");
+        assert_eq!(board_kind(section), None, "{section} must not be a board");
+    }
+    for kind in KINDS {
+        assert!(valid_kind(kind), "{kind} must be a kind");
+        assert!(!valid_record_section(kind), "{kind} must not be a section");
+        assert_eq!(record_section(kind), None);
+    }
+    for foreign in [
+        "",
+        "bogus",
+        "citation",
+        "citations",
+        "mine",
+        "knowledge",
+        "laws",
+        "reports",
+        "thailand",
+        "releases",
+        "Overview",
+        "OVERVIEW",
+        "overview ",
+        " holds",
+        "holds/",
+        "request ",
+    ] {
+        assert!(
+            !valid_record_section(foreign),
+            "{foreign:?} must be denied as a section"
+        );
+        assert_eq!(record_section(foreign), None);
+        assert!(!valid_kind(foreign), "{foreign:?} must be denied as a kind");
+    }
+}
+
+#[test]
 fn http_context_department_present_and_absent_without_context() {
     let full = Context::new(
         "co1",
@@ -1142,6 +1261,409 @@ fn http_context_department_present_and_absent_without_context() {
         );
     }
     assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+}
+
+#[test]
+fn http_switching_window_replaces_company_assignment_and_user_context() {
+    let empty = r#"{"data":{"records":[],"total":0,"page":1,"counts":[],"enabled":true,"can_edit":false,"can_hold":false,"can_release_hold":false,"can_share":false},"context":{}}"#;
+    let rec = Rec::new(200, empty);
+    let port = http(rec.clone()).with_context_user("u1");
+    run(port.list_requests(1)).expect("first window page");
+    let port = port
+        .with_context(
+            Context::new("co2", "asg2", 11, 5, None, Some("finance".to_owned()))
+                .expect("second window context"),
+        )
+        .with_context_user("u2");
+    run(port.list_requests(1)).expect("second window page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].1, api("/records?kind=request&page=1"));
+    assert_eq!(calls[1].1, calls[0].1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment"),
+        Some("asg1")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-revision"), Some("7"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment-version"),
+        Some("3")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u1"));
+    assert_eq!(
+        calls[1]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-company"))
+            .count(),
+        1
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-context-company"), Some("co2"));
+    assert_eq!(
+        header(&calls[1].2, "x-erpx-context-assignment"),
+        Some("asg2")
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-context-revision"), Some("11"));
+    assert_eq!(
+        header(&calls[1].2, "x-erpx-context-assignment-version"),
+        Some("5")
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-workspace-branch"), None);
+    assert_eq!(
+        header(&calls[1].2, "x-erpx-workspace-department"),
+        Some("finance")
+    );
+    assert_eq!(
+        calls[1]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .count(),
+        1
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-context-user"), Some("u2"));
+}
+
+#[derive(Clone)]
+struct Turn {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    replies: Arc<Mutex<VecDeque<(u16, String)>>>,
+}
+
+impl Turn {
+    fn new(replies: Vec<(u16, String)>) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            replies: Arc::new(Mutex::new(replies.into())),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+}
+
+impl Transport for Turn {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log.lock().expect("log lock").push((
+            "GET".to_owned(),
+            url.to_owned(),
+            headers.to_vec(),
+        ));
+        match self.replies.lock().expect("replies lock").pop_front() {
+            Some((status, body)) => Ok(TransportResponse { status, body }),
+            None => Err("no reply queued".to_owned()),
+        }
+    }
+
+    fn post(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("cutover reads do not post".to_owned())
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("cutover reads do not patch".to_owned())
+    }
+}
+
+#[test]
+fn http_cutover_by_id_other_company_and_late_denial_rejected() {
+    let hidden = r#"{"error":{"code":"LEGAL_NOT_FOUND","message":"Legal record is unavailable in your current scope."}}"#;
+    let denied = r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}"#;
+    let turn = Turn::new(vec![
+        (200, det("matter", "m1", "active")),
+        (404, hidden.to_owned()),
+        (404, hidden.to_owned()),
+        (403, denied.to_owned()),
+        (403, denied.to_owned()),
+    ]);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "x-erpx-context-company".to_owned(),
+                "stale".to_owned(),
+            ),
+        ],
+        turn.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u1");
+    let detail = run(port.get_kind("matter", "m1"))
+        .expect("by-id read")
+        .expect("some detail");
+    assert_eq!(detail.record.title, "Title m1");
+    let port = port
+        .with_context(
+            Context::new("co2", "asg2", 11, 5, None, Some("finance".to_owned()))
+                .expect("second window context"),
+        )
+        .with_context_user("u2");
+    assert_eq!(
+        run(port.get_kind("matter", "m1")).expect("other-company read"),
+        None
+    );
+    assert_eq!(
+        run(port.facts_kind("matter", "m1")).expect("other-company facts"),
+        None
+    );
+    assert_eq!(
+        run(port.get_kind("matter", "m1")).expect_err("late denial must fail"),
+        LegalError::Forbidden
+    );
+    assert_eq!(
+        run(port.facts_kind("matter", "m1")).expect_err("late facts denial must fail"),
+        LegalError::Forbidden
+    );
+    let calls = turn.calls();
+    assert_eq!(calls.len(), 5);
+    for call in &calls {
+        assert_eq!(call.1, api("/records/m1"));
+    }
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u1"));
+    for call in &calls[1..] {
+        assert_eq!(
+            call.2
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-company"))
+                .count(),
+            1
+        );
+        assert_eq!(header(&call.2, "x-erpx-context-company"), Some("co2"));
+        assert_eq!(
+            header(&call.2, "x-erpx-context-assignment"),
+            Some("asg2")
+        );
+        assert_eq!(header(&call.2, "x-erpx-context-user"), Some("u2"));
+    }
+}
+
+#[test]
+fn license_detail_valid_then_hidden_after_company_switch() {
+    assert_eq!(board_kind("license"), Some("license"));
+    assert_eq!(kind_title("license"), "Licenses");
+    assert_eq!(record_section("overview"), Some("overview"));
+    let hidden = r#"{"error":{"code":"LEGAL_NOT_FOUND","message":"Legal record is unavailable in your current scope."}}"#;
+    let turn = Turn::new(vec![
+        (200, det("license", "lic1", "active")),
+        (200, det("license", "lic1", "active")),
+        (404, hidden.to_owned()),
+        (404, hidden.to_owned()),
+    ]);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "x-erpx-context-company".to_owned(),
+                "stale".to_owned(),
+            ),
+        ],
+        turn.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u1");
+    let detail = run(port.get_kind("license", "lic1"))
+        .expect("license read")
+        .expect("some license detail");
+    assert_eq!(detail.record.kind, "license");
+    assert_eq!(detail.record.id, "lic1");
+    assert_eq!(detail.record.title, "Title lic1");
+    assert_eq!(
+        (detail.doc_count, detail.event_count, detail.comment_count),
+        (1, 2, 3)
+    );
+    let rows = record_rows(&RecordPage {
+        items: vec![detail.record.clone()],
+        total: 1,
+        page: 1,
+        has_more: false,
+    });
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Title lic1");
+    assert_eq!(rows[0].sub, "active · high");
+    assert_eq!(rows[0].amount, "2026-01-31");
+    let facts = run(port.facts_kind("license", "lic1"))
+        .expect("license facts")
+        .expect("some license facts");
+    assert_eq!(
+        facts,
+        RecordFacts {
+            id: "lic1".to_owned(),
+            version: 2,
+            state: "active".to_owned(),
+            can_edit: true,
+            can_hold: true,
+        }
+    );
+    let wrong_kind = http(Rec::new(200, &det("contract", "lic1", "active")));
+    assert_eq!(
+        run(wrong_kind.get_kind("license", "lic1")).expect("wrong-kind read"),
+        None
+    );
+    let stale_id = http(Rec::new(200, &det("license", "lic9", "active")));
+    assert_eq!(
+        run(stale_id.get_kind("license", "lic1")).expect_err("stale id must fail"),
+        LegalError::Unavailable("record id mismatch in Legal response".to_owned())
+    );
+    let port = port
+        .with_context(
+            Context::new("co2", "asg2", 11, 5, None, Some("finance".to_owned()))
+                .expect("second window context"),
+        )
+        .with_context_user("u2");
+    assert_eq!(
+        run(port.get_kind("license", "lic1")).expect("other-company read"),
+        None
+    );
+    assert_eq!(
+        run(port.facts_kind("license", "lic1")).expect("other-company facts"),
+        None
+    );
+    let calls = turn.calls();
+    assert_eq!(calls.len(), 4);
+    for call in &calls {
+        assert_eq!(call.1, api("/records/lic1"));
+    }
+    for call in &calls[..2] {
+        assert_eq!(header(&call.2, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(header(&call.2, "x-erpx-context-user"), Some("u1"));
+    }
+    for call in &calls[2..] {
+        assert_eq!(
+            call.2
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-company"))
+                .count(),
+            1
+        );
+        assert_eq!(header(&call.2, "x-erpx-context-company"), Some("co2"));
+        assert_eq!(header(&call.2, "x-erpx-context-user"), Some("u2"));
+    }
+}
+
+#[test]
+fn http_invalid_user_replacement_drops_stale_captured_actor() {
+    fn user_values<'a>(headers: &'a [(String, String)]) -> Vec<&'a str> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    let empty = r#"{"data":{"records":[],"total":0,"page":1,"counts":[],"enabled":true,"can_edit":false,"can_hold":false,"can_release_hold":false,"can_share":false},"context":{}}"#;
+    let long = "a".repeat(257);
+    for (index, replacement) in ["", "bad\tuser", long.as_str()].into_iter().enumerate() {
+        let rec = Rec::new(200, empty);
+        let port = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                (
+                    "X-ErPx-CoNtExT-UsEr".to_owned(),
+                    "stale-user".to_owned(),
+                ),
+            ],
+            rec.clone(),
+        )
+        .with_context(ctx())
+        .with_context_user(replacement);
+        run(port.list_requests(1)).expect("page");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            user_values(&calls[0].2).is_empty(),
+            "invalid replacement {index} must drop stale actor"
+        );
+        assert_eq!(header(&calls[0].2, "x-erpx-context-user"), None);
+    }
+    let rec = Rec::new(200, empty);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "X-ERPX-CONTEXT-USER".to_owned(),
+                "stale-user".to_owned(),
+            ),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx());
+    run(port.list_requests(1)).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(user_values(&calls[0].2).is_empty());
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), None);
+    let rec = Rec::new(200, empty);
+    let port = HttpLegalPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "x-ERpx-context-USER".to_owned(),
+                "stale-user".to_owned(),
+            ),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u-valid");
+    run(port.list_requests(1)).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(user_values(&calls[0].2), vec!["u-valid"]);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u-valid"));
+}
+
+#[test]
+fn http_sequential_user_switch_invalid_replacement_drops_actor_a_then_valid_actor_c_works_once() {
+    fn user_values<'a>(headers: &'a [(String, String)]) -> Vec<&'a str> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    let empty = r#"{"data":{"records":[],"total":0,"page":1,"counts":[],"enabled":true,"can_edit":false,"can_hold":false,"can_release_hold":false,"can_share":false},"context":{}}"#;
+    let rec = Rec::new(200, empty);
+    let port = http(rec.clone()).with_context_user("actor-a");
+    run(port.list_requests(1)).expect("actor a page");
+    let port = port.with_context_user("bad\tuser");
+    run(port.list_requests(1)).expect("invalid replacement page");
+    let port = port.with_context_user("actor-c");
+    run(port.list_requests(1)).expect("actor c page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].1, api("/records?kind=request&page=1"));
+    assert_eq!(calls[1].1, calls[0].1);
+    assert_eq!(calls[2].1, calls[0].1);
+    assert_eq!(user_values(&calls[0].2), vec!["actor-a"]);
+    assert!(user_values(&calls[1].2).is_empty());
+    assert_eq!(header(&calls[1].2, "x-erpx-context-user"), None);
+    assert!(calls[1].2.iter().all(|(_, value)| value != "actor-a"));
+    assert_eq!(user_values(&calls[2].2), vec!["actor-c"]);
+    assert_eq!(header(&calls[2].2, "x-erpx-context-user"), Some("actor-c"));
+    assert!(calls[2].2.iter().all(|(_, value)| value != "actor-a"));
 }
 
 #[derive(Clone)]
@@ -6035,4 +6557,198 @@ fn http_revoke_release_facts_then_post_round_trip() {
         LegalError::Invalid("reload the release before revoking it".to_owned())
     );
     assert_eq!(dual.calls().len(), 1);
+}
+
+fn compliance_nav_activity() -> RecordActivity {
+    RecordActivity {
+        id: "k1".to_owned(),
+        version: 2,
+        state: "active".to_owned(),
+        can_edit: true,
+        can_hold: true,
+        can_release_hold: true,
+        can_share: true,
+        documents: Vec::new(),
+        comments: Vec::new(),
+        links: Vec::new(),
+        holds: vec![RecordHold {
+            id: "h1".to_owned(),
+            reason: "Preserve filing".to_owned(),
+            state: "active".to_owned(),
+            direct: true,
+            acknowledged_at: None,
+        }],
+        members: Vec::new(),
+        shares: Vec::new(),
+        events: Vec::new(),
+    }
+}
+
+struct ComplianceNavFake;
+
+impl LegalPort for ComplianceNavFake {
+    fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+        Box::pin(async move {
+            Ok(RecordPage {
+                total: 0,
+                items: Vec::new(),
+                page,
+                has_more: false,
+            })
+        })
+    }
+
+    fn get_kind<'a>(&'a self, kind: &'a str, id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+        let found = if kind == "compliance" && id == "k1" {
+            Some(LegalDetail {
+                record: sample_record("k1", "compliance", "Compliance review"),
+                doc_count: 0,
+                event_count: 0,
+                comment_count: 0,
+            })
+        } else {
+            None
+        };
+        Box::pin(async move { Ok(found) })
+    }
+
+    fn activity_kind<'a>(
+        &'a self,
+        _kind: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<RecordActivity>> {
+        let activity = compliance_nav_activity();
+        Box::pin(async move { Ok(Some(activity)) })
+    }
+}
+
+struct ComplianceNavDenied;
+
+impl LegalPort for ComplianceNavDenied {
+    fn list_kind<'a>(&'a self, _kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+        Box::pin(async move {
+            Ok(RecordPage {
+                total: 0,
+                items: Vec::new(),
+                page,
+                has_more: false,
+            })
+        })
+    }
+
+    fn get_kind<'a>(&'a self, _kind: &'a str, _id: &'a str) -> Fut<'a, Option<LegalDetail>> {
+        Box::pin(async move { Err(LegalError::Forbidden) })
+    }
+
+    fn activity_kind<'a>(
+        &'a self,
+        _kind: &'a str,
+        _id: &'a str,
+    ) -> Fut<'a, Option<RecordActivity>> {
+        Box::pin(async move { Ok(None) })
+    }
+}
+
+#[derive(Clone)]
+struct NavPort(Arc<dyn LegalPort>);
+
+impl PartialEq for NavPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct NavProps {
+    port: NavPort,
+    id: String,
+    section: String,
+}
+
+fn compliance_nav_root(props: NavProps) -> dioxus::prelude::Element {
+    ComplianceSectionRecord(props.port.0, "acme".to_owned(), props.id, props.section)
+}
+
+fn nav_collect(out: &mut Vec<String>, mutations: &Mutations) {
+    for edit in &mutations.edits {
+        match edit {
+            Mutation::CreateText { value } | Mutation::SetText { value } => {
+                out.push(value.clone());
+            }
+            Mutation::SetAttribute {
+                value: AttributeValue::Text(value),
+                ..
+            } => out.push(value.clone()),
+            _ => {}
+        }
+    }
+}
+
+fn render_compliance_nav(port: Arc<dyn LegalPort>, id: &str, section: &str) -> Vec<String> {
+    let props = NavProps {
+        port: NavPort(port),
+        id: id.to_owned(),
+        section: section.to_owned(),
+    };
+    let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(compliance_nav_root, props);
+    let mut out = Vec::new();
+    nav_collect(&mut out, &dom.rebuild_to_vec());
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        nav_collect(&mut out, &mutations);
+        if done {
+            break;
+        }
+    }
+    out
+}
+
+fn nav_has(texts: &[String], needle: &str) {
+    assert!(
+        texts.iter().any(|text| text.contains(needle)),
+        "missing {needle:?} in {texts:?}"
+    );
+}
+
+fn nav_lacks(texts: &[String], needle: &str) {
+    assert!(
+        !texts.iter().any(|text| text.contains(needle)),
+        "unexpected {needle:?} in {texts:?}"
+    );
+}
+
+#[test]
+fn compliance_record_section_navigation_shows_requested_section() {
+    let allowed: Arc<dyn LegalPort> = Arc::new(ComplianceNavFake);
+    let holds = render_compliance_nav(allowed.clone(), "k1", "holds");
+    nav_has(&holds, "Compliance review");
+    nav_has(&holds, "Preservation hold");
+    nav_has(&holds, "Hold release");
+    nav_lacks(&holds, "Edit record");
+    nav_lacks(&holds, "Record section not found");
+    let overview = render_compliance_nav(allowed, "k1", "overview");
+    nav_has(&overview, "Compliance review");
+    nav_has(&overview, "Edit record");
+    nav_lacks(&overview, "Preservation hold");
+}
+
+#[test]
+fn compliance_record_section_navigation_denies_without_access() {
+    let denied: Arc<dyn LegalPort> = Arc::new(ComplianceNavDenied);
+    let texts = render_compliance_nav(denied, "k1", "holds");
+    nav_has(&texts, "Access denied");
+    nav_lacks(&texts, "Compliance review");
+    nav_lacks(&texts, "Preservation hold");
+    nav_lacks(&texts, "Edit record");
+    let allowed: Arc<dyn LegalPort> = Arc::new(ComplianceNavFake);
+    let bogus = render_compliance_nav(allowed.clone(), "k1", "bogus");
+    nav_has(&bogus, "Record section not found");
+    nav_lacks(&bogus, "Compliance review");
+    nav_lacks(&bogus, "Preservation hold");
+    let missing = render_compliance_nav(allowed, "gone", "overview");
+    nav_has(&missing, "Compliance not found");
+    nav_lacks(&missing, "Compliance review");
+    nav_lacks(&missing, "Edit record");
 }

@@ -1,4 +1,8 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{
+    Arc, Mutex, OnceLock, Weak,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use dioxus::prelude::*;
 
@@ -8,8 +12,9 @@ use crate::port::{
     PersonAccessCommanded, PersonInvited,
     AdvanceWorkspace, BatchMoveInput, BatchMoveItem, BatchMovePreview, BatchSupersede,
     EVALUATION_EVIDENCE_SOURCES, EVALUATION_TRANSITIONS, EXPLORER_KINDS, EvaluationCreate,
-    EvaluationDetail, EvaluationEvidenceAdd, EvaluationGraphRow, EvaluationGraphWorkspace,
-    EvaluationRow, EvaluationTransition, EvaluationWorkspace, ExplorerDetail, HR_TOPICS,
+    EvaluationAssessment, EvaluationDetail, EvaluationEmployee, EvaluationEvidenceAdd,
+    EvaluationGraphRow, EvaluationGraphWorkspace, EvaluationRow, EvaluationTransition,
+    EvaluationWorkspace, ExplorerDetail, HR_TOPICS,
     HrTopicData, HrTopicRow, LEAVE_DECIDE_ACTIONS,
     LeaveAdminData, LeaveCalendar, LeaveCalendarCreate, LeaveCancel, LeaveCommand, LeaveCreate,
     LeaveDetail, LeaveHolidayCreate, LeaveItem, LeavePreview,
@@ -38,7 +43,8 @@ use crate::port::{
     RecoveryConsent, RecoveryItem, RecoveryRecognize, RecoveryRequest, RecoveryReview,
     RecoveryWorkspace, RelationshipApply, RelationshipChange, RelationshipOrganization,
     RelationshipPreview, RelationshipSubject, RelationshipTeam, RelationshipsSnapshot,
-    RosterAssignment, RosterCommand, RosterData, RosterPurchase, RosterRequest, RosterShift,
+    RosterAssignment, RosterCommand, RosterConflict, RosterData, RosterPurchase, RosterRequest,
+    RosterShift,
     RosterTemplate, RosterWeek, Run, RunApprove, RunApproved, RunCalculate, RunCalculated,
     RunCancel, RunCancelled, CORRECTION_ACTIONS, RunCorrection, RunCorrectionDecision,
     RunCorrectionRequest, RunCorrectionView, RunCreate, RunDetail, RunPage, RunPost, RunPosted,
@@ -85,6 +91,84 @@ pub fn view<'a, T>(value: Option<&'a Result<T, PeopleError>>) -> View<'a, T> {
     }
 }
 
+static PORT_SCOPES: OnceLock<Mutex<HashMap<usize, (usize, Weak<dyn PeoplePort>, String)>>> =
+    OnceLock::new();
+static NEXT_PORT_SCOPE: AtomicUsize = AtomicUsize::new(1);
+
+pub fn port_scope(port: &Arc<dyn PeoplePort>) -> usize {
+    let key = Arc::as_ptr(port).cast::<()>() as usize;
+    let stamp = port.scope_stamp();
+    let mut scopes = PORT_SCOPES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    scopes.retain(|_, (_, weak, _)| weak.upgrade().is_some());
+    if let Some((id, weak, seen)) = scopes.get(&key) {
+        if seen == &stamp {
+            if let Some(live) = weak.upgrade() {
+                if Arc::ptr_eq(&live, port) {
+                    return *id;
+                }
+            }
+        }
+    }
+    let id = NEXT_PORT_SCOPE.fetch_add(1, Ordering::Relaxed);
+    scopes.insert(key, (id, Arc::downgrade(port), stamp));
+    id
+}
+
+pub fn scoped_view<'a, T>(
+    value: Option<&'a (usize, Result<T, PeopleError>)>,
+    scope: usize,
+) -> View<'a, T> {
+    match value {
+        Some((tag, result)) if *tag == scope => view(Some(result)),
+        _ => View::Wait,
+    }
+}
+
+pub fn topic_view<'a>(
+    paired: &'a Option<(usize, String, Result<HrTopicData, PeopleError>)>,
+    scope: usize,
+    topic: &str,
+) -> Option<&'a Result<HrTopicData, PeopleError>> {
+    match paired {
+        Some((tag, snap, result)) if *tag == scope && snap.as_str() == topic => Some(result),
+        _ => None,
+    }
+}
+
+pub fn explorer_view<'a>(
+    paired: &'a Option<(usize, String, String, String, Result<ExplorerDetail, PeopleError>)>,
+    scope: usize,
+    kind: &str,
+    item: &str,
+    tab: &str,
+) -> Option<&'a Result<ExplorerDetail, PeopleError>> {
+    match paired {
+        Some((tag, snap_kind, snap_item, snap_tab, result))
+            if *tag == scope
+                && snap_kind.as_str() == kind
+                && snap_item.as_str() == item
+                && snap_tab.as_str() == tab =>
+        {
+            Some(result)
+        }
+        _ => None,
+    }
+}
+
+pub fn profile_scoped_view<'a>(
+    paired: &'a Option<(usize, String, Result<PersonProfile, PeopleError>)>,
+    scope: usize,
+    id: &str,
+) -> Option<&'a Result<PersonProfile, PeopleError>> {
+    match paired {
+        Some((tag, snap_id, result)) if *tag == scope && snap_id.as_str() == id => Some(result),
+        _ => None,
+    }
+}
+
 pub fn money(minor: i64, currency: &str) -> String {
     let sign = if minor < 0 { "-" } else { "" };
     let abs = minor.unsigned_abs();
@@ -123,6 +207,26 @@ pub fn retryable(error: &PeopleError) -> bool {
         error,
         PeopleError::Unauthorized | PeopleError::Unavailable(_)
     )
+}
+
+pub fn submit_blocked<D, T>(
+    paired: &Option<(D, Result<T, PeopleError>)>,
+    held: &Option<D>,
+    replacing: bool,
+) -> bool
+where
+    D: PartialEq,
+    T: Clone,
+{
+    if held.is_none() {
+        return false;
+    }
+    match paired {
+        Some((draft, result)) if held.as_ref() == Some(draft) => {
+            replacing && matches!(result, Err(PeopleError::Unavailable(_)))
+        }
+        _ => true,
+    }
 }
 
 pub fn person_row(person: &Person) -> Row {
@@ -434,7 +538,7 @@ fn profile_view(profile: &PersonProfile) -> Element {
 fn profile_block(
     id: &str,
     asked: &Option<String>,
-    paired: &Option<(String, Result<PersonProfile, PeopleError>)>,
+    paired: &Option<Result<PersonProfile, PeopleError>>,
     ready: bool,
     open: Callback<String>,
     retry: Callback<()>,
@@ -443,12 +547,8 @@ fn profile_block(
         return rsx! {};
     }
     match (asked.as_deref(), paired) {
-        (Some(asked_id), Some((pid, Ok(profile)))) if asked_id == id && pid.as_str() == id => {
-            profile_view(profile)
-        }
-        (Some(asked_id), Some((pid, Err(error)))) if asked_id == id && pid.as_str() == id => {
-            fail_block(error, retry)
-        }
+        (Some(asked_id), Some(Ok(profile))) if asked_id == id => profile_view(profile),
+        (Some(asked_id), Some(Err(error))) if asked_id == id => fail_block(error, retry),
         (Some(asked_id), None) if asked_id == id => {
             rsx! { p { class: "ppl-muted", "Loading full profile…" } }
         }
@@ -503,22 +603,34 @@ fn not_found(title: &str) -> Element {
 
 #[allow(non_snake_case)]
 pub fn PeopleHome(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+    }
     let first = port.clone();
     let people = use_resource(move || {
         let p = first.clone();
-        async move { p.list_people().await }
+        async move {
+            let fetched = *scope_sig.read();
+            (fetched, p.list_people().await)
+        }
     });
     let second = port.clone();
     let runs = use_resource(move || {
         let p = second.clone();
-        async move { p.list_runs().await }
+        async move {
+            let fetched = *scope_sig.read();
+            (fetched, p.list_runs().await)
+        }
     });
     let got_people = people.read();
-    let (people_value, people_caption) = tile(view((*got_people).as_ref()), |page: &PersonPage| {
-        page.items.len()
-    });
+    let (people_value, people_caption) =
+        tile(scoped_view((*got_people).as_ref(), scope_now), |page: &PersonPage| {
+            page.items.len()
+        });
     let got_runs = runs.read();
-    let (run_value, run_caption) = tile(view((*got_runs).as_ref()), |page: &RunPage| {
+    let (run_value, run_caption) = tile(scoped_view((*got_runs).as_ref(), scope_now), |page: &RunPage| {
         page.items.len()
     });
     rsx! {
@@ -543,10 +655,15 @@ pub fn PeopleHome(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
-        async move { p.list_people().await }
+        async move {
+            let fetched = *scope_sig.read();
+            (fetched, p.list_people().await)
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let mut query = use_signal(String::new);
@@ -557,10 +674,11 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let record = use_resource(move || {
         let p = second.clone();
         async move {
+            let fetched = *scope_sig.read();
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_person(&id).await,
-                None => Ok(None),
+                Some(id) => (fetched, p.get_person(&id).await),
+                None => (fetched, Ok(None)),
             }
         }
     });
@@ -569,12 +687,22 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let profile = use_resource(move || {
         let p = third.clone();
         async move {
+            let fetched = *scope_sig.read();
             match profile_for.read().clone() {
-                Some(pid) => Some((pid.clone(), p.get_person_profile(&pid).await)),
+                Some(pid) => Some((fetched, pid.clone(), p.get_person_profile(&pid).await)),
                 None => None,
             }
         }
     });
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        picked.set(None);
+        profile_for.set(None);
+        query.set(String::new());
+        branch_pick.set(String::new());
+        state_pick.set(String::new());
+        page_no.set(0);
+    }
     let got = list.read();
     let query_text = query.read().clone();
     let branch_text = branch_pick.read().clone();
@@ -582,7 +710,7 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let filtered_active = !query_text.trim().is_empty()
         || !branch_text.trim().is_empty()
         || !state_text.trim().is_empty();
-    let (page_people, branches, states) = match view((*got).as_ref()) {
+    let (page_people, branches, states) = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(page) => (
             filter_people(page, &query_text, &branch_text, &state_text),
             branches_of(page),
@@ -590,13 +718,13 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         ),
         _ => (Vec::new(), Vec::new(), Vec::new()),
     };
-    let total = match view((*got).as_ref()) {
+    let total = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(page) => page.items.len(),
         _ => 0,
     };
     let filtered_total = page_people.len();
     let page_now = clamp_page(filtered_total, *page_no.read());
-    let (rows, list_error) = match view((*got).as_ref()) {
+    let (rows, list_error) = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(_) => (
             page_slice(&page_people, page_now)
                 .iter()
@@ -607,7 +735,7 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
     };
-    let waiting = (*got).is_none();
+    let waiting = matches!(scoped_view((*got).as_ref(), scope_now), View::Wait);
     let want = picked.read().clone();
     let got_record = record.read();
     let clear_filters = Callback::new(move |_: ()| {
@@ -634,8 +762,14 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     });
     let asked = profile_for.read().clone();
     let got_profile = profile.read();
-    let profile_paired = (*got_profile).clone().flatten();
-    let profile_ready = match (&want, view((*got_record).as_ref())) {
+    let profile_raw = (*got_profile).clone().flatten();
+    let profile_paired = profile_scoped_view(
+        &profile_raw,
+        scope_now,
+        want.as_deref().unwrap_or(""),
+    )
+    .cloned();
+    let profile_ready = match (&want, scoped_view((*got_record).as_ref(), scope_now)) {
         (Some(pid), View::Ready(Some(person))) => selected_person(person, pid),
         _ => false,
     };
@@ -785,7 +919,7 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                             "Close"
                         }
                     }
-                    match view((*got_record).as_ref()) {
+                    match scoped_view((*got_record).as_ref(), scope_now) {
                         View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(person)) => {
@@ -813,12 +947,17 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn PersonRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_person(&want).await }
+        async move {
+            let fetched = *scope_sig.read();
+            (fetched, p.get_person(&want).await)
+        }
     });
     let mut profile_for = use_signal(|| None::<String>);
     let second = port.clone();
@@ -827,14 +966,19 @@ pub fn PersonRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String)
         let p = second.clone();
         let want_profile = want_profile.clone();
         async move {
+            let fetched = *scope_sig.read();
             match profile_for.read().clone() {
                 Some(pid) if pid == want_profile => {
-                    Some((pid.clone(), p.get_person_profile(&pid).await))
+                    Some((fetched, pid.clone(), p.get_person_profile(&pid).await))
                 }
                 _ => None,
             }
         }
     });
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        profile_for.set(None);
+    }
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
@@ -842,8 +986,9 @@ pub fn PersonRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String)
     });
     let asked = profile_for.read().clone();
     let got_profile = profile.read();
-    let profile_paired = (*got_profile).clone().flatten();
-    let profile_ready = match view((*got).as_ref()) {
+    let profile_raw = (*got_profile).clone().flatten();
+    let profile_paired = profile_scoped_view(&profile_raw, scope_now, &id).cloned();
+    let profile_ready = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(Some(person)) => selected_person(person, &id),
         _ => false,
     };
@@ -867,7 +1012,7 @@ pub fn PersonRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String)
             style { "{CSS}" }
             {head("Person", &holding_slug)}
             section { class: "ppl-card", aria_label: "Person record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(person)) => {
@@ -1461,13 +1606,22 @@ fn person_form_fields(
 
 #[allow(non_snake_case)]
 pub fn PersonCreate(port: Arc<dyn PeoplePort>, on_created: Callback<()>) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let mut form = use_signal(|| PersonForm::new());
     let mut touched = use_signal(|| false);
     let mut held = use_signal(|| None::<PersonCreateDraft>);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        form.set(PersonForm::new());
+        touched.set(false);
+        held.set(None);
+    }
     let first = port.clone();
     let created = use_resource(move || {
         let p = first.clone();
         async move {
+            let _ = *scope_sig.read();
             match held.read().clone() {
                 Some(draft) => {
                     let result = p.create_person(&draft.req, &draft.key).await;
@@ -1507,9 +1661,16 @@ pub fn PersonCreate(port: Arc<dyn PeoplePort>, on_created: Callback<()>) -> Elem
             let held_now = held.read().clone();
             match plan_person_create(&held_now, &form_now) {
                 Some(draft) => {
-                    held.set(Some(draft));
-                    let mut r = created;
-                    r.restart();
+                    let paired = (*created.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        held.set(Some(draft));
+                        if same {
+                            let mut r = created;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {}
             }
@@ -1746,6 +1907,15 @@ pub fn PersonCreate(port: Arc<dyn PeoplePort>, on_created: Callback<()>) -> Elem
             if let Some(error) = &create_error {
                 {fail_block(error, retry)}
             }
+            if matches!(&create_error, Some(PeopleError::Unavailable(_))) {
+                div { class: "ppl-form-actions",
+                    button {
+                        class: "ppl-btn ppl-btn-ghost",
+                        onclick: move |_| reset.call(()),
+                        "Discard and start over"
+                    }
+                }
+            }
         }
     }
 }
@@ -1764,20 +1934,32 @@ fn person_field_setter(
 
 #[allow(non_snake_case)]
 pub fn PersonManageForm(port: Arc<dyn PeoplePort>, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let mut edit = use_signal(|| None::<PersonForm>);
     let mut update_held = use_signal(|| None::<PersonUpdateDraft>);
     let mut status_held = use_signal(|| None::<PersonStatusDraft>);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        edit.set(None);
+        update_held.set(None);
+        status_held.set(None);
+    }
     let first = port.clone();
     let want = id.clone();
     let facts = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_person_directory(&want).await }
+        async move {
+            let fetched = *scope_sig.read();
+            (fetched, p.get_person_directory(&want).await)
+        }
     });
     let second = port.clone();
     let updated = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match update_held.read().clone() {
                 Some(draft) => {
                     let result = p.update_person(&draft.req, &draft.key).await;
@@ -1791,6 +1973,7 @@ pub fn PersonManageForm(port: Arc<dyn PeoplePort>, id: String) -> Element {
     let statused = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match status_held.read().clone() {
                 Some(draft) => {
                     let result = p.set_person_status(&draft.req, &draft.key).await;
@@ -1801,7 +1984,7 @@ pub fn PersonManageForm(port: Arc<dyn PeoplePort>, id: String) -> Element {
         }
     });
     let got_facts = facts.read();
-    let facts_view = view((*got_facts).as_ref());
+    let facts_view = scoped_view((*got_facts).as_ref(), scope_now);
     let facts_now: Option<PersonDirectoryFacts> = match &facts_view {
         View::Ready(facts) if facts.person_id == id => Some((*facts).clone()),
         _ => None,
@@ -1884,9 +2067,16 @@ pub fn PersonManageForm(port: Arc<dyn PeoplePort>, id: String) -> Element {
             let held_now = update_held.read().clone();
             match plan_person_update(&held_now, facts, &form_now, &asked) {
                 Some(draft) => {
-                    update_held.set(Some(draft));
-                    let mut r = updated;
-                    r.restart();
+                    let paired = (*updated.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        update_held.set(Some(draft));
+                        if same {
+                            let mut r = updated;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {}
             }
@@ -1902,9 +2092,16 @@ pub fn PersonManageForm(port: Arc<dyn PeoplePort>, id: String) -> Element {
             let held_now = status_held.read().clone();
             match plan_person_status(&held_now, facts, &target, &asked) {
                 Some(draft) => {
-                    status_held.set(Some(draft));
-                    let mut r = statused;
-                    r.restart();
+                    let paired = (*statused.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        status_held.set(Some(draft));
+                        if same {
+                            let mut r = statused;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {}
             }
@@ -2033,6 +2230,8 @@ fn access_field_setter(
 
 #[allow(non_snake_case)]
 pub fn PersonAccessPanel(port: Arc<dyn PeoplePort>, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let mut grant_edit = use_signal(|| None::<AccessGrantForm>);
     let mut invite_held = use_signal(|| None::<PersonInviteDraft>);
     let mut grant_held = use_signal(|| None::<PersonGrantDraft>);
@@ -2040,17 +2239,31 @@ pub fn PersonAccessPanel(port: Arc<dyn PeoplePort>, id: String) -> Element {
     let mut invitation_held = use_signal(|| None::<PersonInvitationDraft>);
     let mut assignment_id = use_signal(String::new);
     let mut invitation_id = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        grant_edit.set(None);
+        invite_held.set(None);
+        grant_held.set(None);
+        revoke_held.set(None);
+        invitation_held.set(None);
+        assignment_id.set(String::new());
+        invitation_id.set(String::new());
+    }
     let first = port.clone();
     let want = id.clone();
     let facts = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_person_directory(&want).await }
+        async move {
+            let fetched = *scope_sig.read();
+            (fetched, p.get_person_directory(&want).await)
+        }
     });
     let second = port.clone();
     let invited = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match invite_held.read().clone() {
                 Some(draft) => {
                     let result = p.invite_person_access(&draft.req, &draft.key).await;
@@ -2064,6 +2277,7 @@ pub fn PersonAccessPanel(port: Arc<dyn PeoplePort>, id: String) -> Element {
     let granted = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match grant_held.read().clone() {
                 Some(draft) => {
                     let result = p.grant_person_access(&draft.req, &draft.key).await;
@@ -2077,6 +2291,7 @@ pub fn PersonAccessPanel(port: Arc<dyn PeoplePort>, id: String) -> Element {
     let revoked = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let _ = *scope_sig.read();
             match revoke_held.read().clone() {
                 Some(draft) => {
                     let result = p.revoke_person_access(&draft.req, &draft.key).await;
@@ -2090,6 +2305,7 @@ pub fn PersonAccessPanel(port: Arc<dyn PeoplePort>, id: String) -> Element {
     let invitationed = use_resource(move || {
         let p = fifth.clone();
         async move {
+            let _ = *scope_sig.read();
             match invitation_held.read().clone() {
                 Some(draft) => {
                     let result = if draft.action == "retry" {
@@ -2114,7 +2330,7 @@ pub fn PersonAccessPanel(port: Arc<dyn PeoplePort>, id: String) -> Element {
         }
     });
     let got_facts = facts.read();
-    let facts_view = view((*got_facts).as_ref());
+    let facts_view = scoped_view((*got_facts).as_ref(), scope_now);
     let facts_now: Option<PersonDirectoryFacts> = match &facts_view {
         View::Ready(facts) if facts.person_id == id => Some((*facts).clone()),
         _ => None,
@@ -2245,9 +2461,16 @@ pub fn PersonAccessPanel(port: Arc<dyn PeoplePort>, id: String) -> Element {
             let held_now = invite_held.read().clone();
             match plan_person_invite(&held_now, facts, &form_now, &asked) {
                 Some(draft) => {
-                    invite_held.set(Some(draft));
-                    let mut r = invited;
-                    r.restart();
+                    let paired = (*invited.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        invite_held.set(Some(draft));
+                        if same {
+                            let mut r = invited;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {}
             }
@@ -2264,9 +2487,16 @@ pub fn PersonAccessPanel(port: Arc<dyn PeoplePort>, id: String) -> Element {
             let held_now = grant_held.read().clone();
             match plan_person_grant(&held_now, facts, &form_now, &asked) {
                 Some(draft) => {
-                    grant_held.set(Some(draft));
-                    let mut r = granted;
-                    r.restart();
+                    let paired = (*granted.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        grant_held.set(Some(draft));
+                        if same {
+                            let mut r = granted;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {}
             }
@@ -2283,9 +2513,16 @@ pub fn PersonAccessPanel(port: Arc<dyn PeoplePort>, id: String) -> Element {
             let held_now = revoke_held.read().clone();
             match plan_person_revoke_access(&held_now, facts, &assignment_now, &asked) {
                 Some(draft) => {
-                    revoke_held.set(Some(draft));
-                    let mut r = revoked;
-                    r.restart();
+                    let paired = (*revoked.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        revoke_held.set(Some(draft));
+                        if same {
+                            let mut r = revoked;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {}
             }
@@ -2302,9 +2539,16 @@ pub fn PersonAccessPanel(port: Arc<dyn PeoplePort>, id: String) -> Element {
             let held_now = invitation_held.read().clone();
             match plan_person_invitation(&held_now, facts, &action, &invitation_now, &asked) {
                 Some(draft) => {
-                    invitation_held.set(Some(draft));
-                    let mut r = invitationed;
-                    r.restart();
+                    let paired = (*invitationed.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        invitation_held.set(Some(draft));
+                        if same {
+                            let mut r = invitationed;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {}
             }
@@ -3077,10 +3321,15 @@ fn run_post_view(
 
 #[allow(non_snake_case)]
 pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
-        async move { p.list_runs().await }
+        async move {
+            let fetched = *scope_sig.read();
+            (fetched, p.list_runs().await)
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let mut query = use_signal(String::new);
@@ -3101,10 +3350,11 @@ pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let record = use_resource(move || {
         let p = second.clone();
         async move {
+            let fetched = *scope_sig.read();
             let want = picked.read().clone();
             match want {
-                Some(id) => p.get_run(&id).await,
-                None => Ok(None),
+                Some(id) => (fetched, p.get_run(&id).await),
+                None => (fetched, Ok(None)),
             }
         }
     });
@@ -3112,6 +3362,7 @@ pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let run_create = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match run_held.read().clone() {
                 Some(draft) => {
                     let result = p.create_run(&draft.req, &draft.key).await;
@@ -3125,6 +3376,7 @@ pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let run_approve = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let _ = *scope_sig.read();
             match approve_held.read().clone() {
                 Some(draft) => {
                     let result = p.approve_run(&draft.req, &draft.key).await;
@@ -3134,24 +3386,40 @@ pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             }
         }
     });
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        picked.set(None);
+        query.set(String::new());
+        state_pick.set(String::new());
+        page_no.set(0);
+        pg_text.set(String::new());
+        pack_text.set(String::new());
+        pstart_text.set(String::new());
+        pend_text.set(String::new());
+        ppay_text.set(String::new());
+        curr_text.set("THB".to_owned());
+        mode_pick.set("preview".to_owned());
+        run_held.set(None);
+        approve_held.set(None);
+    }
     let got = list.read();
     let query_text = query.read().clone();
     let state_text = state_pick.read().clone();
     let filtered_active = !query_text.trim().is_empty() || !state_text.trim().is_empty();
-    let (page_runs, state_options) = match view((*got).as_ref()) {
+    let (page_runs, state_options) = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(page) => (
             filter_runs(page, &query_text, &state_text),
             run_states_of(page),
         ),
         _ => (Vec::new(), Vec::new()),
     };
-    let total = match view((*got).as_ref()) {
+    let total = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(page) => page.items.len(),
         _ => 0,
     };
     let filtered_total = page_runs.len();
     let page_now = clamp_page(filtered_total, *page_no.read());
-    let (rows, list_error) = match view((*got).as_ref()) {
+    let (rows, list_error) = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(_) => (
             page_slice(&page_runs, page_now)
                 .iter()
@@ -3162,7 +3430,7 @@ pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
     };
-    let waiting = (*got).is_none();
+    let waiting = matches!(scoped_view((*got).as_ref(), scope_now), View::Wait);
     let want = picked.read().clone();
     let got_record = record.read();
     let clear_filters = Callback::new(move |_: ()| {
@@ -3186,7 +3454,7 @@ pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         let mut r = record;
         r.restart();
     });
-    let pay_groups = match view((*got).as_ref()) {
+    let pay_groups = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(page) => pay_groups_of(page),
         _ => Vec::new(),
     };
@@ -3233,7 +3501,7 @@ pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     };
     let approving = approve_held_now.is_some() && approve_result.is_none();
     let approve_note = approve_error.read().clone();
-    let detail_run_now = match view((*got_record).as_ref()) {
+    let detail_run_now = match scoped_view((*got_record).as_ref(), scope_now) {
         View::Ready(Some(run)) => Some(run.clone()),
         _ => None,
     };
@@ -3248,9 +3516,16 @@ pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             let held_now = run_held.read().clone();
             match plan_run_create(&held_now, &form_now) {
                 Some(draft) => {
-                    run_held.set(Some(draft));
-                    let mut r = create_res;
-                    r.restart();
+                    let paired = (*create_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        run_held.set(Some(draft));
+                        if same {
+                            let mut r = create_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     run_error.set("Review the payroll run details and try again.".to_owned());
@@ -3273,9 +3548,16 @@ pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             let held_now = approve_held.read().clone();
             match plan_run_approve(&held_now, &run_val, &want_id) {
                 Some(draft) => {
-                    approve_held.set(Some(draft));
-                    let mut r = approve_res;
-                    r.restart();
+                    let paired = (*approve_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        approve_held.set(Some(draft));
+                        if same {
+                            let mut r = approve_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     approve_error.set("Reload the payroll run before approving it.".to_owned());
@@ -3500,7 +3782,7 @@ pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                             "Close"
                         }
                     }
-                    match view((*got_record).as_ref()) {
+                    match scoped_view((*got_record).as_ref(), scope_now) {
                         View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(run)) => {
@@ -3533,12 +3815,17 @@ pub fn RunList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_run(&want).await }
+        async move {
+            let fetched = *scope_sig.read();
+            (fetched, p.get_run(&want).await)
+        }
     });
     let mut approve_held = use_signal(|| None::<RunApproveDraft>);
     let mut approve_error = use_signal(String::new);
@@ -3546,6 +3833,7 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
     let run_approve = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match approve_held.read().clone() {
                 Some(draft) => {
                     let result = p.approve_run(&draft.req, &draft.key).await;
@@ -3560,7 +3848,10 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
     let detail_res = use_resource(move || {
         let p = third.clone();
         let want = want_detail.clone();
-        async move { p.get_run_detail(&want).await }
+        async move {
+            let fetched = *scope_sig.read();
+            (fetched, p.get_run_detail(&want).await)
+        }
     });
     let mut calc_held = use_signal(|| None::<RunCalculateDraft>);
     let mut calc_error = use_signal(String::new);
@@ -3568,6 +3859,7 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
     let run_calc = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let _ = *scope_sig.read();
             match calc_held.read().clone() {
                 Some(draft) => {
                     let result = p.calculate_run(&draft.req, &draft.key).await;
@@ -3583,6 +3875,7 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
     let run_submit = use_resource(move || {
         let p = fifth.clone();
         async move {
+            let _ = *scope_sig.read();
             match submit_held.read().clone() {
                 Some(draft) => {
                     let result = p.submit_run_review(&draft.req, &draft.key).await;
@@ -3599,6 +3892,7 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
     let run_cancel = use_resource(move || {
         let p = sixth.clone();
         async move {
+            let _ = *scope_sig.read();
             match cancel_held.read().clone() {
                 Some(draft) => {
                     let result = p.cancel_run(&draft.req, &draft.key).await;
@@ -3615,6 +3909,7 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
     let run_post = use_resource(move || {
         let p = seventh.clone();
         async move {
+            let _ = *scope_sig.read();
             match post_held.read().clone() {
                 Some(draft) => {
                     let result = p.post_run(&draft.req, &draft.key).await;
@@ -3624,6 +3919,21 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
             }
         }
     });
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        approve_held.set(None);
+        calc_held.set(None);
+        submit_held.set(None);
+        cancel_held.set(None);
+        post_held.set(None);
+        cancel_reason.set(String::new());
+        post_entry.set(String::new());
+        approve_error.set(String::new());
+        calc_error.set(String::new());
+        submit_error.set(String::new());
+        cancel_error.set(String::new());
+        post_error.set(String::new());
+    }
     let got = record.read();
     let got_detail = detail_res.read();
     let retry = Callback::new(move |_: ()| {
@@ -3647,7 +3957,7 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
     };
     let approving = approve_held_now.is_some() && approve_result.is_none();
     let approve_note = approve_error.read().clone();
-    let detail_run_now = match view((*got).as_ref()) {
+    let detail_run_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(Some(run)) => Some(run.clone()),
         _ => None,
     };
@@ -3666,9 +3976,16 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
             let held_now = approve_held.read().clone();
             match plan_run_approve(&held_now, &run_val, &want_now) {
                 Some(draft) => {
-                    approve_held.set(Some(draft));
-                    let mut r = approve_res;
-                    r.restart();
+                    let paired = (*approve_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        approve_held.set(Some(draft));
+                        if same {
+                            let mut r = approve_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     approve_error.set("Reload the payroll run before approving it.".to_owned());
@@ -3680,7 +3997,7 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
         let mut r = run_approve;
         r.restart();
     });
-    let detail_now = match view((*got_detail).as_ref()) {
+    let detail_now = match scoped_view((*got_detail).as_ref(), scope_now) {
         View::Ready(Some(detail)) => Some(detail.clone()),
         _ => None,
     };
@@ -3769,9 +4086,16 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
             let held_now = calc_held.read().clone();
             match plan_run_calculate(&held_now, &detail_val, &want_now) {
                 Some(draft) => {
-                    calc_held.set(Some(draft));
-                    let mut r = calc_res;
-                    r.restart();
+                    let paired = (*calc_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        calc_held.set(Some(draft));
+                        if same {
+                            let mut r = calc_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     calc_error.set("Reload the payroll run before calculating it.".to_owned());
@@ -3794,9 +4118,16 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
             let held_now = submit_held.read().clone();
             match plan_run_submit_review(&held_now, &detail_val, &want_now) {
                 Some(draft) => {
-                    submit_held.set(Some(draft));
-                    let mut r = submit_res;
-                    r.restart();
+                    let paired = (*submit_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        submit_held.set(Some(draft));
+                        if same {
+                            let mut r = submit_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     submit_error
@@ -3821,9 +4152,16 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
             let held_now = cancel_held.read().clone();
             match plan_run_cancel(&held_now, &detail_val, &want_now, &reason_now) {
                 Some(draft) => {
-                    cancel_held.set(Some(draft));
-                    let mut r = cancel_res;
-                    r.restart();
+                    let paired = (*cancel_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        cancel_held.set(Some(draft));
+                        if same {
+                            let mut r = cancel_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     cancel_error.set("Review the cancellation reason before continuing.".to_owned());
@@ -3847,9 +4185,16 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
             let held_now = post_held.read().clone();
             match plan_run_post(&held_now, &detail_val, &want_now, &entry_now) {
                 Some(draft) => {
-                    post_held.set(Some(draft));
-                    let mut r = post_res;
-                    r.restart();
+                    let paired = (*post_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        post_held.set(Some(draft));
+                        if same {
+                            let mut r = post_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     post_error.set("Reload the payroll run before posting it.".to_owned());
@@ -3894,7 +4239,7 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
             style { "{CSS}" }
             {head("Payroll run", &holding_slug)}
             section { class: "ppl-card", aria_label: "Payroll run record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(run)) => {
@@ -4324,10 +4669,12 @@ fn leave_item_row(item: &LeaveItem) -> Row {
 
 #[allow(non_snake_case)]
 pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
-        async move { p.get_leave_summary().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_leave_summary().await) }
     });
     let mut type_pick = use_signal(String::new);
     let mut first_day = use_signal(String::new);
@@ -4342,6 +4689,7 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let preview = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match preview_req.read().clone() {
                 Some(req) => Some((req.clone(), p.preview_leave(&req).await)),
                 None => None,
@@ -4352,6 +4700,7 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let create = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match held.read().clone() {
                 Some(draft) => {
                     let result = p.create_leave(&draft.create, &draft.key).await;
@@ -4368,10 +4717,20 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let mut decide_note = use_signal(String::new);
     let mut decide_held = use_signal(|| None::<LeaveDecideDraft>);
     let mut decide_error = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        type_pick.set(String::new());
+        preview_req.set(None);
+        held.set(None);
+        manage_for.set(None);
+        cancel_held.set(None);
+        decide_held.set(None);
+    }
     let fourth = port.clone();
     let detail = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let _ = *scope_sig.read();
             match manage_for.read().clone() {
                 Some(mid) => Some((mid.clone(), p.get_leave(&mid).await)),
                 None => None,
@@ -4382,6 +4741,7 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let cancel = use_resource(move || {
         let p = fifth.clone();
         async move {
+            let _ = *scope_sig.read();
             match cancel_held.read().clone() {
                 Some(draft) => {
                     let result = p.cancel_leave(&draft.req, &draft.key).await;
@@ -4395,6 +4755,7 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let decide = use_resource(move || {
         let p = sixth.clone();
         async move {
+            let _ = *scope_sig.read();
             match decide_held.read().clone() {
                 Some(draft) => {
                     let result = p.decide_leave(&draft.req, &draft.key).await;
@@ -4405,12 +4766,12 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         }
     });
     let got = list.read();
-    let (summary_val, summary_error) = match view((*got).as_ref()) {
+    let (summary_val, summary_error) = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(page) => (Some(page.clone()), None),
         View::Fail(error) => (None, Some(error.clone())),
         View::Wait => (None, None),
     };
-    let summary_waiting = (*got).is_none();
+    let summary_waiting = matches!(scoped_view((*got).as_ref(), scope_now), View::Wait);
     let form = LeaveForm {
         leave_type_id: type_pick.read().clone(),
         start_date: first_day.read().clone(),
@@ -4524,9 +4885,16 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             let held_now = held.read().clone();
             match plan_leave(&held_now, &form_now, &preview_val, true) {
                 Some(draft) => {
-                    held.set(Some(draft));
-                    let mut r = create_res;
-                    r.restart();
+                    let paired = (*create_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        held.set(Some(draft));
+                        if same {
+                            let mut r = create_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     action_error.set(
@@ -4552,9 +4920,16 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             let held_now = held.read().clone();
             match plan_leave(&held_now, &form_now, &preview_val, false) {
                 Some(draft) => {
-                    held.set(Some(draft));
-                    let mut r = create_res;
-                    r.restart();
+                    let paired = (*create_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        held.set(Some(draft));
+                        if same {
+                            let mut r = create_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     action_error.set(
@@ -4710,9 +5085,16 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             let held_now = cancel_held.read().clone();
             match plan_cancel(&held_now, found, want_id, &reason_now) {
                 Some(draft) => {
-                    cancel_held.set(Some(draft));
-                    let mut r = cancel_res;
-                    r.restart();
+                    let paired = (*cancel_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        cancel_held.set(Some(draft));
+                        if same {
+                            let mut r = cancel_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     cancel_error.set(
@@ -4747,9 +5129,16 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             let held_now = decide_held.read().clone();
             match plan_leave_decide(&held_now, found, want_id, &action, &note_now) {
                 Some(draft) => {
-                    decide_held.set(Some(draft));
-                    let mut r = decide_res;
-                    r.restart();
+                    let paired = (*decide_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        decide_held.set(Some(draft));
+                        if same {
+                            let mut r = decide_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     decide_error.set(
@@ -5563,10 +5952,12 @@ fn overtime_action_label(action: &str) -> &'static str {
 
 #[allow(non_snake_case)]
 pub fn OvertimeList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
-        async move { p.list_overtime().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.list_overtime().await) }
     });
     let mut query = use_signal(String::new);
     let mut state_pick = use_signal(String::new);
@@ -5576,6 +5967,7 @@ pub fn OvertimeList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
     let detail = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match manage_for.read().clone() {
                 Some(mid) => Some((mid.clone(), p.get_overtime(&mid).await)),
                 None => None,
@@ -5596,6 +5988,7 @@ pub fn OvertimeList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
     let preview = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match preview_req.read().clone() {
                 Some(req) => Some((req.clone(), p.preview_overtime(&req).await)),
                 None => None,
@@ -5606,6 +5999,7 @@ pub fn OvertimeList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
     let create = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let _ = *scope_sig.read();
             match held.read().clone() {
                 Some(draft) => {
                     let result = p.create_overtime(&draft.details, &draft.key).await;
@@ -5619,10 +6013,21 @@ pub fn OvertimeList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
     let mut override_pick = use_signal(|| false);
     let mut cmd_held = use_signal(|| None::<OvertimeCommandDraft>);
     let mut cmd_error = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        query.set(String::new());
+        state_pick.set(String::new());
+        page_no.set(0);
+        manage_for.set(None);
+        preview_req.set(None);
+        held.set(None);
+        cmd_held.set(None);
+    }
     let fifth = port.clone();
     let command = use_resource(move || {
         let p = fifth.clone();
         async move {
+            let _ = *scope_sig.read();
             match cmd_held.read().clone() {
                 Some(draft) => {
                     let result = p.command_overtime(&draft.req, &draft.key).await;
@@ -5636,20 +6041,20 @@ pub fn OvertimeList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
     let query_text = query.read().clone();
     let state_text = state_pick.read().clone();
     let filtered_active = !query_text.trim().is_empty() || !state_text.trim().is_empty();
-    let (page_items, state_options) = match view((*got).as_ref()) {
+    let (page_items, state_options) = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(page) => (
             filter_overtime(page, &query_text, &state_text),
             overtime_states_of(page),
         ),
         _ => (Vec::new(), Vec::new()),
     };
-    let total = match view((*got).as_ref()) {
+    let total = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(page) => page.items.len(),
         _ => 0,
     };
     let filtered_total = page_items.len();
     let page_now = clamp_page(filtered_total, *page_no.read());
-    let (rows, list_error) = match view((*got).as_ref()) {
+    let (rows, list_error) = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(_) => (
             page_slice(&page_items, page_now)
                 .iter()
@@ -5660,7 +6065,7 @@ pub fn OvertimeList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
     };
-    let waiting = (*got).is_none();
+    let waiting = matches!(scoped_view((*got).as_ref(), scope_now), View::Wait);
     let manage_id = manage_for.read().clone();
     let got_detail = detail.read();
     let detail_paired = (*got_detail).clone().flatten();
@@ -5854,9 +6259,16 @@ pub fn OvertimeList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
             let held_now = held.read().clone();
             match plan_overtime_create(&held_now, &details, &preview_val) {
                 Some(draft) => {
-                    held.set(Some(draft));
-                    let mut r = create_res;
-                    r.restart();
+                    let paired = (*create_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        held.set(Some(draft));
+                        if same {
+                            let mut r = create_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     action_error.set(
@@ -5886,9 +6298,16 @@ pub fn OvertimeList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
             let held_now = cmd_held.read().clone();
             match plan_overtime_command(&held_now, found, &action, &note_snapshot, override_now) {
                 Some(draft) => {
-                    cmd_held.set(Some(draft));
-                    let mut r = command_res;
-                    r.restart();
+                    let paired = (*command_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        cmd_held.set(Some(draft));
+                        if same {
+                            let mut r = command_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     cmd_error.set(
@@ -6476,15 +6895,18 @@ fn payslip_browser(
     title: &'static str,
     run_id: Option<String>,
 ) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let run_for_list = run_id.clone();
     let list = use_resource(move || {
         let p = first.clone();
         let run_for_list = run_for_list.clone();
         async move {
+            let fetched = *scope_sig.read();
             match &run_for_list {
-                Some(id) => p.list_run_payslips(id).await,
-                None => p.list_payslips().await,
+                Some(id) => (fetched, p.list_run_payslips(id).await),
+                None => (fetched, p.list_payslips().await),
             }
         }
     });
@@ -6493,10 +6915,19 @@ fn payslip_browser(
     let mut employee_pick = use_signal(String::new);
     let mut page_no = use_signal(|| 0usize);
     let mut export_for = use_signal(|| None::<String>);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        picked.set(None);
+        query.set(String::new());
+        employee_pick.set(String::new());
+        page_no.set(0);
+        export_for.set(None);
+    }
     let second = port.clone();
     let detail = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match picked.read().clone() {
                 Some(mid) => Some((mid.clone(), p.get_payslip(&mid).await)),
                 None => None,
@@ -6507,6 +6938,7 @@ fn payslip_browser(
     let export = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match export_for.read().clone() {
                 Some(mid) => Some((mid.clone(), p.get_payslip_export(&mid).await)),
                 None => None,
@@ -6517,20 +6949,20 @@ fn payslip_browser(
     let query_text = query.read().clone();
     let employee_text = employee_pick.read().clone();
     let filtered_active = !query_text.trim().is_empty() || !employee_text.trim().is_empty();
-    let (page_items, employee_options) = match view((*got).as_ref()) {
+    let (page_items, employee_options) = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(page) => (
             filter_payslips(page, &query_text, &employee_text),
             employees_of(page),
         ),
         _ => (Vec::new(), Vec::new()),
     };
-    let total = match view((*got).as_ref()) {
+    let total = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(page) => page.items.len(),
         _ => 0,
     };
     let filtered_total = page_items.len();
     let page_now = clamp_page(filtered_total, *page_no.read());
-    let (rows, list_error) = match view((*got).as_ref()) {
+    let (rows, list_error) = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(_) => (
             page_slice(&page_items, page_now)
                 .iter()
@@ -6541,7 +6973,7 @@ fn payslip_browser(
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
     };
-    let waiting = (*got).is_none();
+    let waiting = matches!(scoped_view((*got).as_ref(), scope_now), View::Wait);
     let want = picked.read().clone();
     let got_detail = detail.read();
     let detail_paired = (*got_detail).clone().flatten();
@@ -6777,18 +7209,25 @@ pub fn RunPayslipList(port: Arc<dyn PeoplePort>, holding_slug: String, run_id: S
 
 #[allow(non_snake_case)]
 pub fn PayslipRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_payslip(&want).await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_payslip(&want).await) }
     });
     let mut export_for = use_signal(|| None::<String>);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        export_for.set(None);
+    }
     let second = port.clone();
     let export = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match export_for.read().clone() {
                 Some(mid) => Some((mid.clone(), p.get_payslip_export(&mid).await)),
                 None => None,
@@ -6804,7 +7243,7 @@ pub fn PayslipRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
         let mut r = export;
         r.restart();
     });
-    let ready = match view((*got).as_ref()) {
+    let ready = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) if selected_payslip(found, &id) => Some(found.clone()),
         _ => None,
     };
@@ -6836,7 +7275,7 @@ pub fn PayslipRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
             style { "{CSS}" }
             {head("Issued payslip", &holding_slug)}
             section { class: "ppl-card", aria_label: "Payslip record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(found) => {
@@ -6978,6 +7417,10 @@ pub fn benefit_history_allows(purchase: Option<&BenefitPurchase>) -> bool {
     }
 }
 
+pub fn benefit_retry_allowed(purchase: Option<&BenefitPurchase>) -> bool {
+    benefit_history_allows(purchase)
+}
+
 fn benefit_review_role(workspace: &BenefitWorkspace) -> bool {
     workspace.can_write && workspace.can_review
 }
@@ -7099,6 +7542,37 @@ pub fn election_actions(detail: &BenefitDetail) -> Vec<&'static str> {
         .into_iter()
         .filter(|action| can_benefit_election(detail, action))
         .collect()
+}
+
+pub fn benefit_record_act_allowed(workspace: &BenefitWorkspace) -> bool {
+    workspace
+        .plans
+        .iter()
+        .any(|plan| !plan_actions(workspace, plan).is_empty())
+        || workspace
+            .windows
+            .iter()
+            .any(|window| !window_actions(workspace, window).is_empty())
+        || workspace
+            .dependents
+            .iter()
+            .any(|item| !dependent_actions(workspace, item).is_empty())
+}
+
+pub fn benefit_election_act_allowed(detail: &BenefitDetail) -> bool {
+    !election_actions(detail).is_empty()
+}
+
+pub fn benefit_act_inputs_visible(
+    workspace: &BenefitWorkspace,
+    detail: Option<&BenefitDetail>,
+) -> bool {
+    benefit_record_act_allowed(workspace)
+        || detail.map(benefit_election_act_allowed).unwrap_or(false)
+}
+
+pub fn benefit_plan_act_allowed(workspace: &BenefitWorkspace, plan: &BenefitPlan) -> bool {
+    !plan_actions(workspace, plan).is_empty()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -7422,10 +7896,12 @@ fn benefits_browser(
     title: &'static str,
     personal: bool,
 ) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let workspace = use_resource(move || {
         let p = first.clone();
-        async move { p.get_benefits(personal).await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_benefits(personal).await) }
     });
     let mut picked = use_signal(|| None::<String>);
     let mut query = use_signal(String::new);
@@ -7445,10 +7921,25 @@ fn benefits_browser(
     let mut act_provider = use_signal(String::new);
     let mut act_held = use_signal(|| None::<BenefitCommandDraft>);
     let mut act_error = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        picked.set(None);
+        query.set(String::new());
+        status_pick.set(String::new());
+        page_no.set(0);
+        enroll_plan_pick.set(String::new());
+        enroll_window_pick.set(String::new());
+        enroll_held.set(None);
+        dep_held.set(None);
+        act_held.set(None);
+        act_reason.set(String::new());
+        act_provider.set(String::new());
+    }
     let second = port.clone();
     let detail = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match picked.read().clone() {
                 Some(mid) => Some((mid.clone(), p.get_benefit_detail(&mid).await)),
                 None => None,
@@ -7459,6 +7950,7 @@ fn benefits_browser(
     let enroll = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match enroll_held.read().clone() {
                 Some(draft) => {
                     let result = p.create_benefit_election(&draft.req, &draft.key).await;
@@ -7472,6 +7964,7 @@ fn benefits_browser(
     let dep_create = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let _ = *scope_sig.read();
             match dep_held.read().clone() {
                 Some(draft) => {
                     let result = p.create_benefit_dependent(&draft.req, &draft.key).await;
@@ -7485,6 +7978,7 @@ fn benefits_browser(
     let act = use_resource(move || {
         let p = fifth.clone();
         async move {
+            let _ = *scope_sig.read();
             match act_held.read().clone() {
                 Some(draft) => {
                     let result = p.command_benefit(&draft.req, &draft.key).await;
@@ -7498,15 +7992,15 @@ fn benefits_browser(
     let query_text = query.read().clone();
     let status_text = status_pick.read().clone();
     let filtered_active = !query_text.trim().is_empty() || !status_text.trim().is_empty();
-    let ready_workspace = match view((*got).as_ref()) {
+    let ready_workspace = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
-    let list_error = match view((*got).as_ref()) {
+    let list_error = match scoped_view((*got).as_ref(), scope_now) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let waiting = (*got).is_none();
+    let waiting = matches!(scoped_view((*got).as_ref(), scope_now), View::Wait);
     let (page_items, status_options) = match &ready_workspace {
         Some(found) => (
             filter_elections(found, &query_text, &status_text),
@@ -7626,24 +8120,62 @@ fn benefits_browser(
     };
     let act_busy = act_held_now.is_some() && act_result.is_none();
     let act_note = act_error.read().clone();
+    let act_inputs_visible = ready_workspace
+        .as_ref()
+        .map(|found| benefit_act_inputs_visible(found, detail_ready.as_ref()))
+        .unwrap_or(false);
+    let retry_allowed_now = ready_workspace
+        .as_ref()
+        .map(|found| benefit_retry_allowed(found.purchase.as_ref()))
+        .unwrap_or(true);
     let enroll_form = BenefitElectionForm {
         plan_id: enroll_plan_pick.read().clone(),
         window_id: enroll_window_pick.read().clone(),
         dependent_ids: enroll_deps.read().clone(),
     };
     let enroll_deps_now = enroll_deps.read().clone();
-    let retry_enroll = Callback::new(move |_: ()| {
-        let mut r = enroll;
-        r.restart();
-    });
-    let retry_dep = Callback::new(move |_: ()| {
-        let mut r = dep_create;
-        r.restart();
-    });
-    let retry_act = Callback::new(move |_: ()| {
-        let mut r = act;
-        r.restart();
-    });
+    let retry_enroll = {
+        let ws_now = ready_workspace.clone();
+        Callback::new(move |_: ()| {
+            if !ws_now
+                .as_ref()
+                .map(|found| benefit_retry_allowed(found.purchase.as_ref()))
+                .unwrap_or(true)
+            {
+                return;
+            }
+            let mut r = enroll;
+            r.restart();
+        })
+    };
+    let retry_dep = {
+        let ws_now = ready_workspace.clone();
+        Callback::new(move |_: ()| {
+            if !ws_now
+                .as_ref()
+                .map(|found| benefit_retry_allowed(found.purchase.as_ref()))
+                .unwrap_or(true)
+            {
+                return;
+            }
+            let mut r = dep_create;
+            r.restart();
+        })
+    };
+    let retry_act = {
+        let ws_now = ready_workspace.clone();
+        Callback::new(move |_: ()| {
+            if !ws_now
+                .as_ref()
+                .map(|found| benefit_retry_allowed(found.purchase.as_ref()))
+                .unwrap_or(true)
+            {
+                return;
+            }
+            let mut r = act;
+            r.restart();
+        })
+    };
     let enroll_now = {
         let ws_now = ready_workspace.clone();
         let form_now = enroll_form.clone();
@@ -7659,9 +8191,16 @@ fn benefits_browser(
             let held_now = enroll_held.read().clone();
             match plan_benefit_election(&held_now, &ws, &form_now) {
                 Some(draft) => {
-                    enroll_held.set(Some(draft));
-                    let mut r = enroll_res;
-                    r.restart();
+                    let paired = (*enroll_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        enroll_held.set(Some(draft));
+                        if same {
+                            let mut r = enroll_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     enroll_error.set(
@@ -7691,9 +8230,16 @@ fn benefits_browser(
             let held_now = dep_held.read().clone();
             match plan_benefit_dependent(&held_now, &ws, &form_now) {
                 Some(draft) => {
-                    dep_held.set(Some(draft));
-                    let mut r = dep_res;
-                    r.restart();
+                    let paired = (*dep_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        dep_held.set(Some(draft));
+                        if same {
+                            let mut r = dep_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     dep_error.set("Review the dependent details and try again.".to_owned());
@@ -7731,9 +8277,16 @@ fn benefits_browser(
                     &provider_now,
                 ) {
                     Some(draft) => {
-                        act_held.set(Some(draft));
-                        let mut r = act_res;
-                        r.restart();
+                        let paired = (*act_res.read()).clone().flatten();
+                        let replacing = held_now.as_ref() != Some(&draft);
+                        if !submit_blocked(&paired, &held_now, replacing) {
+                            let same = !replacing;
+                            act_held.set(Some(draft));
+                            if same {
+                                let mut r = act_res;
+                                r.restart();
+                            }
+                        }
                     }
                     None => {
                         act_error.set(
@@ -7767,9 +8320,16 @@ fn benefits_browser(
                 &provider_now,
             ) {
                 Some(draft) => {
-                    act_held.set(Some(draft));
-                    let mut r = act_res;
-                    r.restart();
+                    let paired = (*act_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        act_held.set(Some(draft));
+                        if same {
+                            let mut r = act_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     act_error.set(
@@ -7779,11 +8339,11 @@ fn benefits_browser(
             }
         })
     };
-    let (plan_value, plan_caption) = tile(view((*got).as_ref()), |found: &BenefitWorkspace| {
+    let (plan_value, plan_caption) = tile(scoped_view((*got).as_ref(), scope_now), |found: &BenefitWorkspace| {
         found.plans.len()
     });
     let (election_value, election_caption) =
-        tile(view((*got).as_ref()), |found: &BenefitWorkspace| {
+        tile(scoped_view((*got).as_ref(), scope_now), |found: &BenefitWorkspace| {
             found.elections.len()
         });
     rsx! {
@@ -7817,23 +8377,27 @@ fn benefits_browser(
                 }
                 section { class: "ppl-card", aria_label: "Record actions",
                     h2 { class: "ppl-h2", "Record actions" }
-                    div { class: "ppl-fields",
-                        div { class: "ppl-field",
-                            label { class: "ppl-label", r#for: "bn-act-reason", "Reason" }
-                            input {
-                                id: "bn-act-reason",
-                                class: "ppl-input",
-                                value: "{act_reason_text}",
-                                oninput: move |event| act_reason.set(event.value()),
+                    if act_inputs_visible {
+                        div { class: "ppl-fields",
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "bn-act-reason", "Reason" }
+                                input {
+                                    id: "bn-act-reason",
+                                    class: "ppl-input",
+                                    value: "{act_reason_text}",
+                                    disabled: act_busy,
+                                    oninput: move |event| act_reason.set(event.value()),
+                                }
                             }
-                        }
-                        div { class: "ppl-field",
-                            label { class: "ppl-label", r#for: "bn-act-provider", "Provider reference" }
-                            input {
-                                id: "bn-act-provider",
-                                class: "ppl-input",
-                                value: "{act_provider_text}",
-                                oninput: move |event| act_provider.set(event.value()),
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "bn-act-provider", "Provider reference" }
+                                input {
+                                    id: "bn-act-provider",
+                                    class: "ppl-input",
+                                    value: "{act_provider_text}",
+                                    disabled: act_busy,
+                                    oninput: move |event| act_provider.set(event.value()),
+                                }
                             }
                         }
                     }
@@ -7848,8 +8412,16 @@ fn benefits_browser(
                             "Reload benefits"
                         }
                     }
-                    if let Some(error) = &act_call_error {
-                        {fail_block(error, retry_act)}
+                    if retry_allowed_now {
+                        if let Some(error) = &act_call_error {
+                            {fail_block(error, retry_act)}
+                        }
+                    }
+                    if !retry_allowed_now {
+                        if let Some(error) = &act_call_error {
+                            p { class: "ppl-error", role: "alert", "{error_line(error)}" }
+                            p { class: "ppl-muted", "Your draft remains here. Retrying a saved Benefits action requires the purchase history entitlement." }
+                        }
                     }
                 }
                 section { class: "ppl-card", aria_label: "Benefit plans",
@@ -8072,8 +8644,16 @@ fn benefits_browser(
                                     "Reload benefits"
                                 }
                             }
-                            if let Some(error) = &enroll_call_error {
-                                {fail_block(error, retry_enroll)}
+                            if retry_allowed_now {
+                                if let Some(error) = &enroll_call_error {
+                                    {fail_block(error, retry_enroll)}
+                                }
+                            }
+                            if !retry_allowed_now {
+                                if let Some(error) = &enroll_call_error {
+                                    p { class: "ppl-error", role: "alert", "{error_line(error)}" }
+                                    p { class: "ppl-muted", "Your draft remains here. Retrying a saved Benefits action requires the purchase history entitlement." }
+                                }
                             }
                         }
                     }
@@ -8160,8 +8740,16 @@ fn benefits_browser(
                                     "Reload benefits"
                                 }
                             }
-                            if let Some(error) = &dep_call_error {
-                                {fail_block(error, retry_dep)}
+                            if retry_allowed_now {
+                                if let Some(error) = &dep_call_error {
+                                    {fail_block(error, retry_dep)}
+                                }
+                            }
+                            if !retry_allowed_now {
+                                if let Some(error) = &dep_call_error {
+                                    p { class: "ppl-error", role: "alert", "{error_line(error)}" }
+                                    p { class: "ppl-muted", "Your draft remains here. Retrying a saved Benefits action requires the purchase history entitlement." }
+                                }
                             }
                         }
                     }
@@ -8220,21 +8808,30 @@ pub fn MyBenefitsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
 
 #[allow(non_snake_case)]
 pub fn BenefitRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_benefit_detail(&want).await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_benefit_detail(&want).await) }
     });
     let mut act_reason = use_signal(String::new);
     let mut act_provider = use_signal(String::new);
     let mut act_held = use_signal(|| None::<BenefitCommandDraft>);
     let mut act_error = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        act_held.set(None);
+        act_reason.set(String::new());
+        act_provider.set(String::new());
+    }
     let second = port.clone();
     let act = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match act_held.read().clone() {
                 Some(draft) => {
                     let result = p.command_benefit(&draft.req, &draft.key).await;
@@ -8268,10 +8865,18 @@ pub fn BenefitRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
     let act_note = act_error.read().clone();
     let act_reason_text = act_reason.read().clone();
     let act_provider_text = act_provider.read().clone();
-    let detail_now = match view((*got).as_ref()) {
+    let detail_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
+    let election_act_allowed = detail_now
+        .as_ref()
+        .map(benefit_election_act_allowed)
+        .unwrap_or(false);
+    let election_retry_allowed = detail_now
+        .as_ref()
+        .map(|found| benefit_retry_allowed(found.purchase.as_ref()))
+        .unwrap_or(true);
     let act_election_now = {
         let detail_snap = detail_now.clone();
         let want_now = id.clone();
@@ -8296,9 +8901,16 @@ pub fn BenefitRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
                 &provider_now,
             ) {
                 Some(draft) => {
-                    act_held.set(Some(draft));
-                    let mut r = act_res;
-                    r.restart();
+                    let paired = (*act_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        act_held.set(Some(draft));
+                        if same {
+                            let mut r = act_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     act_error.set(
@@ -8308,41 +8920,55 @@ pub fn BenefitRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
             }
         })
     };
-    let retry_act = Callback::new(move |_: ()| {
-        let mut r = act;
-        r.restart();
-    });
+    let retry_act = {
+        let detail_snap = detail_now.clone();
+        Callback::new(move |_: ()| {
+            if !detail_snap
+                .as_ref()
+                .map(|found| benefit_retry_allowed(found.purchase.as_ref()))
+                .unwrap_or(true)
+            {
+                return;
+            }
+            let mut r = act;
+            r.restart();
+        })
+    };
     rsx! {
         div { class: "ppl-root",
             style { "{CSS}" }
             {head("Benefit election", &holding_slug)}
             section { class: "ppl-card", aria_label: "Benefit election record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(found) => {
                         if !selected_benefit(found, &id) {
-                            rsx! { p { class: "ppl-muted", "Loading…" } }
+                            rsx! { {not_found("Benefit election")} }
                         } else {
                             rsx! {
                                 {benefit_detail_view(found)}
-                                div { class: "ppl-fields",
-                                    div { class: "ppl-field",
-                                        label { class: "ppl-label", r#for: "bn-rec-reason", "Reason" }
-                                        input {
-                                            id: "bn-rec-reason",
-                                            class: "ppl-input",
-                                            value: "{act_reason_text}",
-                                            oninput: move |event| act_reason.set(event.value()),
+                                if election_act_allowed {
+                                    div { class: "ppl-fields",
+                                        div { class: "ppl-field",
+                                            label { class: "ppl-label", r#for: "bn-rec-reason", "Reason" }
+                                            input {
+                                                id: "bn-rec-reason",
+                                                class: "ppl-input",
+                                                value: "{act_reason_text}",
+                                                disabled: act_busy,
+                                                oninput: move |event| act_reason.set(event.value()),
+                                            }
                                         }
-                                    }
-                                    div { class: "ppl-field",
-                                        label { class: "ppl-label", r#for: "bn-rec-provider", "Provider reference" }
-                                        input {
-                                            id: "bn-rec-provider",
-                                            class: "ppl-input",
-                                            value: "{act_provider_text}",
-                                            oninput: move |event| act_provider.set(event.value()),
+                                        div { class: "ppl-field",
+                                            label { class: "ppl-label", r#for: "bn-rec-provider", "Provider reference" }
+                                            input {
+                                                id: "bn-rec-provider",
+                                                class: "ppl-input",
+                                                value: "{act_provider_text}",
+                                                disabled: act_busy,
+                                                oninput: move |event| act_provider.set(event.value()),
+                                            }
                                         }
                                     }
                                 }
@@ -8368,8 +8994,16 @@ pub fn BenefitRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
                                         "Reload election"
                                     }
                                 }
-                                if let Some(error) = &act_call_error {
-                                    {fail_block(error, retry_act)}
+                                if election_retry_allowed {
+                                    if let Some(error) = &act_call_error {
+                                        {fail_block(error, retry_act)}
+                                    }
+                                }
+                                if !election_retry_allowed {
+                                    if let Some(error) = &act_call_error {
+                                        p { class: "ppl-error", role: "alert", "{error_line(error)}" }
+                                        p { class: "ppl-muted", "Your draft remains here. Retrying a saved Benefits action requires the purchase history entitlement." }
+                                    }
                                 }
                             }
                         }
@@ -8377,6 +9011,65 @@ pub fn BenefitRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
                 }
             }
         }
+    }
+}
+
+pub fn benefit_record_section_ok(section: &str) -> bool {
+    section.is_empty() || section == "overview"
+}
+
+pub fn benefit_record_list_path(holding_slug: &str) -> String {
+    format!("/holdings/{holding_slug}/people-organization/benefits")
+}
+
+fn benefit_record_denied(holding_slug: &str) -> Element {
+    let back = benefit_record_list_path(holding_slug);
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Benefit election", holding_slug)}
+            section { class: "ppl-card", aria_label: "Benefit election record",
+                {not_found("Benefit election")}
+                a { class: "ppl-btn ppl-btn-ghost", href: "{back}", "Back to benefits" }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BenefitRecordSection(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if benefit_record_section_ok(&section) {
+        BenefitRecord(port, holding_slug, id)
+    } else {
+        benefit_record_denied(&holding_slug)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BenefitRecordPane(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    BenefitRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn BenefitRecordPaneSection(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if benefit_record_section_ok(&section) {
+        BenefitRecordPane(port, holding_slug, id)
+    } else {
+        benefit_record_denied(&holding_slug)
     }
 }
 
@@ -8642,20 +9335,28 @@ pub fn plan_org_open(current: &Option<String>) -> Option<String> {
 
 #[allow(non_snake_case)]
 pub fn OrgDraftList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
         async move {
+            let fetched = *scope_sig.read();
             let key = mint_key_for("people-org-read").unwrap_or_default();
-            p.get_org_draft(&key).await
+            (fetched, p.get_org_draft(&key).await)
         }
     });
     let mut open_held = use_signal(|| None::<String>);
     let mut open_error = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        open_held.set(None);
+    }
     let second = port.clone();
     let opened = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match open_held.read().clone() {
                 Some(key) => {
                     let result = p.open_org_draft(&key).await;
@@ -8708,7 +9409,7 @@ pub fn OrgDraftList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
             style { "{CSS}" }
             {head("Organization drafts", &holding_slug)}
             section { class: "ppl-card", aria_label: "Organization drafts",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(workspace) => rsx! {
@@ -8787,14 +9488,17 @@ pub fn OrgDraftList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
 
 #[allow(non_snake_case)]
 pub fn OrgDraftRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
         async move {
+            let fetched = *scope_sig.read();
             let key = mint_key_for("people-org-read").unwrap_or_default();
-            p.get_org_draft_by_id(&want, &key).await
+            (fetched, p.get_org_draft_by_id(&want, &key).await)
         }
     });
     let mut reason_text = use_signal(String::new);
@@ -8805,6 +9509,7 @@ pub fn OrgDraftRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
     let saved = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match save_held.read().clone() {
                 Some(draft) => {
                     let result = p.save_org_draft(&draft.req, &draft.key).await;
@@ -8819,6 +9524,7 @@ pub fn OrgDraftRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
     let previewed = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match preview_held.read().clone() {
                 Some((req, key)) => {
                     let result = p.preview_org_draft(&req, &key).await;
@@ -8834,6 +9540,7 @@ pub fn OrgDraftRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
     let submitted = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let _ = *scope_sig.read();
             match submit_held.read().clone() {
                 Some(draft) => {
                     let result = p.submit_org_draft(&draft.req, &draft.key).await;
@@ -8845,10 +9552,18 @@ pub fn OrgDraftRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
     });
     let mut continue_held = use_signal(|| None::<OrgDraftContinueDraft>);
     let mut continue_error = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        save_held.set(None);
+        preview_held.set(None);
+        submit_held.set(None);
+        continue_held.set(None);
+    }
     let fifth = port.clone();
     let continued = use_resource(move || {
         let p = fifth.clone();
         async move {
+            let _ = *scope_sig.read();
             match continue_held.read().clone() {
                 Some(draft) => {
                     let result = p.continue_org_draft(&draft.req, &draft.key).await;
@@ -8863,7 +9578,7 @@ pub fn OrgDraftRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
         let mut r = record;
         r.restart();
     });
-    let detail_now = match view((*got).as_ref()) {
+    let detail_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(workspace) => workspace.draft.clone(),
         _ => None,
     };
@@ -8932,9 +9647,16 @@ pub fn OrgDraftRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
             let held_now = save_held.read().clone();
             match plan_org_draft_save(&held_now, &draft_val, &form_val, &action, &want_now) {
                 Some(draft) => {
-                    save_held.set(Some(draft));
-                    let mut r = saved_res;
-                    r.restart();
+                    let paired = (*saved_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        save_held.set(Some(draft));
+                        if same {
+                            let mut r = saved_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     save_error.set("Reload this draft before saving.".to_owned());
@@ -8981,9 +9703,16 @@ pub fn OrgDraftRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
             let held_now = submit_held.read().clone();
             match plan_org_draft_submit(&held_now, &draft_val, &preview_val, &want_now) {
                 Some(draft) => {
-                    submit_held.set(Some(draft));
-                    let mut r = submitted_res;
-                    r.restart();
+                    let paired = (*submitted_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        submit_held.set(Some(draft));
+                        if same {
+                            let mut r = submitted_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     submit_error.set("Preview this draft before submitting.".to_owned());
@@ -9006,9 +9735,16 @@ pub fn OrgDraftRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
             let held_now = continue_held.read().clone();
             match plan_org_draft_continue(&held_now, &draft_val, &want_now) {
                 Some(draft) => {
-                    continue_held.set(Some(draft));
-                    let mut r = continued_res;
-                    r.restart();
+                    let paired = (*continued_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        continue_held.set(Some(draft));
+                        if same {
+                            let mut r = continued_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     continue_error.set("Only submitted drafts can be continued.".to_owned());
@@ -9061,7 +9797,7 @@ pub fn OrgDraftRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
             style { "{CSS}" }
             {head("Organization draft", &holding_slug)}
             section { class: "ppl-card", aria_label: "Organization draft record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(workspace) => {
@@ -9520,10 +10256,12 @@ fn org_move_detail(m: &OrgMove) -> Element {
 
 #[allow(non_snake_case)]
 pub fn OrgMoveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
-        async move { p.list_org_moves().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.list_org_moves().await) }
     });
     let mut query = use_signal(String::new);
     let mut status_pick = use_signal(String::new);
@@ -9543,6 +10281,7 @@ pub fn OrgMoveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let previewed = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match preview_held.read().clone() {
                 Some(input) => {
                     let result = p.preview_org_move(&input).await;
@@ -9554,10 +10293,19 @@ pub fn OrgMoveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     });
     let mut submit_held = use_signal(|| None::<OrgMoveSubmitDraft>);
     let mut submit_note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        query.set(String::new());
+        status_pick.set(String::new());
+        page_no.set(0);
+        preview_held.set(None);
+        submit_held.set(None);
+    }
     let third = port.clone();
     let submitted = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match submit_held.read().clone() {
                 Some(draft) => {
                     let result = p.submit_org_move(&draft.req, &draft.key).await;
@@ -9568,7 +10316,7 @@ pub fn OrgMoveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         }
     });
     let got = loaded.read();
-    let moves_now = match view((*got).as_ref()) {
+    let moves_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(moves) => moves.clone(),
         _ => Vec::new(),
     };
@@ -9684,9 +10432,16 @@ pub fn OrgMoveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             let held_now = submit_held.read().clone();
             match plan_org_move_submit(&held_now, &input_val, &preview_val) {
                 Some(draft) => {
-                    submit_held.set(Some(draft));
-                    let mut r = submitted_res;
-                    r.restart();
+                    let paired = (*submitted_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        submit_held.set(Some(draft));
+                        if same {
+                            let mut r = submitted_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     submit_note.set("Preview this move before submitting.".to_owned());
@@ -9846,7 +10601,7 @@ pub fn OrgMoveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             }
             section { class: "ppl-card", aria_label: "Organization position moves",
                 h2 { class: "ppl-h2", "Position moves" }
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_list),
                     View::Ready(_) => rsx! {
@@ -9932,19 +10687,26 @@ pub fn OrgMoveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn OrgMoveRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_org_move(&want).await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_org_move(&want).await) }
     });
     let mut cancel_held = use_signal(|| None::<OrgMoveCancelDraft>);
     let mut cancel_note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        cancel_held.set(None);
+    }
     let second = port.clone();
     let cancelled = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match cancel_held.read().clone() {
                 Some(draft) => {
                     let result = p.cancel_org_move(&draft.req, &draft.key).await;
@@ -9959,7 +10721,7 @@ pub fn OrgMoveRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
         let mut r = record;
         r.restart();
     });
-    let detail_now = match view((*got).as_ref()) {
+    let detail_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(Some(m)) => Some(m.clone()),
         _ => None,
     };
@@ -9995,9 +10757,16 @@ pub fn OrgMoveRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
             let held_now = cancel_held.read().clone();
             match plan_org_move_cancel(&held_now, &move_val, &want_now) {
                 Some(draft) => {
-                    cancel_held.set(Some(draft));
-                    let mut r = cancelled_res;
-                    r.restart();
+                    let paired = (*cancelled_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        cancel_held.set(Some(draft));
+                        if same {
+                            let mut r = cancelled_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     cancel_note.set("Only a scheduled move can be cancelled.".to_owned());
@@ -10014,7 +10783,7 @@ pub fn OrgMoveRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
             style { "{CSS}" }
             {head("Organization position move", &holding_slug)}
             section { class: "ppl-card", aria_label: "Organization position move record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(m)) => {
@@ -10093,10 +10862,15 @@ pub fn can_manage_roster(data: &RosterData) -> bool {
 
 pub fn can_publish_roster(data: &RosterData) -> bool {
     can_manage_roster(data)
-        && data
-            .week
-            .as_ref()
-            .is_some_and(|week| week.state == "draft" && week.version >= 1)
+        && data.conflicts.is_empty()
+        && data.week.as_ref().is_some_and(|week| {
+            week.state == "draft"
+                && week.version >= 1
+                && data
+                    .shifts
+                    .iter()
+                    .any(|shift| shift.week_id == week.id && shift.state == "active")
+        })
 }
 
 pub fn can_cancel_roster_shift(data: &RosterData, shift: &RosterShift) -> bool {
@@ -10131,6 +10905,188 @@ pub fn roster_decide_actions(request: &RosterRequest) -> Vec<String> {
         .filter(|action| ROSTER_DECISIONS.contains(&action.as_str()))
         .cloned()
         .collect()
+}
+
+pub fn roster_shift_is_future(data: &RosterData, shift: &RosterShift) -> bool {
+    shift.starts_at > data.as_of
+}
+
+pub fn roster_available_shifts(data: &RosterData) -> Vec<RosterShift> {
+    data.shifts
+        .iter()
+        .filter(|shift| {
+            shift.state == "active"
+                && roster_shift_is_future(data, shift)
+                && data
+                    .weeks
+                    .iter()
+                    .any(|week| week.id == shift.week_id && week.state == "published")
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn roster_own_assignments(data: &RosterData) -> Vec<RosterAssignment> {
+    let Some(self_id) = data.self_person_id.as_deref() else {
+        return Vec::new();
+    };
+    let available = roster_available_shifts(data);
+    data.assignments
+        .iter()
+        .filter(|assignment| {
+            assignment.person_id == self_id
+                && assignment.state == "assigned"
+                && available.iter().any(|shift| shift.id == assignment.shift_id)
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn roster_shift_assigned_count(data: &RosterData, shift_id: &str) -> i64 {
+    data.assignments
+        .iter()
+        .filter(|assignment| assignment.shift_id == shift_id && assignment.state == "assigned")
+        .count() as i64
+}
+
+pub fn roster_request_targets(data: &RosterData, kind: &str) -> Vec<RosterShift> {
+    let own = roster_own_assignments(data);
+    roster_available_shifts(data)
+        .into_iter()
+        .filter(|shift| !own.iter().any(|assignment| assignment.shift_id == shift.id))
+        .filter(|shift| match kind {
+            "swap" => roster_shift_assigned_count(data, &shift.id) > 0,
+            "extra" | "move" => roster_shift_assigned_count(data, &shift.id) < shift.capacity,
+            _ => false,
+        })
+        .collect()
+}
+
+pub fn roster_swap_coworkers(data: &RosterData, target_shift_id: &str) -> Vec<RosterAssignment> {
+    let self_id = data.self_person_id.as_deref().unwrap_or("");
+    data.assignments
+        .iter()
+        .filter(|assignment| {
+            assignment.shift_id == target_shift_id
+                && assignment.state == "assigned"
+                && assignment.person_id != self_id
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn roster_shift_request_kinds(data: &RosterData, shift: &RosterShift) -> Vec<String> {
+    if !can_create_roster_request(data)
+        || shift.state != "active"
+        || !roster_shift_is_future(data, shift)
+        || !data
+            .weeks
+            .iter()
+            .any(|week| week.id == shift.week_id && week.state == "published")
+    {
+        return Vec::new();
+    }
+    if roster_shift_is_mine(data, &shift.id) {
+        return Vec::new();
+    }
+    let assigned = roster_shift_assigned_count(data, &shift.id);
+    let mut out = Vec::new();
+    if assigned < shift.capacity {
+        out.push("extra".to_owned());
+    }
+    if assigned > 0 && !roster_own_assignments(data).is_empty() {
+        out.push("swap".to_owned());
+    }
+    out
+}
+
+pub fn roster_shift_is_mine(data: &RosterData, shift_id: &str) -> bool {
+    match data.self_person_id.as_deref() {
+        Some(self_id) => data.assignments.iter().any(|assignment| {
+            assignment.shift_id == shift_id
+                && assignment.person_id == self_id
+                && assignment.state == "assigned"
+        }),
+        None => false,
+    }
+}
+
+pub fn roster_staff_setup_required(data: &RosterData) -> bool {
+    data.self_person_id.is_none()
+}
+
+pub fn roster_shift_label(data: &RosterData, shift_id: &str) -> String {
+    match data.shifts.iter().find(|shift| shift.id == shift_id) {
+        Some(shift) => format!(
+            "{} · {} · {}–{}{}",
+            shift.local_date,
+            shift.name,
+            shift.start_time,
+            shift.end_time,
+            if shift.end_time < shift.start_time {
+                " (+1 day)"
+            } else {
+                ""
+            }
+        ),
+        None => "Shift no longer available".to_owned(),
+    }
+}
+
+pub fn roster_conflict_text(data: &RosterData, conflict: &RosterConflict) -> String {
+    match &conflict.shift_id {
+        Some(shift_id) => format!(
+            "{} — {}",
+            roster_shift_label(data, shift_id),
+            conflict.message
+        ),
+        None => conflict.message.clone(),
+    }
+}
+
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let yoe = year - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let shifted = days + 719468;
+    let era = if shifted >= 0 {
+        shifted
+    } else {
+        shifted - 146096
+    } / 146097;
+    let doe = shifted - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+pub fn roster_week_shift(week_start: &str, delta_days: i64) -> Option<String> {
+    let text = week_start.trim();
+    if !valid_date(text) {
+        return None;
+    }
+    let mut parts = text.split('-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: i64 = parts.next()?.parse().ok()?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let shifted = days_from_civil(year, month, day) + delta_days;
+    let (year, month, day) = civil_from_days(shifted);
+    let out = format!("{year:04}-{month:02}-{day:02}");
+    valid_monday(&out).then_some(out)
 }
 
 pub fn shifts_of_week(data: &RosterData, week_id: &str) -> Vec<RosterShift> {
@@ -10179,13 +11135,19 @@ pub fn roster_shift_row(shift: &RosterShift, assignments: &[RosterAssignment]) -
             }
         })
         .collect();
+    let overnight = if shift.end_time < shift.start_time {
+        " (+1 day)"
+    } else {
+        ""
+    };
+    let end_text = format!("{}{}", shift.end_time, overnight);
     Row {
         id: shift.id.clone(),
         title: shift.name.clone(),
         sub: join_bits(&[
             &shift.local_date,
             &shift.start_time,
-            &shift.end_time,
+            &end_text,
             &shift.state,
             &assigned.join(", "),
         ]),
@@ -10696,14 +11658,19 @@ fn roster_text_field(
 
 #[allow(non_snake_case)]
 pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let mut query_held = use_signal(|| Some((String::new(), String::new())));
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
         async move {
+            let fetched = *scope_sig.read();
             match query_held.read().clone() {
-                Some((department, week)) => Some(p.get_roster(&department, &week).await),
-                None => None,
+                Some((department, week)) => {
+                    (fetched, Some(p.get_roster(&department, &week).await))
+                }
+                None => (fetched, None),
             }
         }
     });
@@ -10715,6 +11682,7 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let commanded = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match cmd_held.read().clone() {
                 Some(draft) => {
                     let result = p.command_roster(&draft.req, &draft.key).await;
@@ -10757,8 +11725,17 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let mut r_target_shift = use_signal(String::new);
     let mut r_target_assign = use_signal(String::new);
     let mut r_reason = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        cmd_held.set(None);
+        state_pick.set(String::new());
+        page_no.set(0);
+    }
     let got = loaded.read();
-    let paired = (*got).clone().flatten();
+    let paired = match (*got).clone() {
+        Some((tag, inner)) if tag == scope_now => inner,
+        _ => None,
+    };
     let loading = paired.is_none();
     let data_now: Option<RosterData> = match &paired {
         Some(Ok(data)) => Some(data.clone()),
@@ -10913,9 +11890,16 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             let held_now = cmd_held.read().clone();
             match plan_roster_template(&held_now, &form_val, data_ref) {
                 Some(draft) => {
-                    cmd_held.set(Some(draft));
-                    let mut r = commanded_res;
-                    r.restart();
+                    let paired = (*commanded_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        cmd_held.set(Some(draft));
+                        if same {
+                            let mut r = commanded_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     cmd_note.set(form_val.error().unwrap_or_else(|| {
@@ -10942,9 +11926,16 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                 let held_now = cmd_held.read().clone();
                 match plan_roster_week_create(&held_now, &form_val, data_ref) {
                     Some(draft) => {
-                        cmd_held.set(Some(draft));
-                        let mut r = commanded_res;
-                        r.restart();
+                        let paired = (*commanded_res.read()).clone().flatten();
+                        let replacing = held_now.as_ref() != Some(&draft);
+                        if !submit_blocked(&paired, &held_now, replacing) {
+                            let same = !replacing;
+                            cmd_held.set(Some(draft));
+                            if same {
+                                let mut r = commanded_res;
+                                r.restart();
+                            }
+                        }
                     }
                     None => {
                         cmd_note.set(form_val.error().unwrap_or_else(|| {
@@ -10969,9 +11960,16 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             let held_now = cmd_held.read().clone();
             match plan_roster_week_publish(&held_now, data_ref) {
                 Some(draft) => {
-                    cmd_held.set(Some(draft));
-                    let mut r = commanded_res;
-                    r.restart();
+                    let paired = (*commanded_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        cmd_held.set(Some(draft));
+                        if same {
+                            let mut r = commanded_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     cmd_note.set("Only a draft roster week can be published.".to_owned());
@@ -10996,9 +11994,16 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                 let held_now = cmd_held.read().clone();
                 match plan_roster_shift_save(&held_now, &form_val, data_ref) {
                     Some(draft) => {
-                        cmd_held.set(Some(draft));
-                        let mut r = commanded_res;
-                        r.restart();
+                        let paired = (*commanded_res.read()).clone().flatten();
+                        let replacing = held_now.as_ref() != Some(&draft);
+                        if !submit_blocked(&paired, &held_now, replacing) {
+                            let same = !replacing;
+                            cmd_held.set(Some(draft));
+                            if same {
+                                let mut r = commanded_res;
+                                r.restart();
+                            }
+                        }
                     }
                     None => {
                         cmd_note.set(form_val.error().unwrap_or_else(|| {
@@ -11024,9 +12029,16 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             let held_now = cmd_held.read().clone();
             match plan_roster_request_create(&held_now, &form_val, data_ref) {
                 Some(draft) => {
-                    cmd_held.set(Some(draft));
-                    let mut r = commanded_res;
-                    r.restart();
+                    let paired = (*commanded_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        cmd_held.set(Some(draft));
+                        if same {
+                            let mut r = commanded_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     cmd_note.set(form_val.error().unwrap_or_else(|| {
@@ -11056,9 +12068,16 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             let held_now = cmd_held.read().clone();
             match plan_roster_shift_cancel(&held_now, data_ref, shift, &reason_val) {
                 Some(draft) => {
-                    cmd_held.set(Some(draft));
-                    let mut r = commanded_res;
-                    r.restart();
+                    let paired = (*commanded_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        cmd_held.set(Some(draft));
+                        if same {
+                            let mut r = commanded_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     if data_ref
@@ -11095,9 +12114,16 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             let held_now = cmd_held.read().clone();
             match plan_roster_request_decide(&held_now, data_ref, request, &decision, &reason_val) {
                 Some(draft) => {
-                    cmd_held.set(Some(draft));
-                    let mut r = commanded_res;
-                    r.restart();
+                    let paired = (*commanded_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        cmd_held.set(Some(draft));
+                        if same {
+                            let mut r = commanded_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     if decision == "reject" && reason_val.trim().chars().count() < 3 {
@@ -11109,6 +12135,72 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             }
         })
     };
+    let navigate_week = {
+        let dept_val = if dept_text.read().trim().is_empty() {
+            dept_default.clone()
+        } else {
+            dept_text.read().clone()
+        };
+        let base_val = if valid_monday(week_text.read().trim()) {
+            week_text.read().clone()
+        } else {
+            week_start_default.clone()
+        };
+        let loaded_res = loaded;
+        Callback::new(move |delta: i64| {
+            if (*loaded_res.read()).is_none() {
+                return;
+            }
+            let Some(next_week) = roster_week_shift(&base_val, delta) else {
+                return;
+            };
+            cmd_note.set(String::new());
+            cmd_held.set(None);
+            week_text.set(next_week.clone());
+            query_held.set(Some((dept_val.clone(), next_week)));
+            let mut r = loaded_res;
+            r.restart();
+        })
+    };
+    let edit_shift = {
+        let data_val = data_now.clone();
+        Callback::new(move |shift_id: String| {
+            let Some(data_ref) = data_val.as_ref() else {
+                return;
+            };
+            let Some(shift) = data_ref.shifts.iter().find(|s| s.id == shift_id) else {
+                return;
+            };
+            s_week.set(shift.week_id.clone());
+            s_ver.set(
+                data_ref
+                    .weeks
+                    .iter()
+                    .find(|w| w.id == shift.week_id)
+                    .map(|w| w.version.to_string())
+                    .unwrap_or_default(),
+            );
+            s_id.set(shift.id.clone());
+            s_template.set(shift.template_id.clone().unwrap_or_default());
+            s_date.set(shift.local_date.clone());
+            s_name.set(shift.name.clone());
+            s_start.set(shift.start_time.clone());
+            s_end.set(shift.end_time.clone());
+            s_cap.set(shift.capacity.to_string());
+            let persons: Vec<String> = data_ref
+                .assignments
+                .iter()
+                .filter(|a| a.shift_id == shift.id && a.state == "assigned")
+                .map(|a| a.person_id.clone())
+                .collect();
+            s_persons.set(persons.join(","));
+            s_reason.set(String::new());
+        })
+    };
+    let request_shift = Callback::new(move |(shift_id, kind): (String, String)| {
+        r_kind.set(kind);
+        r_target_shift.set(shift_id);
+    });
     let clear_shift_filters = Callback::new(move |_: ()| {
         search_text.set(String::new());
         state_pick.set(String::new());
@@ -11172,6 +12264,78 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         .as_ref()
         .map(|week| format!("{} (version {})", week.state, week.version))
         .unwrap_or_default();
+    let dept_display = match &data_now {
+        Some(data) => match &data.department_id {
+            Some(id) => data
+                .departments
+                .iter()
+                .find(|dept| &dept.id == id)
+                .map(|dept| dept.name.clone())
+                .unwrap_or_else(|| id.clone()),
+            None => String::new(),
+        },
+        None => String::new(),
+    };
+    let departments_now = data_now
+        .as_ref()
+        .map(|data| data.departments.clone())
+        .unwrap_or_default();
+    let dept_options: Vec<Row> = departments_now
+        .iter()
+        .map(|dept| {
+            let label = match &dept.branch_name {
+                Some(branch) if !branch.trim().is_empty() => {
+                    format!("{branch} · {}", dept.name)
+                }
+                _ => dept.name.clone(),
+            };
+            Row {
+                id: dept.id.clone(),
+                title: label,
+                sub: String::new(),
+                amount: String::new(),
+            }
+        })
+        .collect();
+    let dept_effective = if dept_now.trim().is_empty() {
+        dept_default.clone()
+    } else {
+        dept_now.clone()
+    };
+    let timezone_text = week_default
+        .as_ref()
+        .map(|week| week.timezone.clone())
+        .unwrap_or_else(|| "Asia/Bangkok".to_owned());
+    let capacity_count: i64 = week_shifts.iter().map(|shift| shift.capacity).sum();
+    let assigned_count = assignments_now
+        .iter()
+        .filter(|a| {
+            a.state == "assigned" && week_shifts.iter().any(|shift| shift.id == a.shift_id)
+        })
+        .count();
+    let open_count = (capacity_count - assigned_count as i64).max(0);
+    let pending_count = data_now
+        .as_ref()
+        .map(|data| {
+            data.requests
+                .iter()
+                .filter(|r| r.state.starts_with("pending"))
+                .count()
+        })
+        .unwrap_or_default();
+    let publish_blocked = data_now.as_ref().is_some_and(|data| {
+        data.can_manage
+            && data.week.as_ref().is_some_and(|week| week.state == "draft")
+            && !can_publish_roster(data)
+    });
+    let own_assignments_now: Vec<RosterAssignment> = data_now
+        .as_ref()
+        .map(roster_own_assignments)
+        .unwrap_or_default();
+    let request_targets_now: Vec<RosterShift> = match &data_now {
+        Some(data) => roster_request_targets(data, &r_kind_now),
+        None => Vec::new(),
+    };
     rsx! {
         div { class: "ppl-root",
             style { "{CSS}" }
@@ -11179,7 +12343,24 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             section { class: "ppl-card", aria_label: "Load roster",
                 h2 { class: "ppl-h2", "Roster week" }
                 div { class: "ppl-fields",
-                    {roster_text_field("Department (optional)", "ppl-roster-dept", &dept_now, "text", "Department id", Callback::new(move |v: String| dept_text.set(v)))}
+                    if departments_now.is_empty() {
+                        {roster_text_field("Department (optional)", "ppl-roster-dept", &dept_now, "text", "Department id", Callback::new(move |v: String| dept_text.set(v)))}
+                    }
+                    if !departments_now.is_empty() {
+                        div { class: "ppl-field",
+                            label { class: "ppl-label", r#for: "ppl-roster-dept", "Department" }
+                            select {
+                                id: "ppl-roster-dept",
+                                class: "ppl-input",
+                                value: "{dept_effective}",
+                                onchange: move |event| dept_text.set(event.value()),
+                                option { value: "", "Default department" }
+                                for option in dept_options.clone() {
+                                    option { key: "{option.id}", value: "{option.id}", "{option.title}" }
+                                }
+                            }
+                        }
+                    }
                     {roster_text_field("Week Monday (optional)", "ppl-roster-week", &week_now, "text", "YYYY-MM-DD", Callback::new(move |v: String| week_text.set(v)))}
                 }
                 div { class: "ppl-form-actions",
@@ -11188,6 +12369,18 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                         disabled: loading,
                         onclick: move |_| load_now.call(()),
                         "Load roster"
+                    }
+                    button {
+                        class: "ppl-btn ppl-btn-ghost",
+                        disabled: loading,
+                        onclick: move |_| navigate_week.call(-7),
+                        "Previous week"
+                    }
+                    button {
+                        class: "ppl-btn ppl-btn-ghost",
+                        disabled: loading,
+                        onclick: move |_| navigate_week.call(7),
+                        "Next week"
                     }
                 }
             }
@@ -11204,10 +12397,14 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             if let Some(data) = &data_now {
                 section { class: "ppl-card", aria_label: "Roster summary",
                     dl { class: "ppl-fields",
-                        div { class: "ppl-field", dt { "Department" } dd { "{dept_default}" } }
+                        div { class: "ppl-field", dt { "Department" } dd { "{dept_display}" } }
                         div { class: "ppl-field", dt { "Week" } dd { "{data.week_start}" } }
                         div { class: "ppl-field", dt { "Week state" } dd { "{week_state_text}" } }
+                        div { class: "ppl-field", dt { "Timezone" } dd { "{timezone_text}" } }
                         div { class: "ppl-field", dt { "Shifts" } dd { "{week_shifts.len()}" } }
+                        div { class: "ppl-field", dt { "Assigned slots" } dd { "{assigned_count} / {capacity_count}" } }
+                        div { class: "ppl-field", dt { "Open slots" } dd { "{open_count}" } }
+                        div { class: "ppl-field", dt { "Pending requests" } dd { "{pending_count}" } }
                         div { class: "ppl-field", dt { "Requests" } dd { "{data.requests.len()}" } }
                         div { class: "ppl-field", dt { "Access" } dd {
                             if data.can_manage {
@@ -11232,12 +12429,20 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                             }
                         }
                     }
+                    if publish_blocked {
+                        p { class: "ppl-muted", "Add at least one active shift and clear coverage conflicts before publishing this draft week." }
+                    }
                     if !data.conflicts.is_empty() {
                         div { class: "ppl-notice", role: "alert",
                             for conflict in data.conflicts.clone() {
-                                p { key: "{conflict.message}", class: "ppl-muted", "{conflict.message}" }
+                                p { key: "{conflict.message}-{conflict.shift_id.clone().unwrap_or_default()}-{conflict.person_id.clone().unwrap_or_default()}", class: "ppl-muted", "{roster_conflict_text(data, &conflict)}" }
                             }
                         }
+                    }
+                }
+                if data.department_id.is_none() {
+                    section { class: "ppl-card", aria_label: "Roster department",
+                        p { class: "ppl-muted", "No roster department available. An active staff profile and department placement are required to see your schedule." }
                     }
                 }
                 if can_manage_roster(data) {
@@ -11313,9 +12518,15 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                             }
                         }
                     }
-                } else if !data.can_manage {
+                } else if !can_manage_roster(data) {
                     section { class: "ppl-card", aria_label: "Roster access",
-                        p { class: "ppl-muted", "Managing this roster needs roster.manage access. Your visible weeks and requests stay available." }
+                        p { class: "ppl-muted",
+                            if data.can_manage {
+                                "New roster work is unavailable under the current package. Existing shifts can still be reviewed and settled where shown."
+                            } else {
+                                "Managing this roster needs roster.manage access. Your visible weeks and requests stay available."
+                            }
+                        }
                     }
                 }
                 section { class: "ppl-card", aria_label: "Roster shifts",
@@ -11387,6 +12598,13 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                         for shift in shift_page.clone() {
                             {
                                 let row = roster_shift_row(&shift, &assignments_now);
+                                let can_edit = can_manage_roster(data)
+                                    && shift.state == "active"
+                                    && roster_shift_is_future(data, &shift);
+                                let request_kinds = roster_shift_request_kinds(data, &shift);
+                                let shift_id = shift.id.clone();
+                                let edit_shift_id = shift_id.clone();
+                                let is_mine = roster_shift_is_mine(data, &shift.id);
                                 rsx! {
                                     div { key: "{shift.id}", class: "ppl-row",
                                         span {
@@ -11394,12 +12612,42 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                                             span { class: "ppl-row-sub", "{row.sub}" }
                                         }
                                         span { class: "ppl-row-amount", "{row.amount}" }
-                                        if can_cancel_roster_shift(data, &shift) {
+                                        if is_mine {
+                                            span { class: "ppl-row-sub", "Assigned to you" }
+                                        }
+                                        if can_edit {
                                             button {
                                                 class: "ppl-btn ppl-btn-ghost",
                                                 disabled: cmd_busy,
-                                                onclick: move |_| cancel_shift.call(shift.id.clone()),
+                                                onclick: move |_| edit_shift.call(edit_shift_id.clone()),
+                                                "Edit shift"
+                                            }
+                                        }
+                                        if can_cancel_roster_shift(data, &shift) && roster_shift_is_future(data, &shift) {
+                                            button {
+                                                class: "ppl-btn ppl-btn-ghost",
+                                                disabled: cmd_busy,
+                                                onclick: move |_| cancel_shift.call(shift_id.clone()),
                                                 "Cancel shift"
+                                            }
+                                        }
+                                        for kind in request_kinds.clone() {
+                                            {
+                                                let shift_id = shift.id.clone();
+                                                let label = if kind == "swap" {
+                                                    "Request swap"
+                                                } else {
+                                                    "Request slot"
+                                                };
+                                                rsx! {
+                                                    button {
+                                                        key: "{kind}",
+                                                        class: "ppl-btn ppl-btn-ghost",
+                                                        disabled: cmd_busy,
+                                                        onclick: move |_| request_shift.call((shift_id.clone(), kind.clone())),
+                                                        "{label}"
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -11411,6 +12659,9 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                 }
                 section { class: "ppl-card", aria_label: "Roster requests",
                     h2 { class: "ppl-h2", "Requests" }
+                    if roster_staff_setup_required(data) {
+                        p { class: "ppl-muted", "HR setup required: link your account to an active Engagement and department in People settings to request roster changes." }
+                    }
                     if data.requests.is_empty() {
                         p { class: "ppl-muted", "No roster requests yet." }
                     }
@@ -11422,11 +12673,27 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                             for request in data.requests.clone() {
                                 {
                                     let actions = roster_decide_actions(&request);
+                                    let source_label = request
+                                        .source_assignment_id
+                                        .as_ref()
+                                        .and_then(|aid| {
+                                            data.assignments.iter().find(|a| &a.id == aid)
+                                        })
+                                        .map(|a| roster_shift_label(data, &a.shift_id))
+                                        .unwrap_or_default();
+                                    let request_sub = join_bits(&[
+                                        &request.requester_name,
+                                        request.coworker_name.as_deref().unwrap_or(""),
+                                        &source_label,
+                                        &roster_shift_label(data, &request.target_shift_id),
+                                        &request.reason,
+                                        &request.decision_note,
+                                    ]);
                                     rsx! {
                                         div { key: "{request.id}", class: "ppl-row",
                                             span {
                                                 span { class: "ppl-row-title", "{request.kind} · {request.state}" }
-                                                span { class: "ppl-row-sub", "{request.requester_name} → {request.target_shift_id} · {request.reason}" }
+                                                span { class: "ppl-row-sub", "{request_sub}" }
                                             }
                                             span { class: "ppl-row-amount", "v{request.version}" }
                                             for action in actions {
@@ -11460,14 +12727,20 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                                     value: "{r_kind_now}",
                                     onchange: move |event| r_kind.set(event.value()),
                                     option { value: "extra", "Extra shift" }
-                                    option { value: "move", "Move" }
-                                    option { value: "swap", "Swap" }
+                                    option { value: "move", disabled: own_assignments_now.is_empty(), "Move" }
+                                    option { value: "swap", disabled: own_assignments_now.is_empty(), "Swap" }
                                 }
                             }
                             {roster_text_field("Source assignment id", "ppl-roster-r-source", &r_source_now, "text", "", Callback::new(move |v: String| r_source.set(v)))}
                             {roster_text_field("Target shift id", "ppl-roster-r-target-shift", &r_target_shift_now, "text", "", Callback::new(move |v: String| r_target_shift.set(v)))}
                             {roster_text_field("Target assignment id (swap)", "ppl-roster-r-target-assign", &r_target_assign_now, "text", "", Callback::new(move |v: String| r_target_assign.set(v)))}
                             {roster_text_field("Reason", "ppl-roster-r-reason", &r_reason_now, "text", "", Callback::new(move |v: String| r_reason.set(v)))}
+                        }
+                        if request_targets_now.is_empty() {
+                            p { class: "ppl-muted", "No eligible shifts are available in the surrounding weeks." }
+                        }
+                        if !request_targets_now.is_empty() {
+                            p { class: "ppl-muted", "{request_targets_now.len()} eligible shifts for this request kind." }
                         }
                         div { class: "ppl-form-actions",
                             button {
@@ -11479,7 +12752,7 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                         }
                     }
                 }
-                if !template_rows_now.is_empty() {
+                if data.can_manage && !template_rows_now.is_empty() {
                     section { class: "ppl-card", aria_label: "Shift templates",
                         h2 { class: "ppl-h2", "Templates" }
                         div { class: "ppl-rows",
@@ -11510,7 +12783,7 @@ pub fn RosterList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                         }
                     }
                 }
-                if !data.coverage_gaps.is_empty() {
+                if data.can_manage && !data.coverage_gaps.is_empty() {
                     section { class: "ppl-card", aria_label: "Coverage gaps",
                         h2 { class: "ppl-h2", "Coverage gaps" }
                         div { class: "ppl-rows",
@@ -11858,10 +13131,12 @@ pub fn plan_relationship_apply(
 
 #[allow(non_snake_case)]
 pub fn RelationshipsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
-        async move { p.get_relationships().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_relationships().await) }
     });
     let mut query = use_signal(String::new);
     let mut class_pick = use_signal(String::new);
@@ -11885,6 +13160,7 @@ pub fn RelationshipsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Ele
     let previewed = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match preview_held.read().clone() {
                 Some(change) => {
                     let result = p.preview_relationship(&change).await;
@@ -11896,10 +13172,19 @@ pub fn RelationshipsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Ele
     });
     let mut submit_held = use_signal(|| None::<RelationshipApplyDraft>);
     let mut submit_note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        query.set(String::new());
+        class_pick.set(String::new());
+        page_no.set(0);
+        preview_held.set(None);
+        submit_held.set(None);
+    }
     let third = port.clone();
     let submitted = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match submit_held.read().clone() {
                 Some(draft) => {
                     let result = p.apply_relationship(&draft.req, &draft.key).await;
@@ -11910,7 +13195,7 @@ pub fn RelationshipsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Ele
         }
     });
     let got = loaded.read();
-    let snapshot_now = match view((*got).as_ref()) {
+    let snapshot_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(snapshot) => Some(snapshot.clone()),
         _ => None,
     };
@@ -12039,9 +13324,16 @@ pub fn RelationshipsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Ele
             let held_now = submit_held.read().clone();
             match plan_relationship_apply(&held_now, &change_val, &preview_val) {
                 Some(draft) => {
-                    submit_held.set(Some(draft));
-                    let mut r = submitted_res;
-                    r.restart();
+                    let paired = (*submitted_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        submit_held.set(Some(draft));
+                        if same {
+                            let mut r = submitted_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     submit_note.set("Preview this change before applying.".to_owned());
@@ -12259,7 +13551,7 @@ pub fn RelationshipsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Ele
             }
             section { class: "ppl-card", aria_label: "People relationships",
                 h2 { class: "ppl-h2", "Subjects" }
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_list),
                     View::Ready(_) => rsx! {
@@ -12814,16 +14106,24 @@ fn hire_workspace_detail(workspace: &HireWorkspace) -> Element {
 
 #[allow(non_snake_case)]
 pub fn HireHandoffList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
-        async move { p.list_hire_handoffs().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.list_hire_handoffs().await) }
     });
     let mut query = use_signal(String::new);
     let mut status_pick = use_signal(String::new);
     let mut page_no = use_signal(|| 0usize);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        query.set(String::new());
+        status_pick.set(String::new());
+        page_no.set(0);
+    }
     let got = loaded.read();
-    let rows_now = match view((*got).as_ref()) {
+    let rows_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(rows) => rows.clone(),
         _ => Vec::new(),
     };
@@ -12863,7 +14163,7 @@ pub fn HireHandoffList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
                     class: "ppl-muted",
                     "Review each accepted offer, choose a company pay group, and consume it into HR onboarding once. The original handoff and its consumption receipt stay immutable."
                 }
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_list),
                     View::Ready(_) => rsx! {
@@ -12949,12 +14249,14 @@ pub fn HireHandoffList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
 
 #[allow(non_snake_case)]
 pub fn HireHandoffRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_hire_workspace(&want).await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_hire_workspace(&want).await) }
     });
     let mut pg_name = use_signal(String::new);
     let mut pg_country = use_signal(|| "TH".to_owned());
@@ -12968,6 +14270,7 @@ pub fn HireHandoffRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: St
     let created = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match pg_held.read().clone() {
                 Some(draft) => {
                     let result = p.create_hire_pay_group(&draft.req, &draft.key).await;
@@ -12983,10 +14286,16 @@ pub fn HireHandoffRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: St
     let mut cs_evidence = use_signal(String::new);
     let mut cs_held = use_signal(|| None::<HireConsumeDraft>);
     let mut cs_note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        pg_held.set(None);
+        cs_held.set(None);
+    }
     let third = port.clone();
     let consumed = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match cs_held.read().clone() {
                 Some(draft) => {
                     let result = p.consume_hire_handoff(&draft.req, &draft.key).await;
@@ -13001,7 +14310,7 @@ pub fn HireHandoffRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: St
         let mut r = record;
         r.restart();
     });
-    let workspace_now = match view((*got).as_ref()) {
+    let workspace_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
@@ -13062,9 +14371,16 @@ pub fn HireHandoffRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: St
             let pg_held_now = pg_held.read().clone();
             match plan_hire_pay_group_create(&pg_held_now, &found, &form) {
                 Some(draft) => {
-                    pg_held.set(Some(draft));
-                    let mut r = created_res;
-                    r.restart();
+                    let paired = (*created_res.read()).clone().flatten();
+                    let replacing = pg_held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &pg_held_now, replacing) {
+                        let same = !replacing;
+                        pg_held.set(Some(draft));
+                        if same {
+                            let mut r = created_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     form.currency = found.handoff.currency.clone();
@@ -13096,9 +14412,16 @@ pub fn HireHandoffRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: St
             let cs_held_now = cs_held.read().clone();
             match plan_hire_consume(&cs_held_now, &found, &form) {
                 Some(draft) => {
-                    cs_held.set(Some(draft));
-                    let mut r = consumed_res;
-                    r.restart();
+                    let paired = (*consumed_res.read()).clone().flatten();
+                    let replacing = cs_held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &cs_held_now, replacing) {
+                        let same = !replacing;
+                        cs_held.set(Some(draft));
+                        if same {
+                            let mut r = consumed_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     cs_note.set(
@@ -13132,7 +14455,7 @@ pub fn HireHandoffRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: St
             style { "{CSS}" }
             {head("Accepted offer onboarding", &holding_slug)}
             section { class: "ppl-card", aria_label: "Hire handoff record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(found) => {
@@ -13366,6 +14689,7 @@ pub fn HireHandoffRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::port::Fut;
 
     fn facts(status: &str, engagement_status: Option<&str>) -> PersonDirectoryFacts {
         PersonDirectoryFacts {
@@ -13408,6 +14732,326 @@ mod tests {
             currency: "THB".to_owned(),
             ..PersonForm::default()
         }
+    }
+
+    #[test]
+    fn scoped_view_hides_detail_from_previous_scope() {
+        let person = Person {
+            id: "person-1".to_owned(),
+            name: "Ada Lovelace".to_owned(),
+            email: "ada@example.com".to_owned(),
+            job_title: "Engineer".to_owned(),
+            branch: "Bangkok".to_owned(),
+            state: "active".to_owned(),
+        };
+        let stale = (7usize, Ok(Some(person.clone())));
+        assert!(matches!(scoped_view(Some(&stale), 9), View::Wait));
+        let fresh = (9usize, Ok(Some(person)));
+        assert!(
+            matches!(scoped_view(Some(&fresh), 9), View::Ready(Some(found)) if found.id == "person-1")
+        );
+        let failed = (9usize, Err(PeopleError::NotFound));
+        assert!(matches!(
+            scoped_view::<Option<Person>>(Some(&failed), 9),
+            View::Fail(PeopleError::NotFound)
+        ));
+        let stale_fail = (7usize, Err(PeopleError::NotFound));
+        assert!(matches!(scoped_view::<Option<Person>>(Some(&stale_fail), 9), View::Wait));
+        assert!(matches!(
+            scoped_view::<Option<Person>>(None, 9),
+            View::Wait
+        ));
+    }
+
+    #[test]
+    fn topic_view_hides_previous_scope_and_topic() {
+        let data = HrTopicData {
+            topic: "levels".to_owned(),
+            rows: Vec::new(),
+        };
+        let fresh = Some((9usize, "levels".to_owned(), Ok(data.clone())));
+        assert!(
+            matches!(topic_view(&fresh, 9, "levels"), Some(Ok(found)) if found.topic == "levels")
+        );
+        let stale_scope = Some((7usize, "levels".to_owned(), Ok(data.clone())));
+        assert!(topic_view(&stale_scope, 9, "levels").is_none());
+        let stale_topic = Some((9usize, "pay".to_owned(), Ok(data)));
+        assert!(topic_view(&stale_topic, 9, "levels").is_none());
+        let failed = Some((9usize, "levels".to_owned(), Err(PeopleError::NotFound)));
+        assert!(matches!(
+            topic_view(&failed, 9, "levels"),
+            Some(Err(PeopleError::NotFound))
+        ));
+        let stale_fail = Some((7usize, "pay".to_owned(), Err(PeopleError::NotFound)));
+        assert!(topic_view(&stale_fail, 9, "levels").is_none());
+        let none = None;
+        assert!(topic_view(&none, 9, "levels").is_none());
+    }
+
+    #[test]
+    fn explorer_view_hides_previous_scope_and_selection() {
+        let detail = ExplorerDetail {
+            kind: "person".to_owned(),
+            id: "p1".to_owned(),
+            tab: "Profile".to_owned(),
+            tabs: Vec::new(),
+        };
+        let fresh = Some((
+            9usize,
+            "person".to_owned(),
+            "p1".to_owned(),
+            "Profile".to_owned(),
+            Ok(detail.clone()),
+        ));
+        assert!(
+            matches!(explorer_view(&fresh, 9, "person", "p1", "Profile"), Some(Ok(found)) if found.id == "p1")
+        );
+        let stale_scope = Some((
+            7usize,
+            "person".to_owned(),
+            "p1".to_owned(),
+            "Profile".to_owned(),
+            Ok(detail.clone()),
+        ));
+        assert!(explorer_view(&stale_scope, 9, "person", "p1", "Profile").is_none());
+        let stale_item = Some((
+            9usize,
+            "person".to_owned(),
+            "p2".to_owned(),
+            "Profile".to_owned(),
+            Ok(detail.clone()),
+        ));
+        assert!(explorer_view(&stale_item, 9, "person", "p1", "Profile").is_none());
+        let stale_tab = Some((
+            9usize,
+            "person".to_owned(),
+            "p1".to_owned(),
+            "Pay".to_owned(),
+            Ok(detail.clone()),
+        ));
+        assert!(explorer_view(&stale_tab, 9, "person", "p1", "Profile").is_none());
+        let stale_kind = Some((
+            9usize,
+            "position".to_owned(),
+            "p1".to_owned(),
+            "Profile".to_owned(),
+            Ok(detail),
+        ));
+        assert!(explorer_view(&stale_kind, 9, "person", "p1", "Profile").is_none());
+        let failed = Some((
+            9usize,
+            "person".to_owned(),
+            "p1".to_owned(),
+            "Profile".to_owned(),
+            Err(PeopleError::NotFound),
+        ));
+        assert!(matches!(
+            explorer_view(&failed, 9, "person", "p1", "Profile"),
+            Some(Err(PeopleError::NotFound))
+        ));
+        let stale_fail = Some((
+            7usize,
+            "person".to_owned(),
+            "p2".to_owned(),
+            "Profile".to_owned(),
+            Err(PeopleError::NotFound),
+        ));
+        assert!(explorer_view(&stale_fail, 9, "person", "p1", "Profile").is_none());
+        let none = None;
+        assert!(explorer_view(&none, 9, "person", "p1", "Profile").is_none());
+    }
+
+    #[test]
+    fn profile_scoped_view_hides_previous_scope_and_person() {
+        let profile = PersonProfile {
+            person_id: "person-1".to_owned(),
+            engagement_id: "engagement-1".to_owned(),
+            tabs: vec!["Profile".to_owned()],
+            fields: Some(ProfileFields {
+                name: "Ada Lovelace".to_owned(),
+                email: "ada@example.com".to_owned(),
+                work_email: String::new(),
+                phone: "555-0100".to_owned(),
+                work_phone: String::new(),
+                job_title: "Engineer".to_owned(),
+                worker_type: "employee".to_owned(),
+                employment_type: "salaried".to_owned(),
+                start_date: "2026-01-01".to_owned(),
+                end_date: String::new(),
+                level_name: String::new(),
+                engagement_status: "active".to_owned(),
+            }),
+        };
+        let fresh = Some((9usize, "person-1".to_owned(), Ok(profile.clone())));
+        assert!(
+            matches!(profile_scoped_view(&fresh, 9, "person-1"), Some(Ok(found)) if found.fields.as_ref().map(|f| f.phone.as_str()) == Some("555-0100"))
+        );
+        let stale_scope = Some((7usize, "person-1".to_owned(), Ok(profile.clone())));
+        assert!(profile_scoped_view(&stale_scope, 9, "person-1").is_none());
+        let stale_person = Some((9usize, "person-2".to_owned(), Ok(profile.clone())));
+        assert!(profile_scoped_view(&stale_person, 9, "person-1").is_none());
+        let denied = Some((
+            9usize,
+            "person-1".to_owned(),
+            Err(PeopleError::Unauthorized),
+        ));
+        assert!(matches!(
+            profile_scoped_view(&denied, 9, "person-1"),
+            Some(Err(PeopleError::Unauthorized))
+        ));
+        let stale_denied = Some((
+            7usize,
+            "person-1".to_owned(),
+            Err(PeopleError::Unauthorized),
+        ));
+        assert!(profile_scoped_view(&stale_denied, 9, "person-1").is_none());
+        let none: Option<(usize, String, Result<PersonProfile, PeopleError>)> = None;
+        assert!(profile_scoped_view(&none, 9, "person-1").is_none());
+    }
+
+    struct ScopePort;
+
+    impl PeoplePort for ScopePort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+    }
+
+    #[test]
+    fn port_scope_retains_binding_against_address_reuse() {
+        let person = Person {
+            id: "person-1".to_owned(),
+            name: "Ada Lovelace".to_owned(),
+            email: "ada@example.com".to_owned(),
+            job_title: "Engineer".to_owned(),
+            branch: "Bangkok".to_owned(),
+            state: "active".to_owned(),
+        };
+        let first: Arc<dyn PeoplePort> = Arc::new(ScopePort);
+        let alias = Arc::clone(&first);
+        let stale = port_scope(&first);
+        assert_eq!(stale, port_scope(&alias));
+        drop(first);
+        drop(alias);
+        let second: Arc<dyn PeoplePort> = Arc::new(ScopePort);
+        let fresh = port_scope(&second);
+        assert_eq!(fresh, port_scope(&second));
+        assert_ne!(stale, fresh);
+        let stale_view = (stale, Ok(Some(person.clone())));
+        assert!(matches!(
+            scoped_view(Some(&stale_view), fresh),
+            View::Wait
+        ));
+        let fresh_view = (fresh, Ok(Some(person)));
+        assert!(matches!(
+            scoped_view(Some(&fresh_view), fresh),
+            View::Ready(Some(found)) if found.id == "person-1"
+        ));
+    }
+
+    #[test]
+    fn port_scope_does_not_retain_old_port() {
+        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Arc<dyn PeoplePort>>();
+        assert_send_sync::<Weak<dyn PeoplePort>>();
+
+        struct DropPort(Arc<AtomicBool>);
+
+        impl Drop for DropPort {
+            fn drop(&mut self) {
+                self.0.store(true, AtomicOrdering::SeqCst);
+            }
+        }
+
+        impl PeoplePort for DropPort {
+            fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+                Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+            }
+
+            fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+                Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+            }
+
+            fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+                Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+            }
+
+            fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+                Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+            }
+        }
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let first: Arc<dyn PeoplePort> = Arc::new(DropPort(Arc::clone(&dropped)));
+        let alias = Arc::clone(&first);
+        let stale = port_scope(&first);
+        assert_eq!(stale, port_scope(&alias));
+        assert!(!dropped.load(AtomicOrdering::SeqCst));
+        drop(alias);
+        assert!(!dropped.load(AtomicOrdering::SeqCst));
+        drop(first);
+        assert!(dropped.load(AtomicOrdering::SeqCst));
+        let second: Arc<dyn PeoplePort> = Arc::new(ScopePort);
+        let fresh = port_scope(&second);
+        assert_ne!(stale, fresh);
+        assert_eq!(fresh, port_scope(&second));
+    }
+
+    #[test]
+    fn port_scope_tracks_stamp_change_on_same_arc() {
+        struct StampPort(Mutex<String>);
+
+        impl PeoplePort for StampPort {
+            fn scope_stamp(&self) -> String {
+                self.0.lock().map(|value| value.clone()).unwrap_or_default()
+            }
+
+            fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+                Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+            }
+
+            fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+                Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+            }
+
+            fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+                Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+            }
+
+            fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+                Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+            }
+        }
+
+        let mock_a: Arc<dyn PeoplePort> = Arc::new(ScopePort);
+        let mock_b: Arc<dyn PeoplePort> = Arc::new(ScopePort);
+        assert_ne!(port_scope(&mock_a), port_scope(&mock_b));
+
+        let stamped = Arc::new(StampPort(Mutex::new("co1".to_owned())));
+        let port: Arc<dyn PeoplePort> = stamped.clone();
+        let alias = Arc::clone(&port);
+        let first = port_scope(&port);
+        assert_eq!(first, port_scope(&alias));
+        *stamped.0.lock().unwrap() = "co2".to_owned();
+        let second = port_scope(&port);
+        assert_ne!(first, second);
+        assert_eq!(second, port_scope(&port));
+        let reply = (first, Ok(PersonPage { items: Vec::new() }));
+        assert!(matches!(scoped_view(Some(&reply), second), View::Wait));
     }
 
     #[test]
@@ -13478,6 +15122,31 @@ mod tests {
         let mut invalid = valid_form();
         invalid.email = "bad".to_owned();
         assert!(plan_person_create(&None, &invalid).is_none());
+    }
+
+    #[test]
+    fn submit_blocked_unknown_outcome() {
+        let held = Some("a".to_owned());
+        assert!(!submit_blocked::<String, String>(&None, &None, true));
+        assert!(submit_blocked::<String, String>(&None, &held, false));
+        let unknown: Option<(String, Result<String, PeopleError>)> =
+            Some(("a".to_owned(), Err(PeopleError::Unavailable("x".to_owned()))));
+        assert!(submit_blocked(&unknown, &held, true));
+        assert!(!submit_blocked(&unknown, &held, false));
+        let invalid: Option<(String, Result<String, PeopleError>)> =
+            Some(("a".to_owned(), Err(PeopleError::Invalid("x".to_owned()))));
+        assert!(!submit_blocked(&invalid, &held, true));
+        let expired: Option<(String, Result<String, PeopleError>)> =
+            Some(("a".to_owned(), Err(PeopleError::Unauthorized)));
+        assert!(!submit_blocked(&expired, &held, true));
+        let done = Some(("a".to_owned(), Ok("done".to_owned())));
+        assert!(!submit_blocked(&done, &held, true));
+        let stale = Some(("b".to_owned(), Ok("done".to_owned())));
+        assert!(submit_blocked(&stale, &held, true));
+        assert!(submit_blocked(&stale, &held, false));
+        let missing: Option<(String, Result<String, PeopleError>)> =
+            Some(("a".to_owned(), Err(PeopleError::NotFound)));
+        assert!(!submit_blocked(&missing, &held, true));
     }
 
     #[test]
@@ -14472,10 +16141,12 @@ fn advance_detail(item: &AdvanceItem) -> Element {
 
 #[allow(non_snake_case)]
 pub fn AdvanceList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
-        async move { p.list_advances().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.list_advances().await) }
     });
     let mut query = use_signal(String::new);
     let mut state_pick = use_signal(String::new);
@@ -14487,10 +16158,18 @@ pub fn AdvanceList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let mut f_reason = use_signal(String::new);
     let mut held = use_signal(|| None::<AdvanceRequestDraft>);
     let mut note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        query.set(String::new());
+        state_pick.set(String::new());
+        page_no.set(0);
+        held.set(None);
+    }
     let second = port.clone();
     let sent = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match held.read().clone() {
                 Some(draft) => {
                     let result = p.request_advance(&draft.req, &draft.key).await;
@@ -14501,7 +16180,7 @@ pub fn AdvanceList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         }
     });
     let got = loaded.read();
-    let workspace_now = match view((*got).as_ref()) {
+    let workspace_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
@@ -14574,9 +16253,16 @@ pub fn AdvanceList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             let held_now = held.read().clone();
             match plan_advance_request(&held_now, &found, &form) {
                 Some(draft) => {
-                    held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     note.set(
@@ -14600,7 +16286,7 @@ pub fn AdvanceList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             section { class: "ppl-card", aria_label: "Payroll advances",
                 h2 { class: "ppl-h2", "Payroll advances" }
                 p { class: "ppl-muted", "Request an advance against confirmed pay, then a different payroll approver decides it. Approved advances repay in monthly installments from the first deduction period." }
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_list),
                     View::Ready(_) => rsx! {
@@ -14765,19 +16451,26 @@ pub fn AdvanceList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn AdvanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
-        async move { p.list_advances().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.list_advances().await) }
     });
     let mut f_action = use_signal(|| "approve".to_owned());
     let mut f_reason = use_signal(String::new);
     let mut held = use_signal(|| None::<AdvanceDecideDraft>);
     let mut note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        held.set(None);
+    }
     let second = port.clone();
     let sent = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match held.read().clone() {
                 Some(draft) => {
                     let result = p.decide_advance(&draft.req, &draft.key).await;
@@ -14788,7 +16481,7 @@ pub fn AdvanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
         }
     });
     let got = loaded.read();
-    let workspace_now = match view((*got).as_ref()) {
+    let workspace_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
@@ -14833,9 +16526,16 @@ pub fn AdvanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
             let held_now = held.read().clone();
             match plan_advance_decide(&held_now, &item, &form) {
                 Some(draft) => {
-                    held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     note.set(
@@ -14854,7 +16554,7 @@ pub fn AdvanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String
             style { "{CSS}" }
             {head("Payroll advance", &holding_slug)}
             section { class: "ppl-card", aria_label: "Payroll advance record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(_) => rsx! {
@@ -15322,15 +17022,17 @@ fn recovery_detail(item: &RecoveryItem, events: usize) -> Element {
 
 #[allow(non_snake_case)]
 pub fn RecoveryList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
-        async move { p.list_recoveries().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.list_recoveries().await) }
     });
     let second = port.clone();
     let runs_loaded = use_resource(move || {
         let p = second.clone();
-        async move { p.list_runs().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.list_runs().await) }
     });
     let mut query = use_signal(String::new);
     let mut state_pick = use_signal(String::new);
@@ -15345,10 +17047,18 @@ pub fn RecoveryList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
     let mut f_evidence = use_signal(String::new);
     let mut held = use_signal(|| None::<RecoveryRequestDraft>);
     let mut note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        query.set(String::new());
+        state_pick.set(String::new());
+        page_no.set(0);
+        held.set(None);
+    }
     let third = port.clone();
     let sent = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match held.read().clone() {
                 Some(draft) => {
                     let result = p.request_recovery(&draft.req, &draft.key).await;
@@ -15359,12 +17069,12 @@ pub fn RecoveryList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
         }
     });
     let got = loaded.read();
-    let workspace_now = match view((*got).as_ref()) {
+    let workspace_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
     let got_runs = runs_loaded.read();
-    let runs_now = match view((*got_runs).as_ref()) {
+    let runs_now = match scoped_view((*got_runs).as_ref(), scope_now) {
         View::Ready(page) => page.items.clone(),
         _ => Vec::new(),
     };
@@ -15440,9 +17150,16 @@ pub fn RecoveryList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
             let held_now = held.read().clone();
             match plan_recovery_request(&held_now, &runs_snap, &form) {
                 Some(draft) => {
-                    held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     note.set(
@@ -15475,7 +17192,7 @@ pub fn RecoveryList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
                 if let Some(policy) = &policy_text {
                     p { class: "ppl-muted", "Policy {policy}" }
                 }
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_list),
                     View::Ready(_) => rsx! {
@@ -15668,10 +17385,12 @@ pub fn RecoveryList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
 
 #[allow(non_snake_case)]
 pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
-        async move { p.list_recoveries().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.list_recoveries().await) }
     });
     let mut c_action = use_signal(|| "consent".to_owned());
     let mut c_name = use_signal(String::new);
@@ -15683,6 +17402,7 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
     let c_sent = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match c_held.read().clone() {
                 Some(draft) => {
                     let result = p.consent_recovery(&draft.req, &draft.key).await;
@@ -15702,6 +17422,7 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
     let r_sent = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match r_held.read().clone() {
                 Some(draft) => {
                     let result = p.review_recovery(&draft.req, &draft.key).await;
@@ -15716,10 +17437,17 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
     let mut z_reason = use_signal(String::new);
     let mut z_held = use_signal(|| None::<RecoveryRecognizeDraft>);
     let mut z_note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        c_held.set(None);
+        r_held.set(None);
+        z_held.set(None);
+    }
     let fourth = port.clone();
     let z_sent = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let _ = *scope_sig.read();
             match z_held.read().clone() {
                 Some(draft) => {
                     let result = p.recognize_recovery(&draft.req, &draft.key).await;
@@ -15730,7 +17458,7 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
         }
     });
     let got = loaded.read();
-    let workspace_now = match view((*got).as_ref()) {
+    let workspace_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
@@ -15775,9 +17503,16 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
             let held_now = c_held.read().clone();
             match plan_recovery_consent(&held_now, &item, &form) {
                 Some(draft) => {
-                    c_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        c_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     c_note.set(
@@ -15806,9 +17541,16 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
             let held_now = r_held.read().clone();
             match plan_recovery_review(&held_now, &item, &form) {
                 Some(draft) => {
-                    r_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        r_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     r_note.set(
@@ -15836,9 +17578,16 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
             let held_now = z_held.read().clone();
             match plan_recovery_recognize(&held_now, &item, &form) {
                 Some(draft) => {
-                    z_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        z_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     z_note.set(
@@ -15871,7 +17620,7 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
             style { "{CSS}" }
             {head("Payroll recovery", &holding_slug)}
             section { class: "ppl-card", aria_label: "Payroll recovery record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(_) => rsx! {
@@ -16483,10 +18232,12 @@ pub fn evaluation_role_refs(workspace: &EvaluationWorkspace) -> Vec<(String, i64
 
 #[allow(non_snake_case)]
 pub fn EvaluationList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
-        async move { p.get_evaluation().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_evaluation().await) }
     });
     let mut query = use_signal(String::new);
     let mut state_pick = use_signal(String::new);
@@ -16498,10 +18249,18 @@ pub fn EvaluationList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
     let mut f_reason = use_signal(String::new);
     let mut held = use_signal(|| None::<EvaluationCreateDraft>);
     let mut note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        query.set(String::new());
+        state_pick.set(String::new());
+        page_no.set(0);
+        held.set(None);
+    }
     let second = port.clone();
     let sent = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match held.read().clone() {
                 Some(draft) => {
                     let result = p.create_evaluation(&draft.req, &draft.key).await;
@@ -16512,7 +18271,7 @@ pub fn EvaluationList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
         }
     });
     let got = loaded.read();
-    let workspace_now = match view((*got).as_ref()) {
+    let workspace_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
@@ -16595,9 +18354,16 @@ pub fn EvaluationList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
             let held_now = held.read().clone();
             match plan_evaluation_create(&held_now, &found, &form) {
                 Some(draft) => {
-                    held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     note.set(
@@ -16621,7 +18387,7 @@ pub fn EvaluationList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
             section { class: "ppl-card", aria_label: "People evaluation",
                 h2 { class: "ppl-h2", "People evaluation" }
                 p { class: "ppl-muted", "Annual assessments move from draft through submission and calibration to confirmation by a different person. Evidence stays tied to the assessment period." }
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_list),
                     View::Ready(_) => rsx! {
@@ -16789,17 +18555,19 @@ pub fn EvaluationList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
 
 #[allow(non_snake_case)]
 pub fn EvaluationRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let workspace_res = use_resource(move || {
         let p = first.clone();
-        async move { p.get_evaluation().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_evaluation().await) }
     });
     let second = port.clone();
     let want = id.clone();
     let detail_res = use_resource(move || {
         let p = second.clone();
         let want = want.clone();
-        async move { p.get_evaluation_detail(&want).await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_evaluation_detail(&want).await) }
     });
     let mut t_action = use_signal(|| "submit".to_owned());
     let mut t_reason = use_signal(String::new);
@@ -16809,6 +18577,7 @@ pub fn EvaluationRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Str
     let t_sent = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match t_held.read().clone() {
                 Some(draft) => {
                     let result = p.transition_evaluation(&draft.req, &draft.key).await;
@@ -16824,10 +18593,16 @@ pub fn EvaluationRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Str
     let mut e_observed = use_signal(String::new);
     let mut e_held = use_signal(|| None::<EvaluationEvidenceDraft>);
     let mut e_note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        t_held.set(None);
+        e_held.set(None);
+    }
     let fourth = port.clone();
     let e_sent = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let _ = *scope_sig.read();
             match e_held.read().clone() {
                 Some(draft) => {
                     let result = p.add_evaluation_evidence(&draft.req, &draft.key).await;
@@ -16838,7 +18613,7 @@ pub fn EvaluationRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Str
         }
     });
     let got_ws = workspace_res.read();
-    let workspace_now = match view((*got_ws).as_ref()) {
+    let workspace_now = match scoped_view((*got_ws).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
@@ -16881,9 +18656,16 @@ pub fn EvaluationRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Str
             let held_now = t_held.read().clone();
             match plan_evaluation_transition(&held_now, &found, &row, &form) {
                 Some(draft) => {
-                    t_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        t_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     t_note.set(
@@ -16915,9 +18697,16 @@ pub fn EvaluationRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Str
             let held_now = e_held.read().clone();
             match plan_evaluation_evidence(&held_now, &found, &row, &form) {
                 Some(draft) => {
-                    e_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        e_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     e_note.set(
@@ -16943,13 +18732,13 @@ pub fn EvaluationRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Str
             style { "{CSS}" }
             {head("Evaluation assessment", &holding_slug)}
             section { class: "ppl-card", aria_label: "Evaluation assessment record",
-                match view((*got_ws).as_ref()) {
+                match scoped_view((*got_ws).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_ws),
                     View::Ready(_) => rsx! {
                         if let Some(row) = &row_now {
                             p { class: "ppl-muted", "{row.employee.name} · {row.employee.job_title}" }
-                            match view((*got_detail).as_ref()) {
+                            match scoped_view((*got_detail).as_ref(), scope_now) {
                                 View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                                 View::Fail(error) => fail_block(error, retry_detail),
                                 View::Ready(detail) => rsx! { {evaluation_detail_view(detail)} },
@@ -17113,32 +18902,44 @@ pub fn can_open_hr_topic(topics: &[String], topic: &str) -> bool {
 
 #[allow(non_snake_case)]
 pub fn HrSettingsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let topics_res = use_resource(move || {
         let p = first.clone();
-        async move { p.list_hr_topics().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.list_hr_topics().await) }
     });
     let mut topic_pick = use_signal(String::new);
     let mut query = use_signal(String::new);
     let mut page_no = use_signal(|| 0usize);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        topic_pick.set(String::new());
+        query.set(String::new());
+        page_no.set(0);
+    }
     let second = port.clone();
     let topic_res = use_resource(move || {
         let p = second.clone();
         async move {
+            let fetched = *scope_sig.read();
             let topic = topic_pick.read().clone();
             if topic.trim().is_empty() {
                 return None;
             }
-            Some(p.get_hr_topic(&topic).await)
+            let result = p.get_hr_topic(&topic).await;
+            Some((fetched, topic, result))
         }
     });
     let got_topics = topics_res.read();
-    let topics_now = match view((*got_topics).as_ref()) {
+    let topics_now = match scoped_view((*got_topics).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
     let got_topic = topic_res.read();
-    let topic_data = (*got_topic).clone().flatten();
+    let topic_text = topic_pick.read().clone();
+    let topic_data =
+        topic_view(&(*got_topic).clone().flatten(), scope_now, &topic_text).cloned();
     let topic_error = match &topic_data {
         Some(Err(error)) => Some(error.clone()),
         _ => None,
@@ -17164,7 +18965,6 @@ pub fn HrSettingsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
         let mut r = topic_res;
         r.restart();
     });
-    let topic_text = topic_pick.read().clone();
     rsx! {
         div { class: "ppl-root",
             style { "{CSS}" }
@@ -17172,7 +18972,7 @@ pub fn HrSettingsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
             section { class: "ppl-card", aria_label: "HR settings",
                 h2 { class: "ppl-h2", "HR settings" }
                 p { class: "ppl-muted", "Company-scope HR settings topics available to your role. Choose a topic to load its current records." }
-                match view((*got_topics).as_ref()) {
+                match scoped_view((*got_topics).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_topics),
                     View::Ready(_) => rsx! {
@@ -17415,10 +19215,12 @@ pub fn plan_leave_holiday_create(
 
 #[allow(non_snake_case)]
 pub fn LeaveAdmin(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
-        async move { p.get_leave_admin().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_leave_admin().await) }
     });
     let mut query = use_signal(String::new);
     let mut page_no = use_signal(|| 0usize);
@@ -17431,10 +19233,18 @@ pub fn LeaveAdmin(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let mut h_name = use_signal(String::new);
     let mut h_held = use_signal(|| None::<LeaveHolidayDraft>);
     let mut h_note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        query.set(String::new());
+        page_no.set(0);
+        c_held.set(None);
+        h_held.set(None);
+    }
     let second = port.clone();
     let c_sent = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match c_held.read().clone() {
                 Some(draft) => {
                     let result = p.create_leave_calendar(&draft.req, &draft.key).await;
@@ -17448,6 +19258,7 @@ pub fn LeaveAdmin(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let h_sent = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match h_held.read().clone() {
                 Some(draft) => {
                     let result = p.create_leave_holiday(&draft.req, &draft.key).await;
@@ -17458,7 +19269,7 @@ pub fn LeaveAdmin(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         }
     });
     let got = loaded.read();
-    let data_now = match view((*got).as_ref()) {
+    let data_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
@@ -17537,9 +19348,16 @@ pub fn LeaveAdmin(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             let held_now = c_held.read().clone();
             match plan_leave_calendar_create(&held_now, &form) {
                 Some(draft) => {
-                    c_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        c_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     c_note.set(
@@ -17569,9 +19387,16 @@ pub fn LeaveAdmin(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             let held_now = h_held.read().clone();
             match plan_leave_holiday_create(&held_now, &data, &form) {
                 Some(draft) => {
-                    h_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        h_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     h_note.set(
@@ -17596,7 +19421,7 @@ pub fn LeaveAdmin(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             section { class: "ppl-card", aria_label: "Leave administration",
                 h2 { class: "ppl-h2", "Leave administration" }
                 p { class: "ppl-muted", "Holiday calendars shape leave balances and working days. Managing them requires the leave administration permission for your role." }
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_list),
                     View::Ready(_) => rsx! {
@@ -17982,18 +19807,26 @@ pub fn plan_clearance_complete(
 
 #[allow(non_snake_case)]
 pub fn RetirementList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
-        async move { p.get_lifecycle().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_lifecycle().await) }
     });
     let mut task_pick = use_signal(String::new);
     let mut held = use_signal(|| None::<ClearanceCompleteDraft>);
     let mut note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        task_pick.set(String::new());
+        held.set(None);
+    }
     let second = port.clone();
     let sent = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match held.read().clone() {
                 Some(draft) => {
                     let result = p.complete_lifecycle_task(&draft.req, &draft.key).await;
@@ -18004,7 +19837,7 @@ pub fn RetirementList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
         }
     });
     let got = loaded.read();
-    let data_now = match view((*got).as_ref()) {
+    let data_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
@@ -18048,9 +19881,16 @@ pub fn RetirementList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
             let held_now = held.read().clone();
             match plan_clearance_complete(&held_now, &found, &task) {
                 Some(draft) => {
-                    held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     note.set("This clearance task cannot be completed now.".to_owned());
@@ -18067,7 +19907,7 @@ pub fn RetirementList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
             section { class: "ppl-card", aria_label: "Retirement clearance",
                 h2 { class: "ppl-h2", "Retirement clearance" }
                 p { class: "ppl-muted", "Retirement offboarding cases and their clearance tasks. Completing a task records only that clearance step; payroll and finance owners stay responsible for their own checks." }
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(_) => rsx! {
@@ -18312,10 +20152,12 @@ pub fn batch_preview_blockers(preview: &BatchMovePreview) -> Vec<String> {
 
 #[allow(non_snake_case)]
 pub fn MoveBatchReview(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
-        async move { p.get_lifecycle().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_lifecycle().await) }
     });
     let mut f_engagement = use_signal(String::new);
     let mut f_position = use_signal(String::new);
@@ -18330,6 +20172,7 @@ pub fn MoveBatchReview(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     let p_sent = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match p_held.read().clone() {
                 Some(draft) => {
                     let result = p.preview_move_batch(&draft.req, &draft.key).await;
@@ -18341,10 +20184,16 @@ pub fn MoveBatchReview(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     });
     let mut s_held = use_signal(|| None::<MoveBatchSubmitDraft>);
     let mut s_note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        p_held.set(None);
+        s_held.set(None);
+    }
     let third = port.clone();
     let s_sent = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match s_held.read().clone() {
                 Some(draft) => {
                     let result = p
@@ -18357,7 +20206,7 @@ pub fn MoveBatchReview(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
         }
     });
     let got = loaded.read();
-    let data_now = match view((*got).as_ref()) {
+    let data_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
@@ -18408,9 +20257,16 @@ pub fn MoveBatchReview(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             let held_now = p_held.read().clone();
             match plan_move_batch_preview(&held_now, &found, &form) {
                 Some(draft) => {
-                    p_held.set(Some(draft));
-                    let mut r = p_sent_res;
-                    r.restart();
+                    let paired = (*p_sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        p_held.set(Some(draft));
+                        if same {
+                            let mut r = p_sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     p_note.set(
@@ -18465,7 +20321,7 @@ pub fn MoveBatchReview(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             section { class: "ppl-card", aria_label: "Placement batch move",
                 h2 { class: "ppl-h2", "Move employees in a batch" }
                 p { class: "ppl-muted", "Preview the placement batch first. Submission stays disabled until every item is ready and the preview token is present." }
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(_) => rsx! {
@@ -18954,10 +20810,12 @@ pub fn plan_lifecycle_submit(
 
 #[allow(non_snake_case)]
 pub fn LifecycleOpen(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
-        async move { p.get_lifecycle().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_lifecycle().await) }
     });
     let mut f_mode = use_signal(|| "case".to_owned());
     let mut f_case = use_signal(String::new);
@@ -18981,6 +20839,7 @@ pub fn LifecycleOpen(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element
     let p_sent = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match p_held.read().clone() {
                 Some(draft) => {
                     let result = p
@@ -18998,6 +20857,7 @@ pub fn LifecycleOpen(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element
     let d_sent = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match d_held.read().clone() {
                 Some(draft) => {
                     let result = p
@@ -19011,10 +20871,17 @@ pub fn LifecycleOpen(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element
     });
     let mut s_held = use_signal(|| None::<LifecycleSubmitDraft>);
     let mut s_note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        p_held.set(None);
+        d_held.set(None);
+        s_held.set(None);
+    }
     let fourth = port.clone();
     let s_sent = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let _ = *scope_sig.read();
             match s_held.read().clone() {
                 Some(draft) => {
                     let result = p
@@ -19033,7 +20900,7 @@ pub fn LifecycleOpen(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element
         }
     });
     let got = loaded.read();
-    let data_now = match view((*got).as_ref()) {
+    let data_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
@@ -19102,9 +20969,16 @@ pub fn LifecycleOpen(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element
             let held_now = p_held.read().clone();
             match plan_lifecycle_preview(&held_now, &found, &form, placement_only_now) {
                 Some(draft) => {
-                    p_held.set(Some(draft));
-                    let mut r = p_sent_res;
-                    r.restart();
+                    let paired = (*p_sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        p_held.set(Some(draft));
+                        if same {
+                            let mut r = p_sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     p_note.set(
@@ -19146,9 +21020,16 @@ pub fn LifecycleOpen(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element
             let held_now = d_held.read().clone();
             match plan_lifecycle_draft(&held_now, &found, &form, placement_only_now) {
                 Some(draft) => {
-                    d_held.set(Some(draft));
-                    let mut r = d_sent_res;
-                    r.restart();
+                    let paired = (*d_sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        d_held.set(Some(draft));
+                        if same {
+                            let mut r = d_sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     d_note.set(
@@ -19258,7 +21139,7 @@ pub fn LifecycleOpen(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element
             section { class: "ppl-card", aria_label: "Lifecycle placement or case",
                 h2 { class: "ppl-h2", "Open a placement or lifecycle case" }
                 p { class: "ppl-muted", "Preview first, then submit. A placement submit needs a ready preview; a case submit can be sent for review while IT preparation is still pending. You can also save a draft without previewing." }
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(_) => rsx! {
@@ -19863,15 +21744,17 @@ pub fn lifecycle_settings_owner_label(data: &LifecycleData) -> String {
 
 #[allow(non_snake_case)]
 pub fn LifecycleManage(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
-        async move { p.get_lifecycle().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_lifecycle().await) }
     });
     let second = port.clone();
     let topics_res = use_resource(move || {
         let p = second.clone();
-        async move { p.list_hr_topics().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.list_hr_topics().await) }
     });
     let mut c_pick = use_signal(String::new);
     let mut c_held = use_signal(|| None::<LifecycleCancelDraft>);
@@ -19880,6 +21763,7 @@ pub fn LifecycleManage(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     let c_sent = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match c_held.read().clone() {
                 Some(draft) => {
                     let result = p.cancel_lifecycle_case(&draft.req, &draft.key).await;
@@ -19899,6 +21783,7 @@ pub fn LifecycleManage(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     let r_sent = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let _ = *scope_sig.read();
             match r_held.read().clone() {
                 Some(draft) => {
                     let result = p.rehire_lifecycle(&draft.req, &draft.key).await;
@@ -19913,10 +21798,21 @@ pub fn LifecycleManage(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     let mut s_off = use_signal(|| None::<String>);
     let mut s_held = use_signal(|| None::<LifecycleSettingsSaveDraft>);
     let mut s_note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        c_pick.set(String::new());
+        c_held.set(None);
+        r_held.set(None);
+        s_owner.set(None);
+        s_onb.set(None);
+        s_off.set(None);
+        s_held.set(None);
+    }
     let fifth = port.clone();
     let s_sent = use_resource(move || {
         let p = fifth.clone();
         async move {
+            let _ = *scope_sig.read();
             match s_held.read().clone() {
                 Some(draft) => {
                     let result = p.save_lifecycle_settings(&draft.req, &draft.key).await;
@@ -19927,12 +21823,12 @@ pub fn LifecycleManage(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
         }
     });
     let got = loaded.read();
-    let data_now = match view((*got).as_ref()) {
+    let data_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
     let got_topics = topics_res.read();
-    let topics_now: Vec<String> = match view((*got_topics).as_ref()) {
+    let topics_now: Vec<String> = match scoped_view((*got_topics).as_ref(), scope_now) {
         View::Ready(found) => found.clone(),
         _ => Vec::new(),
     };
@@ -19977,9 +21873,16 @@ pub fn LifecycleManage(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             let held_now = c_held.read().clone();
             match plan_lifecycle_cancel(&held_now, &found, &case) {
                 Some(draft) => {
-                    c_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        c_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     c_note.set("This lifecycle case cannot be cancelled now.".to_owned());
@@ -20014,9 +21917,16 @@ pub fn LifecycleManage(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             let held_now = r_held.read().clone();
             match plan_lifecycle_rehire(&held_now, &found, &form) {
                 Some(draft) => {
-                    r_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        r_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     r_note.set(form.error(&found).unwrap_or_else(|| {
@@ -20069,9 +21979,16 @@ pub fn LifecycleManage(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             let held_now = s_held.read().clone();
             match plan_lifecycle_settings_save(&held_now, &found, &topics_snap, &form_snap) {
                 Some(draft) => {
-                    s_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        s_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     s_note.set(form_snap.error(&found, &topics_snap).unwrap_or_else(|| {
@@ -20111,7 +22028,7 @@ pub fn LifecycleManage(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             section { class: "ppl-card", aria_label: "Lifecycle actions",
                 h2 { class: "ppl-h2", "Lifecycle actions" }
                 p { class: "ppl-muted", "Cancel a lifecycle case before it takes effect, rehire an employee whose previous engagement ended, or save the lifecycle handoff settings. Previous employment and revoked access remain in history." }
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(_) => rsx! {
@@ -20323,15 +22240,20 @@ pub fn named_rows(rows: &[NamedRow]) -> Vec<Row> {
 
 #[allow(non_snake_case)]
 pub fn PayrollDashboard(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+    }
     let first = port.clone();
     let summary_res = use_resource(move || {
         let p = first.clone();
-        async move { p.get_payroll_summary().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_payroll_summary().await) }
     });
     let second = port.clone();
     let runs_res = use_resource(move || {
         let p = second.clone();
-        async move { p.list_runs().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.list_runs().await) }
     });
     let got_summary = summary_res.read();
     let got_runs = runs_res.read();
@@ -20349,7 +22271,7 @@ pub fn PayrollDashboard(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elem
             {head("Payroll dashboard", &holding_slug)}
             section { class: "ppl-card", aria_label: "Payroll summary",
                 h2 { class: "ppl-h2", "Payroll at a glance" }
-                match view((*got_summary).as_ref()) {
+                match scoped_view((*got_summary).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_summary),
                     View::Ready(summary) => rsx! {
@@ -20366,7 +22288,7 @@ pub fn PayrollDashboard(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elem
             }
             section { class: "ppl-card", aria_label: "Recent payroll runs",
                 h2 { class: "ppl-h2", "Recent payroll runs" }
-                match view((*got_runs).as_ref()) {
+                match scoped_view((*got_runs).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_runs),
                     View::Ready(page) => rsx! {
@@ -20741,15 +22663,17 @@ fn thai_profile_detail(profile: &ThaiProfileRow, employees: &[ThaiEmployeeRow]) 
 }
 
 pub fn PayrollSettings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let options_res = use_resource(move || {
         let p = first.clone();
-        async move { p.get_posting_options().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_posting_options().await) }
     });
     let second = port.clone();
     let thai_res = use_resource(move || {
         let p = second.clone();
-        async move { p.get_thai_configuration().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_thai_configuration().await) }
     });
     let mut thai_query = use_signal(String::new);
     let mut thai_status = use_signal(String::new);
@@ -20775,10 +22699,16 @@ pub fn PayrollSettings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     let mut thai_decide_reason = use_signal(String::new);
     let mut thai_decide_held = use_signal(|| None::<ThaiProfileDecisionDraft>);
     let mut thai_decide_note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        thai_create_held.set(None);
+        thai_decide_held.set(None);
+    }
     let third = port.clone();
     let thai_create_sent = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match thai_create_held.read().clone() {
                 Some(draft) => {
                     let result = p.create_thai_profile(&draft.req, &draft.key).await;
@@ -20792,6 +22722,7 @@ pub fn PayrollSettings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     let thai_decide_sent = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let _ = *scope_sig.read();
             match thai_decide_held.read().clone() {
                 Some(draft) => {
                     let result = p.decide_thai_profile(&draft.req, &draft.key).await;
@@ -20803,7 +22734,7 @@ pub fn PayrollSettings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     });
     let got_options = options_res.read();
     let got_thai = thai_res.read();
-    let thai_now = match view((*got_thai).as_ref()) {
+    let thai_now = match scoped_view((*got_thai).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
@@ -20944,9 +22875,16 @@ pub fn PayrollSettings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             let held_now = thai_create_held.read().clone();
             match plan_thai_profile_create(&held_now, &form, &configuration) {
                 Some(draft) => {
-                    thai_create_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        thai_create_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     thai_create_note.set(
@@ -20975,9 +22913,16 @@ pub fn PayrollSettings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             let held_now = thai_decide_held.read().clone();
             match plan_thai_profile_decision(&held_now, &profile, &form) {
                 Some(draft) => {
-                    thai_decide_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        thai_decide_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     thai_decide_note.set(
@@ -21013,7 +22958,7 @@ pub fn PayrollSettings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             section { class: "ppl-card", aria_label: "Posting options",
                 h2 { class: "ppl-h2", "Posting options" }
                 p { class: "ppl-muted", "Finance posting setup visible at Company scope." }
-                match view((*got_options).as_ref()) {
+                match scoped_view((*got_options).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_options),
                     View::Ready(found) => rsx! {
@@ -21049,7 +22994,7 @@ pub fn PayrollSettings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             section { class: "ppl-card", aria_label: "Thai payroll configuration",
                 h2 { class: "ppl-h2", "Thai payroll configuration" }
                 p { class: "ppl-muted", "Verified Thai statutory evidence for one tax year per employee. A draft is approved by a different person with compensation approval; an approved profile is later superseded. Amounts are entered in minor units." }
-                match view((*got_thai).as_ref()) {
+                match scoped_view((*got_thai).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_thai),
                     View::Ready(found) => rsx! {
@@ -21726,16 +23671,19 @@ pub fn plan_posting_rate(
 
 #[allow(non_snake_case)]
 pub fn PayrollPosting(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let mut group_pick = use_signal(String::new);
     let first = port.clone();
     let view_res = use_resource(move || {
         let p = first.clone();
         async move {
+            let fetched = *scope_sig.read();
             let group = group_pick.read().clone();
             if group.trim().is_empty() {
-                p.get_posting_prerequisites(None).await
+                (fetched, p.get_posting_prerequisites(None).await)
             } else {
-                p.get_posting_prerequisites(Some(&group)).await
+                (fetched, p.get_posting_prerequisites(Some(&group)).await)
             }
         }
     });
@@ -21763,10 +23711,19 @@ pub fn PayrollPosting(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
     let mut r_note = use_signal(String::new);
     let mut r_held = use_signal(|| None::<PostingRateDraft>);
     let mut note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        group_pick.set(String::new());
+        c_held.set(None);
+        a_held.set(None);
+        p_held.set(None);
+        r_held.set(None);
+    }
     let second = port.clone();
     let c_sent = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match c_held.read().clone() {
                 Some(draft) => {
                     let result = p.create_posting_chart(&draft.req, &draft.key).await;
@@ -21780,6 +23737,7 @@ pub fn PayrollPosting(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
     let a_sent = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match a_held.read().clone() {
                 Some(draft) => {
                     let result = p.create_posting_account(&draft.req, &draft.key).await;
@@ -21793,6 +23751,7 @@ pub fn PayrollPosting(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
     let p_sent = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let _ = *scope_sig.read();
             match p_held.read().clone() {
                 Some(draft) => {
                     let result = p.create_posting_period(&draft.req, &draft.key).await;
@@ -21806,6 +23765,7 @@ pub fn PayrollPosting(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
     let r_sent = use_resource(move || {
         let p = fifth.clone();
         async move {
+            let _ = *scope_sig.read();
             match r_held.read().clone() {
                 Some(draft) => {
                     let result = p.create_posting_rate(&draft.req, &draft.key).await;
@@ -21816,7 +23776,7 @@ pub fn PayrollPosting(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
         }
     });
     let got = view_res.read();
-    let view_now = match view((*got).as_ref()) {
+    let view_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
@@ -21869,9 +23829,16 @@ pub fn PayrollPosting(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
                     let held_now = c_held.read().clone();
                     match plan_posting_chart(&held_now, &found, &form) {
                         Some(draft) => {
-                            c_held.set(Some(draft));
-                            let mut r = c_res;
-                            r.restart();
+                            let paired = (*c_res.read()).clone().flatten();
+                            let replacing = held_now.as_ref() != Some(&draft);
+                            if !submit_blocked(&paired, &held_now, replacing) {
+                                let same = !replacing;
+                                c_held.set(Some(draft));
+                                if same {
+                                    let mut r = c_res;
+                                    r.restart();
+                                }
+                            }
                         }
                         None => {
                             note.set(
@@ -21898,9 +23865,16 @@ pub fn PayrollPosting(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
                     let held_now = a_held.read().clone();
                     match plan_posting_account(&held_now, &found, &form) {
                         Some(draft) => {
-                            a_held.set(Some(draft));
-                            let mut r = a_res;
-                            r.restart();
+                            let paired = (*a_res.read()).clone().flatten();
+                            let replacing = held_now.as_ref() != Some(&draft);
+                            if !submit_blocked(&paired, &held_now, replacing) {
+                                let same = !replacing;
+                                a_held.set(Some(draft));
+                                if same {
+                                    let mut r = a_res;
+                                    r.restart();
+                                }
+                            }
                         }
                         None => {
                             note.set(
@@ -21922,9 +23896,16 @@ pub fn PayrollPosting(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
                     let held_now = p_held.read().clone();
                     match plan_posting_period(&held_now, &found, &form) {
                         Some(draft) => {
-                            p_held.set(Some(draft));
-                            let mut r = p_res;
-                            r.restart();
+                            let paired = (*p_res.read()).clone().flatten();
+                            let replacing = held_now.as_ref() != Some(&draft);
+                            if !submit_blocked(&paired, &held_now, replacing) {
+                                let same = !replacing;
+                                p_held.set(Some(draft));
+                                if same {
+                                    let mut r = p_res;
+                                    r.restart();
+                                }
+                            }
                         }
                         None => {
                             note.set(
@@ -21947,9 +23928,16 @@ pub fn PayrollPosting(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
                     let held_now = r_held.read().clone();
                     match plan_posting_rate(&held_now, &found, &form) {
                         Some(draft) => {
-                            r_held.set(Some(draft));
-                            let mut r = r_res;
-                            r.restart();
+                            let paired = (*r_res.read()).clone().flatten();
+                            let replacing = held_now.as_ref() != Some(&draft);
+                            if !submit_blocked(&paired, &held_now, replacing) {
+                                let same = !replacing;
+                                r_held.set(Some(draft));
+                                if same {
+                                    let mut r = r_res;
+                                    r.restart();
+                                }
+                            }
                         }
                         None => {
                             note.set(
@@ -22000,7 +23988,7 @@ pub fn PayrollPosting(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
             section { class: "ppl-card", aria_label: "Posting prerequisites",
                 h2 { class: "ppl-h2", "Posting prerequisites" }
                 p { class: "ppl-muted", "Charts, accounts, periods and exchange rates needed before Finance posts payroll. Create only what your Finance role allows." }
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_view),
                     View::Ready(found) => rsx! {
@@ -22298,29 +24286,37 @@ pub fn can_open_explorer_tab(detail: &ExplorerDetail, tab: &str) -> bool {
 
 #[allow(non_snake_case)]
 pub fn ExplorerList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
-        async move { p.get_lifecycle().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_lifecycle().await) }
     });
     let mut kind_pick = use_signal(|| "person".to_owned());
     let mut item_pick = use_signal(String::new);
     let mut tab_pick = use_signal(|| "Profile".to_owned());
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        item_pick.set(String::new());
+    }
     let second = port.clone();
     let detail_res = use_resource(move || {
         let p = second.clone();
         async move {
+            let fetched = *scope_sig.read();
             let kind = kind_pick.read().clone();
             let item = item_pick.read().clone();
             let tab = tab_pick.read().clone();
             if item.trim().is_empty() {
                 return None;
             }
-            Some(p.get_explorer_detail(&kind, &item, &tab).await)
+            let result = p.get_explorer_detail(&kind, &item, &tab).await;
+            Some((fetched, kind, item, tab, result))
         }
     });
     let got = loaded.read();
-    let data_now = match view((*got).as_ref()) {
+    let data_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
@@ -22330,7 +24326,16 @@ pub fn ExplorerList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
         .map(|found| explorer_rows(found, &kind_text))
         .unwrap_or_default();
     let got_detail = detail_res.read();
-    let detail_now = (*got_detail).clone().flatten();
+    let item_text = item_pick.read().clone();
+    let tab_text = tab_pick.read().clone();
+    let detail_now = explorer_view(
+        &(*got_detail).clone().flatten(),
+        scope_now,
+        &kind_text,
+        &item_text,
+        &tab_text,
+    )
+    .cloned();
     let retry = Callback::new(move |_: ()| {
         let mut r = loaded;
         r.restart();
@@ -22343,8 +24348,6 @@ pub fn ExplorerList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
         let mut r = detail_res;
         r.restart();
     });
-    let item_text = item_pick.read().clone();
-    let tab_text = tab_pick.read().clone();
     rsx! {
         div { class: "ppl-root",
             style { "{CSS}" }
@@ -22352,7 +24355,7 @@ pub fn ExplorerList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
             section { class: "ppl-card", aria_label: "Directory explorer",
                 h2 { class: "ppl-h2", "Directory explorer" }
                 p { class: "ppl-muted", "Browse people, positions and organization units, then open a section for the selected item." }
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(_) => rsx! {
@@ -22410,7 +24413,7 @@ pub fn ExplorerList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
                                     }
                                 }
                                 if !item_text.is_empty() {
-                                    if detail_now.is_none() && (*got_detail).is_none() {
+                                    if detail_now.is_none() {
                                         p { class: "ppl-muted", "Loading…" }
                                     }
                                     if let Some(Err(error)) = &detail_now {
@@ -22656,10 +24659,12 @@ fn country_pack_detail(pack: &CountryPack) -> Element {
 
 #[allow(non_snake_case)]
 pub fn CountryPacksList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
-        async move { p.list_country_packs().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.list_country_packs().await) }
     });
     let mut query = use_signal(String::new);
     let mut status_pick = use_signal(String::new);
@@ -22675,10 +24680,19 @@ pub fn CountryPacksList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elem
     let mut t_proof = use_signal(String::new);
     let mut t_held = use_signal(|| None::<CountryPackTransitionDraft>);
     let mut t_note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        query.set(String::new());
+        status_pick.set(String::new());
+        page_no.set(0);
+        c_held.set(None);
+        t_held.set(None);
+    }
     let second = port.clone();
     let c_sent = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match c_held.read().clone() {
                 Some(draft) => {
                     let result = p.create_country_pack(&draft.req, &draft.key).await;
@@ -22692,6 +24706,7 @@ pub fn CountryPacksList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elem
     let t_sent = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match t_held.read().clone() {
                 Some(draft) => {
                     let result = p.transition_country_pack(&draft.req, &draft.key).await;
@@ -22702,7 +24717,7 @@ pub fn CountryPacksList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elem
         }
     });
     let got = loaded.read();
-    let packs_now = match view((*got).as_ref()) {
+    let packs_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
@@ -22795,9 +24810,16 @@ pub fn CountryPacksList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elem
             let held_now = c_held.read().clone();
             match plan_country_pack_create(&held_now, &form) {
                 Some(draft) => {
-                    c_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        c_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     c_note.set(
@@ -22826,9 +24848,16 @@ pub fn CountryPacksList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elem
             let held_now = t_held.read().clone();
             match plan_country_pack_transition(&held_now, &pack, &form) {
                 Some(draft) => {
-                    t_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        t_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     t_note.set(
@@ -22866,7 +24895,7 @@ pub fn CountryPacksList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elem
             section { class: "ppl-card", aria_label: "Country packs",
                 h2 { class: "ppl-h2", "Country packs" }
                 p { class: "ppl-muted", "Statutory rule packs move testing to validated to active before a payroll run can use them, then to superseded. The person who created a pack cannot decide it." }
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_list),
                     View::Ready(_) => rsx! {
@@ -23373,6 +25402,8 @@ pub fn plan_time_entry_approve(
 
 #[allow(non_snake_case)]
 pub fn TimeEntries(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let mut c_engagement = use_signal(String::new);
     let mut c_date = use_signal(String::new);
     let mut c_regular = use_signal(String::new);
@@ -23396,10 +25427,18 @@ pub fn TimeEntries(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let mut rej_msg = use_signal(String::new);
     let mut app_held = use_signal(|| None::<TimeEntryApproveDraft>);
     let mut app_msg = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        c_held.set(None);
+        u_held.set(None);
+        rej_held.set(None);
+        app_held.set(None);
+    }
     let first = port.clone();
     let c_sent = use_resource(move || {
         let p = first.clone();
         async move {
+            let _ = *scope_sig.read();
             match c_held.read().clone() {
                 Some(draft) => {
                     let result = p.create_time_entry(&draft.req, &draft.key).await;
@@ -23413,6 +25452,7 @@ pub fn TimeEntries(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let u_sent = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match u_held.read().clone() {
                 Some(draft) => {
                     let result = p.update_time_entry(&draft.req, &draft.key).await;
@@ -23426,6 +25466,7 @@ pub fn TimeEntries(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let rej_sent = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match rej_held.read().clone() {
                 Some(draft) => {
                     let result = p.reject_time_entry(&draft.req, &draft.key).await;
@@ -23439,6 +25480,7 @@ pub fn TimeEntries(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let app_sent = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let _ = *scope_sig.read();
             match app_held.read().clone() {
                 Some(draft) => {
                     let result = p.approve_time_entry(&draft.req, &draft.key).await;
@@ -23537,9 +25579,16 @@ pub fn TimeEntries(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             let held_now = c_held.read().clone();
             match plan_time_entry_create(&held_now, &form) {
                 Some(draft) => {
-                    c_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        c_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     c_msg.set(
@@ -23569,9 +25618,16 @@ pub fn TimeEntries(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             let held_now = u_held.read().clone();
             match plan_time_entry_update(&held_now, &form) {
                 Some(draft) => {
-                    u_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        u_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     u_msg.set(
@@ -23597,9 +25653,16 @@ pub fn TimeEntries(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             let held_now = rej_held.read().clone();
             match plan_time_entry_reject(&held_now, &form) {
                 Some(draft) => {
-                    rej_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        rej_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     rej_msg.set(
@@ -23625,9 +25688,16 @@ pub fn TimeEntries(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             let held_now = app_held.read().clone();
             match plan_time_entry_approve(&held_now, &form) {
                 Some(draft) => {
-                    app_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        app_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     app_msg.set(
@@ -24330,12 +26400,14 @@ fn payment_with_line(
 
 #[allow(non_snake_case)]
 pub fn RunCorrectionsPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let want = run_id.clone();
     let view_res = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_run_corrections(&want).await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_run_corrections(&want).await) }
     });
     let mut request_held = use_signal(|| None::<RunCorrectionRequestDraft>);
     let mut request_error = use_signal(String::new);
@@ -24345,6 +26417,7 @@ pub fn RunCorrectionsPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element
     let request_res = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match request_held.read().clone() {
                 Some(draft) => {
                     let result = p.request_run_correction(&draft.req, &draft.key).await;
@@ -24358,10 +26431,16 @@ pub fn RunCorrectionsPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element
     let mut decide_error = use_signal(String::new);
     let mut decide_action = use_signal(|| "approve".to_owned());
     let mut decide_reason = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        request_held.set(None);
+        decide_held.set(None);
+    }
     let third = port.clone();
     let decide_res = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match decide_held.read().clone() {
                 Some(draft) => {
                     let result = p.decide_run_correction(&draft.req, &draft.key).await;
@@ -24376,7 +26455,7 @@ pub fn RunCorrectionsPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element
         let mut r = view_res;
         r.restart();
     });
-    let view_now = match view((*got).as_ref()) {
+    let view_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) if found.run_id == run_id => Some(found.clone()),
         _ => None,
     };
@@ -24433,9 +26512,16 @@ pub fn RunCorrectionsPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element
             let held_now = request_held.read().clone();
             match plan_correction_request(&held_now, &found, &form) {
                 Some(draft) => {
-                    request_held.set(Some(draft));
-                    let mut r = res;
-                    r.restart();
+                    let paired = (*res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        request_held.set(Some(draft));
+                        if same {
+                            let mut r = res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     request_error.set(
@@ -24467,9 +26553,16 @@ pub fn RunCorrectionsPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element
                 &decide_reason.read().clone(),
             ) {
                 Some(draft) => {
-                    decide_held.set(Some(draft));
-                    let mut r = res;
-                    r.restart();
+                    let paired = (*res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        decide_held.set(Some(draft));
+                        if same {
+                            let mut r = res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     decide_error.set(
@@ -24495,9 +26588,16 @@ pub fn RunCorrectionsPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element
             let held_now = decide_held.read().clone();
             match plan_correction_cancel(&held_now, &found, &entry) {
                 Some(draft) => {
-                    decide_held.set(Some(draft));
-                    let mut r = res;
-                    r.restart();
+                    let paired = (*res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        decide_held.set(Some(draft));
+                        if same {
+                            let mut r = res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     decide_error.set(
@@ -24533,7 +26633,7 @@ pub fn RunCorrectionsPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element
         section { class: "ppl-card", aria_label: "Reviewed corrections",
             p { class: "ppl-label ppl-section-label", "Reviewed corrections" }
             p { class: "ppl-muted", "An approved preview remains locked until a different approver authorizes reopening it. Prior exports remain as revision evidence." }
-            match view((*got).as_ref()) {
+            match scoped_view((*got).as_ref(), scope_now) {
                 View::Wait => rsx! { p { class: "ppl-muted", "Loading corrections…" } },
                 View::Fail(error) => fail_block(error, retry_view),
                 View::Ready(found) => {
@@ -24660,12 +26760,14 @@ pub fn RunCorrectionsPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element
 
 #[allow(non_snake_case)]
 pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let want = run_id.clone();
     let view_res = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_payment_batch(&want).await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_payment_batch(&want).await) }
     });
     let mut create_held = use_signal(|| None::<PaymentCreateDraft>);
     let mut create_error = use_signal(String::new);
@@ -24675,6 +26777,7 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
     let create_res = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match create_held.read().clone() {
                 Some(draft) => {
                     let result = p.create_payment_batch(&draft.req, &draft.key).await;
@@ -24690,6 +26793,7 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
     let approve_res = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match approve_held.read().clone() {
                 Some(draft) => {
                     let result = p.approve_payment_batch(&draft.req, &draft.key).await;
@@ -24705,6 +26809,7 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
     let retry_res = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let _ = *scope_sig.read();
             match retry_held.read().clone() {
                 Some(draft) => {
                     let result = p.retry_payment_batch(&draft.req, &draft.key).await;
@@ -24720,6 +26825,7 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
     let export_res = use_resource(move || {
         let p = fifth.clone();
         async move {
+            let _ = *scope_sig.read();
             match export_held.read().clone() {
                 Some(draft) => {
                     let result = p.export_payment_batch(&draft.req, &draft.key).await;
@@ -24736,6 +26842,7 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
     let confirm_res = use_resource(move || {
         let p = sixth.clone();
         async move {
+            let _ = *scope_sig.read();
             match confirm_held.read().clone() {
                 Some(draft) => {
                     let result = p.confirm_payment_batch(&draft.req, &draft.key).await;
@@ -24752,6 +26859,7 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
     let import_res = use_resource(move || {
         let p = eighth.clone();
         async move {
+            let _ = *scope_sig.read();
             match import_held.read().clone() {
                 Some(draft) => {
                     let result = p.import_payment_batch(&draft.req, &draft.key).await;
@@ -24762,10 +26870,21 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
         }
     });
     let mut file_for = use_signal(|| None::<String>);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        create_held.set(None);
+        approve_held.set(None);
+        retry_held.set(None);
+        export_held.set(None);
+        confirm_held.set(None);
+        import_held.set(None);
+        file_for.set(None);
+    }
     let seventh = port.clone();
     let file_res = use_resource(move || {
         let p = seventh.clone();
         async move {
+            let _ = *scope_sig.read();
             match file_for.read().clone() {
                 Some(mid) => Some((mid.clone(), p.get_payment_batch_file(&mid).await)),
                 None => None,
@@ -24777,7 +26896,7 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
         let mut r = view_res;
         r.restart();
     });
-    let view_now = match view((*got).as_ref()) {
+    let view_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) if found.run_id == run_id => Some(found.clone()),
         _ => None,
     };
@@ -24909,9 +27028,16 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
             let held_now = create_held.read().clone();
             match plan_payment_create(&held_now, &found, &form) {
                 Some(draft) => {
-                    create_held.set(Some(draft));
-                    let mut r = res;
-                    r.restart();
+                    let paired = (*res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        create_held.set(Some(draft));
+                        if same {
+                            let mut r = res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     create_error.set("Review the export format and bank account.".to_owned());
@@ -24933,9 +27059,16 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
             let held_now = approve_held.read().clone();
             match plan_payment_approve(&held_now, &found) {
                 Some(draft) => {
-                    approve_held.set(Some(draft));
-                    let mut r = res;
-                    r.restart();
+                    let paired = (*res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        approve_held.set(Some(draft));
+                        if same {
+                            let mut r = res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     approve_error.set("Reload the payment batch before approving it.".to_owned());
@@ -24957,9 +27090,16 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
             let held_now = retry_held.read().clone();
             match plan_payment_retry(&held_now, &found) {
                 Some(draft) => {
-                    retry_held.set(Some(draft));
-                    let mut r = res;
-                    r.restart();
+                    let paired = (*res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        retry_held.set(Some(draft));
+                        if same {
+                            let mut r = res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     retry_error.set("Refresh the payment batch before preparing a retry.".to_owned());
@@ -24981,9 +27121,16 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
             let held_now = export_held.read().clone();
             match plan_payment_export(&held_now, &found) {
                 Some(draft) => {
-                    export_held.set(Some(draft));
-                    let mut r = res;
-                    r.restart();
+                    let paired = (*res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        export_held.set(Some(draft));
+                        if same {
+                            let mut r = res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     export_error.set("Reload the payment batch before exporting it.".to_owned());
@@ -25006,9 +27153,16 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
             let held_now = confirm_held.read().clone();
             match plan_payment_confirm(&held_now, &found, &base_lines) {
                 Some(draft) => {
-                    confirm_held.set(Some(draft));
-                    let mut r = res;
-                    r.restart();
+                    let paired = (*res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        confirm_held.set(Some(draft));
+                        if same {
+                            let mut r = res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     confirm_error.set(
@@ -25037,9 +27191,16 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
             let held_now = import_held.read().clone();
             match plan_payment_import(&held_now, &found, &text) {
                 Some(draft) => {
-                    import_held.set(Some(draft));
-                    let mut r = res;
-                    r.restart();
+                    let paired = (*res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        import_held.set(Some(draft));
+                        if same {
+                            let mut r = res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     import_error.set(
@@ -25130,7 +27291,7 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
     rsx! {
         section { class: "ppl-card", aria_label: "Payment batch",
             p { class: "ppl-label ppl-section-label", "Payment batch" }
-            match view((*got).as_ref()) {
+            match scoped_view((*got).as_ref(), scope_now) {
                 View::Wait => rsx! { p { class: "ppl-muted", "Loading payment batch…" } },
                 View::Fail(error) => fail_block(error, retry_view),
                 View::Ready(found) => {
@@ -25862,10 +28023,12 @@ fn cost_assignment_detail(row: &CostAssignmentRow) -> Element {
 
 #[allow(non_snake_case)]
 pub fn PayrollMappings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let ws_res = use_resource(move || {
         let p = first.clone();
-        async move { p.get_mapping_workspace().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_mapping_workspace().await) }
     });
     let mut save_held = use_signal(|| None::<MappingSaveDraft>);
     let mut save_error = use_signal(String::new);
@@ -25878,6 +28041,7 @@ pub fn PayrollMappings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     let save_res = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match save_held.read().clone() {
                 Some(draft) => {
                     let result = p.save_account_mapping(&draft.req, &draft.key).await;
@@ -25895,6 +28059,7 @@ pub fn PayrollMappings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     let approve_res = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match approve_held.read().clone() {
                 Some(draft) => {
                     let result = p.approve_account_mapping(&draft.req, &draft.key).await;
@@ -25910,6 +28075,7 @@ pub fn PayrollMappings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     let cost_res = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let _ = *scope_sig.read();
             match cost_asked.read().clone() {
                 Some(id) => {
                     let result = p.list_cost_assignments(&id).await;
@@ -25923,10 +28089,18 @@ pub fn PayrollMappings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     let mut verify_held = use_signal(|| None::<CostVerifyDraft>);
     let mut verify_error = use_signal(String::new);
     let mut evidence_text = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        save_held.set(None);
+        approve_held.set(None);
+        cost_asked.set(None);
+        verify_held.set(None);
+    }
     let fifth = port.clone();
     let verify_res = use_resource(move || {
         let p = fifth.clone();
         async move {
+            let _ = *scope_sig.read();
             match verify_held.read().clone() {
                 Some(draft) => {
                     let result = p.verify_cost_assignment(&draft.req, &draft.key).await;
@@ -25937,7 +28111,7 @@ pub fn PayrollMappings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
         }
     });
     let got = ws_res.read();
-    let ws_now = match view((*got).as_ref()) {
+    let ws_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
@@ -26053,9 +28227,16 @@ pub fn PayrollMappings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             let held_now = save_held.read().clone();
             match plan_mapping_save(&held_now, &form, &workspace) {
                 Some(draft) => {
-                    save_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        save_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     save_error.set(
@@ -26083,9 +28264,16 @@ pub fn PayrollMappings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             let held_now = approve_held.read().clone();
             match plan_mapping_approve(&held_now, &row, &form) {
                 Some(draft) => {
-                    approve_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        approve_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     approve_error.set(
@@ -26113,9 +28301,16 @@ pub fn PayrollMappings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             let held_now = verify_held.read().clone();
             match plan_cost_assignment_verify(&held_now, &row, &form) {
                 Some(draft) => {
-                    verify_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        verify_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     verify_error.set(
@@ -26223,7 +28418,7 @@ pub fn PayrollMappings(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             section { class: "ppl-card", aria_label: "Payroll account mappings",
                 h2 { class: "ppl-h2", "Payroll account mappings" }
                 p { class: "ppl-muted", "Map each pay group to its finance ledger accounts, approve the mapping with a second Finance approver, and verify imported cost assignments. Saving and approval need company Finance access; verification needs company Payroll access." }
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading payroll account mappings…" } },
                     View::Fail(error) => fail_block(error, retry_ws),
                     View::Ready(_) => rsx! {
@@ -27941,15 +30136,17 @@ pub fn plan_pay_group_create(
 
 #[allow(non_snake_case)]
 pub fn EngagementSetup(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let people_res = use_resource(move || {
         let p = first.clone();
-        async move { p.list_people().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.list_people().await) }
     });
     let second = port.clone();
     let groups_res = use_resource(move || {
         let p = second.clone();
-        async move { p.get_posting_options().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_posting_options().await) }
     });
     let mut person_text = use_signal(String::new);
     let mut facts_asked = use_signal(|| None::<String>);
@@ -27957,6 +30154,7 @@ pub fn EngagementSetup(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     let facts_res = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match facts_asked.read().clone() {
                 Some(id) => {
                     let result = p.get_person_directory(&id).await;
@@ -27972,6 +30170,7 @@ pub fn EngagementSetup(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     let eng_res = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let _ = *scope_sig.read();
             match eng_held.read().clone() {
                 Some(draft) => {
                     let result = p.create_engagement(&draft.req, &draft.key).await;
@@ -27988,6 +30187,7 @@ pub fn EngagementSetup(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     let assign_res = use_resource(move || {
         let p = fifth.clone();
         async move {
+            let _ = *scope_sig.read();
             match assign_held.read().clone() {
                 Some(draft) => {
                     let result = p.assign_engagement_pay_group(&draft.req, &draft.key).await;
@@ -28005,6 +30205,7 @@ pub fn EngagementSetup(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     let eng_trans_res = use_resource(move || {
         let p = sixth.clone();
         async move {
+            let _ = *scope_sig.read();
             match eng_trans_held.read().clone() {
                 Some(draft) => {
                     let result = p.transition_engagement(&draft.req, &draft.key).await;
@@ -28021,6 +30222,7 @@ pub fn EngagementSetup(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     let comp_res = use_resource(move || {
         let p = seventh.clone();
         async move {
+            let _ = *scope_sig.read();
             match comp_held.read().clone() {
                 Some(draft) => {
                     let result = p.create_compensation(&draft.req, &draft.key).await;
@@ -28037,6 +30239,7 @@ pub fn EngagementSetup(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     let comp_trans_res = use_resource(move || {
         let p = eighth.clone();
         async move {
+            let _ = *scope_sig.read();
             match comp_trans_held.read().clone() {
                 Some(draft) => {
                     let result = p.transition_compensation(&draft.req, &draft.key).await;
@@ -28052,6 +30255,7 @@ pub fn EngagementSetup(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     let pg_res = use_resource(move || {
         let p = ninth.clone();
         async move {
+            let _ = *scope_sig.read();
             match pg_held.read().clone() {
                 Some(draft) => {
                     let result = p.create_pay_group(&draft.req, &draft.key).await;
@@ -28087,21 +30291,31 @@ pub fn EngagementSetup(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
     let mut pg_tz_text = use_signal(String::new);
     let mut pg_bps_text = use_signal(String::new);
     let mut pg_pror_text = use_signal(|| "calendar_days".to_owned());
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        facts_asked.set(None);
+        eng_held.set(None);
+        assign_held.set(None);
+        eng_trans_held.set(None);
+        comp_held.set(None);
+        comp_trans_held.set(None);
+        pg_held.set(None);
+    }
 
     let people_now: Option<PersonPage> = match &*people_res.read() {
-        Some(Ok(page)) => Some(page.clone()),
+        Some((tag, Ok(page))) if *tag == scope_now => Some(page.clone()),
         _ => None,
     };
     let people_error: Option<PeopleError> = match &*people_res.read() {
-        Some(Err(error)) => Some(error.clone()),
+        Some((tag, Err(error))) if *tag == scope_now => Some(error.clone()),
         _ => None,
     };
     let groups_now: Option<Vec<NamedRow>> = match &*groups_res.read() {
-        Some(Ok(options)) => Some(options.groups.clone()),
+        Some((tag, Ok(options))) if *tag == scope_now => Some(options.groups.clone()),
         _ => None,
     };
     let groups_error: Option<PeopleError> = match &*groups_res.read() {
-        Some(Err(error)) => Some(error.clone()),
+        Some((tag, Err(error))) if *tag == scope_now => Some(error.clone()),
         _ => None,
     };
     let load_error = people_error.clone().or_else(|| groups_error.clone());
@@ -28429,9 +30643,16 @@ pub fn EngagementSetup(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             let held_now = eng_held.read().clone();
             match plan_engagement_create(&held_now, &form, &people_snap, &groups_snap) {
                 Some(draft) => {
-                    eng_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        eng_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     eng_error.set(
@@ -28460,9 +30681,16 @@ pub fn EngagementSetup(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             let held_now = assign_held.read().clone();
             match plan_engagement_assign(&held_now, &now, &form, &groups_snap) {
                 Some(draft) => {
-                    assign_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        assign_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     assign_error.set(
@@ -28491,9 +30719,16 @@ pub fn EngagementSetup(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             let held_now = eng_trans_held.read().clone();
             match plan_engagement_transition(&held_now, &now, &form) {
                 Some(draft) => {
-                    eng_trans_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        eng_trans_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     eng_trans_error.set(
@@ -28536,9 +30771,16 @@ pub fn EngagementSetup(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             let held_now = comp_held.read().clone();
             match plan_compensation_create(&held_now, &now, &form) {
                 Some(draft) => {
-                    comp_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        comp_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     comp_error.set(
@@ -28566,9 +30808,16 @@ pub fn EngagementSetup(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             let held_now = comp_trans_held.read().clone();
             match plan_compensation_transition(&held_now, &now, &form) {
                 Some(draft) => {
-                    comp_trans_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        comp_trans_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     comp_trans_error.set(
@@ -28599,9 +30848,16 @@ pub fn EngagementSetup(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             let held_now = pg_held.read().clone();
             match plan_pay_group_create(&held_now, &form) {
                 Some(draft) => {
-                    pg_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        pg_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     pg_error.set(
@@ -29404,19 +31660,28 @@ fn benefit_plan_detail(plan: &BenefitPlan) -> Element {
 
 #[allow(non_snake_case)]
 pub fn BenefitPlanRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
-        async move { p.get_benefits(false).await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_benefits(false).await) }
     });
     let mut act_reason = use_signal(String::new);
     let mut act_provider = use_signal(String::new);
     let mut act_held = use_signal(|| None::<BenefitCommandDraft>);
     let mut act_error = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        act_held.set(None);
+        act_reason.set(String::new());
+        act_provider.set(String::new());
+    }
     let second = port.clone();
     let acted = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match act_held.read().clone() {
                 Some(draft) => {
                     let result = p.command_benefit(&draft.req, &draft.key).await;
@@ -29431,7 +31696,7 @@ pub fn BenefitPlanRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: St
         let mut r = loaded;
         r.restart();
     });
-    let workspace_now = match view((*got).as_ref()) {
+    let workspace_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
@@ -29464,10 +31729,24 @@ pub fn BenefitPlanRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: St
     let act_note = act_error.read().clone();
     let act_reason_text = act_reason.read().clone();
     let act_provider_text = act_provider.read().clone();
-    let retry_act = Callback::new(move |_: ()| {
-        let mut r = acted;
-        r.restart();
-    });
+    let plan_retry_allowed = workspace_now
+        .as_ref()
+        .map(|found| benefit_retry_allowed(found.purchase.as_ref()))
+        .unwrap_or(true);
+    let retry_act = {
+        let ws_now = workspace_now.clone();
+        Callback::new(move |_: ()| {
+            if !ws_now
+                .as_ref()
+                .map(|found| benefit_retry_allowed(found.purchase.as_ref()))
+                .unwrap_or(true)
+            {
+                return;
+            }
+            let mut r = acted;
+            r.restart();
+        })
+    };
     let plan_actions_now = plan_now
         .as_ref()
         .and_then(|plan| {
@@ -29501,9 +31780,16 @@ pub fn BenefitPlanRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: St
                 &provider_now,
             ) {
                 Some(draft) => {
-                    act_held.set(Some(draft));
-                    let mut r = acted_res;
-                    r.restart();
+                    let paired = (*acted_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        act_held.set(Some(draft));
+                        if same {
+                            let mut r = acted_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     act_error.set(
@@ -29518,7 +31804,7 @@ pub fn BenefitPlanRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: St
             style { "{CSS}" }
             {head("Benefit plan", &holding_slug)}
             section { class: "ppl-card", aria_label: "Benefit plan record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(_) => rsx! {
@@ -29529,23 +31815,27 @@ pub fn BenefitPlanRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: St
                                     p { class: "ppl-muted", "{note}" }
                                 }
                             }
-                            div { class: "ppl-fields",
-                                div { class: "ppl-field",
-                                    label { class: "ppl-label", r#for: "bpl-reason", "Reason" }
-                                    input {
-                                        id: "bpl-reason",
-                                        class: "ppl-input",
-                                        value: "{act_reason_text}",
-                                        oninput: move |event| act_reason.set(event.value()),
+                            if !plan_actions_now.is_empty() {
+                                div { class: "ppl-fields",
+                                    div { class: "ppl-field",
+                                        label { class: "ppl-label", r#for: "bpl-reason", "Reason" }
+                                        input {
+                                            id: "bpl-reason",
+                                            class: "ppl-input",
+                                            value: "{act_reason_text}",
+                                            disabled: act_busy,
+                                            oninput: move |event| act_reason.set(event.value()),
+                                        }
                                     }
-                                }
-                                div { class: "ppl-field",
-                                    label { class: "ppl-label", r#for: "bpl-provider", "Provider reference" }
-                                    input {
-                                        id: "bpl-provider",
-                                        class: "ppl-input",
-                                        value: "{act_provider_text}",
-                                        oninput: move |event| act_provider.set(event.value()),
+                                    div { class: "ppl-field",
+                                        label { class: "ppl-label", r#for: "bpl-provider", "Provider reference" }
+                                        input {
+                                            id: "bpl-provider",
+                                            class: "ppl-input",
+                                            value: "{act_provider_text}",
+                                            disabled: act_busy,
+                                            oninput: move |event| act_provider.set(event.value()),
+                                        }
                                     }
                                 }
                             }
@@ -29571,8 +31861,16 @@ pub fn BenefitPlanRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: St
                                     "Reload plan"
                                 }
                             }
-                            if let Some(error) = &act_call_error {
-                                {fail_block(error, retry_act)}
+                            if plan_retry_allowed {
+                                if let Some(error) = &act_call_error {
+                                    {fail_block(error, retry_act)}
+                                }
+                            }
+                            if !plan_retry_allowed {
+                                if let Some(error) = &act_call_error {
+                                    p { class: "ppl-error", role: "alert", "{error_line(error)}" }
+                                    p { class: "ppl-muted", "Your draft remains here. Retrying a saved Benefits action requires the purchase history entitlement." }
+                                }
                             }
                             h3 { class: "ppl-h2", "Enrollments in this plan" }
                             if enrollees.is_empty() {
@@ -29601,6 +31899,65 @@ pub fn BenefitPlanRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: St
                 }
             }
         }
+    }
+}
+
+pub fn benefit_plan_record_section_ok(section: &str) -> bool {
+    section.is_empty() || section == "overview"
+}
+
+pub fn benefit_plan_list_path(holding_slug: &str) -> String {
+    format!("/holdings/{holding_slug}/people-organization/benefits/plans")
+}
+
+fn benefit_plan_denied(holding_slug: &str) -> Element {
+    let back = benefit_plan_list_path(holding_slug);
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Benefit plan", holding_slug)}
+            section { class: "ppl-card", aria_label: "Benefit plan record",
+                {not_found("Benefit plan")}
+                a { class: "ppl-btn ppl-btn-ghost", href: "{back}", "Back to benefit plans" }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BenefitPlanRecordSection(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if benefit_plan_record_section_ok(&section) {
+        BenefitPlanRecord(port, holding_slug, id)
+    } else {
+        benefit_plan_denied(&holding_slug)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BenefitPlanRecordPane(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    BenefitPlanRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn BenefitPlanRecordPaneSection(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    if benefit_plan_record_section_ok(&section) {
+        BenefitPlanRecordPane(port, holding_slug, id)
+    } else {
+        benefit_plan_denied(&holding_slug)
     }
 }
 
@@ -29637,18 +31994,26 @@ pub fn clearance_owner_flags(owner: &crate::port::LifecycleOwner) -> Vec<&'stati
 
 #[allow(non_snake_case)]
 pub fn ClearanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
-        async move { p.get_lifecycle().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_lifecycle().await) }
     });
     let mut task_pick = use_signal(String::new);
     let mut held = use_signal(|| None::<ClearanceCompleteDraft>);
     let mut note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        task_pick.set(String::new());
+        held.set(None);
+    }
     let second = port.clone();
     let sent = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match held.read().clone() {
                 Some(draft) => {
                     let result = p.complete_lifecycle_task(&draft.req, &draft.key).await;
@@ -29663,7 +32028,7 @@ pub fn ClearanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Stri
         let mut r = loaded;
         r.restart();
     });
-    let data_now = match view((*got).as_ref()) {
+    let data_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
@@ -29711,9 +32076,16 @@ pub fn ClearanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Stri
             let held_now = held.read().clone();
             match plan_clearance_complete(&held_now, &found, &task) {
                 Some(draft) => {
-                    held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     note.set("This clearance task cannot be completed now.".to_owned());
@@ -29726,7 +32098,7 @@ pub fn ClearanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Stri
             style { "{CSS}" }
             {head("Retirement clearance", &holding_slug)}
             section { class: "ppl-card", aria_label: "Clearance record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(_) => rsx! {
@@ -30080,20 +32452,26 @@ fn graph_opt_text(value: Option<f64>) -> String {
 
 #[allow(non_snake_case)]
 pub fn EvaluationGraph(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
-        async move { p.get_evaluation_graph().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_evaluation_graph().await) }
     });
     let mut kind_pick = use_signal(String::new);
     let mut resp_axis = use_signal(|| false);
     let mut selected = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        kind_pick.set(String::new());
+    }
     let got = loaded.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = loaded;
         r.restart();
     });
-    let workspace_now = match view((*got).as_ref()) {
+    let workspace_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
@@ -30143,7 +32521,7 @@ pub fn EvaluationGraph(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
             style { "{CSS}" }
             {head("Evaluation quadrants", &holding_slug)}
             section { class: "ppl-card", aria_label: "Evaluation quadrant graph",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(_) => rsx! {
@@ -30225,6 +32603,7 @@ pub fn EvaluationGraph(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
                                             let cx = graph_coord_x(point.x, axes.x_max);
                                             let cy = graph_coord_y(point.y, axes.y_max);
                                             let point_key = point.key.clone();
+                                            let key_down = point.key.clone();
                                             rsx! {
                                                 circle {
                                                     key: "{point.key}",
@@ -30234,7 +32613,19 @@ pub fn EvaluationGraph(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
                                                     r: "{point.radius:.1}",
                                                     role: "button",
                                                     tabindex: "0",
+                                                    "aria-label": "{graph_point_title(&point)}",
+                                                    "aria-pressed": if *selected.read() == point.key { "true" } else { "false" },
                                                     onclick: move |_| selected.set(point_key.clone()),
+                                                    onkeydown: move |event| {
+                                                        let key = event.key();
+                                                        let space = matches!(&key, Key::Character(text) if text.as_str() == " ");
+                                                        if key == Key::Named(NamedKey::Enter) || space {
+                                                            if space {
+                                                                event.prevent_default();
+                                                            }
+                                                            selected.set(key_down.clone());
+                                                        }
+                                                    },
                                                     title { "{graph_point_title(&point)}" }
                                                 }
                                             }
@@ -30264,6 +32655,195 @@ pub fn EvaluationGraph(port: Arc<dyn PeoplePort>, holding_slug: String) -> Eleme
                                 summary { "Missing data ({missing.len()})" }
                                 for (name, reason) in missing.clone() {
                                     p { class: "ppl-muted", key: "{name}", "{name} · {reason}" }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvaluationCycleSummary {
+    pub id: String,
+    pub current: bool,
+    pub assessments: usize,
+    pub confirmed: usize,
+    pub period_start: String,
+    pub period_end: String,
+}
+
+pub fn evaluation_cycles(workspace: &EvaluationWorkspace) -> Vec<EvaluationCycleSummary> {
+    let current_id = workspace
+        .cycle_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    let mut ids: Vec<String> = Vec::new();
+    if let Some(id) = &current_id {
+        ids.push(id.clone());
+    }
+    for row in &workspace.rows {
+        if let Some(assessment) = &row.assessment {
+            let id = assessment.cycle_id.trim();
+            if !id.is_empty() && !ids.iter().any(|seen| seen == id) {
+                ids.push(id.to_owned());
+            }
+        }
+    }
+    ids.sort();
+    if let Some(current) = &current_id {
+        ids.retain(|id| id != current);
+        ids.insert(0, current.clone());
+    }
+    ids.into_iter()
+        .map(|id| {
+            let mut summary = EvaluationCycleSummary {
+                current: current_id.as_deref() == Some(id.as_str()),
+                assessments: 0,
+                confirmed: 0,
+                period_start: String::new(),
+                period_end: String::new(),
+                id,
+            };
+            for row in &workspace.rows {
+                let Some(assessment) = &row.assessment else {
+                    continue;
+                };
+                if assessment.cycle_id.trim() != summary.id.as_str() {
+                    continue;
+                }
+                summary.assessments += 1;
+                if assessment.status == "confirmed" {
+                    summary.confirmed += 1;
+                }
+                if summary.period_start.is_empty()
+                    || assessment.period_start.as_str() < summary.period_start.as_str()
+                {
+                    summary.period_start = assessment.period_start.clone();
+                }
+                if assessment.period_end.as_str() > summary.period_end.as_str() {
+                    summary.period_end = assessment.period_end.clone();
+                }
+            }
+            summary
+        })
+        .collect()
+}
+
+pub fn can_configure_cycles(workspace: &EvaluationWorkspace) -> bool {
+    workspace.can_configure
+}
+
+pub fn selected_evaluation_cycle<'a>(
+    cycles: &'a [EvaluationCycleSummary],
+    id: &str,
+) -> Option<&'a EvaluationCycleSummary> {
+    cycles.iter().find(|cycle| cycle.id == id)
+}
+
+pub fn cycle_period(cycle: &EvaluationCycleSummary) -> String {
+    if cycle.period_start.is_empty() {
+        "No assessments recorded".to_owned()
+    } else {
+        format!("{} to {}", cycle.period_start, cycle.period_end)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn EvaluationCycles(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let first = port.clone();
+    let loaded = use_resource(move || {
+        let p = first.clone();
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_evaluation().await) }
+    });
+    let mut selected = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        selected.set(String::new());
+    }
+    let got = loaded.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
+    let workspace_now = match scoped_view((*got).as_ref(), scope_now) {
+        View::Ready(found) => Some(found.clone()),
+        _ => None,
+    };
+    let cycles = workspace_now
+        .as_ref()
+        .map(evaluation_cycles)
+        .unwrap_or_default();
+    let selected_now = selected.read().clone();
+    let picked = selected_evaluation_cycle(&cycles, &selected_now).cloned();
+    let picked_period = picked.as_ref().map(cycle_period).unwrap_or_default();
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Evaluation annual cycles", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Evaluation annual cycles",
+                match scoped_view((*got).as_ref(), scope_now) {
+                    View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(_) => rsx! {
+                        if let Some(found) = &workspace_now {
+                            p { class: "ppl-muted",
+                                "Start with Company policy, observable skill behaviors and role requirements. Default weights are results 50%, quality 30%, collaboration 20%; role fit and evidence coverage start at 80%. HR must confirm them before opening a cycle."
+                            }
+                            if found.cycle_id.is_none() {
+                                p { class: "ppl-muted", role: "status",
+                                    "No annual cycle is currently selected. Company HR can confirm the policy and role criteria, then open a January–December cycle. Employees remain unassessed until evidence is recorded."
+                                }
+                            }
+                            if cycles.is_empty() {
+                                div { class: "ppl-empty",
+                                    p { class: "ppl-empty-title", "No annual cycles yet" }
+                                    p { class: "ppl-muted", "Cycles appear here once Company HR opens a January–December cycle." }
+                                }
+                            }
+                            div { class: "ppl-rows",
+                                for cycle in cycles.clone() {
+                                    {
+                                        let cycle_id = cycle.id.clone();
+                                        let is_selected = selected_now == cycle.id;
+                                        let current_text = if cycle.current { "Current cycle" } else { "Earlier cycle" };
+                                        let period_text = cycle_period(&cycle);
+                                        rsx! {
+                                            div { key: "{cycle.id}", class: "ppl-row",
+                                                span {
+                                                    span { class: "ppl-row-title", "{cycle.id}" }
+                                                    span { class: "ppl-row-sub", "{current_text} · {period_text}" }
+                                                }
+                                                span { class: "ppl-row-amount", "{cycle.confirmed} confirmed" }
+                                                button {
+                                                    class: "ppl-btn ppl-btn-ghost",
+                                                    "aria-pressed": if is_selected { "true" } else { "false" },
+                                                    onclick: move |_| selected.set(cycle_id.clone()),
+                                                    if is_selected { "Selected" } else { "View cycle" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(cycle) = &picked {
+                                dl { class: "ppl-fields",
+                                    div { class: "ppl-field", dt { "Cycle" } dd { "{cycle.id}" } }
+                                    div { class: "ppl-field", dt { "Current cycle" } dd { if cycle.current { "Yes" } else { "No" } } }
+                                    div { class: "ppl-field", dt { "Assessments" } dd { "{cycle.assessments}" } }
+                                    div { class: "ppl-field", dt { "Confirmed assessments" } dd { "{cycle.confirmed}" } }
+                                    div { class: "ppl-field", dt { "Assessment period" } dd { "{picked_period}" } }
+                                }
+                            }
+                            if can_configure_cycles(found) {
+                                p { class: "ppl-muted",
+                                    "Company HR can open a January–December cycle after confirming the policy and role criteria."
                                 }
                             }
                         }
@@ -30305,20 +32885,26 @@ pub fn payroll_month_rows(rows: &[PayrollMonthRow]) -> Vec<Row> {
 
 #[allow(non_snake_case)]
 pub fn PayrollMonthRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let want = id.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_payroll_month(&want).await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_payroll_month(&want).await) }
     });
     let mut currency_pick = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        currency_pick.set(String::new());
+    }
     let got = loaded.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = loaded;
         r.restart();
     });
-    let rows_now = match view((*got).as_ref()) {
+    let rows_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => found.clone(),
         _ => Vec::new(),
     };
@@ -30336,7 +32922,7 @@ pub fn PayrollMonthRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: S
             style { "{CSS}" }
             {head("Posted payroll", &holding_slug)}
             section { class: "ppl-card", aria_label: "Posted payroll month",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(_) => rsx! {
@@ -30408,6 +32994,10 @@ pub fn move_review_supported(kind: &str, target_kind: &str) -> bool {
     kind.trim() == "position" && matches!(target_kind.trim(), "department" | "level")
 }
 
+pub fn move_review_source_ok(detail: &ExplorerDetail, kind: &str, id: &str) -> bool {
+    detail.kind == kind.trim() && detail.id == id.trim()
+}
+
 pub fn move_review_form(
     kind: &str,
     id: &str,
@@ -30435,6 +33025,8 @@ pub fn MoveReview(
     target_kind: String,
     target_id: String,
 ) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let pair_ok = move_review_pair_ok(&kind, &target_kind) && id_text_ok(&id) && id_text_ok(&target_id);
     let supported = move_review_supported(&kind, &target_kind);
     let seed = move_review_form(&kind, &id, &target_kind, &target_id).unwrap_or_default();
@@ -30450,6 +33042,7 @@ pub fn MoveReview(
     let previewed = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match preview_held.read().clone() {
                 Some(input) => {
                     let result = p.preview_org_move(&input).await;
@@ -30461,10 +33054,16 @@ pub fn MoveReview(
     });
     let mut submit_held = use_signal(|| None::<OrgMoveSubmitDraft>);
     let mut submit_note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        preview_held.set(None);
+        submit_held.set(None);
+    }
     let third = port.clone();
     let submitted = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match submit_held.read().clone() {
                 Some(draft) => {
                     let result = p.submit_org_move(&draft.req, &draft.key).await;
@@ -30474,6 +33073,52 @@ pub fn MoveReview(
             }
         }
     });
+    let source_tab = explorer_default_tab(&kind).to_owned();
+    let fourth = port.clone();
+    let source_kind = kind.clone();
+    let source_id = id.clone();
+    let source_tab_held = source_tab.clone();
+    let source_active = pair_ok;
+    let source_res = use_resource(move || {
+        let p = fourth.clone();
+        let src_kind = source_kind.clone();
+        let src_id = source_id.clone();
+        let src_tab = source_tab_held.clone();
+        let active = source_active;
+        async move {
+            let fetched = *scope_sig.read();
+            if !active {
+                return None;
+            }
+            let item = src_id.trim().to_owned();
+            let typed_kind = src_kind.trim().to_owned();
+            let result = p.get_explorer_detail(&typed_kind, &item, &src_tab).await;
+            Some((fetched, typed_kind, item, src_tab, result))
+        }
+    });
+    let got_source = source_res.read();
+    let source_paired = (*got_source).clone().flatten();
+    let source_result = explorer_view(
+        &source_paired,
+        scope_now,
+        kind.trim(),
+        id.trim(),
+        &source_tab,
+    )
+    .cloned();
+    let source_missing = matches!(
+        (&source_result, pair_ok),
+        (Some(Err(PeopleError::NotFound)), true)
+    );
+    let source_mismatch = match (&source_result, pair_ok) {
+        (Some(Ok(found)), true) => !move_review_source_ok(found, &kind, &id),
+        _ => false,
+    };
+    let source_error = match (&source_result, pair_ok) {
+        (Some(Err(error)), true) if *error != PeopleError::NotFound => Some(error.clone()),
+        _ => None,
+    };
+    let source_pending = pair_ok && source_result.is_none();
     let form_now = OrgMoveForm {
         position_id: seed.position_id.clone(),
         expected_version: ver_text.read().clone(),
@@ -30564,9 +33209,16 @@ pub fn MoveReview(
             let held_now = submit_held.read().clone();
             match plan_org_move_submit(&held_now, &input_val, &preview_val) {
                 Some(draft) => {
-                    submit_held.set(Some(draft));
-                    let mut r = submitted_res;
-                    r.restart();
+                    let paired = (*submitted_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        submit_held.set(Some(draft));
+                        if same {
+                            let mut r = submitted_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     submit_note.set("Preview this move before submitting.".to_owned());
@@ -30582,13 +33234,21 @@ pub fn MoveReview(
         let mut r = submitted;
         r.restart();
     });
+    let retry_source = Callback::new(move |_: ()| {
+        let mut r = source_res;
+        r.restart();
+    });
     rsx! {
         div { class: "ppl-root",
             style { "{CSS}" }
             {head("Move review", &holding_slug)}
             section { class: "ppl-card", aria_label: "Move review",
-                if !pair_ok {
+                if !pair_ok || source_missing || source_mismatch {
                     {not_found("Move review")}
+                } else if source_pending {
+                    p { class: "ppl-muted", "Loading…" }
+                } else if let Some(error) = &source_error {
+                    {fail_block(error, retry_source)}
                 } else {
                     dl { class: "ppl-fields",
                         div { class: "ppl-field", dt { "Source" } dd { "{kind.trim()} {id.trim()}" } }
@@ -30716,6 +33376,18 @@ pub fn access_view_kind(view: &str) -> Option<&'static str> {
     }
 }
 
+pub fn access_landing_view() -> &'static str {
+    "users"
+}
+
+pub fn access_resolved_view(view: &str) -> &str {
+    if view.trim().is_empty() {
+        access_landing_view()
+    } else {
+        view.trim()
+    }
+}
+
 pub fn filter_access_entries(items: &[AccessEntry], view: &str) -> Vec<AccessEntry> {
     match access_view_kind(view) {
         Some(kind) => items
@@ -30803,7 +33475,9 @@ pub fn access_tray_add(tray: &[String], assignment_id: &str) -> Option<Vec<Strin
 
 #[allow(non_snake_case)]
 pub fn UsersAccess(port: Arc<dyn PeoplePort>, holding_slug: String, preset: String) -> Element {
-    let view = preset;
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let view = access_resolved_view(&preset).to_owned();
     let view_ok = access_view_ok(&view);
     let mut node_pick = use_signal(String::new);
     let mut query_text = use_signal(String::new);
@@ -30814,11 +33488,21 @@ pub fn UsersAccess(port: Arc<dyn PeoplePort>, holding_slug: String, preset: Stri
     let mut tray = use_signal(Vec::<String>::new);
     let mut compare_held = use_signal(|| None::<Vec<String>>);
     let mut compare_note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        node_pick.set(String::new());
+        detail_asked.set(None);
+        compare_held.set(None);
+    }
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
         async move {
-            let meta = p.get_access_metadata().await?;
+            let fetched = *scope_sig.read();
+            let meta = match p.get_access_metadata().await {
+                Ok(found) => found,
+                Err(error) => return (fetched, Err(error)),
+            };
             let picked = node_pick.read().trim().to_owned();
             let node = if picked.is_empty() {
                 meta.root.clone()
@@ -30827,14 +33511,17 @@ pub fn UsersAccess(port: Arc<dyn PeoplePort>, holding_slug: String, preset: Stri
             };
             let query = query_held.read().clone();
             let cursor = cursor_held.read().clone();
-            let page = p.list_access_entries(&node, &query, &cursor).await?;
-            Ok::<_, PeopleError>((meta, page))
+            match p.list_access_entries(&node, &query, &cursor).await {
+                Ok(page) => (fetched, Ok((meta, page))),
+                Err(error) => (fetched, Err(error)),
+            }
         }
     });
     let second = port.clone();
     let detail_res = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match detail_asked.read().clone() {
                 Some(id) => {
                     let result = p.get_access_detail(&id).await;
@@ -30848,6 +33535,7 @@ pub fn UsersAccess(port: Arc<dyn PeoplePort>, holding_slug: String, preset: Stri
     let compare_res = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match compare_held.read().clone() {
                 Some(ids) => {
                     let result = p.compare_access(&ids).await;
@@ -30862,7 +33550,7 @@ pub fn UsersAccess(port: Arc<dyn PeoplePort>, holding_slug: String, preset: Stri
         let mut r = loaded;
         r.restart();
     });
-    let pair_now = match crate::screens::view((*got).as_ref()) {
+    let pair_now = match crate::screens::scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
@@ -30994,7 +33682,7 @@ pub fn UsersAccess(port: Arc<dyn PeoplePort>, holding_slug: String, preset: Stri
                 if !view_ok {
                     {not_found("Users and access")}
                 } else {
-                    match crate::screens::view((*got).as_ref()) {
+                    match crate::screens::scoped_view((*got).as_ref(), scope_now) {
                         View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry),
                         View::Ready(_) => rsx! {
@@ -31260,21 +33948,34 @@ pub fn UsersAccessOrganizations(port: Arc<dyn PeoplePort>, holding_slug: String)
 }
 
 #[allow(non_snake_case)]
+pub fn UsersAccessLanding(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    UsersAccess(port, holding_slug, access_landing_view().to_owned())
+}
+
+#[allow(non_snake_case)]
 pub fn BenefitsEnrollmentsList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
-        async move { p.get_benefits(false).await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_benefits(false).await) }
     });
     let mut query = use_signal(String::new);
     let mut state_pick = use_signal(String::new);
     let mut plan_pick = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        query.set(String::new());
+        state_pick.set(String::new());
+        plan_pick.set(String::new());
+    }
     let got = loaded.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = loaded;
         r.restart();
     });
-    let workspace_now = match view((*got).as_ref()) {
+    let workspace_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
@@ -31317,7 +34018,7 @@ pub fn BenefitsEnrollmentsList(port: Arc<dyn PeoplePort>, holding_slug: String) 
             style { "{CSS}" }
             {head("Benefit enrollments", &holding_slug)}
             section { class: "ppl-card", aria_label: "Benefit enrollments",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(_) => rsx! {
@@ -31413,6 +34114,181 @@ pub fn BenefitsEnrollmentsList(port: Arc<dyn PeoplePort>, holding_slug: String) 
                     },
                 }
             }
+        }
+    }
+}
+
+pub const BENEFIT_VIEWS: [&str; 3] = ["plans", "enrollments", "mine"];
+
+pub fn benefit_view_ok(view: &str) -> bool {
+    view.is_empty() || BENEFIT_VIEWS.contains(&view)
+}
+
+pub fn benefit_landing_view() -> &'static str {
+    "plans"
+}
+
+pub fn benefit_resolved_view(view: &str) -> &str {
+    if view.is_empty() {
+        benefit_landing_view()
+    } else {
+        view
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BenefitsPlansList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let first = port.clone();
+    let loaded = use_resource(move || {
+        let p = first.clone();
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_benefits(false).await) }
+    });
+    let mut query = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        query.set(String::new());
+    }
+    let got = loaded.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
+    let workspace_now = match scoped_view((*got).as_ref(), scope_now) {
+        View::Ready(found) => Some(found.clone()),
+        _ => None,
+    };
+    let query_text = query.read().clone();
+    let needle = query_text.trim().to_lowercase();
+    let filtered = workspace_now
+        .as_ref()
+        .map(|found| {
+            found
+                .plans
+                .iter()
+                .filter(|plan| {
+                    needle.is_empty() || plan.name.to_lowercase().contains(&needle)
+                })
+                .cloned()
+                .collect::<Vec<BenefitPlan>>()
+        })
+        .unwrap_or_default();
+    let total = workspace_now.as_ref().map(|found| found.plans.len()).unwrap_or(0);
+    let clear_filters = Callback::new(move |_: ()| {
+        query.set(String::new());
+    });
+    let filtered_active = !query_text.trim().is_empty();
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Benefits", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Benefit plans",
+                match scoped_view((*got).as_ref(), scope_now) {
+                    View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(_) => rsx! {
+                        if let Some(found) = &workspace_now {
+                            if let Some(note) = benefit_purchase_note(found.purchase.as_ref()) {
+                                p { class: "ppl-muted", "{note}" }
+                            }
+                            h2 { class: "ppl-h2", "Benefit plans" }
+                            if total > 0 {
+                                div { class: "ppl-filters", role: "search",
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-plans-search", "Search plans" }
+                                        input {
+                                            id: "ppl-plans-search",
+                                            class: "ppl-input",
+                                            r#type: "search",
+                                            placeholder: "Plan name",
+                                            value: "{query_text}",
+                                            oninput: move |event| query.set(event.value()),
+                                        }
+                                    }
+                                    if filtered_active {
+                                        button {
+                                            class: "ppl-btn ppl-btn-ghost ppl-filter-clear",
+                                            onclick: move |_| clear_filters.call(()),
+                                            "Clear search"
+                                        }
+                                    }
+                                }
+                                p { class: "ppl-muted ppl-count", aria_live: "polite", "{filtered.len()} of {total} plans" }
+                            }
+                            if total == 0 {
+                                div { class: "ppl-empty",
+                                    p { class: "ppl-empty-title", "No benefit plans yet" }
+                                    p { class: "ppl-muted", "Benefit plans in your scope will appear here." }
+                                }
+                            }
+                            if total > 0 && filtered.is_empty() {
+                                div { class: "ppl-empty",
+                                    p { class: "ppl-empty-title", "No plans match" }
+                                    p { class: "ppl-muted", "Try a different search or clear the filters." }
+                                    button {
+                                        class: "ppl-btn ppl-btn-ghost",
+                                        onclick: move |_| clear_filters.call(()),
+                                        "Clear search"
+                                    }
+                                }
+                            }
+                            div { class: "ppl-rows",
+                                for plan in filtered.clone() {
+                                    {
+                                        let row = plan_row(&plan);
+                                        rsx! {
+                                            div { key: "{row.id}", class: "ppl-row ppl-row-static",
+                                                span {
+                                                    span { class: "ppl-row-title", "{row.title}" }
+                                                    span { class: "ppl-row-sub", "{row.sub}" }
+                                                }
+                                                span { class: "ppl-row-amount", "{row.amount}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BenefitsLanding(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    BenefitsPlansList(port, holding_slug)
+}
+
+fn benefits_landing_denied(holding_slug: &str) -> Element {
+    let back = benefit_plan_list_path(holding_slug);
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Benefits", holding_slug)}
+            section { class: "ppl-card", aria_label: "Benefit plans",
+                {not_found("Benefits")}
+                a { class: "ppl-btn ppl-btn-ghost", href: "{back}", "Back to benefit plans" }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BenefitsLandingSection(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    section: String,
+) -> Element {
+    if !benefit_view_ok(&section) {
+        benefits_landing_denied(&holding_slug)
+    } else {
+        match benefit_resolved_view(&section) {
+            "enrollments" => BenefitsEnrollmentsList(port, holding_slug),
+            "mine" => MyBenefitsList(port, holding_slug),
+            _ => BenefitsLanding(port, holding_slug),
         }
     }
 }
@@ -31684,10 +34560,12 @@ fn holding_template_detail(template: &HoldingTemplate) -> Element {
 
 #[allow(non_snake_case)]
 pub fn HoldingTemplatesList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
     let first = port.clone();
     let loaded = use_resource(move || {
         let p = first.clone();
-        async move { p.get_holding_templates().await }
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_holding_templates().await) }
     });
     let mut selected = use_signal(String::new);
     let mut edit_id = use_signal(String::new);
@@ -31703,10 +34581,17 @@ pub fn HoldingTemplatesList(port: Arc<dyn PeoplePort>, holding_slug: String) -> 
     let mut ad_reason = use_signal(String::new);
     let mut ad_held = use_signal(|| None::<HoldingTemplateAdoptDraft>);
     let mut ad_note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        p_held.set(None);
+        pv_held.set(None);
+        ad_held.set(None);
+    }
     let second = port.clone();
     let p_sent = use_resource(move || {
         let p = second.clone();
         async move {
+            let _ = *scope_sig.read();
             match p_held.read().clone() {
                 Some(draft) => {
                     let result = p.publish_holding_template(&draft.req, &draft.key).await;
@@ -31720,6 +34605,7 @@ pub fn HoldingTemplatesList(port: Arc<dyn PeoplePort>, holding_slug: String) -> 
     let pv_sent = use_resource(move || {
         let p = third.clone();
         async move {
+            let _ = *scope_sig.read();
             match pv_held.read().clone() {
                 Some(draft) => {
                     let result = p.preview_holding_template(&draft.req, &draft.key).await;
@@ -31733,6 +34619,7 @@ pub fn HoldingTemplatesList(port: Arc<dyn PeoplePort>, holding_slug: String) -> 
     let ad_sent = use_resource(move || {
         let p = fourth.clone();
         async move {
+            let _ = *scope_sig.read();
             match ad_held.read().clone() {
                 Some(draft) => {
                     let result = p.adopt_holding_template(&draft.req, &draft.key).await;
@@ -31743,7 +34630,7 @@ pub fn HoldingTemplatesList(port: Arc<dyn PeoplePort>, holding_slug: String) -> 
         }
     });
     let got = loaded.read();
-    let data_now = match view((*got).as_ref()) {
+    let data_now = match scoped_view((*got).as_ref(), scope_now) {
         View::Ready(found) => Some(found.clone()),
         _ => None,
     };
@@ -31832,9 +34719,16 @@ pub fn HoldingTemplatesList(port: Arc<dyn PeoplePort>, holding_slug: String) -> 
             let held_now = p_held.read().clone();
             match plan_holding_template_publish(&held_now, edit_snap.as_ref(), &form) {
                 Some(draft) => {
-                    p_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        p_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     p_note.set(
@@ -31868,11 +34762,18 @@ pub fn HoldingTemplatesList(port: Arc<dyn PeoplePort>, holding_slug: String) -> 
             let held_now = pv_held.read().clone();
             match plan_holding_template_preview(&held_now, &template, &form) {
                 Some(draft) => {
-                    ad_held.set(None);
-                    ad_note.set(String::new());
-                    pv_held.set(Some(draft));
-                    let mut r = sent_res;
-                    r.restart();
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        ad_held.set(None);
+                        ad_note.set(String::new());
+                        pv_held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
                 }
                 None => {
                     pv_note.set(
@@ -31993,7 +34894,7 @@ pub fn HoldingTemplatesList(port: Arc<dyn PeoplePort>, holding_slug: String) -> 
             section { class: "ppl-card", aria_label: "Holding HR templates",
                 h2 { class: "ppl-h2", "Holding HR templates" }
                 p { class: "ppl-muted", "Holding templates carry onboarding and offboarding tasks and shared person fields. Publishing needs the roles-manage permission. Adopting a template for this Company needs organization-manage and a fresh preview first." }
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), scope_now) {
                     View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_list),
                     View::Ready(_) => rsx! {
@@ -32942,6 +35843,7 @@ mod core_setup_tests {
 #[cfg(test)]
 mod exit_screen_tests {
     use super::*;
+    use crate::port::Fut;
 
     fn graph_row(key: &str, fit: Option<f64>, performance: Option<f64>) -> EvaluationGraphRow {
         EvaluationGraphRow {
@@ -33000,6 +35902,117 @@ mod exit_screen_tests {
         assert!(graph_point_title(&skill[0]).contains("Person eng-1"));
     }
 
+    fn cycle_row(key: &str, cycle_id: &str, status: &str, start: &str, end: &str) -> EvaluationRow {
+        EvaluationRow {
+            key: key.to_owned(),
+            employee: EvaluationEmployee {
+                id: format!("eng-{key}"),
+                person_id: format!("person-{key}"),
+                name: format!("Person {key}"),
+                user_id: None,
+                position_id: None,
+                level_id: None,
+                job_title: "Engineer".to_owned(),
+                department: Some("Engineering".to_owned()),
+                currency: "THB".to_owned(),
+                start_date: "2026-01-01".to_owned(),
+                end_date: None,
+                version: 1,
+            },
+            assessment: Some(EvaluationAssessment {
+                id: format!("assess-{key}"),
+                engagement_id: format!("eng-{key}"),
+                cycle_id: cycle_id.to_owned(),
+                role_id: "role-1".to_owned(),
+                role_version: 1,
+                period_start: start.to_owned(),
+                period_end: end.to_owned(),
+                status: status.to_owned(),
+                version: 1,
+                created_by: "hr-1".to_owned(),
+                reviewed_by: None,
+                confirmed_by: None,
+            }),
+            role_ref_id: None,
+            role_ref_version: None,
+        }
+    }
+
+    #[test]
+    fn evaluation_cycles_derive_current_counts_and_denied_configure() {
+        let workspace = EvaluationWorkspace {
+            rows: vec![
+                cycle_row("1", "cycle-2026", "confirmed", "2026-01-01", "2026-12-31"),
+                cycle_row("2", "cycle-2026", "draft", "2026-02-01", "2026-11-30"),
+                cycle_row("3", "cycle-2025", "confirmed", "2025-01-01", "2025-12-31"),
+            ],
+            cycle_id: Some("cycle-2026".to_owned()),
+            actor_id: "hr-1".to_owned(),
+            can_write: true,
+            can_configure: false,
+            can_confirm: true,
+            can_compensation: false,
+            can_approve_compensation: false,
+        };
+        let cycles = evaluation_cycles(&workspace);
+        assert_eq!(cycles.len(), 2);
+        assert_eq!(cycles[0].id, "cycle-2026");
+        assert!(cycles[0].current);
+        assert_eq!(cycles[0].assessments, 2);
+        assert_eq!(cycles[0].confirmed, 1);
+        assert_eq!(cycles[0].period_start, "2026-01-01");
+        assert_eq!(cycles[0].period_end, "2026-12-31");
+        assert_eq!(cycles[1].id, "cycle-2025");
+        assert!(!cycles[1].current);
+        assert_eq!(cycles[1].assessments, 1);
+        assert_eq!(cycles[1].confirmed, 1);
+        assert!(!can_configure_cycles(&workspace));
+        assert_eq!(
+            selected_evaluation_cycle(&cycles, "cycle-2025").map(|found| found.id.as_str()),
+            Some("cycle-2025")
+        );
+        assert!(selected_evaluation_cycle(&cycles, "missing").is_none());
+        let empty = EvaluationWorkspace {
+            rows: Vec::new(),
+            cycle_id: None,
+            ..workspace.clone()
+        };
+        assert!(evaluation_cycles(&empty).is_empty());
+        let current_only = EvaluationWorkspace {
+            cycle_id: Some("cycle-2027".to_owned()),
+            ..empty.clone()
+        };
+        let current_cycles = evaluation_cycles(&current_only);
+        assert_eq!(current_cycles.len(), 1);
+        assert!(current_cycles[0].current);
+        assert_eq!(current_cycles[0].assessments, 0);
+        assert!(current_cycles[0].period_start.is_empty());
+        let picked_empty =
+            selected_evaluation_cycle(&current_cycles, "cycle-2027").expect("picked current");
+        assert_eq!(cycle_period(picked_empty), "No assessments recorded");
+        assert_eq!(cycle_period(&cycles[0]), "2026-01-01 to 2026-12-31");
+        assert_eq!(cycle_period(&cycles[1]), "2025-01-01 to 2025-12-31");
+        let paired = (7usize, Ok(empty.clone()));
+        let stale = scoped_view(Some(&paired), 9);
+        assert!(matches!(stale, View::Wait));
+    }
+
+    #[test]
+    fn graph_point_space_activation_prevents_default_scroll() {
+        let src = include_str!("screens.rs");
+        let at = src
+            .find("selected.set(key_down.clone());")
+            .expect("graph point selection");
+        let before = &src[..at];
+        let space_at = before
+            .rfind("text.as_str() == \" \"")
+            .expect("space activation match");
+        let prevent_at = before
+            .rfind("event.prevent_default();")
+            .expect("space prevent_default");
+        assert!(space_at < prevent_at);
+    }
+
     #[test]
     fn move_review_pairs_support_and_form() {
         assert!(move_review_pair_ok("person", "position"));
@@ -33016,6 +36029,15 @@ mod exit_screen_tests {
         assert_eq!(form.timezone, "Asia/Bangkok");
         assert!(move_review_form("person", "p1", "position", "pos-1").is_none());
         assert!(move_review_form("position", " ", "level", "lvl-1").is_none());
+        let source = ExplorerDetail {
+            kind: "position".to_owned(),
+            id: "pos-1".to_owned(),
+            tab: "Overview".to_owned(),
+            tabs: vec!["Overview".to_owned()],
+        };
+        assert!(move_review_source_ok(&source, "position", " pos-1 "));
+        assert!(!move_review_source_ok(&source, "person", "pos-1"));
+        assert!(!move_review_source_ok(&source, "position", "pos-2"));
     }
 
     fn access_entry(id: &str, kind: &str) -> AccessEntry {
@@ -33091,6 +36113,29 @@ mod exit_screen_tests {
     }
 
     #[test]
+    fn access_landing_resolves_bare_users_access_to_users() {
+        assert_eq!(access_landing_view(), "users");
+        assert_eq!(access_resolved_view(""), "users");
+        assert_eq!(access_resolved_view("  "), "users");
+        assert_eq!(access_resolved_view("teams"), "teams");
+        assert_eq!(access_resolved_view("devices"), "devices");
+        assert!(!access_view_ok(access_resolved_view("devices")));
+        assert_eq!(
+            access_view_kind(access_landing_view()),
+            Some("person")
+        );
+        let items = vec![
+            access_entry("person:1", "person"),
+            access_entry("group:1", "group"),
+            access_entry("identity:1", "identity"),
+        ];
+        assert_eq!(
+            filter_access_entries(&items, access_resolved_view("")),
+            vec![access_entry("person:1", "person")]
+        );
+    }
+
+    #[test]
     fn payroll_month_helpers_pick_currency() {
         let rows = vec![
             PayrollMonthRow {
@@ -33141,6 +36186,130 @@ mod exit_screen_tests {
         }
     }
 
+    fn benefit_workspace() -> BenefitWorkspace {
+        BenefitWorkspace {
+            actor_id: "reviewer-1".to_owned(),
+            can_write: true,
+            can_review: true,
+            can_manage_documents: false,
+            work_context: "a".repeat(64),
+            plans: vec![plan()],
+            windows: Vec::new(),
+            dependents: Vec::new(),
+            elections: Vec::new(),
+            purchase: None,
+        }
+    }
+
+    struct BenefitSectionPort {
+        detail_reads: Arc<AtomicUsize>,
+        workspace_reads: Arc<AtomicUsize>,
+    }
+
+    impl PeoplePort for BenefitSectionPort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_benefits<'a>(&'a self, _personal: bool) -> Fut<'a, BenefitWorkspace> {
+            let reads = Arc::clone(&self.workspace_reads);
+            Box::pin(async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                Ok(benefit_workspace())
+            })
+        }
+
+        fn get_benefit_detail<'a>(&'a self, _id: &'a str) -> Fut<'a, BenefitDetail> {
+            let reads = Arc::clone(&self.detail_reads);
+            Box::pin(async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                Ok(benefit_detail(true, true))
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct BenefitSectionProps {
+        port: Arc<dyn PeoplePort>,
+        slug: String,
+        id: String,
+        section: String,
+    }
+
+    impl PartialEq for BenefitSectionProps {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.port, &other.port)
+                && self.slug == other.slug
+                && self.id == other.id
+                && self.section == other.section
+        }
+    }
+
+    fn benefit_record_section_root(props: BenefitSectionProps) -> Element {
+        BenefitRecordSection(props.port, props.slug, props.id, props.section)
+    }
+
+    fn benefit_record_pane_section_root(props: BenefitSectionProps) -> Element {
+        BenefitRecordPaneSection(props.port, props.slug, props.id, props.section)
+    }
+
+    fn benefit_plan_record_section_root(props: BenefitSectionProps) -> Element {
+        BenefitPlanRecordSection(props.port, props.slug, props.id, props.section)
+    }
+
+    fn benefit_plan_record_pane_section_root(props: BenefitSectionProps) -> Element {
+        BenefitPlanRecordPaneSection(props.port, props.slug, props.id, props.section)
+    }
+
+    fn benefit_section_texts<P: Clone + PartialEq + 'static>(
+        root: fn(P) -> Element,
+        props: P,
+    ) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        use dioxus::prelude::VirtualDom;
+
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new_with_props(root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
     #[test]
     fn benefit_plan_record_helpers_and_action_gate() {
         let workspace = BenefitWorkspace {
@@ -33187,6 +36356,279 @@ mod exit_screen_tests {
             "",
         )
         .is_none());
+    }
+
+    #[test]
+    fn benefit_plan_record_section_denies_unknown_and_returns_to_list() {
+        assert!(benefit_plan_record_section_ok(""));
+        assert!(benefit_plan_record_section_ok("overview"));
+        assert!(!benefit_plan_record_section_ok("history"));
+        assert!(!benefit_plan_record_section_ok("enrollments"));
+        assert!(!benefit_plan_record_section_ok("Overview"));
+        assert!(!benefit_plan_record_section_ok(" overview"));
+        assert_eq!(
+            benefit_plan_list_path("acme"),
+            "/holdings/acme/people-organization/benefits/plans"
+        );
+        let reads = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn PeoplePort> = Arc::new(BenefitSectionPort {
+            detail_reads: Arc::new(AtomicUsize::new(0)),
+            workspace_reads: Arc::clone(&reads),
+        });
+        let props = |section: &str| BenefitSectionProps {
+            port: Arc::clone(&port),
+            slug: "acme".to_owned(),
+            id: "plan-1".to_owned(),
+            section: section.to_owned(),
+        };
+        let denied = benefit_section_texts(benefit_plan_record_section_root, props("history"));
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert!(
+            denied
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        assert!(
+            denied
+                .iter()
+                .any(|text| text.contains("/holdings/acme/people-organization/benefits/plans"))
+        );
+        let pane_denied =
+            benefit_section_texts(benefit_plan_record_pane_section_root, props("enrollments"));
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert!(
+            pane_denied
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        let overview =
+            benefit_section_texts(benefit_plan_record_section_root, props("overview"));
+        assert!(reads.load(Ordering::SeqCst) >= 1);
+        assert!(overview.iter().any(|text| text.contains("Health")));
+        let blank = benefit_section_texts(benefit_plan_record_section_root, props(""));
+        assert!(blank.iter().any(|text| text.contains("Health")));
+    }
+
+    #[test]
+    fn benefit_record_section_denies_unknown_and_returns_to_list() {
+        assert!(benefit_record_section_ok(""));
+        assert!(benefit_record_section_ok("overview"));
+        assert!(!benefit_record_section_ok("history"));
+        assert!(!benefit_record_section_ok("plans"));
+        assert!(!benefit_record_section_ok("Overview"));
+        assert!(!benefit_record_section_ok(" overview"));
+        assert_eq!(
+            benefit_record_list_path("acme"),
+            "/holdings/acme/people-organization/benefits"
+        );
+        assert!(selected_benefit(&benefit_detail(true, true), "election-1"));
+        assert!(!selected_benefit(&benefit_detail(true, true), "missing"));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn PeoplePort> = Arc::new(BenefitSectionPort {
+            detail_reads: Arc::clone(&reads),
+            workspace_reads: Arc::new(AtomicUsize::new(0)),
+        });
+        let props = |section: &str| BenefitSectionProps {
+            port: Arc::clone(&port),
+            slug: "acme".to_owned(),
+            id: "election-1".to_owned(),
+            section: section.to_owned(),
+        };
+        let denied = benefit_section_texts(benefit_record_section_root, props("history"));
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert!(
+            denied
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        assert!(
+            denied
+                .iter()
+                .any(|text| text.contains("/holdings/acme/people-organization/benefits"))
+        );
+        assert!(!denied.iter().any(|text| text.contains("Health")));
+        let pane_denied =
+            benefit_section_texts(benefit_record_pane_section_root, props("plans"));
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert!(
+            pane_denied
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        let overview = benefit_section_texts(benefit_record_section_root, props("overview"));
+        assert!(reads.load(Ordering::SeqCst) >= 1);
+        assert!(overview.iter().any(|text| text.contains("Health")));
+        let blank = benefit_section_texts(benefit_record_section_root, props(""));
+        assert!(blank.iter().any(|text| text.contains("Health")));
+    }
+
+    fn benefit_landing_section_root(props: BenefitSectionProps) -> Element {
+        BenefitsLandingSection(props.port, props.slug, props.section)
+    }
+
+    #[test]
+    fn benefit_landing_views_resolve_and_deny_unknown() {
+        assert!(benefit_view_ok(""));
+        assert!(benefit_view_ok("plans"));
+        assert!(benefit_view_ok("enrollments"));
+        assert!(benefit_view_ok("mine"));
+        assert!(!benefit_view_ok("history"));
+        assert!(!benefit_view_ok("Plans"));
+        assert!(!benefit_view_ok(" plans"));
+        assert_eq!(benefit_landing_view(), "plans");
+        assert_eq!(benefit_resolved_view(""), "plans");
+        assert_eq!(benefit_resolved_view("mine"), "mine");
+        let reads = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn PeoplePort> = Arc::new(BenefitSectionPort {
+            detail_reads: Arc::new(AtomicUsize::new(0)),
+            workspace_reads: Arc::clone(&reads),
+        });
+        let props = |section: &str| BenefitSectionProps {
+            port: Arc::clone(&port),
+            slug: "acme".to_owned(),
+            id: String::new(),
+            section: section.to_owned(),
+        };
+        let denied = benefit_section_texts(benefit_landing_section_root, props("history"));
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert!(
+            denied
+                .iter()
+                .any(|text| text.contains("It may belong to another workspace"))
+        );
+        assert!(
+            denied
+                .iter()
+                .any(|text| text.contains("/holdings/acme/people-organization/benefits/plans"))
+        );
+        assert!(!denied.iter().any(|text| text.contains("Health")));
+        let plans = benefit_section_texts(benefit_landing_section_root, props("plans"));
+        assert!(reads.load(Ordering::SeqCst) >= 1);
+        assert!(plans.iter().any(|text| text.contains("Health")));
+        let landing = benefit_section_texts(benefit_landing_section_root, props(""));
+        assert!(landing.iter().any(|text| text.contains("Health")));
+    }
+
+    fn benefit_detail(can_write: bool, is_owner: bool) -> BenefitDetail {
+        BenefitDetail {
+            election: crate::port::BenefitDetailElection {
+                id: "election-1".to_owned(),
+                person_id: "person-1".to_owned(),
+                engagement_id: "engagement-1".to_owned(),
+                plan_id: "plan-1".to_owned(),
+                plan_name: "Health".to_owned(),
+                employee_name: "Ada".to_owned(),
+                plan_version: 2,
+                plan_current_version: 2,
+                plan_status: "published".to_owned(),
+                window_id: "window-1".to_owned(),
+                window_version: 1,
+                coverage_type: "family".to_owned(),
+                dependent_ids: Vec::new(),
+                currency: "THB".to_owned(),
+                employee_deduction_minor: 100,
+                employer_cost_minor: 200,
+                effective_from: "2026-01-01".to_owned(),
+                effective_to: None,
+                status: "elected".to_owned(),
+                created_by: "creator-1".to_owned(),
+                submitted_by: None,
+                provider_reference: Some("ref-1".to_owned()),
+                acknowledged_by: None,
+                released_by: None,
+                version: 1,
+                created_at: 1,
+                updated_at: 1,
+            },
+            history: Vec::new(),
+            payroll: None,
+            can_review: false,
+            can_manage_documents: false,
+            is_owner,
+            actor_id: "owner-1".to_owned(),
+            can_write,
+            work_context: "b".repeat(64),
+            purchase: None,
+        }
+    }
+
+    #[test]
+    fn benefit_act_input_gates_follow_command_authorization() {
+        let workspace = BenefitWorkspace {
+            actor_id: "reviewer-1".to_owned(),
+            can_write: true,
+            can_review: true,
+            can_manage_documents: false,
+            work_context: "a".repeat(64),
+            plans: vec![plan()],
+            windows: Vec::new(),
+            dependents: Vec::new(),
+            elections: Vec::new(),
+            purchase: None,
+        };
+        assert!(benefit_record_act_allowed(&workspace));
+        assert!(benefit_plan_act_allowed(&workspace, &plan()));
+        assert!(benefit_act_inputs_visible(&workspace, None));
+        let allowed_detail = benefit_detail(true, true);
+        assert!(benefit_election_act_allowed(&allowed_detail));
+        let denied_detail = benefit_detail(false, true);
+        assert!(!benefit_election_act_allowed(&denied_detail));
+        assert!(benefit_act_inputs_visible(&workspace, Some(&denied_detail)));
+        let no_review = BenefitWorkspace {
+            can_review: false,
+            ..workspace.clone()
+        };
+        assert!(!benefit_record_act_allowed(&no_review));
+        assert!(!benefit_plan_act_allowed(&no_review, &plan()));
+        assert!(!benefit_act_inputs_visible(&no_review, None));
+        assert!(!benefit_act_inputs_visible(
+            &no_review,
+            Some(&denied_detail)
+        ));
+        assert!(benefit_act_inputs_visible(
+            &no_review,
+            Some(&allowed_detail)
+        ));
+        let own = BenefitWorkspace {
+            actor_id: "creator-1".to_owned(),
+            ..workspace.clone()
+        };
+        assert!(!benefit_plan_act_allowed(&own, &plan()));
+        assert!(!benefit_record_act_allowed(&own));
+        let read_only = BenefitWorkspace {
+            purchase: Some(BenefitPurchase {
+                new_work: false,
+                settle_existing: false,
+                history: true,
+                revision: "rev-1".to_owned(),
+            }),
+            ..workspace.clone()
+        };
+        assert!(!benefit_plan_act_allowed(&read_only, &plan()));
+        assert!(!benefit_record_act_allowed(&read_only));
+        assert!(!benefit_act_inputs_visible(&read_only, None));
+    }
+
+    #[test]
+    fn benefit_retry_requires_purchase_history() {
+        assert!(benefit_retry_allowed(None));
+        let history_open = BenefitPurchase {
+            new_work: false,
+            settle_existing: false,
+            history: true,
+            revision: "rev-1".to_owned(),
+        };
+        assert!(benefit_retry_allowed(Some(&history_open)));
+        let history_closed = BenefitPurchase {
+            history: false,
+            ..history_open.clone()
+        };
+        assert!(!benefit_retry_allowed(Some(&history_closed)));
+        let mut detail = benefit_detail(true, true);
+        detail.purchase = Some(history_closed);
+        assert!(!benefit_retry_allowed(detail.purchase.as_ref()));
+        detail.purchase = Some(history_open);
+        assert!(benefit_retry_allowed(detail.purchase.as_ref()));
     }
 
     #[test]
@@ -34092,5 +37534,222 @@ mod holding_template_tests {
             holding_template_rows(&not_adopted)[0].sub,
             "Not adopted · 0 shared fields"
         );
+    }
+}
+
+#[cfg(test)]
+mod roster_exit_tests {
+    use super::*;
+
+    fn week(state: &str) -> RosterWeek {
+        RosterWeek {
+            id: "wk-1".to_owned(),
+            branch_id: None,
+            department_id: "dept-1".to_owned(),
+            week_start: "2026-11-23".to_owned(),
+            timezone: "Asia/Bangkok".to_owned(),
+            state: state.to_owned(),
+            version: 2,
+            published_by: None,
+        }
+    }
+
+    fn shift(id: &str, starts_at: i64, capacity: i64, state: &str) -> RosterShift {
+        RosterShift {
+            id: id.to_owned(),
+            week_id: "wk-1".to_owned(),
+            template_id: None,
+            name: format!("Shift {id}"),
+            local_date: "2026-11-24".to_owned(),
+            start_time: "22:00".to_owned(),
+            end_time: "06:00".to_owned(),
+            starts_at,
+            ends_at: starts_at + 1000,
+            capacity,
+            state: state.to_owned(),
+            version: 1,
+        }
+    }
+
+    fn assignment(id: &str, shift_id: &str, person_id: &str) -> RosterAssignment {
+        RosterAssignment {
+            id: id.to_owned(),
+            shift_id: shift_id.to_owned(),
+            person_id: person_id.to_owned(),
+            person_name: person_id.to_owned(),
+            engagement_id: "eng-1".to_owned(),
+            state: "assigned".to_owned(),
+            version: 1,
+        }
+    }
+
+    fn data(
+        week_state: &str,
+        shifts: Vec<RosterShift>,
+        assignments: Vec<RosterAssignment>,
+        conflicts: Vec<RosterConflict>,
+    ) -> RosterData {
+        let found = week(week_state);
+        RosterData {
+            as_of: 1000,
+            departments: Vec::new(),
+            department_id: Some("dept-1".to_owned()),
+            week_start: "2026-11-23".to_owned(),
+            weeks: vec![found.clone()],
+            week: Some(found),
+            templates: Vec::new(),
+            shifts,
+            assignments,
+            requests: Vec::new(),
+            people: Vec::new(),
+            history: Vec::new(),
+            conflicts,
+            coverage_gaps: Vec::new(),
+            self_person_id: Some("p-1".to_owned()),
+            self_roster_required: true,
+            can_manage: true,
+            can_approve: false,
+            purchase: None,
+        }
+    }
+
+    #[test]
+    fn roster_publish_gate_requires_active_shift_without_conflicts() {
+        let open = data("draft", vec![shift("s-1", 2000, 2, "active")], vec![], vec![]);
+        assert!(can_publish_roster(&open));
+        let blocked = data(
+            "draft",
+            vec![shift("s-1", 2000, 2, "active")],
+            vec![],
+            vec![RosterConflict {
+                shift_id: Some("s-1".to_owned()),
+                person_id: None,
+                message: "Required headcount is exceeded.".to_owned(),
+            }],
+        );
+        assert!(!can_publish_roster(&blocked));
+        let empty = data("draft", vec![shift("s-1", 2000, 2, "cancelled")], vec![], vec![]);
+        assert!(!can_publish_roster(&empty));
+        assert!(plan_roster_week_publish(&None, &blocked).is_none());
+        assert!(plan_roster_week_publish(&None, &open).is_some());
+    }
+
+    #[test]
+    fn roster_request_eligibility_matches_workspace() {
+        let shifts = vec![
+            shift("s-open", 2000, 2, "active"),
+            shift("s-full", 2000, 1, "active"),
+            shift("s-mine", 2000, 1, "active"),
+            shift("s-past", 500, 2, "active"),
+            shift("s-edge", 1000, 2, "active"),
+        ];
+        let assignments = vec![
+            assignment("a-open", "s-open", "p-2"),
+            assignment("a-full", "s-full", "p-2"),
+            assignment("a-mine", "s-mine", "p-1"),
+        ];
+        let found = data("published", shifts, assignments, vec![]);
+        let available = roster_available_shifts(&found);
+        assert_eq!(available.len(), 3);
+        assert!(!roster_shift_is_future(&found, &found.shifts[3]));
+        assert!(!roster_shift_is_future(&found, &found.shifts[4]));
+        assert!(roster_shift_is_future(&found, &found.shifts[0]));
+        assert_eq!(roster_own_assignments(&found).len(), 1);
+        let extra_ids: Vec<String> = roster_request_targets(&found, "extra")
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        assert_eq!(extra_ids, vec!["s-open".to_owned()]);
+        let swap_ids: Vec<String> = roster_request_targets(&found, "swap")
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        assert_eq!(
+            swap_ids,
+            vec!["s-open".to_owned(), "s-full".to_owned()]
+        );
+        assert!(roster_request_targets(&found, "bogus").is_empty());
+        assert_eq!(
+            roster_shift_request_kinds(&found, &found.shifts[0]),
+            vec!["extra".to_owned(), "swap".to_owned()]
+        );
+        assert!(roster_shift_request_kinds(&found, &found.shifts[2]).is_empty());
+        assert!(roster_shift_request_kinds(&found, &found.shifts[3]).is_empty());
+        assert_eq!(
+            roster_swap_coworkers(&found, "s-open")
+                .iter()
+                .map(|a| a.id.as_str())
+                .collect::<Vec<&str>>(),
+            vec!["a-open"]
+        );
+        assert!(roster_shift_is_mine(&found, "s-mine"));
+        assert!(!roster_shift_is_mine(&found, "s-open"));
+        assert_eq!(roster_shift_assigned_count(&found, "s-open"), 1);
+    }
+
+    #[test]
+    fn roster_request_kinds_denied_without_staff_link() {
+        let mut found = data(
+            "published",
+            vec![shift("s-open", 2000, 2, "active")],
+            vec![assignment("a-open", "s-open", "p-2")],
+            vec![],
+        );
+        found.self_person_id = None;
+        found.self_roster_required = false;
+        assert!(roster_staff_setup_required(&found));
+        assert!(!can_create_roster_request(&found));
+        assert!(roster_shift_request_kinds(&found, &found.shifts[0]).is_empty());
+    }
+
+    #[test]
+    fn roster_week_shift_crosses_months_and_years() {
+        assert_eq!(
+            roster_week_shift("2026-11-23", -7).as_deref(),
+            Some("2026-11-16")
+        );
+        assert_eq!(
+            roster_week_shift("2026-11-23", 7).as_deref(),
+            Some("2026-11-30")
+        );
+        assert_eq!(
+            roster_week_shift("2026-12-28", 7).as_deref(),
+            Some("2027-01-04")
+        );
+        assert_eq!(roster_week_shift("2026-11-24", 7), None);
+        assert_eq!(roster_week_shift("2026-02-30", 7), None);
+        assert_eq!(roster_week_shift("", 7), None);
+    }
+
+    #[test]
+    fn roster_labels_cover_overnight_and_missing_shift() {
+        let found = data(
+            "published",
+            vec![shift("s-1", 2000, 2, "active")],
+            vec![],
+            vec![
+                RosterConflict {
+                    shift_id: Some("s-1".to_owned()),
+                    person_id: None,
+                    message: "Required headcount is exceeded.".to_owned(),
+                },
+                RosterConflict {
+                    shift_id: None,
+                    person_id: None,
+                    message: "Department message.".to_owned(),
+                },
+            ],
+        );
+        assert!(roster_shift_label(&found, "s-1").contains("(+1 day)"));
+        assert_eq!(roster_shift_label(&found, "s-9"), "Shift no longer available");
+        let text = roster_conflict_text(&found, &found.conflicts[0]);
+        assert!(text.contains("Shift s-1"));
+        assert!(text.ends_with("Required headcount is exceeded."));
+        assert_eq!(
+            roster_conflict_text(&found, &found.conflicts[1]),
+            "Department message."
+        );
+        let rows = roster_shift_rows(&found.shifts, &found.assignments);
+        assert!(rows[0].sub.contains("(+1 day)"));
     }
 }

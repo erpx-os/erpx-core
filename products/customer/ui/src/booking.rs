@@ -4014,6 +4014,125 @@ mod tests {
         );
     }
 
+    #[test]
+    fn stale_mixed_case_duplicates_strip_but_explicit_identity_survives() {
+        let mut stale: Vec<(String, String)> = vec![
+            ("Authorization".into(), "Bearer stale-1".into()),
+            ("AUTHORIZATION".into(), "Bearer stale-2".into()),
+            ("Cookie".into(), "session=stale".into()),
+            ("COOKIE".into(), "other=stale".into()),
+            ("Origin".into(), "https://evil.example.test".into()),
+            ("ORIGIN".into(), "https://evil2.example.test".into()),
+            ("Content-Type".into(), "text/plain".into()),
+            ("CONTENT-TYPE".into(), "text/html".into()),
+            ("Idempotency-Key".into(), "stale-key-1".into()),
+            ("IDEMPOTENCY-KEY".into(), "stale-key-2".into()),
+            ("X-Erpx-Context-Company".into(), "co-stale".into()),
+            ("x-request-id".into(), "req-1".into()),
+        ];
+        for name in CTX_HEADERS {
+            stale.push((name.to_ascii_uppercase(), "tenant-stale".into()));
+        }
+        let vals = |headers: &[(String, String)], name: &str| -> Vec<String> {
+            headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+                .collect()
+        };
+        let fake = Fake::default();
+        fake.respond(
+            200,
+            &serde_json::json!({"data": [hotel_json()]}).to_string(),
+        );
+        let booked = HttpBookingPort::new(
+            "https://api.example.test",
+            "acme",
+            "https://acme.example.test",
+            stale,
+            fake,
+        )
+        .unwrap();
+        futures_block(booked.catalog()).unwrap();
+        let calls = booked.transport.calls();
+        for name in [
+            "authorization",
+            "cookie",
+            "origin",
+            "content-type",
+            "idempotency-key",
+        ] {
+            assert!(
+                vals(&calls[0].1, name).is_empty(),
+                "{name}: {:?}",
+                calls[0].1
+            );
+        }
+        for name in CTX_HEADERS {
+            assert!(
+                vals(&calls[0].1, name).is_empty(),
+                "{name}: {:?}",
+                calls[0].1
+            );
+        }
+        assert_eq!(vals(&calls[0].1, "x-request-id"), vec!["req-1".to_owned()]);
+        assert_eq!(
+            vals(&calls[0].1, "accept"),
+            vec!["application/json".to_owned()]
+        );
+        booked.transport.respond(
+            200,
+            &serde_json::json!({"data": manage_json()}).to_string(),
+        );
+        futures_block(booked.manage("manage-tok")).unwrap();
+        let calls = booked.transport.calls();
+        assert_eq!(
+            vals(&calls[1].1, "authorization"),
+            vec!["Bearer manage-tok".to_owned()]
+        );
+        assert!(vals(&calls[1].1, "idempotency-key").is_empty());
+        assert_eq!(
+            vals(&calls[1].1, "origin"),
+            vec!["https://acme.example.test".to_owned()]
+        );
+        assert_eq!(
+            vals(&calls[1].1, "content-type"),
+            vec!["application/json".to_owned()]
+        );
+        assert!(vals(&calls[1].1, "cookie").is_empty());
+        for name in CTX_HEADERS {
+            assert!(
+                vals(&calls[1].1, name).is_empty(),
+                "{name}: {:?}",
+                calls[1].1
+            );
+        }
+        booked.transport.respond(
+            200,
+            r#"{"data":{"id":"res-1","number":"BK-1","state":"confirmed","checkoutUrl":"https://checkout.stripe.com/pay/cs-1","attemptToken":"attempt-secret"}}"#,
+        );
+        futures_block(
+            booked.change_confirm("manage-tok", "proposal-secret", "change-key-0001"),
+        )
+        .unwrap();
+        let calls = booked.transport.calls();
+        assert_eq!(
+            vals(&calls[2].1, "authorization"),
+            vec!["Bearer manage-tok".to_owned()]
+        );
+        assert_eq!(
+            vals(&calls[2].1, "idempotency-key"),
+            vec!["change-key-0001".to_owned()]
+        );
+        for name in CTX_HEADERS {
+            assert!(
+                vals(&calls[2].1, name).is_empty(),
+                "{name}: {:?}",
+                calls[2].1
+            );
+        }
+    }
+
     fn futures_block<F: std::future::Future>(future: F) -> F::Output {
         use std::task::{Context, Poll};
         let waker = std::task::Waker::noop().clone();

@@ -6,8 +6,10 @@ use erpx_forms_product_ui::port::{
     Config, Field, FormError, FormPort, HttpFormPort, Receipt, Submission,
 };
 use erpx_forms_product_ui::screens::{
-    Attempt, AttemptPlan, EntryView, Invalid, View, attempt_plan, entry_text, entry_view,
-    intro_text, invalid_fields, media_url, route_config, show_approved, view_for,
+    Attempt, AttemptPlan, Draft, EntryView, Invalid, View, attempt_plan, can_send_another,
+    effective_view, entry_text, entry_view, error_focus, held_attempt, held_draft, intro_text,
+    invalid_fields, leave_guard, media_url, route_config, route_config_from_query, route_live,
+    same_form, show_approved, stash_held, submit_for, unstash_held, view_for,
 };
 use serde_json::{Value, json};
 
@@ -410,6 +412,57 @@ fn submit_http_denied_maps_without_retry() {
 }
 
 #[test]
+fn submit_unauthorized_401_is_denied_failed_and_mints_a_new_key() {
+    let old_key = "pubform-0123456789abcdef0123456789abcdef";
+    let new_key = "pubform-fedcba9876543210fedcba9876543210";
+    let rec = Rec::new(vec![
+        Ok((401, err_body("UNAUTHENTICATED", "Sign in to send this form."))),
+        Ok((
+            201,
+            json!({"data":{"id":"lead-8","status":"pending"}}).to_string(),
+        )),
+    ]);
+    let port = HttpFormPort::new(rec.clone());
+    let attempt = Attempt {
+        config: config(),
+        form_version: 2,
+        submission: submission(),
+        key: old_key.into(),
+        edits: 1,
+    };
+    let denied = port
+        .submit(&config(), 2, &submission(), old_key)
+        .unwrap_err();
+    assert!(matches!(denied, FormError::Denied(_)), "{denied:?}");
+    assert_eq!(denied.message(), "Sign in to send this form.");
+    assert!(!denied.retryable());
+    let view = view_for(Some(&attempt), Some(&Err(denied.clone())), 1);
+    assert_eq!(view, View::Failed(denied));
+    assert_eq!(attempt_plan(&view, true), AttemptPlan::Mint);
+    assert_eq!(attempt_plan(&view, false), AttemptPlan::Mint);
+    let receipt = port.submit(&config(), 2, &submission(), new_key).unwrap();
+    assert_eq!(receipt.id, "lead-8");
+    assert_eq!(receipt.status, "pending");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    for call in &calls {
+        assert_eq!(call.method, "POST");
+        assert_eq!(
+            call.url,
+            "https://acme.example.test/api/public/marketing/acme/form-1"
+        );
+        let names = header_names(call);
+        assert!(names.iter().any(|name| name == "idempotency-key"));
+        assert!(names.iter().any(|name| name == "origin"));
+        assert!(!names.iter().any(|name| name == "authorization"));
+        assert!(!names.iter().any(|name| name == "cookie"));
+    }
+    assert_eq!(calls[0].body, calls[1].body);
+    assert_eq!(key_of(&calls[0]), Some(old_key.to_owned()));
+    assert_eq!(key_of(&calls[1]), Some(new_key.to_owned()));
+}
+
+#[test]
 fn submit_scalar_bounds_and_bad_key_make_no_call() {
     let mut wide = submission();
     wide.contact_name = "é".repeat(160);
@@ -690,6 +743,130 @@ fn route_config_rejects_other_hosts_and_invalid_ids() {
 }
 
 #[test]
+fn route_config_from_query_parses_tracking_and_gates_the_route() {
+    let derived = route_config_from_query(
+        "https://acme.example.test",
+        Some("forms"),
+        "acme",
+        "form-1",
+        Some("https://acme.example.test"),
+        Some("?utm_source=spring+sale&campaignId=camp-1#top"),
+    )
+    .unwrap();
+    assert_eq!(
+        derived,
+        Config::new("https://acme.example.test", "acme", "form-1")
+            .with_origin("https://acme.example.test")
+            .with_tracking(Some("spring sale"), Some("camp-1"))
+    );
+    assert_eq!(derived.source.as_deref(), Some("spring sale"));
+    assert_eq!(derived.campaign_id.as_deref(), Some("camp-1"));
+
+    let camel = route_config_from_query(
+        "",
+        Some("forms"),
+        "acme",
+        "form-1",
+        None,
+        Some("campaign_id=snake&campaignId=camel"),
+    )
+    .unwrap();
+    assert_eq!(camel.campaign_id.as_deref(), Some("camel"));
+    let snake = route_config_from_query(
+        "",
+        Some("forms"),
+        "acme",
+        "form-1",
+        None,
+        Some("campaignId=&campaign_id=snake"),
+    )
+    .unwrap();
+    assert_eq!(snake.campaign_id.as_deref(), Some("snake"));
+    let decoded = route_config_from_query(
+        "",
+        Some("forms"),
+        "acme",
+        "form-1",
+        None,
+        Some("utm_source=caf%C3%A9"),
+    )
+    .unwrap();
+    assert_eq!(decoded.source.as_deref(), Some("café"));
+
+    for query in [None, Some(""), Some("unrelated=1&utm_medium=email")] {
+        let bare = route_config_from_query(
+            "https://acme.example.test",
+            Some("forms"),
+            "acme",
+            "form-1",
+            Some("https://acme.example.test"),
+            query,
+        )
+        .unwrap();
+        assert_eq!(bare.source, None, "{query:?}");
+        assert_eq!(bare.campaign_id, None, "{query:?}");
+    }
+
+    let wide = route_config_from_query(
+        "",
+        Some("forms"),
+        "acme",
+        "form-1",
+        None,
+        Some(&format!("utm_source={}", "é".repeat(121))),
+    )
+    .unwrap();
+    assert_eq!(wide.source.unwrap().chars().count(), 120);
+
+    for (host, slug, form) in [
+        (Some("portal"), "acme", "form-1"),
+        (Some("forms"), "Acme", "form-1"),
+        (Some("forms"), "acme", "bad id"),
+        (None, "acme", "form-1"),
+    ] {
+        assert_eq!(
+            route_config_from_query(
+                "https://acme.example.test",
+                host,
+                slug,
+                form,
+                Some("https://acme.example.test"),
+                Some("utm_source=spring&campaignId=camp-1"),
+            ),
+            None,
+            "{host:?} {slug} {form}"
+        );
+    }
+
+    let rec = Rec::new(vec![Ok((
+        201,
+        json!({"data":{"id":"lead-7","status":"pending"}}).to_string(),
+    ))]);
+    let port = HttpFormPort::new(rec.clone());
+    let mut draft = submission();
+    draft.source = derived.source.clone().unwrap();
+    draft.campaign_id = derived.campaign_id.clone();
+    let receipt = port
+        .submit(
+            &derived,
+            2,
+            &draft,
+            "pubform-0123456789abcdef0123456789abcdef",
+        )
+        .unwrap();
+    assert_eq!(receipt.id, "lead-7");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].url,
+        "https://acme.example.test/api/public/marketing/acme/form-1"
+    );
+    let body: Value = serde_json::from_str(&calls[0].body).unwrap();
+    assert_eq!(body.get("source"), Some(&json!("spring sale")));
+    assert_eq!(body.get("campaignId"), Some(&json!("camp-1")));
+}
+
+#[test]
 fn tracking_truncates_source_by_scalar_and_drops_empty_values() {
     let wide = "é".repeat(121);
     let derived = config().with_tracking(Some(&wide), Some("camp-1"));
@@ -787,10 +964,14 @@ fn attempt_plan_replays_only_the_exact_uncertain_attempt() {
     assert_eq!(attempt_plan(&invalid, true), AttemptPlan::Mint);
     assert_eq!(
         attempt_plan(&View::Recorded(receipt.clone(), true), true),
-        AttemptPlan::Mint
+        AttemptPlan::Replay
     );
     assert_eq!(
-        attempt_plan(&View::Recorded(receipt, false), true),
+        attempt_plan(&View::Recorded(receipt.clone(), false), true),
+        AttemptPlan::Replay
+    );
+    assert_eq!(
+        attempt_plan(&View::Recorded(receipt, false), false),
         AttemptPlan::Mint
     );
     assert_eq!(attempt_plan(&View::Ready, false), AttemptPlan::Mint);
@@ -816,7 +997,7 @@ fn submit_replay_same_key_and_body_returns_the_same_receipt() {
 }
 
 #[test]
-fn submit_same_key_with_a_different_body_conflicts_without_retry() {
+fn submit_same_key_with_a_different_body_conflicts_into_replay_only_uncertain() {
     let rec = Rec::new(vec![
         Ok((
             201,
@@ -836,12 +1017,23 @@ fn submit_same_key_with_a_different_body_conflicts_without_retry() {
     let mut changed = submission();
     changed.brief = "A different request entirely".into();
     let error = port.submit(&config(), 2, &changed, key).unwrap_err();
-    assert!(matches!(error, FormError::Conflict(_)), "{error:?}");
-    assert!(!error.retryable());
+    assert!(matches!(error, FormError::Unavailable(_)), "{error:?}");
+    assert!(error.retryable());
     assert_eq!(
         error.message(),
         "This submission key belongs to a different form."
     );
+    let attempt = Attempt {
+        config: config(),
+        form_version: 2,
+        submission: submission(),
+        key: key.into(),
+        edits: 1,
+    };
+    let view = view_for(Some(&attempt), Some(&Err(error.clone())), 1);
+    assert_eq!(view, View::Uncertain(error));
+    assert_eq!(attempt_plan(&view, true), AttemptPlan::Replay);
+    assert_eq!(attempt_plan(&view, false), AttemptPlan::Blocked);
     let calls = rec.calls();
     assert_eq!(calls.len(), 2);
     assert_eq!(key_of(&calls[0]), key_of(&calls[1]));
@@ -976,4 +1168,280 @@ fn http_context_user_stamp_reaches_load_get_and_submit_post_once() {
         .iter()
         .any(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"));
     assert!(!bare_stamped);
+}
+
+#[test]
+fn switched_window_scopes_path_host_origin_and_context_user() {
+    let other_ready = ready_body().replace("\"id\":\"form-1\"", "\"id\":\"form-2\"");
+    let receipt = |id: &str| Ok((201, json!({"data":{"id":id,"status":"pending"}}).to_string()));
+    let rec = Rec::new(vec![
+        Ok((200, ready_body())),
+        Ok((200, other_ready)),
+        receipt("lead-other"),
+        receipt("lead-1"),
+    ]);
+    let acme = config();
+    let north = Config::new("https://north.example.test", "northstar", "form-2")
+        .with_origin("https://north.example.test");
+    let port_acme = HttpFormPort::new(rec.clone()).with_context_user("user-a");
+    let port_north = HttpFormPort::new(rec.clone()).with_context_user("user-b");
+    let key = "pubform-0123456789abcdef0123456789abcdef";
+    assert_eq!(port_acme.load(&acme).unwrap().id, "form-1");
+    assert_eq!(port_north.load(&north).unwrap().id, "form-2");
+    assert_eq!(port_north.submit(&north, 2, &submission(), key).unwrap().id, "lead-other");
+    assert_eq!(port_acme.submit(&acme, 2, &submission(), key).unwrap().id, "lead-1");
+    let value_of = |call: &Call, name: &str| {
+        call.headers
+            .iter()
+            .find(|(header, _)| header.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+    };
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 4);
+    let want = [
+        ("GET", "https://acme.example.test/api/public/marketing/acme/form-1", "acme.example.test", "user-a", None),
+        ("GET", "https://north.example.test/api/public/marketing/northstar/form-2", "north.example.test", "user-b", None),
+        ("POST", "https://north.example.test/api/public/marketing/northstar/form-2", "north.example.test", "user-b", Some("https://north.example.test")),
+        ("POST", "https://acme.example.test/api/public/marketing/acme/form-1", "acme.example.test", "user-a", Some("https://acme.example.test")),
+    ];
+    for (call, (method, url, host, user, origin)) in calls.iter().zip(want) {
+        assert_eq!(call.method, method);
+        assert_eq!(call.url, url);
+        assert_eq!(value_of(call, "host").as_deref(), Some(host));
+        assert_eq!(value_of(call, "x-erpx-context-user").as_deref(), Some(user));
+        assert_eq!(value_of(call, "origin").as_deref(), origin);
+    }
+    let invalid = Config::new("https://north.example.test", "Northstar", "form-2")
+        .with_origin("https://north.example.test");
+    let error = port_north.submit(&invalid, 2, &submission(), key).unwrap_err();
+    assert!(matches!(error, FormError::Invalid(_)), "{error:?}");
+    let invalid_form = Config::new("https://north.example.test", "northstar", "bad id")
+        .with_origin("https://north.example.test");
+    let error = port_north.load(&invalid_form).unwrap_err();
+    assert!(matches!(error, FormError::Invalid(_)), "{error:?}");
+    assert_eq!(rec.calls().len(), 4);
+}
+
+#[test]
+fn http_invalid_context_user_replacement_never_transmits_the_stale_actor() {
+    fn user_headers(call: &Call) -> Vec<String> {
+        call.headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.clone())
+            .collect()
+    }
+    let receipt = || Ok((201, json!({"data":{"id":"lead-1","status":"pending"}}).to_string()));
+    let key = "pubform-0123456789abcdef0123456789abcdef";
+    let overlong = "x".repeat(257);
+    for replacement in [
+        "",
+        "bad\nuser",
+        "éser",
+        " ",
+        "bad user",
+        " user-1",
+        "user-1 ",
+        overlong.as_str(),
+    ] {
+        let rec = Rec::new(vec![Ok((200, ready_body())), receipt()]);
+        let port = HttpFormPort::new(rec.clone())
+            .with_context_user("stale-user")
+            .with_context_user(replacement);
+        port.load(&config()).unwrap();
+        port
+            .submit(&config(), 2, &submission(), key)
+            .unwrap();
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2, "{replacement:?}");
+        for call in &calls {
+            assert_eq!(
+                user_headers(call),
+                Vec::<String>::new(),
+                "{replacement:?} {call:?}"
+            );
+        }
+    }
+    let rec = Rec::new(vec![Ok((200, ready_body())), receipt()]);
+    let port = HttpFormPort::new(rec.clone())
+        .with_context_user("stale-user")
+        .with_context_user("u-1");
+    port.load(&config()).unwrap();
+    port.submit(&config(), 2, &submission(), key).unwrap();
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    for call in &calls {
+        assert_eq!(user_headers(call), vec!["u-1".to_owned()], "{call:?}");
+    }
+}
+
+#[test]
+fn form_switch_after_submit_never_discloses_the_old_receipt_on_the_new_form() {
+    let old_key = "pubform-0123456789abcdef0123456789abcdef";
+    let new_key = "pubform-fedcba9876543210fedcba9876543210";
+    let rec = Rec::new(vec![
+        Ok((200, ready_body())),
+        Ok((
+            201,
+            json!({"data":{"id":"lead-1","status":"pending"}}).to_string(),
+        )),
+        Ok((403, err_body("ORIGIN_FORBIDDEN", "Use the form website."))),
+        Ok((403, err_body("ORIGIN_FORBIDDEN", "Use the form website."))),
+    ]);
+    let arc: Arc<dyn FormPort> = Arc::new(HttpFormPort::new(rec.clone()));
+    let other: Arc<dyn FormPort> = Arc::new(HttpFormPort::new(Rec::new(vec![])));
+    let acme = config();
+    let north = Config::new("https://north.example.test", "northstar", "form-2")
+        .with_origin("https://north.example.test");
+    let attempt_acme = Attempt {
+        config: acme.clone(),
+        form_version: 2,
+        submission: submission(),
+        key: old_key.into(),
+        edits: 1,
+    };
+    let attempt_north = Attempt {
+        config: north.clone(),
+        form_version: 2,
+        submission: submission(),
+        key: new_key.into(),
+        edits: 1,
+    };
+    assert_eq!(arc.load(&acme).unwrap().id, "form-1");
+    let receipt = arc.submit(&acme, 2, &submission(), old_key).unwrap();
+    assert_eq!(receipt.id, "lead-1");
+    let before = view_for(
+        Some(&attempt_acme),
+        Some(&Ok(Some(receipt.clone()))),
+        1,
+    );
+    assert_eq!(before, View::Recorded(receipt.clone(), true));
+    assert!(can_send_another(&before));
+    assert_eq!(
+        error_focus(None, &before),
+        Some(("frm-thanks", "recorded:lead-1:pending".to_owned()))
+    );
+    let tagged = (
+        1u64,
+        arc.clone(),
+        Some(attempt_acme.clone()),
+        Ok(Some(receipt.clone())),
+    );
+    assert_eq!(
+        submit_for(1, &arc, Some(&attempt_acme), Some(&tagged)),
+        Some(&Ok(Some(receipt.clone())))
+    );
+    assert!(!same_form(&acme, &north));
+    assert!(!route_live(&north, &acme, &arc, &arc));
+    assert!(route_live(&north, &north, &arc, &arc));
+    assert_eq!(held_attempt(&before, Some(&attempt_acme)), None);
+    let mut held: Vec<Attempt> = Vec::new();
+    if let Some(hold) = held_attempt(&before, Some(&attempt_acme)) {
+        stash_held(&mut held, hold);
+    }
+    assert!(held.is_empty(), "{held:?}");
+    stash_held(&mut held, attempt_north.clone());
+    assert_eq!(unstash_held(&mut held, &acme), None);
+    assert_eq!(unstash_held(&mut held, &north), Some(attempt_north.clone()));
+    assert_eq!(unstash_held(&mut held, &north), None);
+    assert_eq!(submit_for(2, &arc, Some(&attempt_acme), Some(&tagged)), None);
+    assert_eq!(submit_for(1, &other, Some(&attempt_acme), Some(&tagged)), None);
+    assert_eq!(
+        submit_for(1, &arc, Some(&attempt_north), Some(&tagged)),
+        None
+    );
+    assert_eq!(submit_for(1, &arc, None, Some(&tagged)), None);
+    let gone = submit_for(2, &arc, None, Some(&tagged));
+    assert_eq!(gone, None);
+    assert_eq!(effective_view(None, gone, 0, None), View::Ready);
+    let denied_load = arc.load(&north).unwrap_err();
+    assert!(matches!(denied_load, FormError::Denied(_)), "{denied_load:?}");
+    assert!(!denied_load.retryable());
+    assert_eq!(denied_load.message(), "Use the form website.");
+    let denied = arc.submit(&north, 2, &submission(), new_key).unwrap_err();
+    assert!(matches!(denied, FormError::Denied(_)), "{denied:?}");
+    assert!(!denied.retryable());
+    assert_eq!(denied.message(), "Use the form website.");
+    assert!(!denied.message().contains("lead-1"));
+    let view_denied = view_for(Some(&attempt_north), Some(&Err(denied.clone())), 1);
+    assert_eq!(view_denied, View::Failed(denied));
+    assert!(!can_send_another(&view_denied));
+    assert_eq!(
+        error_focus(None, &view_denied),
+        Some((
+            "frm-submit-error",
+            "failed:Use the form website.".to_owned()
+        ))
+    );
+    assert_eq!(attempt_plan(&view_denied, true), AttemptPlan::Mint);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[0].method, "GET");
+    assert_eq!(
+        calls[0].url,
+        "https://acme.example.test/api/public/marketing/acme/form-1"
+    );
+    assert_eq!(calls[1].method, "POST");
+    assert_eq!(calls[1].url, calls[0].url);
+    assert_eq!(calls[2].method, "GET");
+    assert_eq!(calls[3].method, "POST");
+    for call in &calls[2..] {
+        assert_eq!(
+            call.url,
+            "https://north.example.test/api/public/marketing/northstar/form-2"
+        );
+    }
+    assert_eq!(key_of(&calls[1]), Some(old_key.to_owned()));
+    assert_eq!(key_of(&calls[3]), Some(new_key.to_owned()));
+}
+
+#[test]
+fn stale_receipt_after_edit_is_not_disclosed_as_recorded() {
+    let key = "pubform-0123456789abcdef0123456789abcdef";
+    let rec = Rec::new(vec![Ok((
+        201,
+        json!({"data":{"id":"lead-1","status":"pending"}}).to_string(),
+    ))]);
+    let arc: Arc<dyn FormPort> = Arc::new(HttpFormPort::new(rec.clone()));
+    let receipt = arc.submit(&config(), 2, &submission(), key).unwrap();
+    assert_eq!(receipt.id, "lead-1");
+    let attempt = Attempt {
+        config: config(),
+        form_version: 2,
+        submission: submission(),
+        key: key.into(),
+        edits: 1,
+    };
+    let fresh = view_for(Some(&attempt), Some(&Ok(Some(receipt.clone()))), 1);
+    assert_eq!(fresh, View::Recorded(receipt.clone(), true));
+    assert!(can_send_another(&fresh));
+    assert_eq!(
+        error_focus(None, &fresh),
+        Some(("frm-thanks", "recorded:lead-1:pending".to_owned()))
+    );
+    assert!(!leave_guard(1, &fresh));
+    let tagged = (
+        1u64,
+        arc.clone(),
+        Some(attempt.clone()),
+        Ok(Some(receipt.clone())),
+    );
+    let accepted = submit_for(1, &arc, Some(&attempt), Some(&tagged));
+    assert_eq!(accepted, Some(&Ok(Some(receipt.clone()))));
+    let stale = effective_view(Some(&attempt), accepted, 2, None);
+    assert_eq!(stale, View::Recorded(receipt.clone(), false));
+    assert!(!can_send_another(&stale));
+    assert_eq!(error_focus(None, &stale), None);
+    assert!(leave_guard(2, &stale));
+    assert_eq!(held_attempt(&stale, Some(&attempt)), None);
+    let draft = Draft {
+        config: config(),
+        contact_name: "Ada Lovelace".into(),
+        contact_detail: "ada@example.test".into(),
+        brief: "Please help with delivery".into(),
+        consent: true,
+        edits: 2,
+    };
+    assert_eq!(held_draft(&stale, &draft), Some(draft));
+    assert_eq!(rec.calls().len(), 1);
 }

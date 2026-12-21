@@ -19,9 +19,10 @@ use crate::port::{
     Opportunity, OpportunityChange, PurchaseContext, PurchaseControls, QualifyCustomer,
     ReferencePurchases, ReportAccess, ReportBreak, ReportFilters,
     ReportMetric, ReportOutcome, ReportValue, ReportView, WorkEntry,
-    activity_change_receipt_matches, activity_reassign_receipt_matches,
-    activity_create_receipt_matches, command_key, identity_account_key, identity_contact_key,
-    identity_link_guest_receipt_matches,
+    activity_change_key, activity_change_receipt_matches, activity_key, activity_reassign_key,
+    activity_reassign_receipt_matches, activity_create_receipt_matches, command_key,
+    guest_sharing_key, identity_account_key, identity_contact_key, identity_link_finance_key,
+    identity_link_guest_key, identity_link_guest_receipt_matches,
     lead_create_key, lead_create_receipt_matches, lead_state_key, qualify_key, reassign_key,
     valid_activity_date, valid_case_event_id, valid_expected_value, valid_guest_contact_id,
     valid_lead_stage_filter, LEAD_SEARCH_LIMIT,
@@ -59,6 +60,108 @@ pub fn view<'a, T>(value: Option<&'a Result<T, CrmError>>) -> View<'a, T> {
 
 pub fn lead_record_ready(value: Option<&Result<Option<Lead>, CrmError>>) -> bool {
     matches!(value, Some(Ok(Some(_))))
+}
+
+pub fn activity_record_current<'a>(
+    value: Option<&'a (String, Result<Option<Activity>, CrmError>)>,
+    picked: Option<&str>,
+    stamp_now: &str,
+) -> Option<&'a Result<Option<Activity>, CrmError>> {
+    let key = source_fingerprint(&[stamp_now.to_owned(), picked.unwrap_or_default().to_owned()]);
+    match tenant_record_current(value, &key) {
+        Some(Ok(Some(activity))) if picked.is_none() || activity.id != picked.unwrap() => None,
+        found => found,
+    }
+}
+
+pub fn tenant_key(
+    holding_slug: &str,
+    company_id: Option<&str>,
+    assignment_id: Option<&str>,
+    branch_id: Option<&str>,
+    department_id: Option<&str>,
+) -> String {
+    source_fingerprint(&[
+        holding_slug.trim().to_owned(),
+        company_id.unwrap_or_default().trim().to_owned(),
+        assignment_id.unwrap_or_default().trim().to_owned(),
+        branch_id.unwrap_or_default().trim().to_owned(),
+        department_id.unwrap_or_default().trim().to_owned(),
+    ])
+}
+
+pub fn tenant_record_current<'a, T>(
+    value: Option<&'a (String, T)>,
+    current: &str,
+) -> Option<&'a T> {
+    match value {
+        Some((key, result)) if key == current => Some(result),
+        _ => None,
+    }
+}
+
+fn report_filters_key(filters: &ReportFilters) -> String {
+    source_fingerprint(&[
+        filters.from.as_deref().unwrap_or_default().to_owned(),
+        filters.to.as_deref().unwrap_or_default().to_owned(),
+        filters.branch_id.as_deref().unwrap_or_default().to_owned(),
+        filters.property_id.as_deref().unwrap_or_default().to_owned(),
+        filters.campaign_id.as_deref().unwrap_or_default().to_owned(),
+        filters.owner_id.as_deref().unwrap_or_default().to_owned(),
+    ])
+}
+
+fn calendar_query_key(query: &CalendarLeadFactsQuery) -> String {
+    source_fingerprint(&[
+        query.company_id.clone(),
+        query.branch_id.as_deref().unwrap_or_default().to_owned(),
+        query.department_id.as_deref().unwrap_or_default().to_owned(),
+        query.scope_ids.join("\u{1f}"),
+        query.from.clone(),
+        query.to.clone(),
+        query.mode.clone(),
+        query.user_id.clone(),
+        query.person_id.as_deref().unwrap_or_default().to_owned(),
+        query.search.clone(),
+        query.limit.to_string(),
+    ])
+}
+
+fn opportunity_counts_key(query: &OpportunityCountsQuery) -> String {
+    source_fingerprint(&[
+        query.company_id.clone(),
+        query.branch_id.as_deref().unwrap_or_default().to_owned(),
+        query.department_id.as_deref().unwrap_or_default().to_owned(),
+        query.customer_ids.join("\u{1f}"),
+    ])
+}
+
+fn open_opportunities_key(query: &OpenOpportunitiesQuery) -> String {
+    source_fingerprint(&[
+        query.company_id.clone(),
+        query.branch_id.as_deref().unwrap_or_default().to_owned(),
+        query.department_id.as_deref().unwrap_or_default().to_owned(),
+        query.customer_id.clone(),
+    ])
+}
+
+fn attachment_account_key(query: &AttachmentAccountQuery) -> String {
+    source_fingerprint(&[
+        query.target_id.clone(),
+        query.company_id.clone(),
+        query.branch_id.as_deref().unwrap_or_default().to_owned(),
+        query.user_id.clone(),
+        query.department_id.as_deref().unwrap_or_default().to_owned(),
+    ])
+}
+
+fn attachment_opportunity_key(query: &AttachmentOpportunityQuery) -> String {
+    source_fingerprint(&[
+        query.target_id.clone(),
+        query.company_id.clone(),
+        query.branch_id.as_deref().unwrap_or_default().to_owned(),
+        query.department_id.as_deref().unwrap_or_default().to_owned(),
+    ])
 }
 
 pub fn build_home_tab(value: &str) -> Result<String, String> {
@@ -3128,12 +3231,25 @@ pub fn OpportunityPanel(
     holding_slug: String,
     lead_id: String,
 ) -> Element {
+    let stamp_now = source_fingerprint(&[
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+        lead_id.clone(),
+    ]);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let want_lead = lead_id.clone();
     let opp_res = use_resource(move || {
         let p = first.clone();
         let want_lead = want_lead.clone();
-        async move { p.get_opportunity(&want_lead).await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (stamp, p.get_opportunity(&want_lead).await)
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let mut reason = use_signal(String::new);
@@ -3153,7 +3269,8 @@ pub fn OpportunityPanel(
         let p = second.clone();
         let submit_lead = submit_lead.clone();
         async move {
-            match intent.read().clone() {
+            let held_change = intent.read().clone();
+            match held_change {
                 Some(change) => p
                     .change_opportunity(&submit_lead, &change)
                     .await
@@ -3175,7 +3292,8 @@ pub fn OpportunityPanel(
         let p = third.clone();
         let qualify_lead_id = qualify_lead_id.clone();
         async move {
-            match q_intent.read().clone() {
+            let held_qualify = q_intent.read().clone();
+            match held_qualify {
                 Some(qualify) => p.qualify_lead(&qualify_lead_id, &qualify).await.map(Some),
                 None => Ok(None),
             }
@@ -3193,7 +3311,8 @@ pub fn OpportunityPanel(
         let p = fourth.clone();
         let ra_lead_id = ra_lead_id.clone();
         async move {
-            match ra_intent.read().clone() {
+            let held_change = ra_intent.read().clone();
+            match held_change {
                 Some(change) => p.reassign_lead(&ra_lead_id, &change).await.map(Some),
                 None => Ok(None),
             }
@@ -3209,7 +3328,8 @@ pub fn OpportunityPanel(
         let p = fifth.clone();
         let ls_lead_id = ls_lead_id.clone();
         async move {
-            match ls_intent.read().clone() {
+            let held_change = ls_intent.read().clone();
+            match held_change {
                 Some(change) => p.change_lead_state(&ls_lead_id, &change).await.map(Some),
                 None => Ok(None),
             }
@@ -3221,18 +3341,23 @@ pub fn OpportunityPanel(
     let purchase_res = use_resource(move || {
         let p = purchase_first.clone();
         let purchase_lead = purchase_lead.clone();
-        async move { p.get_opportunity_purchase(&purchase_lead).await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (stamp, p.get_opportunity_purchase(&purchase_lead).await)
+        }
     });
-    let got_opp = opp_res.read();
-    let opp_waiting = (*got_opp).is_none();
-    let (opportunity, opp_error, opp_missing) = match (*got_opp).as_ref() {
+    let got_opp_raw = opp_res.read();
+    let got_opp = tenant_record_current((*got_opp_raw).as_ref(), &stamp_now);
+    let opp_waiting = got_opp.is_none();
+    let (opportunity, opp_error, opp_missing) = match got_opp {
         None => (None, None, false),
         Some(Ok(Some(opp))) => (Some(opp.clone()), None, false),
         Some(Ok(None)) => (None, None, true),
         Some(Err(error)) => (None, Some(error.clone()), false),
     };
-    let got_purchase = purchase_res.read();
-    let purchase_ctx: Option<PurchaseContext> = match (*got_purchase).as_ref() {
+    let got_purchase_raw = purchase_res.read();
+    let got_purchase = tenant_record_current((*got_purchase_raw).as_ref(), &stamp_now);
+    let purchase_ctx: Option<PurchaseContext> = match got_purchase {
         Some(Ok(Some(found))) => Some(found.clone()),
         Some(Ok(None)) => None,
         Some(Err(_)) => Some(denied_purchase_context()),
@@ -3243,8 +3368,10 @@ pub fn OpportunityPanel(
         .as_ref()
         .is_some_and(|opp| draft_stale(captured_source.as_deref(), &opportunity_source(opp)));
     use_effect(move || {
-        let got = opp_res.read();
-        if let Some(Ok(Some(found))) = (*got).as_ref() {
+        let got_raw = opp_res.read();
+        let stamp = live_stamp.read().clone();
+        let got = tenant_record_current((*got_raw).as_ref(), &stamp);
+        if let Some(Ok(Some(found))) = got {
             let fingerprint = opportunity_source(found);
             let mut held = source_at;
             if held.read().is_none() {
@@ -3300,7 +3427,8 @@ pub fn OpportunityPanel(
         (Some(Err(error)), Some(_)) if held_bound => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let submitting = held_bound && (*got_submit).is_none();
+    let submitting =
+        held_bound && matches!(*submit.state().read(), UseResourceState::Pending);
     let held_uncertain = matches!(&submit_error, Some(CrmError::Unavailable(_)));
     let opp_locked = held_locked(submitting, submit_error.as_ref()) || stale;
     let got_qualify = qualify_submit.read();
@@ -3323,7 +3451,8 @@ pub fn OpportunityPanel(
             (Some(Err(error)), Some(_)) if q_held_bound => (None, Some(error.clone())),
             _ => (None, None),
         };
-    let qualify_submitting = q_held_bound && (*got_qualify).is_none();
+    let qualify_submitting =
+        q_held_bound && matches!(*qualify_submit.state().read(), UseResourceState::Pending);
     let qualify_held = matches!(&qualify_error, Some(CrmError::Unavailable(_)));
     let qualify_locked =
         held_locked(qualify_submitting, qualify_error.as_ref()) || stale || q_purchase_note.is_some();
@@ -3346,7 +3475,8 @@ pub fn OpportunityPanel(
         (Some(Err(error)), Some(_)) if ra_held_bound => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let ra_submitting = ra_held_bound && (*got_ra).is_none();
+    let ra_submitting =
+        ra_held_bound && matches!(*ra_submit.state().read(), UseResourceState::Pending);
     let ra_held = matches!(&ra_error, Some(CrmError::Unavailable(_)));
     let ra_locked =
         held_locked(ra_submitting, ra_error.as_ref()) || stale || ra_purchase_note.is_some();
@@ -3363,7 +3493,8 @@ pub fn OpportunityPanel(
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let ls_submitting = ls_intent.read().is_some() && (*got_ls).is_none();
+    let ls_submitting =
+        ls_intent.read().is_some() && matches!(*ls_submit.state().read(), UseResourceState::Pending);
     let ls_held = matches!(&ls_error, Some(CrmError::Unavailable(_)));
     let ls_locked = ls_submitting || ls_held || stale;
     let ls_action_now = ls_intent.read().clone().map(|change| change.action);
@@ -4555,22 +4686,38 @@ fn change_context_state(
 #[allow(non_snake_case)]
 pub fn ActivityChangePanel(
     port: Arc<dyn CrmPort>,
-    _holding_slug: String,
+    holding_slug: String,
     activity_id: String,
 ) -> Element {
+    let stamp_now = source_fingerprint(&[
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+        activity_id.clone(),
+    ]);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let want_id = activity_id.clone();
     let ctx_res = use_resource(move || {
         let p = first.clone();
         let want_id = want_id.clone();
-        async move { p.get_activity_change_context(&want_id).await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (stamp, p.get_activity_change_context(&want_id).await)
+        }
     });
     let ra_first = port.clone();
     let ra_want_id = activity_id.clone();
     let ra_ctx_res = use_resource(move || {
         let p = ra_first.clone();
         let want_id = ra_want_id.clone();
-        async move { p.get_activity_reassign_context(&want_id).await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (stamp, p.get_activity_reassign_context(&want_id).await)
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let mut reason = use_signal(String::new);
@@ -4587,13 +4734,18 @@ pub fn ActivityChangePanel(
         let p = second.clone();
         let submit_id = submit_id.clone();
         async move {
-            if let Some(reassign) = held_ra.read().clone() {
-                return p.reassign_activity(&submit_id, &reassign).await.map(Some);
-            }
-            match intent.read().clone() {
-                Some(change) => p.change_activity(&submit_id, &change).await.map(Some),
-                None => Ok(None),
-            }
+            let stamp = live_stamp.read().clone();
+            let held_reassign = held_ra.read().clone();
+            let held_change = intent.read().clone();
+            let result = if let Some(reassign) = held_reassign {
+                p.reassign_activity(&submit_id, &reassign).await.map(Some)
+            } else {
+                match held_change {
+                    Some(change) => p.change_activity(&submit_id, &change).await.map(Some),
+                    None => Ok(None),
+                }
+            };
+            (stamp, result)
         }
     });
     let mut source_at = use_signal(|| None::<String>);
@@ -4603,19 +4755,24 @@ pub fn ActivityChangePanel(
     let purchase_res = use_resource(move || {
         let p = purchase_first.clone();
         let purchase_act = purchase_act.clone();
-        async move { p.get_activity_change_purchase(&purchase_act).await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (stamp, p.get_activity_change_purchase(&purchase_act).await)
+        }
     });
-    let got_ctx = ctx_res.read();
-    let ctx_waiting = (*got_ctx).is_none();
-    let (context, ctx_error, ctx_missing) =
-        change_context_state((*got_ctx).as_ref(), &activity_id);
-    let got_ra_ctx = ra_ctx_res.read();
-    let ra_context = match (*got_ra_ctx).as_ref() {
+    let got_ctx_raw = ctx_res.read();
+    let got_ctx = tenant_record_current((*got_ctx_raw).as_ref(), &stamp_now);
+    let ctx_waiting = got_ctx.is_none();
+    let (context, ctx_error, ctx_missing) = change_context_state(got_ctx, &activity_id);
+    let got_ra_ctx_raw = ra_ctx_res.read();
+    let got_ra_ctx = tenant_record_current((*got_ra_ctx_raw).as_ref(), &stamp_now);
+    let ra_context = match got_ra_ctx {
         Some(Ok(Some(found))) if found.activity_id == activity_id => Some(found.clone()),
         _ => None,
     };
-    let got_purchase = purchase_res.read();
-    let purchase_ctx: Option<PurchaseContext> = match (*got_purchase).as_ref() {
+    let got_purchase_raw = purchase_res.read();
+    let got_purchase = tenant_record_current((*got_purchase_raw).as_ref(), &stamp_now);
+    let purchase_ctx: Option<PurchaseContext> = match got_purchase {
         Some(Ok(Some(found))) => Some(found.clone()),
         Some(Ok(None)) => None,
         Some(Err(_)) => Some(denied_purchase_context()),
@@ -4630,8 +4787,10 @@ pub fn ActivityChangePanel(
         .as_ref()
         .is_some_and(|found| draft_stale(captured_ra.as_deref(), &activity_reassign_source(found)));
     use_effect(move || {
-        let got = ctx_res.read();
-        if let Some(Ok(Some(found))) = (*got).as_ref() {
+        let got_raw = ctx_res.read();
+        let stamp = live_stamp.read().clone();
+        let got = tenant_record_current((*got_raw).as_ref(), &stamp);
+        if let Some(Ok(Some(found))) = got {
             let fingerprint = activity_change_source(found);
             let mut held = source_at;
             if held.read().is_none() {
@@ -4640,8 +4799,10 @@ pub fn ActivityChangePanel(
         }
     });
     use_effect(move || {
-        let got = ra_ctx_res.read();
-        if let Some(Ok(Some(found))) = (*got).as_ref() {
+        let got_raw = ra_ctx_res.read();
+        let stamp = live_stamp.read().clone();
+        let got = tenant_record_current((*got_raw).as_ref(), &stamp);
+        if let Some(Ok(Some(found))) = got {
             let fingerprint = activity_reassign_source(found);
             let mut held = ra_source_at;
             if held.read().is_none() {
@@ -4660,11 +4821,13 @@ pub fn ActivityChangePanel(
         p.restart();
     });
     let act_purchase_ctx = purchase_ctx.clone();
-    let got_submit = submit.read();
+    let submit_key = source_fingerprint(&[stamp_now.clone(), activity_id.clone()]);
+    let got_submit_raw = submit.read();
+    let got_submit = tenant_record_current((*got_submit_raw).as_ref(), &stamp_now);
     let held_change = intent.read().clone();
     let held_for = intent_for.read().clone();
-    let held_bound = held_change.is_some() && held_for.as_deref() == Some(activity_id.as_str());
-    let (receipt, submit_error) = match ((*got_submit).as_ref(), &held_change) {
+    let held_bound = held_change.is_some() && held_for.as_deref() == Some(submit_key.as_str());
+    let (receipt, submit_error) = match (got_submit, &held_change) {
         (Some(Ok(Some(done))), Some(change))
             if held_bound && activity_change_receipt_matches(done, &activity_id, change) =>
         {
@@ -4683,8 +4846,8 @@ pub fn ActivityChangePanel(
     let held_reassign = held_ra.read().clone();
     let held_ra_for_now = held_ra_for.read().clone();
     let ra_bound =
-        held_reassign.is_some() && held_ra_for_now.as_deref() == Some(activity_id.as_str());
-    let (ra_receipt, ra_submit_error) = match ((*got_submit).as_ref(), &held_reassign) {
+        held_reassign.is_some() && held_ra_for_now.as_deref() == Some(submit_key.as_str());
+    let (ra_receipt, ra_submit_error) = match (got_submit, &held_reassign) {
         (Some(Ok(Some(done))), Some(reassign))
             if ra_bound && activity_reassign_receipt_matches(done, &activity_id, reassign) =>
         {
@@ -4705,7 +4868,8 @@ pub fn ActivityChangePanel(
     } else {
         (receipt, submit_error)
     };
-    let submitting = (held_bound || ra_bound) && (*got_submit).is_none();
+    let submitting =
+        (held_bound || ra_bound) && matches!(*submit.state().read(), UseResourceState::Pending);
     let held_uncertain = matches!(&submit_error, Some(CrmError::Unavailable(_)));
     let locked = submitting || held_uncertain || stale_change || stale_ra;
     let mut actions = context
@@ -4742,6 +4906,10 @@ pub fn ActivityChangePanel(
     });
     let change_definitive = definitive_error(submit_error.as_ref());
     let change_conflict = matches!(submit_error, Some(CrmError::Conflict(_)));
+    let act_change_scope = format!("crm-activity-change:{activity_id}");
+    let act_change_reload_scope = act_change_scope.clone();
+    let act_ra_scope = format!("crm-activity-reassign:{activity_id}");
+    let act_ra_reload_scope = act_ra_scope.clone();
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
         if change_definitive {
@@ -4749,6 +4917,8 @@ pub fn ActivityChangePanel(
             intent_for.set(None);
             held_ra.set(None);
             held_ra_for.set(None);
+            forget_intent(&act_change_scope);
+            forget_intent(&act_ra_scope);
         }
         let mut r = submit;
         r.restart();
@@ -4762,6 +4932,7 @@ pub fn ActivityChangePanel(
     let ctx_for_submit = context.clone();
     let ra_ctx_for_submit = ra_context.clone();
     let activity_for_submit = activity_id.clone();
+    let act_submit_key = submit_key.clone();
     let uncertain_for_submit = held_uncertain;
     let change_restore = restore_intent(submit_error.as_ref());
     rsx! {
@@ -4793,6 +4964,8 @@ pub fn ActivityChangePanel(
                             onclick: move |_| {
                                 intent.set(None);
                                 intent_for.set(None);
+                                forget_intent(&act_change_reload_scope);
+                                forget_intent(&act_ra_reload_scope);
                                 held_ra.set(None);
                                 held_ra_for.set(None);
                                 picked.set(None);
@@ -4909,23 +5082,19 @@ pub fn ActivityChangePanel(
                             let Some(found) = ctx_for_submit.clone() else {
                                 return;
                             };
-                            if let Some(stale) = intent_for.read().clone() {
-                                if stale != activity_for_submit {
-                                    validation.set(Some(
-                                        "Reload the activity before recording a change."
-                                            .to_owned(),
-                                    ));
-                                    return;
-                                }
-                            }
-                            if let Some(stale) = held_ra_for.read().clone() {
-                                if stale != activity_for_submit {
-                                    validation.set(Some(
-                                        "Reload the activity before recording a change."
-                                            .to_owned(),
-                                    ));
-                                    return;
-                                }
+                            let stale_bound = intent_for
+                                .read()
+                                .clone()
+                                .is_some_and(|held| held != act_submit_key)
+                                || held_ra_for
+                                    .read()
+                                    .clone()
+                                    .is_some_and(|held| held != act_submit_key);
+                            if stale_bound {
+                                intent.set(None);
+                                intent_for.set(None);
+                                held_ra.set(None);
+                                held_ra_for.set(None);
                             }
                             if let Some(action) = picked.read().clone() {
                                 if let Some(message) = draft_block(
@@ -5025,7 +5194,21 @@ pub fn ActivityChangePanel(
                                                 change.intent = prev.intent;
                                             }
                                         }
-                                        held_ra_for.set(Some(activity_for_submit.clone()));
+                                        let mut plain = change.clone();
+                                        plain.intent = String::new();
+                                        let fingerprint =
+                                            activity_reassign_key(&activity_for_submit, &plain);
+                                        let scope =
+                                            format!("crm-activity-reassign:{activity_for_submit}");
+                                        if change_restore {
+                                            if let Some(saved) =
+                                                stored_intent(&scope, &fingerprint)
+                                            {
+                                                change.intent = saved;
+                                            }
+                                        }
+                                        remember_intent(&scope, &fingerprint, &change.intent);
+                                        held_ra_for.set(Some(act_submit_key.clone()));
                                         held_ra.set(Some(change));
                                         let mut s = submit;
                                         s.restart();
@@ -5044,7 +5227,19 @@ pub fn ActivityChangePanel(
                                             change.intent = prev.intent;
                                         }
                                     }
-                                    intent_for.set(Some(activity_for_submit.clone()));
+                                    let mut plain = change.clone();
+                                    plain.intent = String::new();
+                                    let fingerprint =
+                                        activity_change_key(&activity_for_submit, &plain);
+                                    let scope =
+                                        format!("crm-activity-change:{activity_for_submit}");
+                                    if change_restore {
+                                        if let Some(saved) = stored_intent(&scope, &fingerprint) {
+                                            change.intent = saved;
+                                        }
+                                    }
+                                    remember_intent(&scope, &fingerprint, &change.intent);
+                                    intent_for.set(Some(act_submit_key.clone()));
                                     intent.set(Some(change));
                                     let mut s = submit;
                                     s.restart();
@@ -5073,15 +5268,28 @@ fn LeadGuestLink(port: ActPort, holding_slug: String, lead_id: String) -> Elemen
 #[allow(non_snake_case)]
 pub fn LeadGuestLinkPanel(
     port: Arc<dyn CrmPort>,
-    _holding_slug: String,
+    holding_slug: String,
     lead_id: String,
 ) -> Element {
+    let stamp_now = source_fingerprint(&[
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+        lead_id.clone(),
+    ]);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let want_lead = lead_id.clone();
     let ctx_res = use_resource(move || {
         let p = first.clone();
         let want_lead = want_lead.clone();
-        async move { p.get_lead_guest_context(&want_lead).await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (stamp, p.get_lead_guest_context(&want_lead).await)
+        }
     });
     let mut guest = use_signal(String::new);
     let mut evidence = use_signal(String::new);
@@ -5093,7 +5301,8 @@ pub fn LeadGuestLinkPanel(
     let submit = use_resource(move || {
         let p = second.clone();
         async move {
-            match intent.read().clone() {
+            let held_link = intent.read().clone();
+            match held_link {
                 Some(link) => p.link_identity_guest(&link).await.map(Some),
                 None => Ok(None),
             }
@@ -5105,11 +5314,15 @@ pub fn LeadGuestLinkPanel(
     let purchase_res = use_resource(move || {
         let p = purchase_first.clone();
         let purchase_lead = purchase_lead.clone();
-        async move { p.get_opportunity_purchase(&purchase_lead).await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (stamp, p.get_opportunity_purchase(&purchase_lead).await)
+        }
     });
-    let got_ctx = ctx_res.read();
-    let ctx_waiting = (*got_ctx).is_none();
-    let (context, ctx_error, ctx_missing) = match (*got_ctx).as_ref() {
+    let got_ctx_raw = ctx_res.read();
+    let got_ctx = tenant_record_current((*got_ctx_raw).as_ref(), &stamp_now);
+    let ctx_waiting = got_ctx.is_none();
+    let (context, ctx_error, ctx_missing) = match got_ctx {
         None => (None, None, false),
         Some(Ok(Some(found))) if found.lead_id == lead_id => {
             (Some(found.clone()), None, false)
@@ -5144,8 +5357,9 @@ pub fn LeadGuestLinkPanel(
         (Some(Err(error)), Some(_)) if held_bound => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let got_purchase = purchase_res.read();
-    let purchase_ctx: Option<PurchaseContext> = match (*got_purchase).as_ref() {
+    let got_purchase_raw = purchase_res.read();
+    let got_purchase = tenant_record_current((*got_purchase_raw).as_ref(), &stamp_now);
+    let purchase_ctx: Option<PurchaseContext> = match got_purchase {
         Some(Ok(Some(found))) => Some(found.clone()),
         Some(Ok(None)) => None,
         Some(Err(_)) => Some(denied_purchase_context()),
@@ -5158,8 +5372,10 @@ pub fn LeadGuestLinkPanel(
         .as_ref()
         .is_some_and(|found| draft_stale(captured_source.as_deref(), &lead_guest_source(found)));
     use_effect(move || {
-        let got = ctx_res.read();
-        if let Some(Ok(Some(found))) = (*got).as_ref() {
+        let got_raw = ctx_res.read();
+        let stamp = live_stamp.read().clone();
+        let got = tenant_record_current((*got_raw).as_ref(), &stamp);
+        if let Some(Ok(Some(found))) = got {
             let fingerprint = lead_guest_source(found);
             let mut held = source_at;
             if held.read().is_none() {
@@ -5174,7 +5390,8 @@ pub fn LeadGuestLinkPanel(
         let mut p = purchase_res;
         p.restart();
     });
-    let submitting = held_bound && (*got_submit).is_none();
+    let submitting =
+        held_bound && matches!(*submit.state().read(), UseResourceState::Pending);
     let held_uncertain = matches!(&submit_error, Some(CrmError::Unavailable(_)));
     let locked = submitting || held_uncertain || stale || purchase_note.is_some();
     let block_note = context.as_ref().and_then(lead_guest_link_block);
@@ -5192,11 +5409,14 @@ pub fn LeadGuestLinkPanel(
     });
     let link_definitive = definitive_error(submit_error.as_ref());
     let link_conflict = matches!(submit_error, Some(CrmError::Conflict(_)));
+    let guest_scope = format!("crm-lead-guest-link:{lead_id}");
+    let guest_reload_scope = guest_scope.clone();
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
         if link_definitive {
             intent.set(None);
             intent_for.set(None);
+            forget_intent(&guest_scope);
         }
         let mut s = submit;
         s.restart();
@@ -5237,6 +5457,7 @@ pub fn LeadGuestLinkPanel(
                             onclick: move |_| {
                                 intent.set(None);
                                 intent_for.set(None);
+                                forget_intent(&guest_reload_scope);
                                 guest.set(String::new());
                                 evidence.set(String::new());
                                 sharing.set(String::new());
@@ -5365,6 +5586,17 @@ pub fn LeadGuestLinkPanel(
                                             link.intent = prev.intent;
                                         }
                                     }
+                                    let mut plain = link.clone();
+                                    plain.intent = String::new();
+                                    let fingerprint = identity_link_guest_key(&plain);
+                                    let scope =
+                                        format!("crm-lead-guest-link:{lead_for_submit}");
+                                    if link_restore {
+                                        if let Some(saved) = stored_intent(&scope, &fingerprint) {
+                                            link.intent = saved;
+                                        }
+                                    }
+                                    remember_intent(&scope, &fingerprint, &link.intent);
                                     intent_for.set(Some(lead_for_submit.clone()));
                                     intent.set(Some(link));
                                     let mut s = submit;
@@ -5393,10 +5625,22 @@ fn not_found(title: &str) -> Element {
 #[allow(non_snake_case)]
 #[allow(non_snake_case)]
 pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
+    let stamp_now = source_fingerprint(&[
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+    ]);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let ids_res = use_resource(move || {
         let p = first.clone();
-        async move { p.get_identities().await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (stamp, p.get_identities().await)
+        }
     });
     let mut acc_kind = use_signal(|| "business".to_owned());
     let mut acc_name = use_signal(String::new);
@@ -5406,7 +5650,8 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
     let acc_submit = use_resource(move || {
         let p = second.clone();
         async move {
-            match acc_intent.read().clone() {
+            let held_change = acc_intent.read().clone();
+            match held_change {
                 Some(change) => p.create_identity_account(&change).await.map(Some),
                 None => Ok(None),
             }
@@ -5421,7 +5666,8 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
     let con_submit = use_resource(move || {
         let p = third.clone();
         async move {
-            match con_intent.read().clone() {
+            let held_change = con_intent.read().clone();
+            match held_change {
                 Some(change) => p.create_identity_contact(&change).await.map(Some),
                 None => Ok(None),
             }
@@ -5436,7 +5682,8 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
     let fin_submit = use_resource(move || {
         let p = fourth.clone();
         async move {
-            match fin_intent.read().clone() {
+            let held_change = fin_intent.read().clone();
+            match held_change {
                 Some(change) => p.link_identity_finance(&change).await.map(Some),
                 None => Ok(None),
             }
@@ -5453,7 +5700,8 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
     let gst_submit = use_resource(move || {
         let p = fifth.clone();
         async move {
-            match gst_intent.read().clone() {
+            let held_change = gst_intent.read().clone();
+            match held_change {
                 Some(change) => p.link_identity_guest(&change).await.map(Some),
                 None => Ok(None),
             }
@@ -5468,7 +5716,8 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
     let shr_submit = use_resource(move || {
         let p = sixth.clone();
         async move {
-            match shr_intent.read().clone() {
+            let held_change = shr_intent.read().clone();
+            match held_change {
                 Some(change) => p.change_guest_sharing(&change).await.map(Some),
                 None => Ok(None),
             }
@@ -5479,26 +5728,35 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
     let hist_res = use_resource(move || {
         let p = seventh.clone();
         async move {
-            match hist_for.read().clone() {
+            let stamp = live_stamp.read().clone();
+            let want = hist_for.read().clone();
+            let key = source_fingerprint(&[stamp, want.clone().unwrap_or_default()]);
+            let result = match want {
                 Some(contact_id) => p.get_guest_history(&contact_id).await.map(Some),
                 None => Ok(None),
-            }
+            };
+            (key, result)
         }
     });
     let mut source_at = use_signal(|| None::<String>);
     let purchase_first = port.clone();
     let purchase_res = use_resource(move || {
         let p = purchase_first.clone();
-        async move { p.get_identities_purchase().await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (stamp, p.get_identities_purchase().await)
+        }
     });
-    let got_ids = ids_res.read();
-    let (identities, ids_error) = match (*got_ids).as_ref() {
+    let got_ids_raw = ids_res.read();
+    let got_ids = tenant_record_current((*got_ids_raw).as_ref(), &stamp_now);
+    let (identities, ids_error) = match got_ids {
         None => (None, None),
         Some(Ok(found)) => (Some(found.clone()), None),
         Some(Err(error)) => (None, Some(error.clone())),
     };
-    let got_purchase = purchase_res.read();
-    let purchase_ctx: Option<PurchaseContext> = match (*got_purchase).as_ref() {
+    let got_purchase_raw = purchase_res.read();
+    let got_purchase = tenant_record_current((*got_purchase_raw).as_ref(), &stamp_now);
+    let purchase_ctx: Option<PurchaseContext> = match got_purchase {
         Some(Ok(Some(found))) => Some(found.clone()),
         Some(Ok(None)) => None,
         Some(Err(_)) => Some(denied_purchase_context()),
@@ -5509,8 +5767,10 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
         .as_ref()
         .is_some_and(|found| draft_stale(captured_source.as_deref(), &identities_source(found)));
     use_effect(move || {
-        let got = ids_res.read();
-        if let Some(Ok(found)) = (*got).as_ref() {
+        let got_raw = ids_res.read();
+        let stamp = live_stamp.read().clone();
+        let got = tenant_record_current((*got_raw).as_ref(), &stamp);
+        if let Some(Ok(found)) = got {
             let fingerprint = identities_source(found);
             let mut held = source_at;
             if held.read().is_none() {
@@ -5533,7 +5793,7 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
     let con_allowed = con_purchase_note.is_none();
     let fin_allowed = fin_purchase_note.is_none();
     let gst_allowed = gst_purchase_note.is_none();
-    let ids_waiting = (*got_ids).is_none();
+    let ids_waiting = got_ids.is_none();
     let acc_intent_now = acc_intent.read().clone();
     let acc_want = acc_intent_now
         .as_ref()
@@ -5557,7 +5817,8 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
         (Some(Err(error)), Some(_), _) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let acc_submitting = acc_intent_now.is_some() && (*acc_got).is_none();
+    let acc_submitting =
+        acc_intent_now.is_some() && matches!(*acc_submit.state().read(), UseResourceState::Pending);
     let acc_held = matches!(&acc_error, Some(CrmError::Unavailable(_)));
     let acc_locked = acc_submitting || acc_held;
     let con_intent_now = con_intent.read().clone();
@@ -5583,7 +5844,8 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
         (Some(Err(error)), Some(_), _) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let con_submitting = con_intent_now.is_some() && (*con_got).is_none();
+    let con_submitting =
+        con_intent_now.is_some() && matches!(*con_submit.state().read(), UseResourceState::Pending);
     let con_held = matches!(&con_error, Some(CrmError::Unavailable(_)));
     let con_locked = con_submitting || con_held;
     let fin_intent_now = fin_intent.read().clone();
@@ -5602,7 +5864,8 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let fin_submitting = fin_intent_now.is_some() && (*fin_got).is_none();
+    let fin_submitting =
+        fin_intent_now.is_some() && matches!(*fin_submit.state().read(), UseResourceState::Pending);
     let fin_held = matches!(&fin_error, Some(CrmError::Unavailable(_)));
     let fin_locked = fin_submitting || fin_held;
     let gst_intent_now = gst_intent.read().clone();
@@ -5621,7 +5884,8 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let gst_submitting = gst_intent_now.is_some() && (*gst_got).is_none();
+    let gst_submitting =
+        gst_intent_now.is_some() && matches!(*gst_submit.state().read(), UseResourceState::Pending);
     let gst_held = matches!(&gst_error, Some(CrmError::Unavailable(_)));
     let gst_locked = gst_submitting || gst_held;
     let shr_intent_now = shr_intent.read().clone();
@@ -5640,16 +5904,20 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let shr_submitting = shr_intent_now.is_some() && (*shr_got).is_none();
+    let shr_submitting =
+        shr_intent_now.is_some() && matches!(*shr_submit.state().read(), UseResourceState::Pending);
     let shr_held = matches!(&shr_error, Some(CrmError::Unavailable(_)));
     let shr_locked = shr_submitting || shr_held;
     let hist_for_now = hist_for.read().clone();
-    let hist_got = hist_res.read();
+    let hist_key_now =
+        source_fingerprint(&[stamp_now.clone(), hist_for_now.clone().unwrap_or_default()]);
+    let hist_got_raw = hist_res.read();
+    let hist_got = tenant_record_current((*hist_got_raw).as_ref(), &hist_key_now);
     let (hist, hist_error) = match hist_for_now.as_deref() {
-        Some(contact_id) => guest_history_state((*hist_got).as_ref(), contact_id),
+        Some(contact_id) => guest_history_state(hist_got, contact_id),
         None => (None, None),
     };
-    let hist_loading = hist_for_now.is_some() && (*hist_got).is_none();
+    let hist_loading = hist_for_now.is_some() && hist_got.is_none();
     let create_note = identities.as_ref().and_then(identity_create_block);
     let review_note = identities.as_ref().and_then(identity_review_block);
     let guest_note = identities.as_ref().and_then(identity_guest_block);
@@ -5724,6 +5992,7 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
         acc_validation.set(None);
         if !acc_restore {
             acc_intent.set(None);
+            forget_intent("crm-identity-account");
         }
         let mut s = acc_submit;
         s.restart();
@@ -5732,6 +6001,7 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
         con_validation.set(None);
         if !con_restore {
             con_intent.set(None);
+            forget_intent("crm-identity-contact");
         }
         let mut s = con_submit;
         s.restart();
@@ -5740,6 +6010,7 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
         fin_validation.set(None);
         if !fin_restore {
             fin_intent.set(None);
+            forget_intent("crm-identity-link-finance");
         }
         let mut s = fin_submit;
         s.restart();
@@ -5748,6 +6019,7 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
         gst_validation.set(None);
         if !gst_restore {
             gst_intent.set(None);
+            forget_intent("crm-identity-guest-link");
         }
         let mut s = gst_submit;
         s.restart();
@@ -5756,6 +6028,7 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
         shr_validation.set(None);
         if !shr_restore {
             shr_intent.set(None);
+            forget_intent("crm-identity-guest-sharing");
         }
         let mut s = shr_submit;
         s.restart();
@@ -5898,6 +6171,22 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                                                 change.intent = prev.intent;
                                             }
                                         }
+                                        let mut plain = change.clone();
+                                        plain.intent = String::new();
+                                        let fingerprint = identity_account_key(&plain);
+                                        if acc_restore {
+                                            if let Some(saved) = stored_intent(
+                                                "crm-identity-account",
+                                                &fingerprint,
+                                            ) {
+                                                change.intent = saved;
+                                            }
+                                        }
+                                        remember_intent(
+                                            "crm-identity-account",
+                                            &fingerprint,
+                                            &change.intent,
+                                        );
                                         acc_intent.set(Some(change));
                                         let mut s = acc_submit;
                                         s.restart();
@@ -6006,6 +6295,22 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                                                 change.intent = prev.intent;
                                             }
                                         }
+                                        let mut plain = change.clone();
+                                        plain.intent = String::new();
+                                        let fingerprint = identity_contact_key(&plain);
+                                        if con_restore {
+                                            if let Some(saved) = stored_intent(
+                                                "crm-identity-contact",
+                                                &fingerprint,
+                                            ) {
+                                                change.intent = saved;
+                                            }
+                                        }
+                                        remember_intent(
+                                            "crm-identity-contact",
+                                            &fingerprint,
+                                            &change.intent,
+                                        );
                                         con_intent.set(Some(change));
                                         let mut s = con_submit;
                                         s.restart();
@@ -6118,6 +6423,22 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                                                 change.intent = prev.intent;
                                             }
                                         }
+                                        let mut plain = change.clone();
+                                        plain.intent = String::new();
+                                        let fingerprint = identity_link_finance_key(&plain);
+                                        if fin_restore {
+                                            if let Some(saved) = stored_intent(
+                                                "crm-identity-link-finance",
+                                                &fingerprint,
+                                            ) {
+                                                change.intent = saved;
+                                            }
+                                        }
+                                        remember_intent(
+                                            "crm-identity-link-finance",
+                                            &fingerprint,
+                                            &change.intent,
+                                        );
                                         fin_intent.set(Some(change));
                                         let mut s = fin_submit;
                                         s.restart();
@@ -6320,6 +6641,22 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                                                 change.intent = prev.intent;
                                             }
                                         }
+                                        let mut plain = change.clone();
+                                        plain.intent = String::new();
+                                        let fingerprint = identity_link_guest_key(&plain);
+                                        if gst_restore {
+                                            if let Some(saved) = stored_intent(
+                                                "crm-identity-guest-link",
+                                                &fingerprint,
+                                            ) {
+                                                change.intent = saved;
+                                            }
+                                        }
+                                        remember_intent(
+                                            "crm-identity-guest-link",
+                                            &fingerprint,
+                                            &change.intent,
+                                        );
                                         gst_intent.set(Some(change));
                                         let mut s = gst_submit;
                                         s.restart();
@@ -6430,6 +6767,22 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
                                                 change.intent = prev.intent;
                                             }
                                         }
+                                        let mut plain = change.clone();
+                                        plain.intent = String::new();
+                                        let fingerprint = guest_sharing_key(&plain);
+                                        if shr_restore {
+                                            if let Some(saved) = stored_intent(
+                                                "crm-identity-guest-sharing",
+                                                &fingerprint,
+                                            ) {
+                                                change.intent = saved;
+                                            }
+                                        }
+                                        remember_intent(
+                                            "crm-identity-guest-sharing",
+                                            &fingerprint,
+                                            &change.intent,
+                                        );
                                         shr_intent.set(Some(change));
                                         hist_for.set(None);
                                         let mut s = shr_submit;
@@ -6449,6 +6802,15 @@ pub fn IdentitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element 
 
 #[allow(non_snake_case)]
 pub fn ReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
+    let stamp_now = source_fingerprint(&[
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+    ]);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let f_from = use_signal(String::new);
     let f_to = use_signal(String::new);
     let f_branch = use_signal(String::new);
@@ -6461,7 +6823,11 @@ pub fn ReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
     let report = use_resource(move || {
         let p = first.clone();
         let filters = applied.read().clone();
-        async move { p.get_report(&filters).await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            let key = source_fingerprint(&[stamp, report_filters_key(&filters)]);
+            (key, p.get_report(&filters).await)
+        }
     });
     let mut picked_lead = use_signal(|| None::<String>);
     let retry_report = Callback::new(move |_: ()| {
@@ -6491,13 +6857,16 @@ pub fn ReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
             }
         }
     });
-    let got = report.read();
-    let ready_view: Option<ReportView> = match (*got).as_ref() {
+    let report_key_now =
+        source_fingerprint(&[stamp_now.clone(), report_filters_key(&applied.read().clone())]);
+    let got_raw = report.read();
+    let got = tenant_record_current((*got_raw).as_ref(), &report_key_now);
+    let ready_view: Option<ReportView> = match got {
         Some(Ok(held)) => Some(held.clone()),
         _ => None,
     };
-    let waiting = (*got).is_none();
-    let view_error = match (*got).as_ref() {
+    let waiting = got.is_none();
+    let view_error = match got {
         Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
@@ -6820,6 +7189,15 @@ fn ReportLeadRecord(port: ActPort, holding_slug: String, id: String) -> Element 
 
 #[allow(non_snake_case)]
 pub fn MarketingReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
+    let stamp_now = source_fingerprint(&[
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+    ]);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let f_from = use_signal(String::new);
     let f_to = use_signal(String::new);
     let f_branch = use_signal(String::new);
@@ -6833,7 +7211,11 @@ pub fn MarketingReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> El
     let report = use_resource(move || {
         let p = first.clone();
         let filters = applied.read().clone();
-        async move { p.get_marketing_report(&filters).await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            let key = source_fingerprint(&[stamp, report_filters_key(&filters)]);
+            (key, p.get_marketing_report(&filters).await)
+        }
     });
     let retry_report = Callback::new(move |_: ()| {
         let mut r = report;
@@ -6862,13 +7244,16 @@ pub fn MarketingReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> El
             }
         }
     });
-    let got = report.read();
-    let ready_view: Option<MarketingReportView> = match (*got).as_ref() {
+    let report_key_now =
+        source_fingerprint(&[stamp_now.clone(), report_filters_key(&applied.read().clone())]);
+    let got_raw = report.read();
+    let got = tenant_record_current((*got_raw).as_ref(), &report_key_now);
+    let ready_view: Option<MarketingReportView> = match got {
         Some(Ok(held)) => Some(held.clone()),
         _ => None,
     };
-    let waiting = (*got).is_none();
-    let view_error = match (*got).as_ref() {
+    let waiting = got.is_none();
+    let view_error = match got {
         Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
@@ -7170,19 +7555,32 @@ pub fn MarketingReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> El
 #[allow(non_snake_case)]
 pub fn CrmHome(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
     let mut tab = use_signal(|| "overview".to_owned());
+    let tenant = source_fingerprint(&[
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+    ]);
+    let mut live_tenant = use_signal(|| tenant.clone());
+    if *live_tenant.read() != tenant {
+        live_tenant.set(tenant.clone());
+    }
     let first = port.clone();
     let leads = use_resource(move || {
         let p = first.clone();
-        async move { p.list_leads(None).await }
+        async move {
+            let stamp = live_tenant.read().clone();
+            (stamp, p.list_leads(None).await)
+        }
     });
-    let got = leads.read();
-    let (lead_value, lead_caption) = tile(view((*got).as_ref()), |page: &LeadPage| {
+    let got_raw = leads.read();
+    let got = tenant_record_current((*got_raw).as_ref(), &tenant);
+    let (lead_value, lead_caption) = tile(view(got), |page: &LeadPage| {
         (page.items.len(), page.next_cursor.is_some())
     });
-    let (qual_value, qual_caption) = tile(view((*got).as_ref()), |page: &LeadPage| {
+    let (qual_value, qual_caption) = tile(view(got), |page: &LeadPage| {
         (qualified_count(page), false)
     });
-    let (open_value, open_caption) = tile(view((*got).as_ref()), |page: &LeadPage| {
+    let (open_value, open_caption) = tile(view(got), |page: &LeadPage| {
         (open_opportunity_count(page), false)
     });
     let tab_now = tab.read().clone();
@@ -7324,63 +7722,63 @@ pub fn CrmHome(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
             }
             if tab_now == "leads" {
                 HomeLeads {
-                    key: "home-leads-{holding_slug}",
+                    key: "home-leads-{tenant}",
                     port: HomePort(port.clone()),
                     holding_slug: holding_slug.clone(),
                 }
             }
             if tab_now == "work" {
                 HomeWork {
-                    key: "home-work-{holding_slug}",
+                    key: "home-work-{tenant}",
                     port: HomePort(port.clone()),
                     holding_slug: holding_slug.clone(),
                 }
             }
             if tab_now == "activity-work" {
                 HomeActivityWork {
-                    key: "home-activity-work-{holding_slug}",
+                    key: "home-activity-work-{tenant}",
                     port: HomePort(port.clone()),
                     holding_slug: holding_slug.clone(),
                 }
             }
             if tab_now == "identities" {
                 HomeIdentities {
-                    key: "home-identities-{holding_slug}",
+                    key: "home-identities-{tenant}",
                     port: HomePort(port.clone()),
                     holding_slug: holding_slug.clone(),
                 }
             }
             if tab_now == "reports" {
                 HomeReports {
-                    key: "home-reports-{holding_slug}",
+                    key: "home-reports-{tenant}",
                     port: HomePort(port.clone()),
                     holding_slug: holding_slug.clone(),
                 }
             }
             if tab_now == "marketing" {
                 HomeMarketing {
-                    key: "home-marketing-{holding_slug}",
+                    key: "home-marketing-{tenant}",
                     port: HomePort(port.clone()),
                     holding_slug: holding_slug.clone(),
                 }
             }
             if tab_now == "projection" {
                 HomeProjection {
-                    key: "home-projection-{holding_slug}",
+                    key: "home-projection-{tenant}",
                     port: HomePort(port.clone()),
                     holding_slug: holding_slug.clone(),
                 }
             }
             if tab_now == "calendar" {
                 HomeCalendar {
-                    key: "home-calendar-{holding_slug}",
+                    key: "home-calendar-{tenant}",
                     port: HomePort(port.clone()),
                     holding_slug: holding_slug.clone(),
                 }
             }
             if tab_now == "attachments" {
                 HomeAttachments {
-                    key: "home-attachments-{holding_slug}",
+                    key: "home-attachments-{tenant}",
                     port: HomePort(port.clone()),
                     holding_slug: holding_slug.clone(),
                 }
@@ -7545,10 +7943,22 @@ pub fn LeadCapture(
     holding_slug: String,
     on_created: Callback<String>,
 ) -> Element {
+    let stamp_now = source_fingerprint(&[
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+    ]);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let context = use_resource(move || {
         let p = first.clone();
-        async move { p.get_capture_context().await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (stamp, p.get_capture_context().await)
+        }
     });
     let mut branch = use_signal(String::new);
     let mut title = use_signal(String::new);
@@ -7567,25 +7977,33 @@ pub fn LeadCapture(
     let purchase_first = port.clone();
     let purchase_res = use_resource(move || {
         let p = purchase_first.clone();
-        async move { p.get_capture_purchase().await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (stamp, p.get_capture_purchase().await)
+        }
     });
     let identities_first = port.clone();
     let identities_res = use_resource(move || {
         let p = identities_first.clone();
-        async move { p.get_identities().await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (stamp, p.get_identities().await)
+        }
     });
     let second = port.clone();
     let submit = use_resource(move || {
         let p = second.clone();
         async move {
-            match pending.read().clone() {
+            let held_create = pending.read().clone();
+            match held_create {
                 Some(create) => p.create_lead(&create).await.map(Some),
                 None => Ok(None),
             }
         }
     });
-    let got_context = context.read();
-    let (ctx, ctx_error) = match (*got_context).as_ref() {
+    let got_context_raw = context.read();
+    let got_context = tenant_record_current((*got_context_raw).as_ref(), &stamp_now);
+    let (ctx, ctx_error) = match got_context {
         None => (None, None),
         Some(Ok(found)) => (Some(found.clone()), None),
         Some(Err(error)) => (None, Some(error.clone())),
@@ -7605,7 +8023,8 @@ pub fn LeadCapture(
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let submitting = pending.read().is_some() && (*got_submit).is_none();
+    let submitting =
+        pending.read().is_some() && matches!(*submit.state().read(), UseResourceState::Pending);
     let held_uncertain = matches!(&submit_error, Some(CrmError::Unavailable(_)));
     let locked = submitting || held_uncertain;
     let done_id = receipt.as_ref().map(|done| done.id.clone());
@@ -7620,8 +8039,9 @@ pub fn LeadCapture(
     let brief_now = brief.read().clone();
     let due_now = due.read().clone();
     let validation_now = validation.read().clone();
-    let got_purchase = purchase_res.read();
-    let (purchase_ctx, purchase_failed) = match (*got_purchase).as_ref() {
+    let got_purchase_raw = purchase_res.read();
+    let got_purchase = tenant_record_current((*got_purchase_raw).as_ref(), &stamp_now);
+    let (purchase_ctx, purchase_failed) = match got_purchase {
         Some(Ok(Some(found))) => (Some(found.clone()), false),
         Some(Ok(None)) => (None, false),
         Some(Err(_)) => (None, true),
@@ -7632,8 +8052,9 @@ pub fn LeadCapture(
         !campaign_now.trim().is_empty(),
     );
     let capture_allowed = purchase_note_now.is_none() && !purchase_failed;
-    let got_identities = identities_res.read();
-    let (ids, ids_failed) = match (*got_identities).as_ref() {
+    let got_identities_raw = identities_res.read();
+    let got_identities = tenant_record_current((*got_identities_raw).as_ref(), &stamp_now);
+    let (ids, ids_failed) = match got_identities {
         Some(Ok(found)) => (Some(found.clone()), false),
         Some(Err(_)) => (None, true),
         None => (None, false),
@@ -7649,10 +8070,13 @@ pub fn LeadCapture(
     });
     let locked = locked || stale || purchase_failed || purchase_note_now.is_some();
     use_effect(move || {
-        let got = context.read();
-        let got_ids = identities_res.read();
-        if let Some(Ok(found)) = (*got).as_ref() {
-            let linked = match (*got_ids).as_ref() {
+        let got_raw = context.read();
+        let got_ids_raw = identities_res.read();
+        let stamp = live_stamp.read().clone();
+        let got = tenant_record_current((*got_raw).as_ref(), &stamp);
+        let got_ids = tenant_record_current((*got_ids_raw).as_ref(), &stamp);
+        if let Some(Ok(found)) = got {
+            let linked = match got_ids {
                 Some(Ok(ids)) => Some(ids),
                 _ => None,
             };
@@ -7709,7 +8133,7 @@ pub fn LeadCapture(
             {head("Capture lead", &holding_slug)}
             section { class: "crm-card", aria_label: "Capture lead",
                 h2 { class: "crm-h2", "Capture lead" }
-                if (*got_context).is_none() {
+                if got_context.is_none() {
                     p { class: "crm-muted", "Loading…" }
                 }
                 if let Some(error) = &ctx_error {
@@ -8009,6 +8433,15 @@ struct LeadLoad {
 
 #[allow(non_snake_case)]
 pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
+    let stamp_now = source_fingerprint(&[
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+    ]);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let mut pages_wanted = use_signal(|| 1u32);
     let mut applied_search = use_signal(String::new);
@@ -8016,6 +8449,7 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
     let list = use_resource(move || {
         let p = first.clone();
         async move {
+            let stamp = live_stamp.read().clone();
             let want_pages = pages_wanted.read().max(1);
             let search = applied_search.read().clone();
             let stage = applied_stage.read().clone();
@@ -8047,7 +8481,7 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                     }
                 }
             }
-            match failed {
+            let result = match failed {
                 Some(error) => Err(error),
                 None => Ok(LeadLoad {
                     page: LeadPage {
@@ -8056,7 +8490,8 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                     },
                     more_error,
                 }),
-            }
+            };
+            (stamp, result)
         }
     });
     let mut picked = use_signal(|| None::<String>);
@@ -8068,15 +8503,19 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
     let record = use_resource(move || {
         let p = second.clone();
         async move {
+            let stamp = live_stamp.read().clone();
             let want = picked.read().clone();
-            match want {
+            let key = source_fingerprint(&[stamp, want.clone().unwrap_or_default()]);
+            let result = match want {
                 Some(id) => p.get_lead(&id).await,
                 None => Ok(None),
-            }
+            };
+            (key, result)
         }
     });
-    let got = list.read();
-    let (rows, next_cursor_now, more_error_now, list_error) = match view((*got).as_ref()) {
+    let got_raw = list.read();
+    let got = tenant_record_current((*got_raw).as_ref(), &stamp_now);
+    let (rows, next_cursor_now, more_error_now, list_error) = match view(got) {
         View::Ready(load) => (
             lead_rows(&load.page),
             load.page.next_cursor.clone(),
@@ -8086,7 +8525,7 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
         View::Fail(error) => (Vec::new(), None, None, Some(error.clone())),
         View::Wait => (Vec::new(), None, None, None),
     };
-    let waiting = (*got).is_none();
+    let waiting = got.is_none();
     let want = picked.read().clone();
     let capture_now = *capture_open.read();
     let search_now = search_text.read().clone();
@@ -8094,7 +8533,13 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
     let filter_note = filter_error.read().clone();
     let filtered_now = !applied_search.read().is_empty() || applied_stage.read().is_some();
     let activities_id = activities_lead(&want);
-    let got_record = record.read();
+    let got_record_raw = record.read();
+    let record_key = activities_id
+        .as_ref()
+        .map(|id| source_fingerprint(&[stamp_now.clone(), id.clone()]));
+    let record_now = record_key
+        .as_ref()
+        .and_then(|key| tenant_record_current((*got_record_raw).as_ref(), key));
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -8255,11 +8700,13 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                         button {
                             class: "crm-btn crm-btn-ghost",
                             type: "button",
+                            autofocus: true,
                             onclick: move |_| capture_open.set(false),
                             "Close"
                         }
                     }
                     LeadCapturePanel {
+                        key: "capture-{stamp_now}",
                         port: CapturePort(port.clone()),
                         holding_slug: holding_slug.clone(),
                         on_created: created,
@@ -8269,7 +8716,7 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
             if let Some(id) = &activities_id {
                 section { class: "crm-card", aria_label: "Lead record",
                     h2 { class: "crm-h2", "Lead {id}" }
-                    match view((*got_record).as_ref()) {
+                    match view(record_now) {
                         View::Wait => rsx! { p { class: "crm-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(lead)) => lead_detail(lead),
@@ -8279,7 +8726,7 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
             }
             if let Some(id) = &activities_id {
                 LeadOpportunity {
-                    key: "opp-{id}",
+                    key: "opp-{stamp_now}-{id}",
                     port: OppPort(port.clone()),
                     holding_slug: holding_slug.clone(),
                     lead_id: id.clone(),
@@ -8287,7 +8734,7 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
             }
             if let Some(id) = &activities_id {
                 LeadGuestLink {
-                    key: "guest-{id}",
+                    key: "guest-{stamp_now}-{id}",
                     port: ActPort(port.clone()),
                     holding_slug: holding_slug.clone(),
                     lead_id: id.clone(),
@@ -8295,6 +8742,7 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
             }
             if let Some(id) = &activities_id {
                 LeadCaseHistory {
+                    key: "case-{stamp_now}-{id}",
                     port: HistPort(port.clone()),
                     holding_slug: holding_slug.clone(),
                     lead_id: id.clone(),
@@ -8302,7 +8750,7 @@ pub fn LeadList(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
             }
             if let Some(id) = &activities_id {
                 LeadActivities {
-                    key: "{id}",
+                    key: "{stamp_now}-{id}",
                     port: ActivitiesPort(port.clone()),
                     holding_slug: holding_slug.clone(),
                     lead_id: id.clone(),
@@ -8332,24 +8780,38 @@ pub fn CaseHistoryPanel(
     holding_slug: String,
     lead_id: String,
 ) -> Element {
+    let stamp_now = source_fingerprint(&[
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+        lead_id.clone(),
+    ]);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let want_lead = lead_id.clone();
     let history = use_resource(move || {
         let p = first.clone();
         let want_lead = want_lead.clone();
-        async move { p.list_case_events(&want_lead).await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (stamp, p.list_case_events(&want_lead).await)
+        }
     });
     let retry = Callback::new(move |_: ()| {
         let mut r = history;
         r.restart();
     });
-    let got = history.read();
-    let (rows, error) = match view((*got).as_ref()) {
+    let got_raw = history.read();
+    let got = tenant_record_current((*got_raw).as_ref(), &stamp_now);
+    let (rows, error) = match view(got) {
         View::Ready(events) => (case_event_rows(events), None),
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
     };
-    let waiting = (*got).is_none();
+    let waiting = got.is_none();
     rsx! {
         div { class: "crm-root",
             style { "{CSS}" }
@@ -8394,10 +8856,22 @@ fn WorkLeadRecord(port: ActPort, holding_slug: String, id: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn WorkPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
+    let stamp_now = source_fingerprint(&[
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+    ]);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let work = use_resource(move || {
         let p = first.clone();
-        async move { p.list_work().await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (stamp, p.list_work().await)
+        }
     });
     let mut picked_lead = use_signal(|| None::<String>);
     let mut picked_activity = use_signal(|| None::<String>);
@@ -8407,13 +8881,14 @@ pub fn WorkPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
         let mut r = work;
         r.restart();
     });
-    let got = work.read();
-    let (entries, error) = match view((*got).as_ref()) {
+    let got_raw = work.read();
+    let got = tenant_record_current((*got_raw).as_ref(), &stamp_now);
+    let (entries, error) = match view(got) {
         View::Ready(found) => (found.clone(), None),
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
     };
-    let waiting = (*got).is_none();
+    let waiting = got.is_none();
     let (todo, waiting_count, completed) = activity_work_counts(&entries);
     let queue_now = queue.read().clone();
     let queue_error_now = queue_error.read().clone();
@@ -8558,10 +9033,22 @@ pub fn WorkPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn ActivityWorkPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
+    let stamp_now = source_fingerprint(&[
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+    ]);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let work = use_resource(move || {
         let p = first.clone();
-        async move { p.list_activity_work().await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (stamp, p.list_activity_work().await)
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let mut queue = use_signal(|| "all".to_owned());
@@ -8570,13 +9057,14 @@ pub fn ActivityWorkPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Elemen
         let mut r = work;
         r.restart();
     });
-    let got = work.read();
-    let (entries, error) = match view((*got).as_ref()) {
+    let got_raw = work.read();
+    let got = tenant_record_current((*got_raw).as_ref(), &stamp_now);
+    let (entries, error) = match view(got) {
         View::Ready(found) => (found.clone(), None),
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
     };
-    let waiting = (*got).is_none();
+    let waiting = got.is_none();
     let (todo, waiting_count, completed) = activity_work_counts(&entries);
     let queue_now = queue.read().clone();
     let queue_error_now = queue_error.read().clone();
@@ -8700,15 +9188,34 @@ pub fn CalendarPanel(
     user_id: String,
     scope_ids: Vec<String>,
 ) -> Element {
+    let stamp_now = source_fingerprint(&[
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+    ]);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let mut pending = use_signal(|| None::<CalendarLeadFactsQuery>);
     let leads = use_resource(move || {
         let p = first.clone();
         async move {
-            match pending.read().clone() {
+            let stamp = live_stamp.read().clone();
+            let pending_query = pending.read().clone();
+            let key = source_fingerprint(&[
+                stamp,
+                pending_query
+                    .as_ref()
+                    .map(calendar_query_key)
+                    .unwrap_or_default(),
+            ]);
+            let result = match pending_query {
                 Some(query) => p.list_calendar_leads(&query).await,
                 None => Ok(Vec::new()),
-            }
+            };
+            (key, result)
         }
     });
     let mut from = use_signal(String::new);
@@ -8723,18 +9230,27 @@ pub fn CalendarPanel(
         let mut r = leads;
         r.restart();
     });
-    let got = leads.read();
-    let queried = pending.read().is_some();
+    let pending_now = pending.read().clone();
+    let queried = pending_now.is_some();
+    let leads_key_now = source_fingerprint(&[
+        stamp_now.clone(),
+        pending_now
+            .as_ref()
+            .map(calendar_query_key)
+            .unwrap_or_default(),
+    ]);
+    let got_raw = leads.read();
+    let got = tenant_record_current((*got_raw).as_ref(), &leads_key_now);
     let (facts, error) = if !queried {
         (Vec::new(), None)
     } else {
-        match view((*got).as_ref()) {
+        match view(got) {
             View::Ready(found) => (found.clone(), None),
             View::Fail(found_error) => (Vec::new(), Some(found_error.clone())),
             View::Wait => (Vec::new(), None),
         }
     };
-    let waiting = queried && (*got).is_none();
+    let waiting = queried && got.is_none();
     let rows: Vec<(CalendarLeadFact, Row)> = facts
         .iter()
         .map(|fact| (fact.clone(), calendar_row(fact)))
@@ -8914,26 +9430,55 @@ pub fn SalesProjectionPanel(
     holding_slug: String,
     company_id: String,
 ) -> Element {
+    let stamp_now = source_fingerprint(&[
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+    ]);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let second = port.clone();
     let mut counts_pending = use_signal(|| None::<OpportunityCountsQuery>);
     let counts = use_resource(move || {
         let p = first.clone();
         async move {
-            match counts_pending.read().clone() {
+            let stamp = live_stamp.read().clone();
+            let pending_query = counts_pending.read().clone();
+            let key = source_fingerprint(&[
+                stamp,
+                pending_query
+                    .as_ref()
+                    .map(opportunity_counts_key)
+                    .unwrap_or_default(),
+            ]);
+            let result = match pending_query {
                 Some(query) => p.get_opportunity_counts(&query).await,
                 None => Ok(Vec::new()),
-            }
+            };
+            (key, result)
         }
     });
     let mut open_pending = use_signal(|| None::<OpenOpportunitiesQuery>);
     let open = use_resource(move || {
         let p = second.clone();
         async move {
-            match open_pending.read().clone() {
+            let stamp = live_stamp.read().clone();
+            let pending_query = open_pending.read().clone();
+            let key = source_fingerprint(&[
+                stamp,
+                pending_query
+                    .as_ref()
+                    .map(open_opportunities_key)
+                    .unwrap_or_default(),
+            ]);
+            let result = match pending_query {
                 Some(query) => p.get_open_opportunities(&query).await,
                 None => Ok(Vec::new()),
-            }
+            };
+            (key, result)
         }
     });
     let mut branch = use_signal(String::new);
@@ -8950,35 +9495,53 @@ pub fn SalesProjectionPanel(
         let mut r = open;
         r.restart();
     });
-    let counts_got = counts.read();
-    let counts_queried = counts_pending.read().is_some();
+    let counts_pending_now = counts_pending.read().clone();
+    let counts_queried = counts_pending_now.is_some();
+    let counts_key_now = source_fingerprint(&[
+        stamp_now.clone(),
+        counts_pending_now
+            .as_ref()
+            .map(opportunity_counts_key)
+            .unwrap_or_default(),
+    ]);
+    let counts_got_raw = counts.read();
+    let counts_got = tenant_record_current((*counts_got_raw).as_ref(), &counts_key_now);
     let (found_counts, counts_error) = if !counts_queried {
         (Vec::new(), None)
     } else {
-        match view((*counts_got).as_ref()) {
+        match view(counts_got) {
             View::Ready(found) => (found.clone(), None),
             View::Fail(found_error) => (Vec::new(), Some(found_error.clone())),
             View::Wait => (Vec::new(), None),
         }
     };
-    let counts_waiting = counts_queried && (*counts_got).is_none();
+    let counts_waiting = counts_queried && counts_got.is_none();
     let counts_rows = match counts_pending.read().clone() {
         Some(query) => opportunity_count_rows(&query, &found_counts),
         None => Vec::new(),
     };
     let counts_total: i64 = found_counts.iter().map(|count| count.count).sum();
-    let open_got = open.read();
-    let open_queried = open_pending.read().is_some();
+    let open_pending_now = open_pending.read().clone();
+    let open_queried = open_pending_now.is_some();
+    let open_key_now = source_fingerprint(&[
+        stamp_now.clone(),
+        open_pending_now
+            .as_ref()
+            .map(open_opportunities_key)
+            .unwrap_or_default(),
+    ]);
+    let open_got_raw = open.read();
+    let open_got = tenant_record_current((*open_got_raw).as_ref(), &open_key_now);
     let (found_open, open_error) = if !open_queried {
         (Vec::new(), None)
     } else {
-        match view((*open_got).as_ref()) {
+        match view(open_got) {
             View::Ready(found) => (found.clone(), None),
             View::Fail(found_error) => (Vec::new(), Some(found_error.clone())),
             View::Wait => (Vec::new(), None),
         }
     };
-    let open_waiting = open_queried && (*open_got).is_none();
+    let open_waiting = open_queried && open_got.is_none();
     let open_rows: Vec<(OpenOpportunity, Row)> = found_open
         .iter()
         .map(|opportunity| (opportunity.clone(), open_opportunity_row(opportunity)))
@@ -9165,26 +9728,55 @@ pub fn AttachmentPolicyPanel(
     company_id: String,
     user_id: String,
 ) -> Element {
+    let stamp_now = source_fingerprint(&[
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+    ]);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let second = port.clone();
     let mut account_pending = use_signal(|| None::<AttachmentAccountQuery>);
     let account = use_resource(move || {
         let p = first.clone();
         async move {
-            match account_pending.read().clone() {
+            let stamp = live_stamp.read().clone();
+            let pending_query = account_pending.read().clone();
+            let key = source_fingerprint(&[
+                stamp,
+                pending_query
+                    .as_ref()
+                    .map(attachment_account_key)
+                    .unwrap_or_default(),
+            ]);
+            let result = match pending_query {
                 Some(query) => p.get_attachment_account_policy(&query).await,
                 None => Ok(None),
-            }
+            };
+            (key, result)
         }
     });
     let mut opportunity_pending = use_signal(|| None::<AttachmentOpportunityQuery>);
     let opportunity = use_resource(move || {
         let p = second.clone();
         async move {
-            match opportunity_pending.read().clone() {
+            let stamp = live_stamp.read().clone();
+            let pending_query = opportunity_pending.read().clone();
+            let key = source_fingerprint(&[
+                stamp,
+                pending_query
+                    .as_ref()
+                    .map(attachment_opportunity_key)
+                    .unwrap_or_default(),
+            ]);
+            let result = match pending_query {
                 Some(query) => p.get_attachment_opportunity_policy(&query).await,
                 None => Ok(None),
-            }
+            };
+            (key, result)
         }
     });
     let mut branch = use_signal(String::new);
@@ -9201,18 +9793,27 @@ pub fn AttachmentPolicyPanel(
         let mut r = opportunity;
         r.restart();
     });
-    let account_got = account.read();
-    let account_queried = account_pending.read().is_some();
+    let account_pending_now = account_pending.read().clone();
+    let account_queried = account_pending_now.is_some();
+    let account_key_now = source_fingerprint(&[
+        stamp_now.clone(),
+        account_pending_now
+            .as_ref()
+            .map(attachment_account_key)
+            .unwrap_or_default(),
+    ]);
+    let account_got_raw = account.read();
+    let account_got = tenant_record_current((*account_got_raw).as_ref(), &account_key_now);
     let (account_policy, account_error) = if !account_queried {
         (None, None)
     } else {
-        match view((*account_got).as_ref()) {
+        match view(account_got) {
             View::Ready(found) => (found.clone(), None),
             View::Fail(found_error) => (None, Some(found_error.clone())),
             View::Wait => (None, None),
         }
     };
-    let account_waiting = account_queried && (*account_got).is_none();
+    let account_waiting = account_queried && account_got.is_none();
     let account_row = match account_pending.read().clone() {
         Some(query) => account_policy
             .as_ref()
@@ -9224,18 +9825,28 @@ pub fn AttachmentPolicyPanel(
     } else {
         None
     };
-    let opportunity_got = opportunity.read();
-    let opportunity_queried = opportunity_pending.read().is_some();
+    let opportunity_pending_now = opportunity_pending.read().clone();
+    let opportunity_queried = opportunity_pending_now.is_some();
+    let opportunity_key_now = source_fingerprint(&[
+        stamp_now.clone(),
+        opportunity_pending_now
+            .as_ref()
+            .map(attachment_opportunity_key)
+            .unwrap_or_default(),
+    ]);
+    let opportunity_got_raw = opportunity.read();
+    let opportunity_got =
+        tenant_record_current((*opportunity_got_raw).as_ref(), &opportunity_key_now);
     let (opportunity_policy, opportunity_error) = if !opportunity_queried {
         (None, None)
     } else {
-        match view((*opportunity_got).as_ref()) {
+        match view(opportunity_got) {
             View::Ready(found) => (found.clone(), None),
             View::Fail(found_error) => (None, Some(found_error.clone())),
             View::Wait => (None, None),
         }
     };
-    let opportunity_waiting = opportunity_queried && (*opportunity_got).is_none();
+    let opportunity_waiting = opportunity_queried && opportunity_got.is_none();
     let opportunity_row = match opportunity_pending.read().clone() {
         Some(query) => opportunity_policy
             .as_ref()
@@ -9423,15 +10034,29 @@ pub fn LeadRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
+    let stamp_now = source_fingerprint(&[
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+        id.clone(),
+    ]);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
-        async move { p.get_lead(&want).await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (stamp, p.get_lead(&want).await)
+        }
     });
-    let got = record.read();
-    let lead_shown = lead_record_ready((*got).as_ref());
+    let got_raw = record.read();
+    let got = tenant_record_current((*got_raw).as_ref(), &stamp_now);
+    let lead_shown = lead_record_ready(got);
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -9441,7 +10066,7 @@ pub fn LeadRecord(
             style { "{CSS}" }
             {head("Lead", &holding_slug)}
             section { class: "crm-card", aria_label: "Lead record",
-                match view((*got).as_ref()) {
+                match view(got) {
                     View::Wait => rsx! { p { class: "crm-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(lead)) => lead_detail(lead),
@@ -9450,7 +10075,7 @@ pub fn LeadRecord(
             }
             if lead_shown {
                 LeadOpportunity {
-                    key: "opp-{id}",
+                    key: "opp-{stamp_now}-{id}",
                     port: OppPort(port.clone()),
                     holding_slug: holding_slug.clone(),
                     lead_id: id.clone(),
@@ -9458,7 +10083,7 @@ pub fn LeadRecord(
             }
             if lead_shown {
                 LeadGuestLink {
-                    key: "guest-{id}",
+                    key: "guest-{stamp_now}-{id}",
                     port: ActPort(port.clone()),
                     holding_slug: holding_slug.clone(),
                     lead_id: id.clone(),
@@ -9466,6 +10091,7 @@ pub fn LeadRecord(
             }
             if lead_shown {
                 LeadCaseHistory {
+                    key: "case-{stamp_now}-{id}",
                     port: HistPort(port.clone()),
                     holding_slug: holding_slug.clone(),
                     lead_id: id.clone(),
@@ -9473,7 +10099,7 @@ pub fn LeadRecord(
             }
             if lead_shown {
                 LeadActivities {
-                    key: "lead-activities-{id}",
+                    key: "lead-activities-{stamp_now}-{id}",
                     port: ActivitiesPort(port.clone()),
                     holding_slug: holding_slug.clone(),
                     lead_id: id.clone(),
@@ -9489,23 +10115,49 @@ pub fn ActivityList(
     holding_slug: String,
     lead_id: String,
 ) -> Element {
+    let stamp_now = source_fingerprint(&[
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+        lead_id.clone(),
+    ]);
+    let mut picked = use_signal(|| None::<String>);
+    let mut live_lead = use_signal(|| lead_id.clone());
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+        if picked.read().is_some() {
+            picked.set(None);
+        }
+    }
+    if *live_lead.read() != lead_id {
+        live_lead.set(lead_id.clone());
+        if picked.read().is_some() {
+            picked.set(None);
+        }
+    }
     let first = port.clone();
     let want_lead = lead_id.clone();
     let list = use_resource(move || {
         let p = first.clone();
         let want_lead = want_lead.clone();
-        async move { p.list_activities(&want_lead).await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (stamp, p.list_activities(&want_lead).await)
+        }
     });
-    let mut picked = use_signal(|| None::<String>);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
         async move {
+            let stamp = live_stamp.read().clone();
             let want = picked.read().clone();
-            match want {
+            let key = source_fingerprint(&[stamp, want.clone().unwrap_or_default()]);
+            let result = match want {
                 Some(id) => p.get_activity(&id).await,
                 None => Ok(None),
-            }
+            };
+            (key, result)
         }
     });
     let third = port.clone();
@@ -9513,7 +10165,10 @@ pub fn ActivityList(
     let context = use_resource(move || {
         let p = third.clone();
         let context_lead = context_lead.clone();
-        async move { p.get_activity_context(&context_lead).await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (stamp, p.get_activity_context(&context_lead).await)
+        }
     });
     let mut act_type = use_signal(|| "call".to_owned());
     let mut act_subject = use_signal(String::new);
@@ -9521,15 +10176,19 @@ pub fn ActivityList(
     let mut act_owner = use_signal(String::new);
     let mut act_due = use_signal(String::new);
     let mut act_intent = use_signal(|| None::<ActivityCreate>);
+    let mut act_intent_for = use_signal(|| None::<String>);
     let mut act_validation = use_signal(|| None::<String>);
     let fourth = port.clone();
     let submit = use_resource(move || {
         let p = fourth.clone();
         async move {
-            match act_intent.read().clone() {
+            let stamp = live_stamp.read().clone();
+            let held_create = act_intent.read().clone();
+            let result = match held_create {
                 Some(create) => p.create_activity(&create).await.map(Some),
                 None => Ok(None),
-            }
+            };
+            (stamp, result)
         }
     });
     let mut source_at = use_signal(|| None::<String>);
@@ -9538,43 +10197,53 @@ pub fn ActivityList(
     let purchase_res = use_resource(move || {
         let p = purchase_first.clone();
         let purchase_lead = purchase_lead.clone();
-        async move { p.get_activity_purchase(&purchase_lead).await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            (stamp, p.get_activity_purchase(&purchase_lead).await)
+        }
     });
-    let got = list.read();
-    let (rows, list_error) = match view((*got).as_ref()) {
+    let got_raw = list.read();
+    let got = tenant_record_current((*got_raw).as_ref(), &stamp_now);
+    let (rows, list_error) = match view(got) {
         View::Ready(page) => (activity_rows(page), None),
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
     };
-    let waiting = (*got).is_none();
+    let waiting = got.is_none();
     let want = picked.read().clone();
-    let got_record = record.read();
-    let got_context = context.read();
-    let (act_context, act_error, act_missing) = match (*got_context).as_ref() {
+    let got_record_raw = record.read();
+    let record_now = activity_record_current((*got_record_raw).as_ref(), want.as_deref(), &stamp_now);
+    let got_context_raw = context.read();
+    let got_context = tenant_record_current((*got_context_raw).as_ref(), &stamp_now);
+    let (act_context, act_error, act_missing) = match got_context {
         None => (None, None, false),
         Some(Ok(Some(found))) => (Some(found.clone()), None, false),
         Some(Ok(None)) => (None, None, true),
         Some(Err(error)) => (None, Some(error.clone()), false),
     };
-    let got_submit = submit.read();
-    let (act_receipt, act_submit_error) = match ((*got_submit).as_ref(), act_intent.read().clone()) {
+    let got_submit_raw = submit.read();
+    let got_submit = tenant_record_current((*got_submit_raw).as_ref(), &stamp_now);
+    let act_intent_for_now = act_intent_for.read().clone();
+    let act_bound = act_intent_for_now.as_deref() == Some(stamp_now.as_str());
+    let (act_receipt, act_submit_error) = match (got_submit, act_intent.read().clone()) {
         (Some(Ok(Some(done))), Some(create))
-            if activity_create_receipt_matches(&done, &create) =>
+            if act_bound && activity_create_receipt_matches(&done, &create) =>
         {
             (Some(done.clone()), None)
         }
-        (Some(Ok(Some(_))), Some(_)) => (
+        (Some(Ok(Some(_))), Some(_)) if act_bound => (
             None,
             Some(CrmError::Unavailable(
                 "The recorded response did not match this activity. Retry this creation or reload the activities."
                     .to_owned(),
             )),
         ),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        (Some(Err(error)), Some(_)) if act_bound => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let got_purchase = purchase_res.read();
-    let purchase_ctx: Option<PurchaseContext> = match (*got_purchase).as_ref() {
+    let got_purchase_raw = purchase_res.read();
+    let got_purchase = tenant_record_current((*got_purchase_raw).as_ref(), &stamp_now);
+    let purchase_ctx: Option<PurchaseContext> = match got_purchase {
         Some(Ok(Some(found))) => Some(found.clone()),
         Some(Ok(None)) => None,
         Some(Err(_)) => Some(denied_purchase_context()),
@@ -9587,8 +10256,10 @@ pub fn ActivityList(
         .as_ref()
         .is_some_and(|found| draft_stale(captured_source.as_deref(), &activity_source(found)));
     use_effect(move || {
-        let got = context.read();
-        if let Some(Ok(Some(found))) = (*got).as_ref() {
+        let got_raw = context.read();
+        let stamp = live_stamp.read().clone();
+        let got = tenant_record_current((*got_raw).as_ref(), &stamp);
+        if let Some(Ok(Some(found))) = got {
             let fingerprint = activity_source(found);
             let mut held = source_at;
             if held.read().is_none() {
@@ -9603,7 +10274,8 @@ pub fn ActivityList(
         let mut p = purchase_res;
         p.restart();
     });
-    let act_submitting = act_intent.read().is_some() && (*got_submit).is_none();
+    let act_submitting =
+        act_bound && matches!(*submit.state().read(), UseResourceState::Pending);
     let act_held_uncertain = matches!(&act_submit_error, Some(CrmError::Unavailable(_)));
     let act_locked = act_submitting || act_held_uncertain || stale || purchase_note.is_some();
     let act_type_now = act_type.read().clone();
@@ -9618,10 +10290,14 @@ pub fn ActivityList(
     });
     let act_definitive = definitive_error(act_submit_error.as_ref());
     let act_restore = restore_intent(act_submit_error.as_ref());
+    let act_scope = format!("crm-activity-create:{lead_id}");
+    let act_reload_scope = act_scope.clone();
     let retry_submit = Callback::new(move |_: ()| {
         act_validation.set(None);
         if act_definitive {
             act_intent.set(None);
+            act_intent_for.set(None);
+            forget_intent(&act_scope);
         }
         let mut s = submit;
         s.restart();
@@ -9631,6 +10307,8 @@ pub fn ActivityList(
         l.restart();
     });
     let act_context_for_submit = act_context.clone();
+    let act_lead_scope = lead_id.clone();
+    let act_stamp_for_submit = stamp_now.clone();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -9675,7 +10353,7 @@ pub fn ActivityList(
             }
             section { class: "crm-card", aria_label: "New activity",
                 h2 { class: "crm-h2", "New activity" }
-                if (*got_context).is_none() {
+                if got_context.is_none() {
                     p { class: "crm-muted", "Loading…" }
                 }
                 if let Some(error) = &act_error {
@@ -9704,6 +10382,8 @@ pub fn ActivityList(
                                 type: "button",
                                 onclick: move |_| {
                                     act_intent.set(None);
+                                    act_intent_for.set(None);
+                                    forget_intent(&act_reload_scope);
                                     act_subject.set(String::new());
                                     act_details.set(String::new());
                                     act_owner.set(String::new());
@@ -9853,7 +10533,25 @@ pub fn ActivityList(
                                                 create.intent = prev.intent;
                                             }
                                         }
+                                        let mut plain = create.clone();
+                                        plain.intent = String::new();
+                                        let fingerprint = activity_key(&plain);
+                                        let scope =
+                                            format!("crm-activity-create:{act_lead_scope}");
+                                        if act_restore {
+                                            if let Some(saved) =
+                                                stored_intent(&scope, &fingerprint)
+                                            {
+                                                create.intent = saved;
+                                            }
+                                        }
+                                        remember_intent(
+                                            &scope,
+                                            &fingerprint,
+                                            &create.intent,
+                                        );
                                         act_intent.set(Some(create));
+                                        act_intent_for.set(Some(act_stamp_for_submit.clone()));
                                         let mut s = submit;
                                         s.restart();
                                     }
@@ -9868,13 +10566,13 @@ pub fn ActivityList(
             if let Some(id) = &want {
                 section { class: "crm-card", aria_label: "Activity record",
                     h2 { class: "crm-h2", "Activity {id}" }
-                    match view((*got_record).as_ref()) {
+                    match view(record_now) {
                         View::Wait => rsx! { p { class: "crm-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(activity)) => activity_detail(activity),
                         View::Ready(None) => not_found("Activity not found"),
                     }
-                    if matches!((*got_record).as_ref(), Some(Ok(Some(_)))) {
+                    if matches!(record_now, Some(Ok(Some(_)))) {
                         LeadActivityChange {
                             key: "act-change-{id}",
                             port: ActPort(port.clone()),
@@ -9894,14 +10592,31 @@ pub fn ActivityRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
+    let tenant_stamp = source_fingerprint(&[
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+    ]);
+    let mut live_stamp = use_signal(|| tenant_stamp.clone());
+    if *live_stamp.read() != tenant_stamp {
+        live_stamp.set(tenant_stamp.clone());
+    }
+    let mut live_id = use_signal(|| id.clone());
+    if *live_id.read() != id {
+        live_id.set(id.clone());
+    }
     let first = port.clone();
-    let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
-        let want = want.clone();
-        async move { p.get_activity(&want).await }
+        async move {
+            let stamp = live_stamp.read().clone();
+            let want = live_id.read().clone();
+            let key = source_fingerprint(&[stamp, want.clone()]);
+            (key, p.get_activity(&want).await)
+        }
     });
-    let got = record.read();
+    let got_raw = record.read();
+    let got = activity_record_current((*got_raw).as_ref(), Some(id.as_str()), &tenant_stamp);
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -9911,14 +10626,14 @@ pub fn ActivityRecord(
             style { "{CSS}" }
             {head("Activity", &holding_slug)}
             section { class: "crm-card", aria_label: "Activity record",
-                match view((*got).as_ref()) {
+                match view(got) {
                     View::Wait => rsx! { p { class: "crm-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(activity)) => activity_detail(activity),
                     View::Ready(None) => not_found("Activity not found"),
                 }
             }
-            if matches!((*got).as_ref(), Some(Ok(Some(_)))) {
+            if matches!(got, Some(Ok(Some(_)))) {
                 LeadActivityChange {
                     key: "act-change-{id}",
                     port: ActPort(port.clone()),
@@ -9974,7 +10689,8 @@ mod tests {
         reviewed_customers, stage_actions, stage_filter_label, unlinked_accounts,
         attachment_home_block, build_home_tab, calendar_home_block, definitive_error,
         forget_intent, held_locked, home_tab_label,
-        intent_bound, lead_record_ready,
+        intent_bound, lead_record_ready, activity_record_current,
+        tenant_key, tenant_record_current,
         capture_purchase_block, lead_purchase_block, opportunity_purchase_block,
         activity_purchase_block, identity_purchase_block, guest_sharing_purchase_block,
         guest_link_purchase_block, PURCHASE_BLOCKED_TEXT, SOURCE_CHANGED_TEXT,
@@ -9985,7 +10701,7 @@ mod tests {
         opp_matches_held, remember_intent, restore_intent, stored_intent,
     };
     use crate::port::{
-        ActivityChangeContext, ActivityReassignContext, ActivityRecipient, CalendarLeadFact,
+        Activity, ActivityChangeContext, ActivityReassignContext, ActivityRecipient, CalendarLeadFact,
         CaptureBranch, CaptureCampaign, CaptureContext,
         CaseEvent, CrmError,
         GuestHistory, GuestStay,
@@ -10037,6 +10753,160 @@ mod tests {
         assert!(lead_record_ready(
             Some(Ok(Some(sample_lead("lead-1")))).as_ref()
         ));
+    }
+
+    #[test]
+    fn stale_activity_response_cannot_override_current_selection() {
+        let key = |stamp: &str, id: &str| source_fingerprint(&[stamp.to_owned(), id.to_owned()]);
+        let stale = (key("org-a", "act-1"), Ok(Some(sample_activity("act-1"))));
+        assert!(activity_record_current(Some(&stale), Some("act-2"), "org-b").is_none());
+        let stale_error = (
+            key("org-a", "act-1"),
+            Err(CrmError::Denied("old".to_owned())),
+        );
+        assert!(activity_record_current(Some(&stale_error), Some("act-2"), "org-b").is_none());
+        let stale_missing = (key("org-a", "act-1"), Ok(None));
+        assert!(activity_record_current(Some(&stale_missing), Some("act-2"), "org-b").is_none());
+        let previous_org = (key("org-a", "act-2"), Ok(Some(sample_activity("act-2"))));
+        assert!(activity_record_current(Some(&previous_org), Some("act-2"), "org-b").is_none());
+        let previous_org_error = (
+            key("org-a", "act-2"),
+            Err(CrmError::Denied("old".to_owned())),
+        );
+        assert!(activity_record_current(Some(&previous_org_error), Some("act-2"), "org-b").is_none());
+        let current = (key("org-b", "act-2"), Ok(Some(sample_activity("act-2"))));
+        let shown =
+            activity_record_current(Some(&current), Some("act-2"), "org-b").expect("current");
+        assert!(matches!(shown, Ok(Some(activity)) if activity.id == "act-2"));
+        assert!(activity_record_current(None, Some("act-2"), "org-b").is_none());
+        let mismatched_payload = (key("org-b", "act-2"), Ok(Some(sample_activity("act-1"))));
+        assert!(activity_record_current(Some(&mismatched_payload), Some("act-2"), "org-b").is_none());
+        let idle_payload = (key("org-b", ""), Ok(Some(sample_activity("act-1"))));
+        assert!(activity_record_current(Some(&idle_payload), None, "org-b").is_none());
+        let idle = (key("org-b", ""), Ok(None));
+        assert!(matches!(
+            activity_record_current(Some(&idle), None, "org-b"),
+            Some(Ok(None))
+        ));
+        assert!(activity_record_current(Some(&idle), None, "org-a").is_none());
+    }
+
+    #[test]
+    fn tenant_key_isolates_department_on_exact_match_only() {
+        let first = tenant_key(
+            "acme",
+            Some("company-1"),
+            Some("assignment-1"),
+            Some("branch-1"),
+            Some("dept-1"),
+        );
+        let other_department = tenant_key(
+            "acme",
+            Some("company-1"),
+            Some("assignment-1"),
+            Some("branch-1"),
+            Some("dept-2"),
+        );
+        assert_ne!(first, other_department);
+        assert_eq!(
+            first,
+            tenant_key(
+                " acme ",
+                Some(" company-1 "),
+                Some("assignment-1"),
+                Some("branch-1"),
+                Some("dept-1"),
+            )
+        );
+        let prior = (first.clone(), "prior");
+        assert_eq!(
+            tenant_record_current(Some(&prior), &first),
+            Some(&"prior")
+        );
+        assert!(tenant_record_current(Some(&prior), &other_department).is_none());
+        let other_branch = tenant_key(
+            "acme",
+            Some("company-1"),
+            Some("assignment-1"),
+            Some("branch-2"),
+            Some("dept-1"),
+        );
+        assert!(tenant_record_current(Some(&prior), &other_branch).is_none());
+        let no_department = tenant_key(
+            "acme",
+            Some("company-1"),
+            Some("assignment-1"),
+            Some("branch-1"),
+            None,
+        );
+        assert_ne!(first, no_department);
+        assert!(tenant_record_current(Some(&prior), &no_department).is_none());
+        assert!(tenant_record_current(None::<&(String, &str)>, &first).is_none());
+    }
+
+    #[test]
+    fn lead_record_key_rejects_prior_selection_and_tenant() {
+        let shown: (String, Result<Option<Lead>, CrmError>) = (
+            "company-1:lead-1".to_owned(),
+            Ok(Some(sample_lead("lead-1"))),
+        );
+        assert!(tenant_record_current(Some(&shown), "company-1:lead-2").is_none());
+        assert!(tenant_record_current(Some(&shown), "company-2:lead-1").is_none());
+        let current = tenant_record_current(Some(&shown), "company-1:lead-1").expect("current");
+        assert!(matches!(current, Ok(Some(lead)) if lead.id == "lead-1"));
+    }
+
+    #[test]
+    fn tenant_guarded_fetch_rejects_prior_actor_data_error_and_missing() {
+        let prior_stamp = source_fingerprint(&[
+            tenant_key("acme", Some("company-1"), None, None, None),
+            "user-1".to_owned(),
+            "scope-1".to_owned(),
+            "lead-1".to_owned(),
+        ]);
+        let current_stamp = source_fingerprint(&[
+            tenant_key("acme", Some("company-2"), None, None, None),
+            "user-2".to_owned(),
+            "scope-2".to_owned(),
+            "lead-1".to_owned(),
+        ]);
+        let prior_data: (String, Result<Option<Lead>, CrmError>) =
+            (prior_stamp.clone(), Ok(Some(sample_lead("lead-1"))));
+        assert!(tenant_record_current(Some(&prior_data), &current_stamp).is_none());
+        let prior_error: (String, Result<Option<Lead>, CrmError>) =
+            (prior_stamp.clone(), Err(CrmError::Unauthorized));
+        assert!(tenant_record_current(Some(&prior_error), &current_stamp).is_none());
+        let prior_missing: (String, Result<Option<Lead>, CrmError>) =
+            (prior_stamp.clone(), Ok(None));
+        assert!(tenant_record_current(Some(&prior_missing), &current_stamp).is_none());
+        let refreshed: (String, Result<Option<Lead>, CrmError>) =
+            (current_stamp.clone(), Ok(Some(sample_lead("lead-1"))));
+        assert!(matches!(
+            tenant_record_current(Some(&refreshed), &current_stamp),
+            Some(Ok(Some(lead))) if lead.id == "lead-1"
+        ));
+        let current_error: (String, Result<Option<Lead>, CrmError>) =
+            (current_stamp.clone(), Err(CrmError::Unauthorized));
+        assert!(matches!(
+            tenant_record_current(Some(&current_error), &current_stamp),
+            Some(Err(CrmError::Unauthorized))
+        ));
+        let first_filters = crate::port::ReportFilters {
+            from: Some("2026-01-01".to_owned()),
+            ..Default::default()
+        };
+        let other_filters = crate::port::ReportFilters {
+            from: Some("2026-02-01".to_owned()),
+            ..Default::default()
+        };
+        assert_ne!(
+            super::report_filters_key(&first_filters),
+            super::report_filters_key(&other_filters)
+        );
+        assert_eq!(
+            super::report_filters_key(&first_filters),
+            super::report_filters_key(&first_filters.clone())
+        );
     }
 
     #[test]
@@ -10354,6 +11224,19 @@ mod tests {
         append_leads(&mut merged, &second);
         let ids: Vec<&str> = merged.iter().map(|lead| lead.id.as_str()).collect();
         assert_eq!(ids, ["lead1", "lead2", "lead3"]);
+    }
+
+    fn sample_activity(id: &str) -> Activity {
+        Activity {
+            id: id.to_owned(),
+            lead_title: "Acme expansion".to_owned(),
+            subject: "Call Acme".to_owned(),
+            kind: "call".to_owned(),
+            owner_name: "Somsri".to_owned(),
+            due_date: "2026-12-18".to_owned(),
+            state: "open".to_owned(),
+            outcome: String::new(),
+        }
     }
 
     fn sample_lead(id: &str) -> Lead {
@@ -11163,6 +12046,77 @@ mod tests {
         assert_eq!(stored_intent(scope, "fp-2"), None);
         forget_intent(scope);
         assert_eq!(stored_intent(scope, "fp-1"), None);
+    }
+
+    #[test]
+    fn remounted_create_restores_held_intent_for_same_payload() {
+        let found = identities(Some(true));
+        let first =
+            build_identity_account(&found, "business", "Acme Pty Ltd").expect("first build");
+        let second =
+            build_identity_account(&found, "business", "Acme Pty Ltd").expect("second build");
+        let mut plain_first = first.clone();
+        plain_first.intent = String::new();
+        let mut plain_second = second.clone();
+        plain_second.intent = String::new();
+        let fingerprint = crate::port::identity_account_key(&plain_first);
+        assert_eq!(fingerprint, crate::port::identity_account_key(&plain_second));
+        forget_intent("crm-identity-account");
+        remember_intent("crm-identity-account", &fingerprint, &first.intent);
+        assert_eq!(
+            stored_intent("crm-identity-account", &fingerprint).as_deref(),
+            Some(first.intent.as_str())
+        );
+        let mut changed =
+            build_identity_account(&found, "business", "Other Pty Ltd").expect("changed build");
+        changed.intent = String::new();
+        assert_ne!(fingerprint, crate::port::identity_account_key(&changed));
+        forget_intent("crm-identity-account");
+    }
+
+    #[test]
+    fn success_reload_forgets_stored_intents_for_activity_and_guest_link() {
+        let scopes = [
+            "crm-activity-change:activity-1",
+            "crm-activity-reassign:activity-1",
+            "crm-lead-guest-link:lead-1",
+            "crm-activity-create:lead-1",
+        ];
+        for scope in scopes {
+            forget_intent(scope);
+            remember_intent(scope, "fp-1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+            assert_eq!(
+                stored_intent(scope, "fp-1").as_deref(),
+                Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            );
+            forget_intent(scope);
+            assert_eq!(stored_intent(scope, "fp-1"), None);
+        }
+    }
+
+    #[test]
+    fn activity_create_scopes_keep_held_intents_per_lead() {
+        let first = "crm-activity-create:lead-1";
+        let second = "crm-activity-create:lead-2";
+        forget_intent(first);
+        forget_intent(second);
+        remember_intent(first, "fp-1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        remember_intent(second, "fp-1", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        assert_eq!(
+            stored_intent(first, "fp-1").as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        assert_eq!(
+            stored_intent(second, "fp-1").as_deref(),
+            Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        );
+        forget_intent(first);
+        assert_eq!(stored_intent(first, "fp-1"), None);
+        assert_eq!(
+            stored_intent(second, "fp-1").as_deref(),
+            Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        );
+        forget_intent(second);
     }
 
     #[test]

@@ -8,8 +8,9 @@ use crate::port::{
     ExistingConfirmInput, ExistingView, FlowAssign, InitialAllocation, InitialFlow, InitialLine,
     InitialProduct, InitialReceipt, InitialRecord, InitialSelection, InitialView, ManufacturingError,
     ManufacturingPort, MasterProduct, MasterWarehouse, MaterialAllocation, Order, OrderEvent,
-    OrderEventPage, OrderPage, OutputAllocation, PostingAccount, PostingCommand, PostingConfig,
-    PostingInput, PostingView, PrepAccountInput, PrepAccountReceipt, PrepChartInput,
+    OrderEventPage, OrderPage, OutputAllocation, PostingAccount, PostingChart, PostingCommand,
+    PostingConfig, PostingDefaults, PostingInput, PostingView, PrepAccountInput,
+    PrepAccountReceipt, PrepChartInput,
     PrepChartReceipt, PrepCommand, PrepDecisionInput, PrepPeriodInput, PrepPeriodReceipt,
     PrepProfileInput, PrepRateInput, PrepRateReceipt, PrepView, PrepareInitial, Profile,
     ProfileAccount, ProfileView, Recommendation, RecommendationCommand, RecommendationPage,
@@ -100,9 +101,23 @@ fn pair_stale(
     !Arc::ptr_eq(&cur.0, port) || cur.1.as_str() != id
 }
 
+fn pick_moved(want: &Option<String>, live: &Option<String>) -> bool {
+    want != live
+}
+
+fn pick_stale(
+    live_port: &Signal<Arc<dyn ManufacturingPort>>,
+    port: &Arc<dyn ManufacturingPort>,
+    picked: &Signal<Option<String>>,
+    want: &Option<String>,
+) -> bool {
+    port_stale(live_port, port) || pick_moved(want, &picked.peek())
+}
+
 fn clear<T: 'static>(r: dioxus::hooks::Resource<T>) {
     let mut r = r;
     r.clear();
+    r.restart();
 }
 
 pub fn action_label(action: &str) -> &'static str {
@@ -544,6 +559,83 @@ pub fn order_current(page: &OrderEventPage) -> Option<OrderEvent> {
     page.items.iter().max_by_key(|event| event.version).cloned()
 }
 
+pub fn order_page_matches(selected: Option<&str>, page: &OrderEventPage) -> bool {
+    match selected {
+        Some(id) => page.items.iter().all(|event| event.order_id == id),
+        None => page.items.is_empty(),
+    }
+}
+
+pub fn order_submit_ok(
+    selected: Option<&str>,
+    page: Option<&OrderEventPage>,
+    submit_id: &str,
+    version: i64,
+) -> bool {
+    if version < 1 || submit_id.is_empty() {
+        return false;
+    }
+    let Some(page) = page else {
+        return false;
+    };
+    if !order_page_matches(selected, page) {
+        return false;
+    }
+    match (selected, order_current(page)) {
+        (Some(id), Some(current)) => {
+            id == submit_id && current.order_id == submit_id && current.version == version
+        }
+        _ => false,
+    }
+}
+
+pub fn tracking_matches(selected: Option<&str>, loaded_id: Option<&str>) -> bool {
+    matches!((selected, loaded_id), (Some(selected), Some(loaded_id)) if selected == loaded_id)
+}
+
+pub fn recommendation_matches(loaded: Option<&str>, id: &str) -> bool {
+    matches!(loaded, Some(loaded) if loaded == id)
+}
+
+pub fn order_record_matches(loaded: Option<&str>, id: &str) -> bool {
+    matches!(loaded, Some(loaded) if !id.is_empty() && loaded == id)
+}
+
+pub fn order_record_denied(error: &ManufacturingError) -> bool {
+    *error == ManufacturingError::Forbidden
+}
+
+pub fn order_record_section(section: Option<&str>) -> Option<&'static str> {
+    match section {
+        None | Some("") | Some("overview") => Some("overview"),
+        Some(_) => None,
+    }
+}
+
+pub fn scenario_record_matches(loaded: Option<&str>, id: &str) -> bool {
+    matches!(loaded, Some(loaded) if !id.is_empty() && loaded == id)
+}
+
+pub fn scenario_record_denied(error: &ManufacturingError) -> bool {
+    *error == ManufacturingError::Forbidden
+}
+
+pub fn scenario_record_section(section: Option<&str>) -> Option<&'static str> {
+    match section {
+        None | Some("") | Some("overview") => Some("overview"),
+        Some(_) => None,
+    }
+}
+
+pub fn order_access_failure(
+    got: Option<&Result<Access, ManufacturingError>>,
+) -> Option<ManufacturingError> {
+    match got {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    }
+}
+
 pub fn can_cancel_order(status: &str) -> bool {
     matches!(status, "planned" | "reserved")
 }
@@ -724,6 +816,16 @@ pub fn posting_note(view: &PostingView) -> Option<String> {
     }
 }
 
+pub fn posting_mapped_inventory(view: &PostingView) -> Option<String> {
+    if !view.available || view.configured != Some(true) {
+        return None;
+    }
+    view.configuration
+        .as_ref()
+        .map(|config| config.inventory_account_id.clone())
+        .filter(|id| !id.trim().is_empty())
+}
+
 pub fn posting_options(
     view: &PostingView,
     chart_id: &str,
@@ -858,6 +960,51 @@ fn valid_context_key(value: &str) -> bool {
 
 pub fn posting_receipt_ok(input: &PostingInput, done: &PostingCommand) -> bool {
     done.id == input.company_id && done.status == "configured" && done.version == 1
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingSeed {
+    pub company_id: String,
+    pub context_key: Option<String>,
+    pub expected_sales_defaults: Option<PostingDefaults>,
+}
+
+pub fn posting_seed(view: &PostingView) -> PostingSeed {
+    PostingSeed {
+        company_id: view.company_id.clone(),
+        context_key: view.context_key.clone(),
+        expected_sales_defaults: view.expected_sales_defaults.clone(),
+    }
+}
+
+pub fn posting_seed_stale(seed: &PostingSeed, view: &PostingView) -> bool {
+    seed.company_id != view.company_id
+        || seed.context_key != view.context_key
+        || seed.expected_sales_defaults != view.expected_sales_defaults
+}
+
+pub fn posting_seed_same_company(seed: &PostingSeed, view: &PostingView) -> bool {
+    seed.company_id == view.company_id
+}
+
+pub fn posting_dirty(chart: &str, currency: &str, reason: &str, accounts: &[String]) -> bool {
+    !chart.trim().is_empty()
+        || !currency.trim().is_empty()
+        || !reason.trim().is_empty()
+        || accounts.iter().any(|account| !account.trim().is_empty())
+}
+
+pub fn posting_refs_note(view: &PostingView) -> Option<String> {
+    if view.available
+        && view.configured != Some(true)
+        && (view.charts.is_empty() || view.accounts.len() < POSTING_ROLES.len())
+    {
+        return Some(
+            "An actual chart and accounts for all nine roles are required. Use posting preparation to create actual charts, accounts and open periods, or confirm a reviewed rate with the proper authority."
+                .to_owned(),
+        );
+    }
+    None
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2207,6 +2354,18 @@ pub fn can_discard(error: Option<&ManufacturingError>, busy: bool) -> bool {
     !busy && error.is_some_and(|error| !ambiguous(error))
 }
 
+pub fn panel_uncertain(
+    any_busy: bool,
+    held: bool,
+    error: Option<&ManufacturingError>,
+) -> bool {
+    any_busy || held || error.is_some_and(ambiguous)
+}
+
+pub fn live_uncertain(stale: bool, pending: bool) -> bool {
+    stale || pending
+}
+
 fn clear_hold<T: 'static>(
     mut intent: Signal<Option<T>>,
     mut key: Signal<String>,
@@ -2803,37 +2962,96 @@ fn not_found(title: &str) -> Element {
     }
 }
 
+fn slug_ok(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 128
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+pub fn production_href(slug: &str, child: &str) -> Option<String> {
+    if !slug_ok(slug) || !matches!(child, "planning" | "manufacturing") {
+        return None;
+    }
+    Some(format!(
+        "/holdings/{}/production/{}",
+        erpx_client::wire::escape(slug),
+        child
+    ))
+}
+
+pub fn production_links(slug: &str, planning: bool, work: bool) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (label, child, ok) in [
+        ("Production planning", "planning", planning),
+        ("Production work", "manufacturing", work),
+    ] {
+        if ok {
+            if let Some(href) = production_href(slug, child) {
+                out.push((label.to_owned(), href));
+            }
+        }
+    }
+    out
+}
+
 #[allow(non_snake_case)]
 pub fn ManufacturingHome(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
     let mut live_port = use_signal(|| port.clone());
     let specs = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            p.list_specs().await
+            loop {
+                let p = live_port.read().clone();
+                let out = p.list_specs().await;
+                if !port_stale(&live_port, &p) {
+                    break out;
+                }
+            }
         }
     });
     let scenarios = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            p.list_scenarios().await
+            loop {
+                let p = live_port.read().clone();
+                let out = p.list_scenarios().await;
+                if !port_stale(&live_port, &p) {
+                    break out;
+                }
+            }
         }
     });
     let recs = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            p.list_recommendations().await
+            loop {
+                let p = live_port.read().clone();
+                let out = p.list_recommendations().await;
+                if !port_stale(&live_port, &p) {
+                    break out;
+                }
+            }
         }
     });
     let orders = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            p.list_orders().await
+            loop {
+                let p = live_port.read().clone();
+                let out = p.list_orders().await;
+                if !port_stale(&live_port, &p) {
+                    break out;
+                }
+            }
         }
     });
     let resources = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            p.list_resources().await
+            loop {
+                let p = live_port.read().clone();
+                let out = p.list_resources().await;
+                if !port_stale(&live_port, &p) {
+                    break out;
+                }
+            }
         }
     });
     let scope_changed = port_stale(&live_port, &port);
@@ -2895,6 +3113,32 @@ pub fn ManufacturingHome(port: Arc<dyn ManufacturingPort>, holding_slug: String)
                 ),
             },
         };
+    let planning_ok = matches!(&*got_scenarios, Some(Ok(_)));
+    let work_ok = matches!(&*got_orders, Some(Ok(_)));
+    let link_rows: Vec<(String, String, String, String)> =
+        production_links(&holding_slug, planning_ok, work_ok)
+            .into_iter()
+            .map(|(label, href)| {
+                let (value, caption) = if label == "Production planning" {
+                    (scenario_value.clone(), scenario_caption.clone())
+                } else {
+                    (order_value.clone(), order_caption.clone())
+                };
+                (label, value, caption, href)
+            })
+            .collect();
+    let pending = matches!(&*got_specs, None)
+        || matches!(&*got_scenarios, None)
+        || matches!(&*got_recs, None)
+        || matches!(&*got_orders, None)
+        || matches!(&*got_resources, None);
+    let empty_note = if link_rows.is_empty() && !pending {
+        rsx! {
+            p { class: "mfg-muted", "No pages are available for your selected work role." }
+        }
+    } else {
+        rsx! {}
+    };
     rsx! {
         div { class: "mfg-root",
             style { "{CSS}" }
@@ -2935,6 +3179,22 @@ pub fn ManufacturingHome(port: Arc<dyn ManufacturingPort>, holding_slug: String)
                     span { class: "mfg-tile-value", "{resource_value}" }
                     span { class: "mfg-tile-caption", "{resource_caption}" }
                 }
+            }
+            section { class: "mfg-card", aria_label: "Production destinations",
+                h2 { class: "mfg-h2", "Production" }
+                p { class: "mfg-muted", "Choose a page in your current work scope." }
+                div { class: "mfg-rows",
+                    for (label, value, caption, href) in link_rows {
+                        a { key: "{label}", class: "mfg-row", href: "{href}", style: "text-decoration:none",
+                            span {
+                                span { class: "mfg-row-title", "{label}" }
+                                span { class: "mfg-row-sub", "{caption}" }
+                            }
+                            span { class: "mfg-row-amount", "{value}" }
+                        }
+                    }
+                }
+                {empty_note}
             }
         }
     }
@@ -3059,6 +3319,8 @@ fn recommendation_panel(
     receipt: Option<RecommendationCommand>,
     error: Option<ManufacturingError>,
     busy: bool,
+    held_uncertain: bool,
+    rec_done: dioxus::hooks::Resource<Option<Result<RecommendationCommand, ManufacturingError>>>,
     reload: Callback<()>,
     retry: Callback<()>,
     restart: Callback<()>,
@@ -3069,8 +3331,9 @@ fn recommendation_panel(
         .is_some_and(|intent| intent.id == rec.id);
     let receipt = if mine { receipt } else { None };
     let error = if mine { error } else { None };
+    let any_busy = busy;
     let busy = busy && mine;
-    let uncertain = busy || error.as_ref().is_some_and(ambiguous);
+    let uncertain = panel_uncertain(any_busy, held_uncertain, error.as_ref());
     let reason_now = reason_signal.read().clone();
     let problem_now = problem_signal.read().clone();
     let input_id = format!("mfg-rec-{}", rec.id);
@@ -3134,7 +3397,7 @@ fn recommendation_panel(
                         button {
                             class: "mfg-btn",
                             type: "button",
-                            disabled: busy,
+                            disabled: any_busy,
                             onclick: move |_| {
                                 let mut problem_signal = problem_signal;
                                 let mut key_signal = key_signal;
@@ -3155,8 +3418,12 @@ fn recommendation_panel(
                                     reason,
                                 };
                                 let held_key = key_signal.read().clone();
-                                let decision =
-                                    hold_decision(&prior, &wanted, &held_key, uncertain);
+                                let decision = hold_decision(
+                                    &prior,
+                                    &wanted,
+                                    &held_key,
+                                    live_uncertain(uncertain, rec_done.pending()),
+                                );
                                 let reuse = decision == HoldDecision::Reuse;
                                 match decision {
                                     HoldDecision::Blocked => {
@@ -3182,7 +3449,7 @@ fn recommendation_panel(
                         button {
                             class: "mfg-btn mfg-btn-ghost",
                             type: "button",
-                            disabled: busy,
+                            disabled: any_busy,
                             onclick: move |_| {
                                 let mut problem_signal = problem_signal;
                                 let mut key_signal = key_signal;
@@ -3203,8 +3470,12 @@ fn recommendation_panel(
                                     reason,
                                 };
                                 let held_key = key_signal.read().clone();
-                                let decision =
-                                    hold_decision(&prior, &wanted, &held_key, uncertain);
+                                let decision = hold_decision(
+                                    &prior,
+                                    &wanted,
+                                    &held_key,
+                                    live_uncertain(uncertain, rec_done.pending()),
+                                );
                                 let reuse = decision == HoldDecision::Reuse;
                                 match decision {
                                     HoldDecision::Blocked => {
@@ -3242,27 +3513,43 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
     let mut live_port = use_signal(|| port.clone());
     let list = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            p.list_specs().await
+            loop {
+                let p = live_port.read().clone();
+                let out = p.list_specs().await;
+                if !port_stale(&live_port, &p) {
+                    break out;
+                }
+            }
         }
     });
     let mut picked = use_signal(|| None::<String>);
     let record = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_spec(&id).await,
-                None => Ok(None),
+            loop {
+                let p = live_port.read().clone();
+                let want = picked.read().clone();
+                let out = match want.clone() {
+                    Some(id) => p.get_spec(&id).await,
+                    None => Ok(None),
+                };
+                if !pick_stale(&live_port, &p, &picked, &want) {
+                    break out;
+                }
             }
         }
     });
     let detail = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            match picked.read().clone() {
-                Some(id) => Some(p.spec_detail(&id).await),
-                None => None,
+            loop {
+                let p = live_port.read().clone();
+                let want = picked.read().clone();
+                let out = match want.clone() {
+                    Some(id) => Some(p.spec_detail(&id).await),
+                    None => None,
+                };
+                if !pick_stale(&live_port, &p, &picked, &want) {
+                    break out;
+                }
             }
         }
     });
@@ -3272,7 +3559,8 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
     let mut review_problem = use_signal(|| None::<String>);
     let review_done = use_resource(move || {
         async move {
-            match review_intent.read().clone() {
+            let cur = review_intent.read().clone();
+            match cur {
                 Some(intent) => {
                     let p = live_port.read().clone();
                     let key = review_key.read().clone();
@@ -3311,7 +3599,8 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
     let mut create_problem = use_signal(|| None::<String>);
     let create_done = use_resource(move || {
         async move {
-            match create_intent.read().clone() {
+            let cur = create_intent.read().clone();
+            match cur {
                 Some(draft) => {
                     let p = live_port.read().clone();
                     let key = create_key.read().clone();
@@ -3548,8 +3837,9 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                     h2 { class: "mfg-h2", "Specification {id}" }
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "mfg-muted", "Loading…" } },
-                        View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(spec)) => rsx! {
+                        View::Fail(error) if !record.pending() => fail_block(error, retry_record),
+                        View::Fail(_) => rsx! { p { class: "mfg-muted", "Loading…" } },
+                        View::Ready(Some(spec)) if spec.id == *id => rsx! {
                             {spec_detail(spec)}
                             match (*got_detail).as_ref() {
                                 Some(Some(Ok(detail))) if detail.specification_id == spec.id => spec_composition(detail),
@@ -3644,7 +3934,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                                                         };
                                                         let held_key = review_key.read().clone();
                                                         let decision =
-                                                            hold_decision(&prior, &wanted, &held_key, review_uncertain);
+                                                            hold_decision(&prior, &wanted, &held_key, live_uncertain(review_uncertain, review_done.pending()));
                                                         let reuse = decision == HoldDecision::Reuse;
                                                         match decision {
                                                             HoldDecision::Blocked => {
@@ -3674,6 +3964,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                                 }
                             }
                         },
+                        View::Ready(Some(_)) => rsx! { p { class: "mfg-muted", "Loading…" } },
                         View::Ready(None) => not_found("Specification not found"),
                     }
                 }
@@ -3719,6 +4010,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                         input {
                             id: "mfg-name",
                             class: "mfg-input",
+                            autofocus: true,
                             disabled: create_busy || create_uncertain,
                             value: "{name_now}",
                             oninput: move |event| f_name.set(event.value()),
@@ -3961,7 +4253,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                                         let prior = create_intent.read().clone();
                                         let held_key = create_key.read().clone();
                                         let decision =
-                                            hold_decision(&prior, &draft, &held_key, create_uncertain);
+                                            hold_decision(&prior, &draft, &held_key, live_uncertain(create_uncertain, create_done.pending()));
                                         let reuse = decision == HoldDecision::Reuse;
                                         match decision {
                                             HoldDecision::Blocked => {
@@ -4004,32 +4296,47 @@ pub fn SpecRecord(
     let mut live = use_signal(|| (port.clone(), id.clone()));
     let record = use_resource(move || {
         async move {
-            let (p, want) = live.read().clone();
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_spec(&want).await
+            loop {
+                let (p, want) = live.read().clone();
+                let out = if want.is_empty() {
+                    Ok(None)
+                } else {
+                    p.get_spec(&want).await
+                };
+                if !pair_stale(&live, &p, &want) {
+                    break out;
+                }
             }
         }
     });
     let detail = use_resource(move || {
         async move {
-            let (p, want) = live.read().clone();
-            if want.is_empty() {
-                Err(ManufacturingError::Invalid(
-                    "specification id is required".to_owned(),
-                ))
-            } else {
-                p.spec_detail(&want).await
+            loop {
+                let (p, want) = live.read().clone();
+                let out = if want.is_empty() {
+                    Err(ManufacturingError::Invalid(
+                        "specification id is required".to_owned(),
+                    ))
+                } else {
+                    p.spec_detail(&want).await
+                };
+                if !pair_stale(&live, &p, &want) {
+                    break out;
+                }
             }
         }
     });
     let access_record = record;
     let access = use_resource(move || {
         async move {
-            let _seen = (*access_record.read()).clone();
-            let p = live.read().clone().0;
-            p.access().await
+            loop {
+                let _seen = (*access_record.read()).clone();
+                let (p, want) = live.read().clone();
+                let out = p.access().await;
+                if !pair_stale(&live, &p, &want) {
+                    break out;
+                }
+            }
         }
     });
     let mut review_reason = use_signal(|| String::new());
@@ -4038,7 +4345,8 @@ pub fn SpecRecord(
     let mut review_problem = use_signal(|| None::<String>);
     let review_done = use_resource(move || {
         async move {
-            match review_intent.read().clone() {
+            let cur = review_intent.read().clone();
+            match cur {
                 Some(intent) => {
                     let p = live.read().clone().0;
                     let key = review_key.read().clone();
@@ -4082,8 +4390,9 @@ pub fn SpecRecord(
         current.set(None);
     }
     use_effect(move || {
+        let want = live.read().clone().1;
         let next = match (*record.read()).as_ref() {
-            Some(Ok(Some(spec))) => Some(spec.clone()),
+            Some(Ok(Some(spec))) if spec.id == want => Some(spec.clone()),
             _ => None,
         };
         current.set(next);
@@ -4137,7 +4446,7 @@ pub fn SpecRecord(
                 match view(if scope_changed { None } else { (*got).as_ref() }) {
                     View::Wait => rsx! { p { class: "mfg-muted", { "Loading…" } } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(spec)) => rsx! {
+                    View::Ready(Some(spec)) if spec.id == id => rsx! {
                         {spec_detail(spec)}
                         match view((*got_detail).as_ref()) {
                             View::Ready(detail) if detail.specification_id == spec.id => spec_composition(detail),
@@ -4230,7 +4539,7 @@ pub fn SpecRecord(
                                                     };
                                                     let held_key = review_key.read().clone();
                                                     let decision =
-                                                        hold_decision(&prior, &wanted, &held_key, review_uncertain);
+                                                        hold_decision(&prior, &wanted, &held_key, live_uncertain(review_uncertain, review_done.pending()));
                                                     let reuse = decision == HoldDecision::Reuse;
                                                     match decision {
                                                         HoldDecision::Blocked => {
@@ -4260,6 +4569,7 @@ pub fn SpecRecord(
                             }
                         }
                     },
+                    View::Ready(Some(_)) => rsx! { p { class: "mfg-muted", { "Loading…" } } },
                     View::Ready(None) => not_found("Specification not found"),
                 }
             }
@@ -4281,18 +4591,26 @@ pub fn OrderPanel(
     let mut nav_initial = use_signal(|| initial.clone());
     let o_events = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            match o_order.read().clone() {
-                Some(id) => Some(p.list_order_events(&id).await),
-                None => None,
+            loop {
+                let p = live_port.read().clone();
+                let want = o_order.read().clone();
+                let out = match want.clone() {
+                    Some(id) => Some(p.list_order_events(&id).await),
+                    None => None,
+                };
+                if !pick_stale(&live_port, &p, &o_order, &want) {
+                    break out;
+                }
             }
         }
     });
     let o_tracking = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            match o_order.read().clone() {
-                Some(id) => match p.get_order(&id).await.ok().flatten() {
+            loop {
+                let p = live_port.read().clone();
+                let want = o_order.read().clone();
+                let out = match want.clone() {
+                    Some(id) => match p.get_order(&id).await.ok().flatten() {
                     Some(order) => {
                         let products = p
                             .initial_view(&InitialSelection {
@@ -4319,11 +4637,15 @@ pub fn OrderPanel(
                         });
                         let operations =
                             detail.map(|detail| detail.operations).unwrap_or_default();
-                        Some((output_id, lines, products, operations))
+                        Some((id, output_id, lines, products, operations))
                     }
                     None => None,
-                },
-                None => None,
+                    },
+                    None => None,
+                };
+                if !pick_stale(&live_port, &p, &o_order, &want) {
+                    break out;
+                }
             }
         }
     });
@@ -4334,7 +4656,8 @@ pub fn OrderPanel(
     let mut o_c_problem = use_signal(|| None::<String>);
     let o_cancel_done = use_resource(move || {
         async move {
-            match o_intent.read().clone() {
+            let cur = o_intent.read().clone();
+            match cur {
                 Some(intent) => {
                     let p = live_port.read().clone();
                     let key = o_key.read().clone();
@@ -4353,7 +4676,8 @@ pub fn OrderPanel(
     let mut o_s_problem = use_signal(|| None::<String>);
     let o_scrap_done = use_resource(move || {
         async move {
-            match o_s_intent.read().clone() {
+            let cur = o_s_intent.read().clone();
+            match cur {
                 Some(intent) => {
                     let p = live_port.read().clone();
                     let key = o_s_key.read().clone();
@@ -4396,7 +4720,8 @@ pub fn OrderPanel(
     let mut x_ev_rework = use_signal(|| String::new());
     let x_done = use_resource(move || {
         async move {
-            match x_intent.read().clone() {
+            let cur = x_intent.read().clone();
+            match cur {
                 Some(intent) => {
                     let p = live_port.read().clone();
                     let key = x_key.read().clone();
@@ -4542,11 +4867,14 @@ pub fn OrderPanel(
         x_ev_rework.set(String::new());
     }
     let got_o_events = o_events.read();
-    let (o_page, o_events_error) = match (*got_o_events).as_ref() {
+    let (o_page_raw, o_events_error) = match (*got_o_events).as_ref() {
         Some(Some(Ok(page))) => (Some(page.clone()), None),
-        Some(Some(Err(error))) => (None, Some(error.clone())),
+        Some(Some(Err(error))) if !o_events.pending() => (None, Some(error.clone())),
         _ => (None, None),
     };
+    let o_loaded_id = o_order.read().clone();
+    let o_page = o_page_raw
+        .filter(|page| order_page_matches(o_loaded_id.as_deref(), page));
     let o_current = o_page.as_ref().and_then(order_current);
     let o_access = o_page
         .as_ref()
@@ -4560,7 +4888,6 @@ pub fn OrderPanel(
     let rework_note = order_note(&o_access, "rework").unwrap_or_default();
     let order_cancel_note = order_note(&o_access, "cancel").unwrap_or_default();
     let scrap_note = order_note(&o_access, "scrap").unwrap_or_default();
-    let o_loaded_id = o_order.read().clone();
     let got_o_cancel = o_cancel_done.read();
     let o_intent_now = o_intent.read().clone();
     let o_mine = o_intent_now
@@ -4693,14 +5020,23 @@ pub fn OrderPanel(
     let x_pass_allocs_now = x_pass_allocs.read().clone();
     let got_o_tracking = o_tracking.read();
     let (o_output_id, o_line_ids, o_products, o_operations) = match (*got_o_tracking).as_ref() {
-        Some(Some((output_id, line_ids, products, operations))) => (
-            output_id.clone(),
-            line_ids.clone(),
-            products.clone(),
-            operations.clone(),
-        ),
+        Some(Some((loaded_id, output_id, line_ids, products, operations)))
+            if tracking_matches(o_loaded_id.as_deref(), Some(loaded_id.as_str())) =>
+        {
+            (
+                output_id.clone(),
+                line_ids.clone(),
+                products.clone(),
+                operations.clone(),
+            )
+        }
         _ => (None, None, None, Vec::new()),
     };
+    let o_tracking_loaded = matches!(
+        (*got_o_tracking).as_ref(),
+        Some(Some((loaded_id, ..)))
+            if tracking_matches(o_loaded_id.as_deref(), Some(loaded_id.as_str()))
+    );
     let o_op_choices = operation_choices(&o_operations);
     let x_op_choice_ids_complete = o_op_choices
         .iter()
@@ -4716,7 +5052,8 @@ pub fn OrderPanel(
     let o_version_now = o_current.as_ref().map(|event| event.version).unwrap_or(0);
     let o_submit_id = o_loaded_id.clone().unwrap_or_default();
     let o_submit_id_cancel = o_submit_id.clone();
-    let o_events_waiting = o_loaded_id.is_some() && (*got_o_events).is_none();
+    let o_events_waiting =
+        o_loaded_id.is_some() && o_page.is_none() && o_events_error.is_none();
     let retry_o_events = Callback::new(move |_: ()| {
         let mut r = o_events;
         r.restart();
@@ -4761,6 +5098,8 @@ pub fn OrderPanel(
         s.restart();
         let mut x = x_done;
         x.restart();
+        let mut t = o_tracking;
+        t.restart();
         let mut e = o_events;
         e.restart();
     });
@@ -4785,6 +5124,8 @@ pub fn OrderPanel(
         s.restart();
         let mut x = x_done;
         x.restart();
+        let mut t = o_tracking;
+        t.restart();
         let mut e = o_events;
         e.restart();
     });
@@ -4846,6 +5187,8 @@ pub fn OrderPanel(
                                     s.restart();
                                     let mut x = x_done;
                                     x.restart();
+                                    let mut t = o_tracking;
+                                    t.restart();
                                     let mut e = o_events;
                                     e.restart();
                                 }
@@ -4955,7 +5298,18 @@ pub fn OrderPanel(
                                     type: "button",
                                     disabled: x_busy,
                                     onclick: move |_| {
-                                        if x_submit_id_reserve.is_empty() || o_version_now < 1 {
+                                        let live_selected = o_order.read().clone();
+                                        let got_live = o_events.read();
+                                        let live_page = match (*got_live).as_ref() {
+                                            Some(Some(Ok(page))) => Some(page.clone()),
+                                            _ => None,
+                                        };
+                                        if !order_submit_ok(
+                                            live_selected.as_deref(),
+                                            live_page.as_ref(),
+                                            &x_submit_id_reserve,
+                                            o_version_now,
+                                        ) {
                                             return;
                                         }
                                         if !reason_ok(&x_r_reserve.read()) {
@@ -4993,7 +5347,7 @@ pub fn OrderPanel(
                                         );
                                         let held_key = x_key.read().clone();
                                         let decision =
-                                            hold_decision(&prior, &wanted, &held_key, x_uncertain);
+                                            hold_decision(&prior, &wanted, &held_key, live_uncertain(x_uncertain, x_done.pending()));
                                         let reuse = decision == HoldDecision::Reuse;
                                         match decision {
                                             HoldDecision::Blocked => {
@@ -5053,9 +5407,27 @@ pub fn OrderPanel(
                                 button {
                                     class: "mfg-btn",
                                     type: "button",
-                                    disabled: x_busy,
+                                    disabled: x_busy || !o_tracking_loaded,
                                     onclick: move |_| {
-                                        if x_submit_id_issue.is_empty() || o_version_now < 1 {
+                                        let live_selected = o_order.read().clone();
+                                        let got_live = o_events.read();
+                                        let live_page = match (*got_live).as_ref() {
+                                            Some(Some(Ok(page))) => Some(page.clone()),
+                                            _ => None,
+                                        };
+                                        if !order_submit_ok(
+                                            live_selected.as_deref(),
+                                            live_page.as_ref(),
+                                            &x_submit_id_issue,
+                                            o_version_now,
+                                        ) {
+                                            return;
+                                        }
+                                        if !o_tracking_loaded {
+                                            x_problem.set(Some(
+                                                "Order tracking has not loaded for this order yet. Reload progress, then try again."
+                                                    .to_owned(),
+                                            ));
                                             return;
                                         }
                                         if !reason_ok(&x_r_issue.read()) {
@@ -5088,7 +5460,7 @@ pub fn OrderPanel(
                                         };
                                         let held_key = x_key.read().clone();
                                         let decision =
-                                            hold_decision(&prior, &wanted, &held_key, x_uncertain);
+                                            hold_decision(&prior, &wanted, &held_key, live_uncertain(x_uncertain, x_done.pending()));
                                         let reuse = decision == HoldDecision::Reuse;
                                         match decision {
                                             HoldDecision::Blocked => {
@@ -5174,9 +5546,27 @@ pub fn OrderPanel(
                                 button {
                                     class: "mfg-btn mfg-btn-ghost",
                                     type: "button",
-                                    disabled: x_busy,
+                                    disabled: x_busy || !o_tracking_loaded,
                                     onclick: move |_| {
-                                        if x_submit_id_complete.is_empty() || o_version_now < 1 {
+                                        let live_selected = o_order.read().clone();
+                                        let got_live = o_events.read();
+                                        let live_page = match (*got_live).as_ref() {
+                                            Some(Some(Ok(page))) => Some(page.clone()),
+                                            _ => None,
+                                        };
+                                        if !order_submit_ok(
+                                            live_selected.as_deref(),
+                                            live_page.as_ref(),
+                                            &x_submit_id_complete,
+                                            o_version_now,
+                                        ) {
+                                            return;
+                                        }
+                                        if !o_tracking_loaded {
+                                            x_problem.set(Some(
+                                                "Order tracking has not loaded for this order yet. Reload progress, then try again."
+                                                    .to_owned(),
+                                            ));
                                             return;
                                         }
                                         if !reason_ok(&x_r_complete.read()) {
@@ -5208,7 +5598,7 @@ pub fn OrderPanel(
                                         };
                                         let held_key = x_key.read().clone();
                                         let decision =
-                                            hold_decision(&prior, &wanted, &held_key, x_uncertain);
+                                            hold_decision(&prior, &wanted, &held_key, live_uncertain(x_uncertain, x_done.pending()));
                                         let reuse = decision == HoldDecision::Reuse;
                                         match decision {
                                             HoldDecision::Blocked => {
@@ -5304,7 +5694,18 @@ pub fn OrderPanel(
                                     type: "button",
                                     disabled: x_busy,
                                     onclick: move |_| {
-                                        if x_submit_id_report.is_empty() || o_version_now < 1 {
+                                        let live_selected = o_order.read().clone();
+                                        let got_live = o_events.read();
+                                        let live_page = match (*got_live).as_ref() {
+                                            Some(Some(Ok(page))) => Some(page.clone()),
+                                            _ => None,
+                                        };
+                                        if !order_submit_ok(
+                                            live_selected.as_deref(),
+                                            live_page.as_ref(),
+                                            &x_submit_id_report,
+                                            o_version_now,
+                                        ) {
                                             return;
                                         }
                                         if !reason_ok(&x_r_report.read()) {
@@ -5337,7 +5738,7 @@ pub fn OrderPanel(
                                         };
                                         let held_key = x_key.read().clone();
                                         let decision =
-                                            hold_decision(&prior, &wanted, &held_key, x_uncertain);
+                                            hold_decision(&prior, &wanted, &held_key, live_uncertain(x_uncertain, x_done.pending()));
                                         let reuse = decision == HoldDecision::Reuse;
                                         match decision {
                                             HoldDecision::Blocked => {
@@ -5409,9 +5810,27 @@ pub fn OrderPanel(
                                 button {
                                     class: "mfg-btn",
                                     type: "button",
-                                    disabled: x_busy,
+                                    disabled: x_busy || !o_tracking_loaded,
                                     onclick: move |_| {
-                                        if x_submit_id_pass.is_empty() || o_version_now < 1 {
+                                        let live_selected = o_order.read().clone();
+                                        let got_live = o_events.read();
+                                        let live_page = match (*got_live).as_ref() {
+                                            Some(Some(Ok(page))) => Some(page.clone()),
+                                            _ => None,
+                                        };
+                                        if !order_submit_ok(
+                                            live_selected.as_deref(),
+                                            live_page.as_ref(),
+                                            &x_submit_id_pass,
+                                            o_version_now,
+                                        ) {
+                                            return;
+                                        }
+                                        if !o_tracking_loaded {
+                                            x_problem.set(Some(
+                                                "Order tracking has not loaded for this order yet. Reload progress, then try again."
+                                                    .to_owned(),
+                                            ));
                                             return;
                                         }
                                         if !reason_ok(&x_r_pass.read()) {
@@ -5452,7 +5871,7 @@ pub fn OrderPanel(
                                         };
                                         let held_key = x_key.read().clone();
                                         let decision =
-                                            hold_decision(&prior, &wanted, &held_key, x_uncertain);
+                                            hold_decision(&prior, &wanted, &held_key, live_uncertain(x_uncertain, x_done.pending()));
                                         let reuse = decision == HoldDecision::Reuse;
                                         match decision {
                                             HoldDecision::Blocked => {
@@ -5513,7 +5932,18 @@ pub fn OrderPanel(
                                     type: "button",
                                     disabled: x_busy,
                                     onclick: move |_| {
-                                        if x_submit_id_fail.is_empty() || o_version_now < 1 {
+                                        let live_selected = o_order.read().clone();
+                                        let got_live = o_events.read();
+                                        let live_page = match (*got_live).as_ref() {
+                                            Some(Some(Ok(page))) => Some(page.clone()),
+                                            _ => None,
+                                        };
+                                        if !order_submit_ok(
+                                            live_selected.as_deref(),
+                                            live_page.as_ref(),
+                                            &x_submit_id_fail,
+                                            o_version_now,
+                                        ) {
                                             return;
                                         }
                                         if !reason_ok(&x_r_fail.read()) {
@@ -5539,7 +5969,7 @@ pub fn OrderPanel(
                                         };
                                         let held_key = x_key.read().clone();
                                         let decision =
-                                            hold_decision(&prior, &wanted, &held_key, x_uncertain);
+                                            hold_decision(&prior, &wanted, &held_key, live_uncertain(x_uncertain, x_done.pending()));
                                         let reuse = decision == HoldDecision::Reuse;
                                         match decision {
                                             HoldDecision::Blocked => {
@@ -5604,7 +6034,18 @@ pub fn OrderPanel(
                                     type: "button",
                                     disabled: x_busy,
                                     onclick: move |_| {
-                                        if x_submit_id_rework.is_empty() || o_version_now < 1 {
+                                        let live_selected = o_order.read().clone();
+                                        let got_live = o_events.read();
+                                        let live_page = match (*got_live).as_ref() {
+                                            Some(Some(Ok(page))) => Some(page.clone()),
+                                            _ => None,
+                                        };
+                                        if !order_submit_ok(
+                                            live_selected.as_deref(),
+                                            live_page.as_ref(),
+                                            &x_submit_id_rework,
+                                            o_version_now,
+                                        ) {
                                             return;
                                         }
                                         if !reason_ok(&x_r_rework.read()) {
@@ -5630,7 +6071,7 @@ pub fn OrderPanel(
                                         };
                                         let held_key = x_key.read().clone();
                                         let decision =
-                                            hold_decision(&prior, &wanted, &held_key, x_uncertain);
+                                            hold_decision(&prior, &wanted, &held_key, live_uncertain(x_uncertain, x_done.pending()));
                                         let reuse = decision == HoldDecision::Reuse;
                                         match decision {
                                             HoldDecision::Blocked => {
@@ -5708,7 +6149,18 @@ pub fn OrderPanel(
                                         type: "button",
                                         disabled: o_busy,
                                         onclick: move |_| {
-                                            if o_submit_id_cancel.is_empty() || o_version_now < 1 {
+                                            let live_selected = o_order.read().clone();
+                                            let got_live = o_events.read();
+                                            let live_page = match (*got_live).as_ref() {
+                                                Some(Some(Ok(page))) => Some(page.clone()),
+                                                _ => None,
+                                            };
+                                            if !order_submit_ok(
+                                                live_selected.as_deref(),
+                                                live_page.as_ref(),
+                                                &o_submit_id_cancel,
+                                                o_version_now,
+                                            ) {
                                                 return;
                                             }
                                             if !reason_ok(&o_reason.read()) {
@@ -5727,7 +6179,7 @@ pub fn OrderPanel(
                                             };
                                             let held_key = o_key.read().clone();
                                             let decision =
-                                                hold_decision(&prior, &wanted, &held_key, o_uncertain);
+                                                hold_decision(&prior, &wanted, &held_key, live_uncertain(o_uncertain, o_cancel_done.pending()));
                                             let reuse = decision == HoldDecision::Reuse;
                                             match decision {
                                                 HoldDecision::Blocked => {
@@ -5811,7 +6263,18 @@ pub fn OrderPanel(
                                         type: "button",
                                         disabled: o_s_busy,
                                         onclick: move |_| {
-                                            if o_submit_id.is_empty() || o_version_now < 1 {
+                                            let live_selected = o_order.read().clone();
+                                            let got_live = o_events.read();
+                                            let live_page = match (*got_live).as_ref() {
+                                                Some(Some(Ok(page))) => Some(page.clone()),
+                                                _ => None,
+                                            };
+                                            if !order_submit_ok(
+                                                live_selected.as_deref(),
+                                                live_page.as_ref(),
+                                                &o_submit_id,
+                                                o_version_now,
+                                            ) {
                                                 return;
                                             }
                                             if !reason_ok(&o_s_reason.read()) {
@@ -5830,7 +6293,7 @@ pub fn OrderPanel(
                                             };
                                             let held_key = o_s_key.read().clone();
                                             let decision =
-                                                hold_decision(&prior, &wanted, &held_key, o_s_uncertain);
+                                                hold_decision(&prior, &wanted, &held_key, live_uncertain(o_s_uncertain, o_scrap_done.pending()));
                                             let reuse = decision == HoldDecision::Reuse;
                                             match decision {
                                                 HoldDecision::Blocked => {
@@ -5875,45 +6338,72 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let mut live_port = use_signal(|| port.clone());
     let list = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            p.list_scenarios().await
+            loop {
+                let p = live_port.read().clone();
+                let out = p.list_scenarios().await;
+                if !port_stale(&live_port, &p) {
+                    break out;
+                }
+            }
         }
     });
     let mut picked = use_signal(|| None::<String>);
     let record = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_scenario(&id).await,
-                None => Ok(None),
+            loop {
+                let p = live_port.read().clone();
+                let want = picked.read().clone();
+                let out = match want.clone() {
+                    Some(id) => p.get_scenario(&id).await,
+                    None => Ok(None),
+                };
+                if !pick_stale(&live_port, &p, &picked, &want) {
+                    break out;
+                }
             }
         }
     });
     let detail = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            match picked.read().clone() {
-                Some(id) => Some(p.scenario_detail(&id).await),
-                None => None,
+            loop {
+                let p = live_port.read().clone();
+                let want = picked.read().clone();
+                let out = match want.clone() {
+                    Some(id) => Some(p.scenario_detail(&id).await),
+                    None => None,
+                };
+                if !pick_stale(&live_port, &p, &picked, &want) {
+                    break out;
+                }
             }
         }
     });
     let specs = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            p.list_specs().await
+            loop {
+                let p = live_port.read().clone();
+                let out = p.list_specs().await;
+                if !port_stale(&live_port, &p) {
+                    break out;
+                }
+            }
         }
     });
     let recs = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            match picked.read().clone() {
-                Some(id) => p.list_scenario_recommendations(&id).await,
-                None => Ok(RecommendationPage {
-                    items: Vec::new(),
-                    access: Access::none(),
-                }),
+            loop {
+                let p = live_port.read().clone();
+                let want = picked.read().clone();
+                let out = match want.clone() {
+                    Some(id) => p.list_scenario_recommendations(&id).await,
+                    None => Ok(RecommendationPage {
+                        items: Vec::new(),
+                        access: Access::none(),
+                    }),
+                };
+                if !pick_stale(&live_port, &p, &picked, &want) {
+                    break out;
+                }
             }
         }
     });
@@ -5923,7 +6413,8 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let mut rec_problem = use_signal(|| None::<String>);
     let rec_done = use_resource(move || {
         async move {
-            match rec_intent.read().clone() {
+            let cur = rec_intent.read().clone();
+            match cur {
                 Some(intent) => {
                     let p = live_port.read().clone();
                     let key = rec_key.read().clone();
@@ -5948,7 +6439,8 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let mut cancel_problem = use_signal(|| None::<String>);
     let cancel_done = use_resource(move || {
         async move {
-            match cancel_intent.read().clone() {
+            let cur = cancel_intent.read().clone();
+            match cur {
                 Some(intent) => {
                     let p = live_port.read().clone();
                     let key = cancel_key.read().clone();
@@ -5973,7 +6465,8 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let mut calc_problem = use_signal(|| None::<String>);
     let calc_done = use_resource(move || {
         async move {
-            match calc_intent.read().clone() {
+            let cur = calc_intent.read().clone();
+            match cur {
                 Some(draft) => {
                     let p = live_port.read().clone();
                     let key = calc_key.read().clone();
@@ -6208,6 +6701,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
         div { class: "mfg-root",
             style { "{CSS}" }
             {head("Planning scenarios", &holding_slug)}
+            { resource_panel(port.clone()) }
             section { class: "mfg-card", aria_label: "Planning scenarios",
                 h2 { class: "mfg-h2", "Planning scenarios" }
                 if let Some(note) = create_note(&list_access, "planning scenarios") {
@@ -6271,8 +6765,9 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                     h2 { class: "mfg-h2", "Planning scenario {id}" }
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "mfg-muted", "Loading…" } },
-                        View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(scenario)) => rsx! {
+                        View::Fail(error) if !record.pending() => fail_block(error, retry_record),
+                        View::Fail(_) => rsx! { p { class: "mfg-muted", "Loading…" } },
+                        View::Ready(Some(scenario)) if scenario.id == *id => rsx! {
                             {scenario_detail(scenario)}
                             match (*got_detail).as_ref() {
                                 Some(Some(Ok(detail))) if detail.scenario_id == scenario.id => scenario_shortages(detail),
@@ -6281,12 +6776,13 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                             }
                             match view((*got_recs).as_ref()) {
                                 View::Wait => rsx! { p { class: "mfg-muted", "Loading recommendations…" } },
-                                View::Fail(error) => fail_block(error, retry_recs),
+                                View::Fail(error) if !recs.pending() => fail_block(error, retry_recs),
+                                View::Fail(_) => rsx! { p { class: "mfg-muted", "Loading recommendations…" } },
                                 View::Ready(page) => rsx! {
-                                    for rec in page.items.clone() {
-                                        {recommendation_panel(rec, list_access.clone(), rec_reason, rec_intent, rec_key, rec_problem, rec_receipt.clone(), rec_error.clone(), rec_busy, reload_rec, retry_rec_review, rec_restart)}
+                                    for rec in recommendations_for(page, &scenario.id) {
+                                        {recommendation_panel(rec, list_access.clone(), rec_reason, rec_intent, rec_key, rec_problem, rec_receipt.clone(), rec_error.clone(), rec_busy, rec_busy || rec_error.as_ref().is_some_and(ambiguous), rec_done, reload_rec, retry_rec_review, rec_restart)}
                                     }
-                                    if page.items.is_empty() {
+                                    if recommendations_for(page, &scenario.id).is_empty() {
                                         p { class: "mfg-muted", "No recommendation for this scenario yet." }
                                     }
                                 },
@@ -6378,7 +6874,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                                     };
                                                     let held_key = cancel_key.read().clone();
                                                     let decision =
-                                                        hold_decision(&prior, &wanted, &held_key, cancel_uncertain);
+                                                        hold_decision(&prior, &wanted, &held_key, live_uncertain(cancel_uncertain, cancel_done.pending()));
                                                     let reuse = decision == HoldDecision::Reuse;
                                                     match decision {
                                                         HoldDecision::Blocked => {
@@ -6407,6 +6903,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 }
                             }
                         },
+                        View::Ready(Some(_)) => rsx! { p { class: "mfg-muted", "Loading…" } },
                         View::Ready(None) => not_found("Planning scenario not found"),
                     }
                 }
@@ -6453,6 +6950,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                         input {
                             id: "mfg-calc-warehouse",
                             class: "mfg-input",
+                            autofocus: true,
                             disabled: calc_busy || calc_uncertain,
                             value: "{warehouse_now}",
                             oninput: move |event| c_warehouse.set(event.value()),
@@ -6626,7 +7124,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                         let prior = calc_intent.read().clone();
                                         let held_key = calc_key.read().clone();
                                         let decision =
-                                            hold_decision(&prior, &draft, &held_key, calc_uncertain);
+                                            hold_decision(&prior, &draft, &held_key, live_uncertain(calc_uncertain, calc_done.pending()));
                                         let reuse = decision == HoldDecision::Reuse;
                                         match decision {
                                             HoldDecision::Blocked => {
@@ -6669,44 +7167,64 @@ pub fn ScenarioRecord(
     let mut live = use_signal(|| (port.clone(), id.clone()));
     let record = use_resource(move || {
         async move {
-            let (p, want) = live.read().clone();
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_scenario(&want).await
+            loop {
+                let (p, want) = live.read().clone();
+                let out = if want.is_empty() {
+                    Ok(None)
+                } else {
+                    p.get_scenario(&want).await
+                };
+                if !pair_stale(&live, &p, &want) {
+                    break out;
+                }
             }
         }
     });
     let detail = use_resource(move || {
         async move {
-            let (p, want) = live.read().clone();
-            if want.is_empty() {
-                Err(ManufacturingError::Invalid(
-                    "planning scenario id is required".to_owned(),
-                ))
-            } else {
-                p.scenario_detail(&want).await
+            loop {
+                let (p, want) = live.read().clone();
+                let out = if want.is_empty() {
+                    Err(ManufacturingError::Invalid(
+                        "planning scenario id is required".to_owned(),
+                    ))
+                } else {
+                    p.scenario_detail(&want).await
+                };
+                if !pair_stale(&live, &p, &want) {
+                    break out;
+                }
             }
         }
     });
     let access_record = record;
     let access = use_resource(move || {
         async move {
-            let _seen = (*access_record.read()).clone();
-            let p = live.read().clone().0;
-            p.access().await
+            loop {
+                let _seen = (*access_record.read()).clone();
+                let (p, want) = live.read().clone();
+                let out = p.access().await;
+                if !pair_stale(&live, &p, &want) {
+                    break out;
+                }
+            }
         }
     });
     let recs = use_resource(move || {
         async move {
-            let (p, rec_want) = live.read().clone();
-            if rec_want.is_empty() {
-                Ok(RecommendationPage {
-                    items: Vec::new(),
-                    access: Access::none(),
-                })
-            } else {
-                p.list_scenario_recommendations(&rec_want).await
+            loop {
+                let (p, rec_want) = live.read().clone();
+                let out = if rec_want.is_empty() {
+                    Ok(RecommendationPage {
+                        items: Vec::new(),
+                        access: Access::none(),
+                    })
+                } else {
+                    p.list_scenario_recommendations(&rec_want).await
+                };
+                if !pair_stale(&live, &p, &rec_want) {
+                    break out;
+                }
             }
         }
     });
@@ -6716,7 +7234,8 @@ pub fn ScenarioRecord(
     let mut rec_problem = use_signal(|| None::<String>);
     let rec_done = use_resource(move || {
         async move {
-            match rec_intent.read().clone() {
+            let cur = rec_intent.read().clone();
+            match cur {
                 Some(intent) => {
                     let p = live.read().clone().0;
                     let key = rec_key.read().clone();
@@ -6741,7 +7260,8 @@ pub fn ScenarioRecord(
     let mut cancel_problem = use_signal(|| None::<String>);
     let cancel_done = use_resource(move || {
         async move {
-            match cancel_intent.read().clone() {
+            let cur = cancel_intent.read().clone();
+            match cur {
                 Some(intent) => {
                     let p = live.read().clone().0;
                     let key = cancel_key.read().clone();
@@ -6785,8 +7305,9 @@ pub fn ScenarioRecord(
         current.set(None);
     }
     use_effect(move || {
+        let want = live.read().clone().1;
         let next = match (*record.read()).as_ref() {
-            Some(Ok(Some(scenario))) => Some(scenario.clone()),
+            Some(Ok(Some(scenario))) if scenario.id == want => Some(scenario.clone()),
             _ => None,
         };
         current.set(next);
@@ -6892,6 +7413,13 @@ pub fn ScenarioRecord(
         _ => Access::none(),
     };
     let rec_track = rec_receipt.as_ref().and_then(|done| done.order_id.clone());
+    let matched = !scope_changed
+        && match (*got).as_ref() {
+            Some(Ok(Some(scenario))) => {
+                scenario_record_matches(Some(scenario.id.as_str()), &id)
+            }
+            _ => false,
+        };
     rsx! {
         div { class: "mfg-root",
             style { "{CSS}" }
@@ -6899,8 +7427,11 @@ pub fn ScenarioRecord(
             section { class: "mfg-card", aria_label: "Planning scenario record",
                 match view(if scope_changed { None } else { (*got).as_ref() }) {
                     View::Wait => rsx! { p { class: "mfg-muted", { "Loading…" } } },
+                    View::Fail(error) if scenario_record_denied(error) => rsx! {
+                        p { class: "mfg-error", role: "alert", "This record is unavailable in your current work scope." }
+                    },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(scenario)) => rsx! {
+                    View::Ready(Some(scenario)) if scenario_record_matches(Some(scenario.id.as_str()), &id) => rsx! {
                         {scenario_detail(scenario)}
                         match view((*got_detail).as_ref()) {
                             View::Ready(detail) if detail.scenario_id == scenario.id => scenario_shortages(detail),
@@ -6909,12 +7440,13 @@ pub fn ScenarioRecord(
                         }
                         match view((*got_recs).as_ref()) {
                             View::Wait => rsx! { p { class: "mfg-muted", "Loading recommendations…" } },
-                            View::Fail(error) => fail_block(error, retry_recs),
+                            View::Fail(error) if !recs.pending() => fail_block(error, retry_recs),
+                            View::Fail(_) => rsx! { p { class: "mfg-muted", "Loading recommendations…" } },
                             View::Ready(page) => rsx! {
-                                for rec in page.items.clone() {
-                                    {recommendation_panel(rec, access_now.clone(), rec_reason, rec_intent, rec_key, rec_problem, rec_receipt.clone(), rec_error.clone(), rec_busy, reload_rec, retry_rec_review, rec_restart)}
+                                for rec in recommendations_for(page, &scenario.id) {
+                                    {recommendation_panel(rec, access_now.clone(), rec_reason, rec_intent, rec_key, rec_problem, rec_receipt.clone(), rec_error.clone(), rec_busy, rec_busy || rec_error.as_ref().is_some_and(ambiguous), rec_done, reload_rec, retry_rec_review, rec_restart)}
                                 }
-                                if page.items.is_empty() {
+                                if recommendations_for(page, &scenario.id).is_empty() {
                                     p { class: "mfg-muted", "No recommendation for this scenario yet." }
                                 }
                             },
@@ -7004,7 +7536,7 @@ pub fn ScenarioRecord(
                                                 };
                                                 let held_key = cancel_key.read().clone();
                                                 let decision =
-                                                    hold_decision(&prior, &wanted, &held_key, cancel_uncertain);
+                                                    hold_decision(&prior, &wanted, &held_key, live_uncertain(cancel_uncertain, cancel_done.pending()));
                                                 let reuse = decision == HoldDecision::Reuse;
                                                 match decision {
                                                     HoldDecision::Blocked => {
@@ -7033,7 +7565,195 @@ pub fn ScenarioRecord(
                             }
                         }
                     },
+                    View::Ready(Some(_)) => rsx! { p { class: "mfg-muted", { "Loading…" } } },
                     View::Ready(None) => not_found("Planning scenario not found"),
+                }
+            }
+            if matched {
+                { OrderPanel(port.clone(), None, rec_track.clone(), true, access_now.clone()) }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ScenarioRecordSection(
+    port: Arc<dyn ManufacturingPort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if scenario_record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "mfg-root",
+                style { "{CSS}" }
+                {head("Planning scenario", &holding_slug)}
+                section { class: "mfg-card", aria_label: "Planning scenario record",
+                    {not_found("Planning scenario not found")}
+                }
+            }
+        }
+    } else {
+        ScenarioRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn RecommendationRecord(
+    port: Arc<dyn ManufacturingPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let mut live = use_signal(|| (port.clone(), id.clone()));
+    let record = use_resource(move || {
+        async move {
+            loop {
+                let (p, want) = live.read().clone();
+                let out = if want.is_empty() {
+                    Ok(None)
+                } else {
+                    p.get_recommendation(&want).await
+                };
+                if !pair_stale(&live, &p, &want) {
+                    break out;
+                }
+            }
+        }
+    });
+    let access_record = record;
+    let access = use_resource(move || {
+        async move {
+            loop {
+                let _seen = (*access_record.read()).clone();
+                let (p, want) = live.read().clone();
+                let out = p.access().await;
+                if !pair_stale(&live, &p, &want) {
+                    break out;
+                }
+            }
+        }
+    });
+    let mut rec_reason = use_signal(|| String::new());
+    let mut rec_intent = use_signal(|| None::<RecIntent>);
+    let mut rec_key = use_signal(|| String::new());
+    let mut rec_problem = use_signal(|| None::<String>);
+    let rec_done = use_resource(move || {
+        async move {
+            let cur = rec_intent.read().clone();
+            match cur {
+                Some(intent) => {
+                    let p = live.read().clone().0;
+                    let key = rec_key.read().clone();
+                    Some(
+                        p.review_recommendation(
+                            &intent.id,
+                            &intent.action,
+                            intent.version,
+                            &intent.reason,
+                            &key,
+                        )
+                        .await,
+                    )
+                }
+                None => None,
+            }
+        }
+    });
+    let scope_changed = pair_stale(&live, &port, &id);
+    if scope_changed {
+        live.set((port.clone(), id.clone()));
+        clear(record);
+        clear(access);
+        clear(rec_done);
+        rec_reason.set(String::new());
+        rec_intent.set(None);
+        rec_key.set(String::new());
+        rec_problem.set(None);
+    }
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let got_rec_done = rec_done.read();
+    let rec_intent_now = rec_intent.read().clone();
+    let loaded_id = match (*got).as_ref() {
+        Some(Ok(Some(rec))) => Some(rec.id.clone()),
+        _ => None,
+    };
+    let rec_mine = rec_intent_now.as_ref().is_some_and(|intent| {
+        loaded_id
+            .as_deref()
+            .is_some_and(|loaded| recommendation_matches(Some(loaded), &intent.id))
+    });
+    let (rec_receipt, rec_error) = if rec_mine {
+        match ((*got_rec_done).as_ref(), &rec_intent_now) {
+            (Some(Some(Ok(done))), Some(intent))
+                if done.id == intent.id
+                    && intent.version.checked_add(1) == Some(done.version)
+                    && done.status
+                        == match intent.action.as_str() {
+                            "approve" => "approved",
+                            "reject" => "rejected",
+                            _ => "",
+                        } =>
+            {
+                (Some(done.clone()), None)
+            }
+            (Some(Some(Ok(_))), Some(_)) => (
+                None,
+                Some(ManufacturingError::Unavailable(
+                    "recommendation command result does not match the submitted change"
+                        .to_owned(),
+                )),
+            ),
+            (Some(Some(Err(error))), Some(_)) => (None, Some(error.clone())),
+            _ => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    let rec_busy = rec_intent.read().is_some() && (*got_rec_done).is_none();
+    let retry_rec_review = Callback::new(move |_: ()| {
+        rec_problem.set(None);
+        let mut r = rec_done;
+        r.restart();
+        let mut d = record;
+        d.restart();
+    });
+    let rec_restart = Callback::new(move |_: ()| {
+        let mut r = rec_done;
+        r.restart();
+    });
+    let reload_rec = Callback::new(move |_: ()| {
+        rec_intent.set(None);
+        rec_key.set(String::new());
+        rec_reason.set(String::new());
+        rec_problem.set(None);
+        let mut r = rec_done;
+        r.restart();
+        let mut d = record;
+        d.restart();
+    });
+    let got_access = access.read();
+    let access_now = match (*got_access).as_ref() {
+        Some(Ok(access)) => access.clone(),
+        _ => Access::none(),
+    };
+    let rec_track = rec_receipt.as_ref().and_then(|done| done.order_id.clone());
+    rsx! {
+        div { class: "mfg-root",
+            style { "{CSS}" }
+            {head("Planning recommendation", &holding_slug)}
+            section { class: "mfg-card", aria_label: "Planning recommendation record",
+                match view(if scope_changed { None } else { (*got).as_ref() }) {
+                    View::Wait => rsx! { p { class: "mfg-muted", { "Loading…" } } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(rec)) if recommendation_matches(Some(rec.id.as_str()), &id) => rsx! {
+                        {recommendation_panel(rec.clone(), access_now.clone(), rec_reason, rec_intent, rec_key, rec_problem, rec_receipt.clone(), rec_error.clone(), rec_busy, rec_busy || rec_error.as_ref().is_some_and(ambiguous), rec_done, reload_rec, retry_rec_review, rec_restart)}
+                    },
+                    View::Ready(Some(_)) => rsx! { p { class: "mfg-muted", { "Loading…" } } },
+                    View::Ready(None) => not_found("Planning recommendation not found"),
                 }
             }
             { OrderPanel(port.clone(), None, rec_track.clone(), true, access_now.clone()) }
@@ -7047,17 +7767,121 @@ pub fn OrderRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
-    let initial = if id.trim().is_empty() {
+    let mut live = use_signal(|| (port.clone(), id.clone()));
+    let record = use_resource(move || {
+        async move {
+            loop {
+                let (p, want) = live.read().clone();
+                let out = if want.is_empty() {
+                    Ok(None)
+                } else {
+                    p.get_order(&want).await
+                };
+                if !pair_stale(&live, &p, &want) {
+                    break out;
+                }
+            }
+        }
+    });
+    let access_record = record;
+    let access = use_resource(move || {
+        async move {
+            loop {
+                let _seen = (*access_record.read()).clone();
+                let (p, want) = live.read().clone();
+                let out = p.access().await;
+                if !pair_stale(&live, &p, &want) {
+                    break out;
+                }
+            }
+        }
+    });
+    let scope_changed = pair_stale(&live, &port, &id);
+    if scope_changed {
+        live.set((port.clone(), id.clone()));
+        clear(record);
+        clear(access);
+    }
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        let mut a = access;
+        a.restart();
+    });
+    let got_access = access.read();
+    let access_now = match (*got_access).as_ref() {
+        Some(Ok(access)) => access.clone(),
+        _ => Access::none(),
+    };
+    let access_pending = access.pending();
+    let access_error = if access_pending {
         None
     } else {
-        Some(id.clone())
+        order_access_failure((*got_access).as_ref())
     };
+    let retry_access = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+        let mut a = access;
+        a.restart();
+    });
+    let matched = !scope_changed
+        && match (*got).as_ref() {
+            Some(Ok(Some(order))) => order_record_matches(Some(order.id.as_str()), &id),
+            _ => false,
+        };
     rsx! {
         div { class: "mfg-root",
             style { "{CSS}" }
             {head("Work order", &holding_slug)}
-            { OrderPanel(port, initial, None, false, Access::none()) }
+            section { class: "mfg-card", aria_label: "Work order record",
+                match view(if scope_changed { None } else { (*got).as_ref() }) {
+                    View::Wait => rsx! { p { class: "mfg-muted", { "Loading…" } } },
+                    View::Fail(error) if order_record_denied(error) => rsx! {
+                        p { class: "mfg-error", role: "alert", "This record is unavailable in your current work scope." }
+                    },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(order)) if order_record_matches(Some(order.id.as_str()), &id) => rsx! {
+                        {order_detail(order)}
+                    },
+                    View::Ready(Some(_)) => rsx! { p { class: "mfg-muted", { "Loading…" } } },
+                    View::Ready(None) => not_found("Work order not found"),
+                }
+            }
+            if matched && access_pending {
+                p { class: "mfg-muted", { "Loading…" } }
+            }
+            if matched && !access_pending {
+                if let Some(error) = &access_error {
+                    { fail_block(error, retry_access) }
+                } else {
+                    { OrderPanel(port.clone(), Some(id.clone()), None, false, access_now.clone()) }
+                }
+            }
         }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn OrderRecordSection(
+    port: Arc<dyn ManufacturingPort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if order_record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "mfg-root",
+                style { "{CSS}" }
+                {head("Work order", &holding_slug)}
+                section { class: "mfg-card", aria_label: "Work order record",
+                    {not_found("Work order not found")}
+                }
+            }
+        }
+    } else {
+        OrderRecord(port, holding_slug, id)
     }
 }
 
@@ -7066,18 +7890,28 @@ pub fn OrderList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Elem
     let mut live_port = use_signal(|| port.clone());
     let list = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            p.list_orders().await
+            loop {
+                let p = live_port.read().clone();
+                let out = p.list_orders().await;
+                if !port_stale(&live_port, &p) {
+                    break out;
+                }
+            }
         }
     });
     let mut picked = use_signal(|| None::<String>);
     let record = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_order(&id).await,
-                None => Ok(None),
+            loop {
+                let p = live_port.read().clone();
+                let want = picked.read().clone();
+                let out = match want.clone() {
+                    Some(id) => p.get_order(&id).await,
+                    None => Ok(None),
+                };
+                if !pick_stale(&live_port, &p, &picked, &want) {
+                    break out;
+                }
             }
         }
     });
@@ -7144,10 +7978,12 @@ pub fn OrderList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Elem
                     h2 { class: "mfg-h2", "Work order {id}" }
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "mfg-muted", "Loading…" } },
-                        View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(order)) => rsx! {
+                        View::Fail(error) if !record.pending() => fail_block(error, retry_record),
+                        View::Fail(_) => rsx! { p { class: "mfg-muted", "Loading…" } },
+                        View::Ready(Some(order)) if order.id == *id => rsx! {
                             {order_detail(order)}
                         },
+                        View::Ready(Some(_)) => rsx! { p { class: "mfg-muted", "Loading…" } },
                         View::Ready(None) => not_found("Work order not found"),
                     }
                 }
@@ -7167,21 +8003,28 @@ pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -
     let mut live_port = use_signal(|| port.clone());
     let setup = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            p.posting_view().await
+            loop {
+                let p = live_port.read().clone();
+                let out = p.posting_view().await;
+                if !port_stale(&live_port, &p) {
+                    break out;
+                }
+            }
         }
     });
     let mut f_chart = use_signal(|| String::new());
     let mut f_currency = use_signal(|| String::new());
     let mut f_reason = use_signal(|| String::new());
     let mut f_accounts = use_signal(|| vec![String::new(); POSTING_ROLES.len()]);
+    let mut f_seed = use_signal(|| None::<PostingSeed>);
     let mut intent = use_signal(|| None::<PostingInput>);
     let mut intent_key = use_signal(|| String::new());
     let mut problem = use_signal(|| None::<String>);
     let init_done = use_resource(move || {
         async move {
             let p = live_port.read().clone();
-            match intent.read().clone() {
+            let cur = intent.read().clone();
+            match cur {
                 Some(draft) => {
                     let key = intent_key.read().clone();
                     Some(p.init_posting(&draft, &key).await)
@@ -7199,6 +8042,7 @@ pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -
         f_currency.set(String::new());
         f_reason.set(String::new());
         f_accounts.set(vec![String::new(); POSTING_ROLES.len()]);
+        f_seed.set(None);
         intent.set(None);
         intent_key.set(String::new());
         problem.set(None);
@@ -7243,6 +8087,25 @@ pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -
     let currency_now = f_currency.read().clone();
     let reason_now = f_reason.read().clone();
     let accounts_now = f_accounts.read().clone();
+    if f_seed.peek().is_none() {
+        if let Some(page) = &page_now {
+            f_seed.set(Some(posting_seed(page)));
+        }
+    }
+    let seed_now = f_seed.read().clone();
+    let dirty_now = posting_dirty(&chart_now, &currency_now, &reason_now, &accounts_now);
+    let stale_now = dirty_now
+        && seed_now.as_ref().is_some_and(|seed| {
+            page_now
+                .as_ref()
+                .is_some_and(|page| posting_seed_stale(seed, page))
+        });
+    let same_company_now = seed_now.as_ref().is_some_and(|seed| {
+        page_now
+            .as_ref()
+            .is_some_and(|page| posting_seed_same_company(seed, page))
+    });
+    let current_seed = page_now.as_ref().map(posting_seed);
     rsx! {
         div { class: "mfg-root",
             style { "{CSS}" }
@@ -7257,6 +8120,9 @@ pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -
                 }
                 if let Some(page) = &page_now {
                     if let Some(note) = posting_note(page) {
+                        p { class: "mfg-muted", "{note}" }
+                    }
+                    if let Some(note) = posting_refs_note(page) {
                         p { class: "mfg-muted", "{note}" }
                     }
                     if page.configured == Some(true) {
@@ -7277,7 +8143,26 @@ pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -
                     if page.can_configure {
                         if let Some(defaults) = &page.expected_sales_defaults {
                             p { class: "mfg-muted",
-                                "Approved Sales defaults edition {defaults.id} · v{defaults.version}"
+                                "Approved Sales defaults edition {defaults.id} · v{defaults.version}. This request binds the current approved Sales defaults, which continue to control receivables, revenue and Sales VAT; selecting a posting VAT account does not override an approved no-VAT default."
+                            }
+                        }
+                        if stale_now {
+                            p { class: "mfg-muted",
+                                "The draft retains its original Company and references. Return to its context or explicitly review current references."
+                            }
+                            if same_company_now {
+                                button {
+                                    class: "mfg-btn mfg-btn-ghost",
+                                    type: "button",
+                                    disabled: busy || uncertain,
+                                    onclick: move |_| {
+                                        if let Some(seed) = &current_seed {
+                                            f_seed.set(Some(seed.clone()));
+                                            problem.set(None);
+                                        }
+                                    },
+                                    "Review current references and keep draft"
+                                }
                             }
                         }
                         label { class: "mfg-label", for: "mfg-posting-chart",
@@ -7385,6 +8270,25 @@ pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -
                                         let Some(current) = page_now.clone() else {
                                             return;
                                         };
+                                        let held_seed = f_seed.read().clone();
+                                        let held_dirty = posting_dirty(
+                                            &f_chart.read(),
+                                            &f_currency.read(),
+                                            &f_reason.read(),
+                                            &f_accounts.read(),
+                                        );
+                                        if !uncertain
+                                            && held_dirty
+                                            && held_seed.as_ref().is_some_and(|seed| {
+                                                posting_seed_stale(seed, &current)
+                                            })
+                                        {
+                                            problem.set(Some(
+                                                "The setup context changed. Your original draft is retained; review current references."
+                                                    .to_owned(),
+                                            ));
+                                            return;
+                                        }
                                         let draft = match draft_posting(
                                             &current,
                                             &f_chart.read(),
@@ -7402,7 +8306,7 @@ pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -
                                         let held_intent = intent.read().clone();
                                         let held_key = intent_key.read().clone();
                                         let decision =
-                                            hold_decision(&held_intent, &draft, &held_key, uncertain);
+                                            hold_decision(&held_intent, &draft, &held_key, live_uncertain(uncertain, init_done.pending()));
                                         let reuse = decision == HoldDecision::Reuse;
                                         match decision {
                                             HoldDecision::Blocked => {
@@ -7429,6 +8333,18 @@ pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -
                             }
                         }
                     }
+                    div { class: "mfg-actions",
+                        button {
+                            class: "mfg-btn mfg-btn-ghost",
+                            type: "button",
+                            disabled: busy,
+                            onclick: move |_| {
+                                let mut r = setup;
+                                r.restart();
+                            },
+                            "Reload Manufacturing status and keep draft"
+                        }
+                    }
                 }
             }
         }
@@ -7441,9 +8357,14 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
     let mut live_port = use_signal(|| port.clone());
     let source = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            let selection = reviewed.read().clone().unwrap_or_default();
-            p.initial_view(&selection).await
+            loop {
+                let p = live_port.read().clone();
+                let sel = reviewed.read().clone();
+                let out = p.initial_view(&sel.clone().unwrap_or_default()).await;
+                if !port_stale(&live_port, &p) && &*reviewed.peek() == &sel {
+                    break out;
+                }
+            }
         }
     });
     let mut f_wh_sel = use_signal(|| String::new());
@@ -7460,7 +8381,8 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
     let prep_done = use_resource(move || {
         async move {
             let p = live_port.read().clone();
-            match prep_intent.read().clone() {
+            let cur = prep_intent.read().clone();
+            match cur {
                 Some(draft) => {
                     let key = prep_key.read().clone();
                     Some(p.prepare_initial(&draft, &key).await)
@@ -7479,7 +8401,8 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
     let wh_done = use_resource(move || {
         async move {
             let p = live_port.read().clone();
-            match wh_intent.read().clone() {
+            let cur = wh_intent.read().clone();
+            match cur {
                 Some(draft) => {
                     let key = wh_key.read().clone();
                     Some(p.create_master_warehouse(&draft, &key).await)
@@ -7501,7 +8424,8 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
     let prod_done = use_resource(move || {
         async move {
             let p = live_port.read().clone();
-            match prod_intent.read().clone() {
+            let cur = prod_intent.read().clone();
+            match cur {
                 Some(draft) => {
                     let key = prod_key.read().clone();
                     Some(p.create_master_product(&draft, &key).await)
@@ -7808,7 +8732,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                                             let prior = wh_intent.read().clone();
                                             let held_key = wh_key.read().clone();
                                             let decision =
-                                                hold_decision(&prior, &draft, &held_key, wh_uncertain);
+                                                hold_decision(&prior, &draft, &held_key, live_uncertain(wh_uncertain, wh_done.pending()));
                                             let reuse = decision == HoldDecision::Reuse;
                                             match decision {
                                                 HoldDecision::Blocked => {
@@ -7942,7 +8866,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                                             let prior = prod_intent.read().clone();
                                             let held_key = prod_key.read().clone();
                                             let decision =
-                                                hold_decision(&prior, &draft, &held_key, prod_uncertain);
+                                                hold_decision(&prior, &draft, &held_key, live_uncertain(prod_uncertain, prod_done.pending()));
                                             let reuse = decision == HoldDecision::Reuse;
                                             match decision {
                                                 HoldDecision::Blocked => {
@@ -8145,7 +9069,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                                         let prior = prep_intent.read().clone();
                                         let held_key = prep_key.read().clone();
                                         let decision =
-                                            hold_decision(&prior, &draft, &held_key, prep_uncertain);
+                                            hold_decision(&prior, &draft, &held_key, live_uncertain(prep_uncertain, prep_done.pending()));
                                         let reuse = decision == HoldDecision::Reuse;
                                         match decision {
                                             HoldDecision::Blocked => {
@@ -8187,14 +9111,24 @@ pub fn InitialStockRecord(
     let mut live = use_signal(|| (port.clone(), id.clone()));
     let source = use_resource(move || {
         async move {
-            let (p, want) = live.read().clone();
-            p.initial_record(&want).await
+            loop {
+                let (p, want) = live.read().clone();
+                let out = p.initial_record(&want).await;
+                if !pair_stale(&live, &p, &want) {
+                    break out;
+                }
+            }
         }
     });
     let flow_source = use_resource(move || {
         async move {
-            let (p, want) = live.read().clone();
-            p.initial_flow(&want).await
+            loop {
+                let (p, want) = live.read().clone();
+                let out = p.initial_flow(&want).await;
+                if !pair_stale(&live, &p, &want) {
+                    break out;
+                }
+            }
         }
     });
     let mut f_action = use_signal(|| String::new());
@@ -8205,7 +9139,8 @@ pub fn InitialStockRecord(
     let mut dec_problem = use_signal(|| None::<String>);
     let dec_done = use_resource(move || {
         async move {
-            match dec_intent.read().clone() {
+            let cur = dec_intent.read().clone();
+            match cur {
                 Some(draft) => {
                     let (p, want) = live.read().clone();
                     let key = dec_key.read().clone();
@@ -8233,7 +9168,8 @@ pub fn InitialStockRecord(
     let mut flow_problem = use_signal(|| None::<String>);
     let assign_done = use_resource(move || {
         async move {
-            match flow_intent.read().clone() {
+            let cur = flow_intent.read().clone();
+            match cur {
                 Some(draft) => {
                     let (p, want) = live.read().clone();
                     let key = flow_key.read().clone();
@@ -8269,6 +9205,11 @@ pub fn InitialStockRecord(
         View::Fail(error) => (None, Some(error.clone())),
         View::Wait => (None, None),
     };
+    let page_now = page_now.filter(|page| {
+        page.record
+            .as_ref()
+            .is_none_or(|record| record.id == id)
+    });
     let waiting = (*got).is_none();
     let retry_source = Callback::new(move |_: ()| {
         let mut r = source;
@@ -8280,6 +9221,7 @@ pub fn InitialStockRecord(
         View::Fail(error) => (None, Some(error.clone())),
         View::Wait => (None, None),
     };
+    let flow_now = flow_now.filter(|flow| flow.record_id == id);
     let retry_flow = Callback::new(move |_: ()| {
         let mut r = flow_source;
         r.restart();
@@ -8494,7 +9436,7 @@ pub fn InitialStockRecord(
                                             let prior = dec_intent.read().clone();
                                             let held_key = dec_key.read().clone();
                                             let decision =
-                                                hold_decision(&prior, &draft, &held_key, dec_uncertain);
+                                                hold_decision(&prior, &draft, &held_key, live_uncertain(dec_uncertain, dec_done.pending()));
                                             let reuse = decision == HoldDecision::Reuse;
                                             match decision {
                                                 HoldDecision::Blocked => {
@@ -8619,7 +9561,7 @@ pub fn InitialStockRecord(
                                         let prior = flow_intent.read().clone();
                                         let held_key = flow_key.read().clone();
                                         let decision =
-                                            hold_decision(&prior, &draft, &held_key, assign_uncertain);
+                                            hold_decision(&prior, &draft, &held_key, live_uncertain(assign_uncertain, assign_done.pending()));
                                         let reuse = decision == HoldDecision::Reuse;
                                         match decision {
                                             HoldDecision::Blocked => {
@@ -8685,12 +9627,17 @@ fn weekdays_text(days: &[i64]) -> String {
 }
 
 #[allow(non_snake_case)]
-pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
+fn resource_panel(port: Arc<dyn ManufacturingPort>) -> Element {
     let mut live_port = use_signal(|| port.clone());
     let list = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            p.list_resources().await
+            loop {
+                let p = live_port.read().clone();
+                let out = p.list_resources().await;
+                if !port_stale(&live_port, &p) {
+                    break out;
+                }
+            }
         }
     });
     let mut picked = use_signal(|| None::<String>);
@@ -8707,7 +9654,8 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let create_done = use_resource(move || {
         async move {
             let p = live_port.read().clone();
-            match create_intent.read().clone() {
+            let cur = create_intent.read().clone();
+            match cur {
                 Some(draft) => {
                     let key = create_key.read().clone();
                     Some(p.create_resource(&draft, &key).await)
@@ -8727,7 +9675,8 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let update_done = use_resource(move || {
         async move {
             let p = live_port.read().clone();
-            match update_intent.read().clone() {
+            let cur = update_intent.read().clone();
+            match cur {
                 Some(intent) => {
                     let key = update_key.read().clone();
                     Some(
@@ -8748,7 +9697,8 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let cal_done = use_resource(move || {
         async move {
             let p = live_port.read().clone();
-            match cal_intent.read().clone() {
+            let cur = cal_intent.read().clone();
+            match cur {
                 Some(intent) => {
                     let key = cal_key.read().clone();
                     Some(p.save_calendar(&intent.id, &intent.input, &key).await)
@@ -8932,9 +9882,6 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
         _ => Vec::new(),
     };
     rsx! {
-        div { class: "mfg-root",
-            style { "{CSS}" }
-            {head("Production resources", &holding_slug)}
             section { class: "mfg-card", aria_label: "Production resources",
                 h2 { class: "mfg-h2", "Production resources" }
                 if let Some(note) = resource_note(&list_access) {
@@ -9137,7 +10084,7 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                         let prior = create_intent.read().clone();
                                         let held_key = create_key.read().clone();
                                         let decision =
-                                            hold_decision(&prior, &draft, &held_key, create_uncertain);
+                                            hold_decision(&prior, &draft, &held_key, live_uncertain(create_uncertain, create_done.pending()));
                                         let reuse = decision == HoldDecision::Reuse;
                                         match decision {
                                             HoldDecision::Blocked => {
@@ -9325,7 +10272,7 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                                 let prior = update_intent.read().clone();
                                                 let held_key = update_key.read().clone();
                                                 let decision =
-                                                    hold_decision(&prior, &intent, &held_key, update_uncertain);
+                                                    hold_decision(&prior, &intent, &held_key, live_uncertain(update_uncertain, update_done.pending()));
                                                 let reuse = decision == HoldDecision::Reuse;
                                                 match decision {
                                                     HoldDecision::Blocked => {
@@ -9456,7 +10403,7 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                                 let prior = cal_intent.read().clone();
                                                 let held_key = cal_key.read().clone();
                                                 let decision =
-                                                    hold_decision(&prior, &intent, &held_key, cal_uncertain);
+                                                    hold_decision(&prior, &intent, &held_key, live_uncertain(cal_uncertain, cal_done.pending()));
                                                 let reuse = decision == HoldDecision::Reuse;
                                                 match decision {
                                                     HoldDecision::Blocked => {
@@ -9497,6 +10444,16 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                     }
                 }
             }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
+    rsx! {
+        div { class: "mfg-root",
+            style { "{CSS}" }
+            {head("Production resources", &holding_slug)}
+            {resource_panel(port)}
         }
     }
 }
@@ -9506,20 +10463,35 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
     let mut live_port = use_signal(|| port.clone());
     let prep_res = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            p.prep_view().await
+            loop {
+                let p = live_port.read().clone();
+                let out = p.prep_view().await;
+                if !port_stale(&live_port, &p) {
+                    break out;
+                }
+            }
         }
     });
     let prof_res = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            p.profiles_view().await
+            loop {
+                let p = live_port.read().clone();
+                let out = p.profiles_view().await;
+                if !port_stale(&live_port, &p) {
+                    break out;
+                }
+            }
         }
     });
     let post_res = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            p.posting_view().await
+            loop {
+                let p = live_port.read().clone();
+                let out = p.posting_view().await;
+                if !port_stale(&live_port, &p) {
+                    break out;
+                }
+            }
         }
     });
     let mut f_kind = use_signal(|| "charts".to_owned());
@@ -9550,7 +10522,8 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
     let done_res = use_resource(move || {
         async move {
             let p = live_port.read().clone();
-            match intent.read().clone() {
+            let cur = intent.read().clone();
+            match cur {
                 Some(claimed) => {
                     let key = intent_key.read().clone();
                     Some(match &claimed {
@@ -9625,14 +10598,15 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
         View::Wait => (None, None),
     };
     let got_post = post_res.read();
-    let posting_now = match view((*got_post).as_ref()) {
-        View::Ready(page) => Some(page.clone()),
-        _ => None,
+    let (posting_now, posting_error) = match view((*got_post).as_ref()) {
+        View::Ready(page) => (Some(page.clone()), None),
+        View::Fail(error) => (None, Some(error.clone())),
+        View::Wait => (None, None),
     };
+    let waiting = (*got_prep).is_none() || (*got_prof).is_none() || (*got_post).is_none();
     let mapped_inventory = posting_now
         .as_ref()
-        .and_then(|page| page.configuration.as_ref())
-        .map(|config| config.inventory_account_id.clone());
+        .and_then(|page| posting_mapped_inventory(page));
     let mapped_chart = posting_now
         .as_ref()
         .and_then(|page| page.configuration.as_ref())
@@ -9644,6 +10618,10 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
     });
     let retry_prof = Callback::new(move |_: ()| {
         let mut r = prof_res;
+        r.restart();
+    });
+    let retry_post = Callback::new(move |_: ()| {
+        let mut r = post_res;
         r.restart();
     });
     let retry_done = Callback::new(move |_: ()| {
@@ -9682,7 +10660,8 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
         .is_some_and(|page| page.can_create_account && !page.charts.is_empty());
     let can_period = prep_now.as_ref().is_some_and(|page| page.can_create_period);
     let can_rate = prep_now.as_ref().is_some_and(|page| page.can_confirm_rate);
-    let can_profile = prof_now.as_ref().is_some_and(|page| page.can_prepare);
+    let can_profile = prof_now.as_ref().is_some_and(|page| page.can_prepare)
+        && mapped_inventory.is_some();
     let review_target = prof_now.as_ref().and_then(|page| {
         page.profiles
             .iter()
@@ -9704,6 +10683,17 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                 }
                 if let Some(error) = &prof_error {
                     {fail_block(error, retry_prof)}
+                }
+                if let Some(error) = &posting_error {
+                    {fail_block(error, retry_post)}
+                }
+                if waiting {
+                    p { class: "mfg-muted", "Loading…" }
+                }
+                if let Some(page) = &posting_now {
+                    if let Some(note) = posting_note(page) {
+                        p { class: "mfg-muted", "{note}" }
+                    }
                 }
                 if let Some(page) = &prep_now {
                     if let Some(note) = prep_note(page) {
@@ -10089,7 +11079,10 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                                         "profiles" => match prof_now.as_ref() {
                                             Some(page) => {
                                                 let chart = if f_pchart.read().trim().is_empty() { mapped_chart.clone().unwrap_or_default() } else { f_pchart.read().clone() };
-                                                draft_prep_profile(page, mapped_inventory.as_deref(), &chart, &f_inv.read(), &f_wip.read(), &f_labor.read(), &f_overhead.read(), &f_scrap.read()).map(PrepIntent::Profile)
+                                                match mapped_inventory.clone() {
+                                                    Some(mapped) => draft_prep_profile(page, Some(&mapped), &chart, &f_inv.read(), &f_wip.read(), &f_labor.read(), &f_overhead.read(), &f_scrap.read()).map(PrepIntent::Profile),
+                                                    None => Err("Reload the posting setup. The saved Company mapping could not be verified, so a production profile cannot be prepared yet.".to_owned()),
+                                                }
                                             }
                                             None => Err(missing()),
                                         },
@@ -10110,7 +11103,7 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                                     let held_intent = intent.read().clone();
                                     let held_key = intent_key.read().clone();
                                     let decision =
-                                        hold_decision(&held_intent, &claimed, &held_key, uncertain);
+                                        hold_decision(&held_intent, &claimed, &held_key, live_uncertain(uncertain, done_res.pending()));
                                     let reuse = decision == HoldDecision::Reuse;
                                     match decision {
                                         HoldDecision::Blocked => {
@@ -10147,8 +11140,13 @@ pub fn ExistingPostingSetup(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
     let mut live_port = use_signal(|| port.clone());
     let load = use_resource(move || {
         async move {
-            let p = live_port.read().clone();
-            p.existing_view().await
+            loop {
+                let p = live_port.read().clone();
+                let out = p.existing_view().await;
+                if !port_stale(&live_port, &p) {
+                    break out;
+                }
+            }
         }
     });
     let mut f_reason = use_signal(|| String::new());
@@ -10158,7 +11156,8 @@ pub fn ExistingPostingSetup(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
     let done_res = use_resource(move || {
         async move {
             let p = live_port.read().clone();
-            match intent.read().clone() {
+            let cur = intent.read().clone();
+            match cur {
                 Some(draft) => {
                     let key = intent_key.read().clone();
                     Some(p.confirm_existing(&draft, &key).await)
@@ -10342,7 +11341,7 @@ pub fn ExistingPostingSetup(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                                     let held_intent = intent.read().clone();
                                     let held_key = intent_key.read().clone();
                                     let decision =
-                                        hold_decision(&held_intent, &draft, &held_key, uncertain);
+                                        hold_decision(&held_intent, &draft, &held_key, live_uncertain(uncertain, done_res.pending()));
                                     let reuse = decision == HoldDecision::Reuse;
                                     match decision {
                                         HoldDecision::Blocked => {
@@ -10809,6 +11808,58 @@ mod tests {
     }
 
     #[test]
+    fn panel_uncertain_holds_sibling_panels_during_pending_or_ambiguous() {
+        let lost = ManufacturingError::Unavailable("lost".to_owned());
+        let refused = ManufacturingError::Conflict("version".to_owned());
+        assert!(panel_uncertain(true, false, None));
+        assert!(panel_uncertain(false, true, None));
+        assert!(panel_uncertain(false, false, Some(&lost)));
+        assert!(!panel_uncertain(false, false, Some(&refused)));
+        assert!(!panel_uncertain(false, false, None));
+        let held = Some("draft-a".to_owned());
+        assert_eq!(
+            hold_decision(&held, &"draft-b".to_owned(), "key-1", panel_uncertain(true, false, None)),
+            HoldDecision::Blocked
+        );
+        assert_eq!(
+            hold_decision(&held, &"draft-b".to_owned(), "key-1", panel_uncertain(false, true, None)),
+            HoldDecision::Blocked
+        );
+        assert_eq!(
+            hold_decision(&held, &"draft-a".to_owned(), "key-1", panel_uncertain(false, true, None)),
+            HoldDecision::Reuse
+        );
+        assert_eq!(
+            hold_decision(&held, &"draft-b".to_owned(), "key-1", panel_uncertain(false, false, Some(&refused))),
+            HoldDecision::Fresh
+        );
+    }
+
+    #[test]
+    fn live_uncertain_reuses_held_intent_for_fast_second_submit() {
+        let held = Some("draft-a".to_owned());
+        assert!(live_uncertain(false, true));
+        assert!(!live_uncertain(false, false));
+        assert!(live_uncertain(true, false));
+        assert_eq!(
+            hold_decision(&held, &"draft-a".to_owned(), "key-1", live_uncertain(false, true)),
+            HoldDecision::Reuse
+        );
+        assert_eq!(
+            hold_decision(&held, &"draft-b".to_owned(), "key-1", live_uncertain(false, true)),
+            HoldDecision::Blocked
+        );
+        assert_eq!(
+            hold_decision(&held, &"draft-b".to_owned(), "key-1", live_uncertain(false, false)),
+            HoldDecision::Fresh
+        );
+        assert_eq!(
+            hold_decision(&held, &"draft-a".to_owned(), "key-1", live_uncertain(true, false)),
+            HoldDecision::Reuse
+        );
+    }
+
+    #[test]
     fn discard_releases_only_after_definite_answer() {
         let lost = ManufacturingError::Unavailable("lost".to_owned());
         assert!(!can_discard(Some(&lost), false));
@@ -10924,5 +11975,550 @@ mod tests {
             error_line(&ManufacturingError::NotFound),
             "That record was not found."
         );
+    }
+
+    #[test]
+    fn mapped_inventory_requires_verified_posting_read() {
+        let config = PostingConfig {
+            chart_id: "chart1".to_owned(),
+            currency: "THB".to_owned(),
+            receivable_account_id: "acct-rec".to_owned(),
+            payable_account_id: "acct-pay".to_owned(),
+            revenue_account_id: "acct-rev".to_owned(),
+            inventory_account_id: "acct-inv".to_owned(),
+            clearing_account_id: "acct-clr".to_owned(),
+            cogs_account_id: "acct-cogs".to_owned(),
+            input_tax_account_id: "acct-in-tax".to_owned(),
+            output_tax_account_id: "acct-out-tax".to_owned(),
+            cash_account_id: "acct-cash".to_owned(),
+        };
+        let mut denied = unavailable_sample(Some("authority-required"));
+        denied.configuration = Some(config.clone());
+        assert_eq!(posting_mapped_inventory(&denied), None);
+        let mut uncertain = unavailable_sample(None);
+        uncertain.available = true;
+        uncertain.configuration = Some(config.clone());
+        assert_eq!(posting_mapped_inventory(&uncertain), None);
+        uncertain.configured = Some(false);
+        assert_eq!(posting_mapped_inventory(&uncertain), None);
+        uncertain.configured = Some(true);
+        assert_eq!(
+            posting_mapped_inventory(&uncertain).as_deref(),
+            Some("acct-inv")
+        );
+        uncertain
+            .configuration
+            .as_mut()
+            .expect("config")
+            .inventory_account_id = "  ".to_owned();
+        assert_eq!(posting_mapped_inventory(&uncertain), None);
+    }
+
+    #[test]
+    fn posting_seed_stale_after_reload_blocks_until_reviewed() {
+        let mut view = unavailable_sample(None);
+        view.available = true;
+        view.configured = Some(false);
+        view.can_configure = true;
+        view.context_key = Some("a".repeat(64));
+        view.expected_sales_defaults = Some(PostingDefaults {
+            id: "defaults1".to_owned(),
+            version: 2,
+        });
+        let seed = posting_seed(&view);
+        assert!(!posting_seed_stale(&seed, &view));
+        assert!(posting_seed_same_company(&seed, &view));
+        assert!(!posting_dirty("", "", "", &[]));
+        assert!(posting_dirty("chart1", "", "", &[]));
+        assert!(posting_dirty("", "", "", &["acct1".to_owned()]));
+        assert!(
+            posting_refs_note(&view)
+                .expect("refs note")
+                .contains("nine roles")
+        );
+        view.context_key = Some("b".repeat(64));
+        assert!(posting_seed_stale(&seed, &view));
+        assert!(posting_seed_same_company(&seed, &view));
+        let reviewed = posting_seed(&view);
+        assert!(!posting_seed_stale(&reviewed, &view));
+        view.company_id = "co2".to_owned();
+        assert!(posting_seed_stale(&reviewed, &view));
+        assert!(!posting_seed_same_company(&reviewed, &view));
+        view.company_id = "co1".to_owned();
+        view.expected_sales_defaults = Some(PostingDefaults {
+            id: "defaults1".to_owned(),
+            version: 3,
+        });
+        assert!(posting_seed_stale(&reviewed, &view));
+        view.charts = vec![PostingChart {
+            id: "chart1".to_owned(),
+            name: "Main THB chart".to_owned(),
+            base_currency: "THB".to_owned(),
+        }];
+        view.accounts = (0..9)
+            .map(|index| PostingAccount {
+                id: format!("acct{index}"),
+                chart_id: "chart1".to_owned(),
+                code: format!("{index}"),
+                name: format!("Account {index}"),
+                category: "asset".to_owned(),
+                currency: "THB".to_owned(),
+                control_kind: "none".to_owned(),
+            })
+            .collect();
+        assert_eq!(posting_refs_note(&view), None);
+        view.configured = Some(true);
+        view.accounts.clear();
+        assert_eq!(posting_refs_note(&view), None);
+    }
+
+    #[test]
+    fn order_page_identity_denies_previously_loaded_order() {
+        let event = |order_id: &str, version: i64| OrderEvent {
+            id: format!("evt-{order_id}-{version}"),
+            order_id: order_id.to_owned(),
+            version,
+            action: "created".to_owned(),
+            actor_id: "usr1".to_owned(),
+            reason: "started".to_owned(),
+            status: "planned".to_owned(),
+            created_at: 10,
+        };
+        let loaded = OrderEventPage {
+            items: vec![event("ord-old", 1), event("ord-old", 2)],
+            access: Access::none(),
+        };
+        assert!(order_page_matches(Some("ord-old"), &loaded));
+        assert!(!order_page_matches(Some("ord-new"), &loaded));
+        assert!(!order_page_matches(None, &loaded));
+        let mixed = OrderEventPage {
+            items: vec![event("ord-new", 1), event("ord-old", 2)],
+            access: Access::none(),
+        };
+        assert!(!order_page_matches(Some("ord-new"), &mixed));
+        let empty = OrderEventPage {
+            items: Vec::new(),
+            access: Access::none(),
+        };
+        assert!(order_page_matches(Some("ord-new"), &empty));
+        assert!(order_page_matches(None, &empty));
+    }
+
+    #[test]
+    fn order_submit_denies_stale_selection_after_route_change() {
+        let event = |order_id: &str, version: i64| OrderEvent {
+            id: format!("evt-{order_id}-{version}"),
+            order_id: order_id.to_owned(),
+            version,
+            action: "created".to_owned(),
+            actor_id: "usr1".to_owned(),
+            reason: "started".to_owned(),
+            status: "planned".to_owned(),
+            created_at: 10,
+        };
+        let loaded = OrderEventPage {
+            items: vec![event("ord-old", 1), event("ord-old", 2)],
+            access: Access::none(),
+        };
+        assert!(order_submit_ok(Some("ord-old"), Some(&loaded), "ord-old", 2));
+        assert!(!order_submit_ok(Some("ord-new"), Some(&loaded), "ord-old", 2));
+        assert!(!order_submit_ok(Some("ord-old"), Some(&loaded), "ord-old", 1));
+        assert!(!order_submit_ok(Some("ord-old"), Some(&loaded), "ord-old", 3));
+        assert!(!order_submit_ok(Some("ord-old"), None, "ord-old", 2));
+        assert!(!order_submit_ok(None, Some(&loaded), "ord-old", 2));
+        assert!(!order_submit_ok(Some("ord-old"), Some(&loaded), "", 2));
+        let mixed = OrderEventPage {
+            items: vec![event("ord-new", 1), event("ord-old", 2)],
+            access: Access::none(),
+        };
+        assert!(!order_submit_ok(Some("ord-old"), Some(&mixed), "ord-old", 2));
+        let empty = OrderEventPage {
+            items: Vec::new(),
+            access: Access::none(),
+        };
+        assert!(!order_submit_ok(Some("ord-new"), Some(&empty), "ord-new", 1));
+        assert!(!order_submit_ok(None, Some(&empty), "", 0));
+    }
+
+    #[test]
+    fn tracking_identity_denies_pending_prior_order() {
+        assert!(tracking_matches(Some("ord-1"), Some("ord-1")));
+        assert!(!tracking_matches(Some("ord-2"), Some("ord-1")));
+        assert!(!tracking_matches(None, Some("ord-1")));
+        assert!(!tracking_matches(Some("ord-1"), None));
+        assert!(!tracking_matches(None, None));
+        let prior = vec![SpecDetailOperation {
+            id: "op-old".to_owned(),
+            resource_id: "res-old".to_owned(),
+            resource_name: "Old mixer".to_owned(),
+            name: "Mix".to_owned(),
+            setup_minutes: 5,
+            run_minutes_per_batch: 10,
+            ordinal: 0,
+        }];
+        let choices = if tracking_matches(Some("ord-new"), Some("ord-old")) {
+            operation_choices(&prior)
+        } else {
+            Vec::new()
+        };
+        assert!(choices.is_empty());
+        assert!(!choices.iter().any(|(op_id, _)| op_id == "op-old"));
+    }
+
+    #[test]
+    fn recommendations_for_denies_prior_scenario_items() {
+        let rec = |id: &str, scenario_id: &str| Recommendation {
+            id: id.to_owned(),
+            scenario_id: scenario_id.to_owned(),
+            scenario_version: 1,
+            recommended_quantity_milli: 1000,
+            required_minutes: 30,
+            feasible_date: "2026-12-31".to_owned(),
+            state: "proposed".to_owned(),
+            version: 1,
+        };
+        let page = RecommendationPage {
+            items: vec![rec("rec-old", "scn-old"), rec("rec-new", "scn-new")],
+            access: Access::none(),
+        };
+        let kept = recommendations_for(&page, "scn-new");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, "rec-new");
+        assert!(recommendations_for(&page, "scn-absent").is_empty());
+    }
+
+    #[test]
+    fn recommendation_record_identity_denies_foreign_row() {
+        assert!(recommendation_matches(Some("rec-1"), "rec-1"));
+        assert!(!recommendation_matches(Some("rec-2"), "rec-1"));
+        assert!(!recommendation_matches(None, "rec-1"));
+        assert!(!recommendation_matches(Some("rec-1"), ""));
+        assert!(!recommendation_matches(None, ""));
+        assert_eq!(rec_review_actions("proposed"), vec!["approve", "reject"]);
+        assert!(rec_review_actions("approved").is_empty());
+        assert!(rec_review_actions("rejected").is_empty());
+    }
+
+    #[test]
+    fn drawer_first_fields_use_autofocus() {
+        let src = include_str!("screens.rs");
+        let auto = ["auto", "focus: true"].concat();
+        let modal = ["aria_", "modal: \"true\""].concat();
+        assert_eq!(src.matches(&auto).count(), 2);
+        assert_eq!(src.matches(&modal).count(), 2);
+        assert_eq!(src.matches(&auto).count(), src.matches(&modal).count());
+        assert!(src.contains("id: \"mfg-name\""));
+        assert!(src.contains("id: \"mfg-calc-warehouse\""));
+    }
+
+    #[test]
+    fn stale_pick_identity_denies_prior_selection() {
+        let old = Some("ord-old".to_owned());
+        let new = Some("ord-new".to_owned());
+        assert!(!pick_moved(&old, &old));
+        assert!(pick_moved(&old, &new));
+        assert!(pick_moved(&old, &None));
+        assert!(pick_moved(&None, &new));
+        assert!(!pick_moved(&None, &None));
+        let refreshed = Some("ord-new".to_owned());
+        assert!(!pick_moved(&new, &refreshed));
+    }
+
+    #[test]
+    fn order_record_identity_and_denied_scope() {
+        assert!(order_record_matches(Some("ord-1"), "ord-1"));
+        assert!(!order_record_matches(Some("ord-2"), "ord-1"));
+        assert!(!order_record_matches(None, "ord-1"));
+        assert!(!order_record_matches(Some("ord-1"), ""));
+        assert!(!order_record_matches(Some(""), ""));
+        assert!(order_record_denied(&ManufacturingError::Forbidden));
+        assert!(!order_record_denied(&ManufacturingError::Unauthorized));
+        assert!(!order_record_denied(&ManufacturingError::NotFound));
+        let src = include_str!("screens.rs");
+        assert!(src.contains("This record is unavailable in your current work scope."));
+        assert!(src.contains("aria_label: \"Work order record\""));
+    }
+
+    #[test]
+    fn order_record_forbidden_suppresses_detail_and_panel() {
+        assert!(order_record_denied(&ManufacturingError::Forbidden));
+        assert!(!order_record_denied(&ManufacturingError::Unauthorized));
+        assert!(!order_record_denied(&ManufacturingError::NotFound));
+        assert!(!order_record_denied(&ManufacturingError::Unavailable(
+            "x".to_owned()
+        )));
+        let src = include_str!("screens.rs");
+        let body = src.split("pub fn OrderRecord").nth(1).expect("OrderRecord");
+        let denied = body
+            .find("View::Fail(error) if order_record_denied(error)")
+            .expect("denied arm");
+        let generic = body
+            .find("View::Fail(error) => fail_block")
+            .expect("generic arm");
+        assert!(denied < generic);
+        let alert = body
+            .find("This record is unavailable in your current work scope.")
+            .expect("alert");
+        assert!(alert < generic);
+        assert!(body[..generic].contains("role: \"alert\""));
+        assert!(body.contains("Some(Ok(Some(order))) => order_record_matches"));
+        assert!(body.contains("View::Ready(Some(order)) if order_record_matches"));
+        let gate = body.find("if matched && !access_pending {").expect("panel gate");
+        let panel = body
+            .find("OrderPanel(port.clone(), Some(id.clone())")
+            .expect("panel");
+        assert!(gate < panel);
+    }
+
+    #[test]
+    fn order_access_failure_surfaces_instead_of_role_fallback() {
+        assert_eq!(
+            order_access_failure(Some(&Err(ManufacturingError::Forbidden))),
+            Some(ManufacturingError::Forbidden)
+        );
+        assert_eq!(
+            order_access_failure(Some(&Err(ManufacturingError::Unauthorized))),
+            Some(ManufacturingError::Unauthorized)
+        );
+        assert_eq!(
+            order_access_failure(Some(&Err(ManufacturingError::Unavailable(
+                "x".to_owned()
+            )))),
+            Some(ManufacturingError::Unavailable("x".to_owned()))
+        );
+        assert_eq!(order_access_failure(Some(&Ok(Access::none()))), None);
+        assert_eq!(order_access_failure(None), None);
+        let src = include_str!("screens.rs");
+        let body = src.split("pub fn OrderRecord").nth(1).expect("OrderRecord");
+        let fail = body
+            .find("fail_block(error, retry_access)")
+            .expect("access fail block");
+        let panel = body
+            .find("OrderPanel(port.clone(), Some(id.clone())")
+            .expect("panel");
+        assert!(fail < panel);
+        assert!(body.contains("order_access_failure((*got_access).as_ref())"));
+        assert!(body.contains("let access_pending = access.pending();"));
+    }
+
+    #[test]
+    fn order_record_pending_access_shows_loading_not_panel() {
+        let src = include_str!("screens.rs");
+        let body = src.split("pub fn OrderRecord").nth(1).expect("OrderRecord");
+        let body = body.split("pub fn OrderList").next().expect("OrderList");
+        let pending = body
+            .find("let access_pending = access.pending();")
+            .expect("pending snapshot");
+        let gate = body.find("if matched && access_pending").expect("loading gate");
+        let panel_gate = body
+            .find("if matched && !access_pending")
+            .expect("panel gate");
+        let panel = body
+            .find("OrderPanel(port.clone(), Some(id.clone())")
+            .expect("panel");
+        assert!(pending < gate);
+        assert!(gate < panel_gate);
+        assert!(panel_gate < panel);
+        let after_gate = &body[gate..];
+        let loading = after_gate.find("Loading…").expect("loading after gate");
+        assert!(loading < panel_gate - gate);
+        let panel_block = &body[panel_gate..panel];
+        assert!(!panel_block.contains("Loading…"));
+    }
+
+    #[test]
+    fn scenario_list_embeds_resource_configuration() {
+        let src = include_str!("screens.rs");
+        let body = src.split("pub fn ScenarioList").nth(1).expect("ScenarioList");
+        let body = body
+            .split("pub fn ScenarioRecord")
+            .next()
+            .expect("ScenarioRecord");
+        let embed = body
+            .find("resource_panel(port.clone())")
+            .expect("resources embed");
+        let list = body
+            .find("aria_label: \"Planning scenarios\"")
+            .expect("scenario list");
+        assert!(embed < list);
+        assert!(!body.contains("ResourceList(port.clone()"));
+        let resources = src
+            .split("fn resource_panel")
+            .nth(1)
+            .expect("resource_panel");
+        let resources = resources
+            .split("pub fn ResourceList")
+            .next()
+            .expect("ResourceList");
+        assert!(resources.contains("resource_note(&list_access)"));
+        assert!(resources.contains("if access_ok"));
+        assert!(resources.contains("\"New production resource\""));
+        assert!(resources.contains("\"Save calendar override\""));
+        assert!(!resources.contains("mfg-root"));
+        assert!(!resources.contains("{CSS}"));
+        assert!(!resources.contains("head("));
+        let standalone = src
+            .split("pub fn ResourceList")
+            .nth(1)
+            .expect("ResourceList");
+        let standalone = standalone
+            .split("pub fn PostingPreparation")
+            .next()
+            .expect("PostingPreparation");
+        assert!(standalone.contains("mfg-root"));
+        assert!(standalone.contains("{CSS}"));
+        assert!(standalone.contains("head(\"Production resources\""));
+        assert!(standalone.contains("resource_panel(port)"));
+    }
+
+    #[test]
+    fn order_record_section_defaults_to_overview_and_rejects_unknown() {
+        assert_eq!(order_record_section(None), Some("overview"));
+        assert_eq!(order_record_section(Some("")), Some("overview"));
+        assert_eq!(order_record_section(Some("overview")), Some("overview"));
+        assert_eq!(order_record_section(Some("history")), None);
+        assert_eq!(order_record_section(Some("Overview")), None);
+        assert_eq!(order_record_section(Some("details")), None);
+        assert_eq!(order_record_section(Some(" overview")), None);
+        assert_eq!(order_record_section(Some("overview ")), None);
+    }
+
+    #[test]
+    fn order_record_section_denies_before_delegating_to_shared_renderer() {
+        let src = include_str!("screens.rs");
+        let body = src
+            .split("pub fn OrderRecordSection")
+            .nth(1)
+            .expect("OrderRecordSection");
+        let body = body.split("pub fn OrderList").next().expect("OrderList");
+        let gate = body
+            .find("order_record_section(section.as_deref()).is_none()")
+            .expect("section gate");
+        let denied = body.find("Work order not found").expect("denied shell");
+        let shared = body
+            .find("OrderRecord(port, holding_slug, id)")
+            .expect("shared renderer");
+        assert!(gate < denied);
+        assert!(denied < shared);
+        assert!(!body[..shared].contains("get_order"));
+        assert!(body.contains("aria_label: \"Work order record\""));
+    }
+
+    #[test]
+    fn scenario_record_section_defaults_to_overview_and_rejects_unknown() {
+        assert_eq!(scenario_record_section(None), Some("overview"));
+        assert_eq!(scenario_record_section(Some("")), Some("overview"));
+        assert_eq!(scenario_record_section(Some("overview")), Some("overview"));
+        assert_eq!(scenario_record_section(Some("history")), None);
+        assert_eq!(scenario_record_section(Some("Overview")), None);
+        assert_eq!(scenario_record_section(Some("shortages")), None);
+        assert_eq!(scenario_record_section(Some(" overview")), None);
+        assert_eq!(scenario_record_section(Some("overview ")), None);
+    }
+
+    #[test]
+    fn scenario_record_section_denies_before_delegating_to_shared_renderer() {
+        let src = include_str!("screens.rs");
+        let body = src
+            .split("pub fn ScenarioRecordSection")
+            .nth(1)
+            .expect("ScenarioRecordSection");
+        let body = body
+            .split("pub fn RecommendationRecord")
+            .next()
+            .expect("RecommendationRecord");
+        let gate = body
+            .find("scenario_record_section(section.as_deref()).is_none()")
+            .expect("section gate");
+        let denied = body.find("Planning scenario not found").expect("denied shell");
+        let shared = body
+            .find("ScenarioRecord(port, holding_slug, id)")
+            .expect("shared renderer");
+        assert!(gate < denied);
+        assert!(denied < shared);
+        assert!(!body[..shared].contains("get_scenario"));
+        assert!(body.contains("aria_label: \"Planning scenario record\""));
+    }
+
+    #[test]
+    fn scenario_record_forbidden_suppresses_detail_and_panel() {
+        assert!(scenario_record_denied(&ManufacturingError::Forbidden));
+        assert!(!scenario_record_denied(&ManufacturingError::Unauthorized));
+        assert!(!scenario_record_denied(&ManufacturingError::NotFound));
+        assert!(!scenario_record_denied(&ManufacturingError::Unavailable(
+            "x".to_owned()
+        )));
+        assert!(scenario_record_matches(Some("scn1"), "scn1"));
+        assert!(!scenario_record_matches(Some("scn2"), "scn1"));
+        assert!(!scenario_record_matches(None, "scn1"));
+        assert!(!scenario_record_matches(Some("scn1"), ""));
+        assert!(!scenario_record_matches(None, ""));
+        let src = include_str!("screens.rs");
+        let body = src.split("pub fn ScenarioRecord").nth(1).expect("ScenarioRecord");
+        let body = body
+            .split("pub fn ScenarioRecordSection")
+            .next()
+            .expect("ScenarioRecordSection");
+        let denied = body
+            .find("View::Fail(error) if scenario_record_denied(error)")
+            .expect("denied arm");
+        let generic = body
+            .find("View::Fail(error) => fail_block")
+            .expect("generic arm");
+        assert!(denied < generic);
+        let alert = body
+            .find("This record is unavailable in your current work scope.")
+            .expect("alert");
+        assert!(alert < generic);
+        assert!(body[..generic].contains("role: \"alert\""));
+        assert!(body.contains("View::Ready(Some(scenario)) if scenario_record_matches"));
+        assert!(body.contains("if scope_changed { None }"));
+        let gate = body.find("if matched {").expect("panel gate");
+        let panel = body
+            .find("OrderPanel(port.clone(), None, rec_track.clone(), true, access_now.clone())")
+            .expect("panel");
+        assert!(gate < panel);
+    }
+
+    #[test]
+    fn production_links_only_authorized_children_planning_first() {
+        assert_eq!(
+            production_href("acme", "planning").as_deref(),
+            Some("/holdings/acme/production/planning")
+        );
+        assert_eq!(
+            production_href("acme", "manufacturing").as_deref(),
+            Some("/holdings/acme/production/manufacturing")
+        );
+        assert_eq!(production_href("acme", "settings"), None);
+        assert_eq!(production_href("acme", ""), None);
+        assert_eq!(production_href("", "planning"), None);
+        for bad in ["..", ".", "Acme", "a/b", "a b", &"a".repeat(129)] {
+            assert_eq!(production_href(bad, "planning"), None, "{bad}");
+        }
+        assert!(production_href(&"a".repeat(128), "planning").is_some());
+        let labels = |found: Vec<(String, String)>| {
+            found
+                .into_iter()
+                .map(|(label, _)| label)
+                .collect::<Vec<_>>()
+        };
+        let all = production_links("acme", true, true);
+        assert_eq!(
+            labels(all.clone()),
+            vec!["Production planning".to_owned(), "Production work".to_owned()]
+        );
+        assert!(all[0].1.ends_with("/production/planning"), "{all:?}");
+        assert!(all[1].1.ends_with("/production/manufacturing"), "{all:?}");
+        assert_eq!(
+            labels(production_links("acme", true, false)),
+            vec!["Production planning".to_owned()]
+        );
+        assert_eq!(
+            labels(production_links("acme", false, true)),
+            vec!["Production work".to_owned()]
+        );
+        assert!(production_links("acme", false, false).is_empty());
+        assert!(production_links("bad/slug", true, true).is_empty());
     }
 }

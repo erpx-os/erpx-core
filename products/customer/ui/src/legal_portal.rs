@@ -119,33 +119,47 @@ impl<T: Transport> HttpLegalPortalPort<T> {
         self
     }
 
-    fn held_context_user(&self) -> Option<String> {
-        match self.context_user.lock() {
-            Ok(held) => held.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
-    }
-
-    fn held_context(&self) -> Option<Context> {
-        match self.context.lock() {
-            Ok(held) => held.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
-    }
-
-    fn generation(&self) -> u64 {
-        match self.generation.lock() {
-            Ok(held) => *held,
-            Err(poisoned) => *poisoned.into_inner(),
-        }
-    }
-
-    fn check_generation(&self, generation: u64) -> Result<(), CustomerError> {
-        if self.generation() == generation {
+    fn check_stamp(
+        &self,
+        stamp: &(u64, Option<Context>, Option<String>),
+    ) -> Result<(), CustomerError> {
+        let generation = match self.generation.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let user = match self.context_user.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let context = match self.context.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if *generation == stamp.0 && *context == stamp.1 && *user == stamp.2 {
             Ok(())
         } else {
             Err(stale_org_error())
         }
+    }
+
+    fn stamp_headers(
+        &self,
+    ) -> ((u64, Option<Context>, Option<String>), Vec<(String, String)>) {
+        let generation = match self.generation.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let user = match self.context_user.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let context = match self.context.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let headers =
+            legal_wire::scoped_headers(&self.headers, context.as_ref(), user.as_deref());
+        ((*generation, context.clone(), user.clone()), headers)
     }
 
     pub fn for_enroll(
@@ -199,12 +213,6 @@ impl<T: Transport> HttpLegalPortalPort<T> {
         Ok(())
     }
 
-    fn base_headers(&self) -> Vec<(String, String)> {
-        let context = self.held_context();
-        let user_id = self.held_context_user();
-        legal_wire::scoped_headers(&self.headers, context.as_ref(), user_id.as_deref())
-    }
-
     fn portal_url(&self, suffix: &str) -> String {
         legal_wire::portal_url(&self.base, &self.slug, suffix)
     }
@@ -214,14 +222,11 @@ impl<T: Transport> HttpLegalPortalPort<T> {
     }
 
     fn get_url(&self, url: &str) -> Result<String, CustomerError> {
-        let generation = self.generation();
-        let headers = self.base_headers();
-        let reply = self
-            .transport
-            .get(url, &headers)
-            .map_err(CustomerError::Unavailable)?;
+        let (stamp, headers) = self.stamp_headers();
+        let reply = self.transport.get(url, &headers);
+        self.check_stamp(&stamp)?;
+        let reply = reply.map_err(CustomerError::Unavailable)?;
         if (200..300).contains(&reply.status) {
-            self.check_generation(generation)?;
             return Ok(reply.body);
         }
         Err(map_status(reply.status, &reply.body))
@@ -302,9 +307,10 @@ impl<T: Transport> HttpLegalPortalPort<T> {
             "password": password
         })
         .to_string();
+        let (stamp, source) = self.stamp_headers();
         let mut headers: Vec<(String, String)> = Vec::new();
         let mut seen_origin = false;
-        for (header_name, value) in self.base_headers() {
+        for (header_name, value) in source {
             if header_name.eq_ignore_ascii_case("cookie")
                 || header_name.eq_ignore_ascii_case("authorization")
                 || header_name.to_ascii_lowercase().starts_with("x-erpx-")
@@ -326,10 +332,9 @@ impl<T: Transport> HttpLegalPortalPort<T> {
             headers.push((header_name, value));
         }
         let headers = command_headers(headers, key);
-        let reply = self
-            .transport
-            .post(&self.enroll_url(), &headers, &body)
-            .map_err(CustomerError::Unavailable)?;
+        let reply = self.transport.post(&self.enroll_url(), &headers, &body);
+        self.check_stamp(&stamp)?;
+        let reply = reply.map_err(CustomerError::Unavailable)?;
         if (200..300).contains(&reply.status) {
             let data = data_of(&reply.body)?;
             return enroll_outcome_of(&data);
@@ -435,6 +440,26 @@ pub fn share_ready(snapshot: &LegalSnapshot, share_id: &str) -> bool {
             .is_some_and(|detail| detail.share_id == share_id)
 }
 
+pub fn bound_detail<'a>(snapshot: &'a LegalSnapshot, pick: &Option<String>) -> Option<&'a LegalDetail> {
+    let want = pick.as_deref()?;
+    snapshot
+        .initial_detail
+        .as_ref()
+        .filter(|detail| detail.share_id == want && share_ready(snapshot, want))
+}
+
+pub fn fresh_detail<'a>(
+    snapshot: &'a LegalSnapshot,
+    pick: &Option<String>,
+    pending: bool,
+) -> Option<&'a LegalDetail> {
+    if pending {
+        None
+    } else {
+        bound_detail(snapshot, pick)
+    }
+}
+
 pub async fn snapshot_with_preset(
     port: &dyn LegalPortalPort,
     requested: Option<String>,
@@ -503,6 +528,43 @@ pub fn is_pinned(preferences: &LegalPreference, share: &LegalShare) -> bool {
         Some(ids) => ids.iter().any(|pin| pin == &share.pin_id()),
         None => false,
     }
+}
+
+pub const ROBOTS: &str = "noindex, nofollow";
+
+pub fn valid_lang(value: &str) -> bool {
+    let units = value.encode_utf16().count();
+    if !(2..=35).contains(&units)
+        || value.starts_with('-')
+        || value.ends_with('-')
+        || value.contains("--")
+        || value.chars().any(|ch| !(ch.is_ascii_alphanumeric() || ch == '-'))
+    {
+        return false;
+    }
+    let mut parts = value.split('-');
+    let Some(head) = parts.next() else {
+        return false;
+    };
+    if !(2..=3).contains(&head.len()) || !head.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return false;
+    }
+    parts.all(|part| (2..=8).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+}
+
+pub fn legal_lang(value: Option<&str>) -> String {
+    match value {
+        Some(lang) if valid_lang(lang) => lang.to_owned(),
+        _ => "en".to_owned(),
+    }
+}
+
+pub fn blocked(error: &CustomerError) -> bool {
+    matches!(error, CustomerError::Unauthorized)
+}
+
+pub fn authorized(slug: &str, error: Option<&CustomerError>) -> bool {
+    erpx_client::slug(slug) && !error.is_some_and(blocked)
 }
 
 fn bad_snapshot() -> CustomerError {
@@ -707,9 +769,41 @@ fn legal_detail_block(detail: &LegalDetail) -> Element {
     }
 }
 
+fn legal_blocked_panel() -> Element {
+    rsx! {
+        div { class: "cus-empty", role: "alert",
+            p { class: "cus-empty-title", "This link is not available for this workspace." }
+            p { class: "cus-muted", "Open the legal portal from your workspace sign-in, or use the link exactly as it was sent to you." }
+        }
+    }
+}
+
+fn legal_blocked(slug: &str, lang: &str) -> Element {
+    rsx! {
+        div { class: "cus-root", lang: "{lang}",
+            meta { name: "robots", content: "{ROBOTS}" }
+            style { "{CSS}" }
+            {legal_head("Legal portal", slug)}
+            {legal_blocked_panel()}
+        }
+    }
+}
+
+fn legal_gated_home(
+    port: Arc<dyn LegalPortalPort>,
+    holding_slug: String,
+    share: Option<String>,
+) -> Element {
+    let lang = legal_lang(None);
+    if !authorized(&holding_slug, None) {
+        return legal_blocked(&holding_slug, &lang);
+    }
+    legal_portal_home(port, holding_slug, share, lang)
+}
+
 #[allow(non_snake_case)]
 pub fn LegalPortalHome(port: Arc<dyn LegalPortalPort>, holding_slug: String) -> Element {
-    legal_portal_home(port, holding_slug, None)
+    legal_gated_home(port, holding_slug, None)
 }
 
 #[allow(non_snake_case)]
@@ -718,16 +812,48 @@ pub fn LegalPortalHomePreselected(
     holding_slug: String,
     share: Option<String>,
 ) -> Element {
-    legal_portal_home(port, holding_slug, share)
+    legal_gated_home(port, holding_slug, share)
+}
+
+#[allow(non_snake_case)]
+pub fn LegalPortalRoot(
+    port: Arc<dyn LegalPortalPort>,
+    holding_slug: String,
+    share: Option<String>,
+    lang: Option<String>,
+) -> Element {
+    let lang = legal_lang(lang.as_deref());
+    if !authorized(&holding_slug, None) {
+        return legal_blocked(&holding_slug, &lang);
+    }
+    rsx! {
+        div { class: "cus-root", lang: "{lang}",
+            meta { name: "robots", content: "{ROBOTS}" }
+            style { "{CSS}" }
+            {legal_head("Legal portal", &holding_slug)}
+            section { id: "customer-legal", class: "cus-home-section", aria_label: "Legal portal",
+                h2 { class: "cus-h2", "Legal portal" }
+                div { key: "legal-root-{holding_slug}-{lang}",
+                    {legal_portal_home(port, holding_slug, share, lang.clone())}
+                }
+            }
+        }
+    }
 }
 
 fn legal_portal_home(
     port: Arc<dyn LegalPortalPort>,
     holding_slug: String,
     share: Option<String>,
+    lang: String,
 ) -> Element {
     let preset = preset_share(share.as_deref());
-    let mut picked = use_signal(move || preset.clone());
+    let mut picked = use_signal(|| preset.clone());
+    let mut seen_preset = use_signal(|| preset.clone());
+    if *seen_preset.peek() != preset {
+        seen_preset.set(preset.clone());
+        picked.set(preset.clone());
+    }
     let first = port.clone();
     let load = use_resource(move || {
         let p = first.clone();
@@ -736,22 +862,41 @@ fn legal_portal_home(
             snapshot_with_preset(p.as_ref(), want).await
         }
     });
+    let mut seen_pick = use_signal(|| preset.clone());
+    use_effect(move || {
+        let now = picked.read().clone();
+        if *seen_pick.read() != now {
+            seen_pick.set(now);
+            let mut current = load;
+            current.restart();
+        }
+    });
     let retry = Callback::new(move |_: ()| {
         let mut current = load;
         current.restart();
     });
+    let pending = load.pending();
     let got = load.read();
     rsx! {
-        div { class: "cus-root",
+        div { class: "cus-root", lang: "{lang}",
+            meta { name: "robots", content: "{ROBOTS}" }
             style { "{CSS}" }
             {legal_head("Shared legal documents", &holding_slug)}
             match got.as_ref() {
                 None => rsx! {
                     p { class: "cus-muted", role: "status", "Loading shared documents…" }
                 },
-                Some(Err(error)) => rsx! {
-                    {legal_fail(error, retry)}
-                },
+                Some(Err(error)) => {
+                    if blocked(error) {
+                        rsx! {
+                            {legal_blocked_panel()}
+                        }
+                    } else {
+                        rsx! {
+                            {legal_fail(error, retry)}
+                        }
+                    }
+                }
                 Some(Ok((snapshot, stale))) => {
                     let pinned = pinned_share_ids(&snapshot.preferences);
                     let current_pick = picked.read().clone();
@@ -807,7 +952,7 @@ fn legal_portal_home(
                                 }
                             }
                         }
-                        if let Some(detail) = &snapshot.initial_detail {
+                        if let Some(detail) = fresh_detail(&snapshot, &current_pick, pending) {
                             {legal_detail_block(detail)}
                         }
                         p { class: "cus-note", "Select a shared document to load its details. Access is checked again by the legal portal service." }
@@ -874,6 +1019,10 @@ pub fn enroll_view_for(
 
 #[allow(non_snake_case)]
 pub fn LegalEnrollForm(port: Arc<dyn LegalPortalPort>, token: String) -> Element {
+    legal_enroll_form(port, token, legal_lang(None))
+}
+
+fn legal_enroll_form(port: Arc<dyn LegalPortalPort>, token: String, lang: String) -> Element {
     let mut name = use_signal(String::new);
     let mut password = use_signal(String::new);
     let mut intent = use_signal(|| None::<EnrollIntent>);
@@ -934,7 +1083,8 @@ pub fn LegalEnrollForm(port: Arc<dyn LegalPortalPort>, token: String) -> Element
         current.restart();
     });
     rsx! {
-        div { class: "cus-root",
+        div { class: "cus-root", lang: "{lang}",
+            meta { name: "robots", content: "{ROBOTS}" }
             style { "{CSS}" }
             {legal_head("Accept your Legal invitation", "")}
             if token.is_empty() {
@@ -1035,6 +1185,8 @@ pub fn LegalEnrollForm(port: Arc<dyn LegalPortalPort>, token: String) -> Element
 
 #[cfg(test)]
 mod tests {
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+
     use super::*;
     use erpx_client::TransportResponse;
     use std::collections::VecDeque;
@@ -1188,6 +1340,178 @@ mod tests {
         let (_, stale) =
             futures_block(snapshot_with_preset(&port, Some("gone".to_owned()))).unwrap();
         assert_eq!(stale.as_deref(), Some("gone"));
+    }
+
+    #[test]
+    fn bound_detail_requires_current_pick_ready_share() {
+        let ready = snapshot(&["s1", "s2"], Some("s1"));
+        assert_eq!(
+            bound_detail(&ready, &Some("s1".to_owned())).map(|detail| detail.share_id.as_str()),
+            Some("s1")
+        );
+        assert_eq!(bound_detail(&ready, &Some("s2".to_owned())), None);
+        assert_eq!(bound_detail(&ready, &None), None);
+        let foreign = snapshot(&["s2"], Some("s1"));
+        assert_eq!(bound_detail(&foreign, &Some("s1".to_owned())), None);
+        let unselected = snapshot(&["s1"], None);
+        assert_eq!(bound_detail(&unselected, &Some("s1".to_owned())), None);
+    }
+
+    #[test]
+    fn fresh_detail_hides_previous_pick_detail_while_refresh_pends() {
+        let first = snapshot(&["s1", "s2"], Some("s1"));
+        let pick1 = Some("s1".to_owned());
+        let pick2 = Some("s2".to_owned());
+        assert_eq!(
+            fresh_detail(&first, &pick1, false).map(|detail| detail.share_id.as_str()),
+            Some("s1")
+        );
+        assert!(bound_detail(&first, &pick1).is_some());
+        assert_eq!(fresh_detail(&first, &pick1, true), None);
+        assert_eq!(fresh_detail(&first, &pick2, true), None);
+        assert_eq!(fresh_detail(&first, &pick2, false), None);
+        let refreshed = snapshot(&["s1", "s2"], Some("s2"));
+        assert_eq!(
+            fresh_detail(&refreshed, &pick2, false).map(|detail| detail.share_id.as_str()),
+            Some("s2")
+        );
+        assert_eq!(fresh_detail(&refreshed, &pick1, false), None);
+    }
+
+    #[test]
+    fn legal_lang_validates_and_falls_back_to_en() {
+        assert_eq!(legal_lang(Some("th")), "th");
+        assert_eq!(legal_lang(Some("th-TH")), "th-TH");
+        assert_eq!(legal_lang(Some("zh-Hant")), "zh-Hant");
+        assert_eq!(legal_lang(Some("en")), "en");
+        assert_eq!(legal_lang(None), "en");
+        assert_eq!(legal_lang(Some("")), "en");
+        assert_eq!(legal_lang(Some("e")), "en");
+        assert_eq!(legal_lang(Some("en_US")), "en");
+        assert_eq!(legal_lang(Some("en--US")), "en");
+        assert_eq!(legal_lang(Some("-en")), "en");
+        assert_eq!(legal_lang(Some("en-")), "en");
+        assert_eq!(legal_lang(Some("123")), "en");
+        assert_eq!(legal_lang(Some("en US")), "en");
+        assert_eq!(legal_lang(Some("en\u{0001}")), "en");
+    }
+
+    #[test]
+    fn authorized_root_requires_valid_slug_and_unblocked_access() {
+        assert!(authorized("acme", None));
+        assert!(!authorized("", None));
+        assert!(!authorized("Acme", None));
+        assert!(!authorized("acme", Some(&CustomerError::Unauthorized)));
+        assert!(authorized("acme", Some(&CustomerError::Unavailable("down".to_owned()))));
+        assert!(blocked(&CustomerError::Unauthorized));
+        assert!(!blocked(&CustomerError::NotFound));
+        assert_eq!(ROBOTS, "noindex, nofollow");
+    }
+
+    #[derive(Clone)]
+    struct LegalWrap(Arc<dyn LegalPortalPort>);
+
+    impl PartialEq for LegalWrap {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct LegalHomeProps {
+        port: LegalWrap,
+        slug: String,
+        share: Option<String>,
+    }
+
+    fn legal_home_root(props: LegalHomeProps) -> Element {
+        LegalPortalHomePreselected(props.port.0, props.slug, props.share)
+    }
+
+    fn collect_texts(texts: &mut Vec<String>, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    texts.push(value.clone());
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => texts.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    fn has_text(texts: &[String], needle: &str) -> bool {
+        texts.iter().any(|text| text.contains(needle))
+    }
+
+    fn mount_legal(props: LegalHomeProps) -> Vec<String> {
+        let mut dom = VirtualDom::new_with_props(legal_home_root, props);
+        let mut texts = Vec::new();
+        collect_texts(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect_texts(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        texts
+    }
+
+    #[test]
+    fn invalid_slug_home_never_calls_port() {
+        let fake = Arc::new(FakePort::new(vec![Ok(snapshot(&["s1"], None))]));
+        let port: Arc<dyn LegalPortalPort> = fake.clone();
+        let texts = mount_legal(LegalHomeProps {
+            port: LegalWrap(port),
+            slug: "Acme".to_owned(),
+            share: Some("s1".to_owned()),
+        });
+        assert!(fake.asked.lock().unwrap().is_empty(), "{texts:?}");
+        assert!(
+            has_text(&texts, "not available for this workspace"),
+            "{texts:?}"
+        );
+        assert!(!has_text(&texts, "Try again"), "{texts:?}");
+    }
+
+    #[test]
+    fn unauthorized_home_shows_blocked_without_retry() {
+        let fake = Arc::new(FakePort::new(vec![Err(CustomerError::Unauthorized)]));
+        let port: Arc<dyn LegalPortalPort> = fake.clone();
+        let texts = mount_legal(LegalHomeProps {
+            port: LegalWrap(port),
+            slug: "acme".to_owned(),
+            share: None,
+        });
+        assert_eq!(fake.asked.lock().unwrap().clone(), vec![None]);
+        assert!(
+            has_text(&texts, "not available for this workspace"),
+            "{texts:?}"
+        );
+        assert!(!has_text(&texts, "Try again"), "{texts:?}");
+    }
+
+    #[test]
+    fn valid_slug_home_loads_shared_documents() {
+        let fake = Arc::new(FakePort::new(vec![Ok(snapshot(&["s1"], None))]));
+        let port: Arc<dyn LegalPortalPort> = fake.clone();
+        let texts = mount_legal(LegalHomeProps {
+            port: LegalWrap(port),
+            slug: "acme".to_owned(),
+            share: None,
+        });
+        assert_eq!(fake.asked.lock().unwrap().clone(), vec![None]);
+        assert!(has_text(&texts, "Shared legal documents"), "{texts:?}");
+        assert!(
+            !has_text(&texts, "not available for this workspace"),
+            "{texts:?}"
+        );
     }
 
     #[test]
@@ -1440,5 +1764,132 @@ mod tests {
             outcome,
             Err(CustomerError::Unavailable(message)) if message.contains("organization changed")
         ));
+    }
+
+    #[test]
+    fn actor_switch_mid_flight_discards_get_and_enroll_replies() {
+        #[derive(Clone)]
+        struct ActorSwap {
+            user: Arc<Mutex<Option<String>>>,
+            swap: bool,
+            status: u16,
+            body: String,
+            transport_error: Option<String>,
+        }
+
+        impl ActorSwap {
+            fn reply(&self) -> Result<TransportResponse, String> {
+                if self.swap {
+                    *self.user.lock().unwrap() = Some("user-2".to_owned());
+                }
+                if let Some(error) = &self.transport_error {
+                    return Err(error.clone());
+                }
+                Ok(TransportResponse {
+                    status: self.status,
+                    body: self.body.clone(),
+                })
+            }
+        }
+
+        impl Transport for ActorSwap {
+            fn get(
+                &self,
+                _url: &str,
+                _headers: &[(String, String)],
+            ) -> Result<TransportResponse, String> {
+                self.reply()
+            }
+
+            fn post(
+                &self,
+                _url: &str,
+                _headers: &[(String, String)],
+                _body: &str,
+            ) -> Result<TransportResponse, String> {
+                self.reply()
+            }
+
+            fn patch(
+                &self,
+                _url: &str,
+                _headers: &[(String, String)],
+                _body: &str,
+            ) -> Result<TransportResponse, String> {
+                self.reply()
+            }
+        }
+
+        fn make(
+            swap: bool,
+            status: u16,
+            body: &str,
+            transport_error: Option<&str>,
+        ) -> HttpLegalPortalPort<ActorSwap> {
+            let user = Arc::new(Mutex::new(Some("user-1".to_owned())));
+            HttpLegalPortalPort::new(
+                "https://acme.example.test",
+                "acme",
+                Vec::new(),
+                ActorSwap {
+                    user: user.clone(),
+                    swap,
+                    status,
+                    body: body.to_owned(),
+                    transport_error: transport_error.map(str::to_owned),
+                },
+            )
+            .with_live(Arc::new(Mutex::new(None)), Arc::new(Mutex::new(0)), user)
+        }
+
+        assert_eq!(
+            make(false, 200, "{}", Some("dial-reset-9911")).list_sync(),
+            Err(CustomerError::Unavailable("dial-reset-9911".to_owned()))
+        );
+        assert_eq!(
+            make(true, 200, "{}", Some("dial-reset-9911")).list_sync(),
+            Err(stale_org_error())
+        );
+        let error = make(
+            true,
+            409,
+            "{\"error\":{\"message\":\"co1-secret-9911\"}}",
+            None,
+        )
+        .list_sync()
+        .expect_err("swapped failure");
+        assert_eq!(error, stale_org_error());
+        assert!(!error.to_string().contains("co1-secret-9911"));
+        assert_eq!(
+            make(true, 200, "{\"data\":[]}", None).list_sync(),
+            Err(stale_org_error())
+        );
+        assert_eq!(
+            make(false, 200, "{}", Some("dial-reset-9911")).enroll_sync(
+                "invite-secret",
+                "Ada",
+                "password-password",
+                "lenroll-test-key-0001",
+            ),
+            Err(CustomerError::Unavailable("dial-reset-9911".to_owned()))
+        );
+        assert_eq!(
+            make(true, 200, "{}", Some("dial-reset-9911")).enroll_sync(
+                "invite-secret",
+                "Ada",
+                "password-password",
+                "lenroll-test-key-0001",
+            ),
+            Err(stale_org_error())
+        );
+        assert_eq!(
+            make(true, 200, "{\"data\":{\"enrolled\":true}}", None).enroll_sync(
+                "invite-secret",
+                "Ada",
+                "password-password",
+                "lenroll-test-key-0001",
+            ),
+            Err(stale_org_error())
+        );
     }
 }

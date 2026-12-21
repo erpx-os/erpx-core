@@ -1,11 +1,17 @@
-use std::sync::Arc;
+use std::any::Any;
+use std::collections::HashMap;
+use std::future::poll_fn;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Poll, Waker};
 
-use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId};
 use dioxus::prelude::*;
 use erpx_customer_product_ui::notes::{NoteRow, NoteSource, NotesView};
 use erpx_customer_product_ui::port::{
-    Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, Fut, OrgChoice, OrgList,
-    TimelineDetail, TimelineItem, TimelinePage,
+    AckOutcome, Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, Fut,
+    OrgChoice, OrgList, OrgSwitch, TimelineDetail, TimelineItem, TimelinePage,
 };
 use erpx_customer_product_ui::portal_enroll::{
     PortalAccept, PortalEnrollPort, PortalSignup,
@@ -169,6 +175,23 @@ struct Fake {
     orgs: OrgList,
     notes: NotesView,
     quick: QuickAccess,
+    ack_keys: Arc<Mutex<Vec<String>>>,
+    ack_gate: Arc<AckGate>,
+}
+
+#[derive(Default)]
+struct AckGate {
+    open: AtomicBool,
+    waker: Mutex<Option<Waker>>,
+}
+
+impl AckGate {
+    fn release(&self) {
+        self.open.store(true, Ordering::SeqCst);
+        if let Some(waker) = self.waker.lock().unwrap().take() {
+            waker.wake();
+        }
+    }
 }
 
 impl Fake {
@@ -261,7 +284,18 @@ impl Fake {
                 pinned_ids: Vec::new(),
                 version: 1,
             },
+            ack_keys: Arc::new(Mutex::new(Vec::new())),
+            ack_gate: Arc::new(AckGate {
+                open: AtomicBool::new(true),
+                waker: Mutex::new(None),
+            }),
         }
+    }
+
+    fn ack_blocked() -> Self {
+        let mut fake = Self::sample();
+        fake.ack_gate = Arc::new(AckGate::default());
+        fake
     }
 
     fn failing(error: CustomerError) -> Self {
@@ -355,6 +389,26 @@ impl CustomerPort for Fake {
         })
     }
 
+    fn acknowledge_delivery<'a>(&'a self, _doc: &'a Doc, key: &'a str) -> Fut<'a, AckOutcome> {
+        let keys = self.ack_keys.clone();
+        let gate = self.ack_gate.clone();
+        Box::pin(async move {
+            keys.lock().unwrap().push(key.to_owned());
+            poll_fn(move |cx| {
+                if gate.open.load(Ordering::SeqCst) {
+                    Poll::Ready(())
+                } else {
+                    *gate.waker.lock().unwrap() = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            })
+            .await;
+            Err(CustomerError::Unavailable(
+                "Delivery outcome unknown".to_owned(),
+            ))
+        })
+    }
+
     fn list_organizations<'a>(&'a self) -> Fut<'a, OrgList> {
         let orgs = self.orgs.clone();
         Box::pin(async move { Ok(orgs) })
@@ -370,11 +424,12 @@ impl CustomerPort for Fake {
             .iter()
             .any(|detail| detail.customer.id == customer_id);
         let notes = self.notes.clone();
+        let fail = self.fail.clone();
         Box::pin(async move {
-            if found {
-                Ok(notes)
-            } else {
-                Err(CustomerError::NotFound)
+            match fail {
+                Some(error) => Err(error),
+                None if found => Ok(notes),
+                None => Err(CustomerError::NotFound),
             }
         })
     }
@@ -513,11 +568,88 @@ fn customer_record_missing_shows_not_found() {
 }
 
 #[test]
+fn customer_record_denied_role_hides_sensitive_values_and_note_actions() {
+    let denied = render(
+        customer_record_root,
+        props(Fake::failing(CustomerError::Unauthorized), "c1"),
+    );
+    assert_has(&denied, "Sign-in required");
+    assert_lacks(&denied, "ACM-1");
+    assert_lacks(&denied, "Order 1001");
+    assert_lacks(&denied, "Called Acme about renewal");
+    assert_lacks(&denied, "Save internal note");
+    assert_lacks(&denied, "Correct or archive");
+
+    let authorized = render(customer_record_root, props(Fake::sample(), "c1"));
+    assert_has(&authorized, "Save internal note");
+    assert_has(&authorized, "Correct or archive");
+}
+
+#[test]
 fn doc_record_missing_shows_not_found() {
     let rendered = render(doc_record_root, props(Fake::sample(), "gone"));
     assert_has(&rendered, "Document not found");
     assert_lacks(&rendered, "INV-9");
     assert_lacks(&rendered, "Acknowledge delivery");
+}
+
+#[test]
+fn customer_home_without_organization_selection_shows_no_organization() {
+    let mut fake = Fake::sample();
+    fake.orgs = OrgList {
+        items: Vec::new(),
+        active_id: None,
+    };
+    let rendered = render(home_root, props(fake, ""));
+    assert_has(
+        &rendered,
+        "No organization is available for this account.",
+    );
+    assert_has(&rendered, "/legal");
+    assert_lacks(&rendered, "Alpha Org");
+    assert_lacks(&rendered, "Beta Org");
+    assert_lacks(&rendered, "Current organization");
+    assert_lacks(&rendered, "Switch");
+}
+
+#[test]
+fn doc_record_denied_across_organizations_hides_file_sets_and_actions() {
+    let denied = render(
+        doc_record_root,
+        props(Fake::failing(CustomerError::Unauthorized), "b1"),
+    );
+    assert_has(&denied, "Sign-in required");
+    assert_has(&denied, "session has expired");
+    assert_lacks(&denied, "INV-9");
+    assert_lacks(&denied, "Shared files");
+    assert_lacks(&denied, "Load available file sets");
+    assert_lacks(&denied, "Request support");
+    assert_lacks(&denied, "Acknowledge delivery");
+    assert_lacks(&denied, "Adding evidence files");
+
+    let authorized = render(doc_record_root, props(Fake::sample(), "b1"));
+    assert_has(&authorized, "Load available file sets");
+}
+
+#[test]
+fn portal_enroll_route_without_portal_port_shows_unavailable() {
+    let rendered = render(
+        public_route_root,
+        RouteProps {
+            port: Port(Arc::new(Fake::sample())),
+            holding_slug: "acme".to_owned(),
+            route: PublicRoute::portal_enroll(None),
+        },
+    );
+    assert_has(
+        &rendered,
+        "This link is not available for this workspace.",
+    );
+    assert_lacks(
+        &rendered,
+        "Accept your Customer Portal invitation",
+    );
+    assert_lacks(&rendered, "Invitation link required");
 }
 
 #[derive(Clone)]
@@ -614,4 +746,872 @@ fn public_route_wrong_workspace_shows_unavailable() {
         "This link is not available for this workspace.",
     );
     assert_lacks(&rendered, "Contact form");
+}
+
+struct El {
+    tag: String,
+    text: String,
+    attrs: Vec<(String, String)>,
+    kids: Vec<usize>,
+    parent: Option<usize>,
+}
+
+struct Tree {
+    els: Vec<El>,
+    by_id: HashMap<usize, usize>,
+    stack: Vec<usize>,
+}
+
+impl Tree {
+    fn new() -> Self {
+        Self {
+            els: vec![El {
+                tag: String::new(),
+                text: String::new(),
+                attrs: Vec::new(),
+                kids: Vec::new(),
+                parent: None,
+            }],
+            by_id: HashMap::from([(0, 0)]),
+            stack: Vec::new(),
+        }
+    }
+
+    fn top(&self) -> usize {
+        *self.stack.last().expect("mutation stack")
+    }
+
+    fn detach(&mut self, idx: usize) {
+        if let Some(parent) = self.els[idx].parent.take() {
+            self.els[parent].kids.retain(|kid| *kid != idx);
+        }
+    }
+
+    fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+        for (offset, item) in items.iter().enumerate() {
+            self.detach(*item);
+            self.els[*item].parent = Some(parent);
+            self.els[parent].kids.insert(at + offset, *item);
+        }
+    }
+
+    fn clone_sub(&mut self, idx: usize) -> usize {
+        let src = &self.els[idx];
+        let copy = El {
+            tag: src.tag.clone(),
+            text: src.text.clone(),
+            attrs: src.attrs.clone(),
+            kids: Vec::new(),
+            parent: None,
+        };
+        let at = self.els.len();
+        self.els.push(copy);
+        let kids = self.els[idx].kids.clone();
+        for kid in kids {
+            let kid_copy = self.clone_sub(kid);
+            self.els[kid_copy].parent = Some(at);
+            self.els[at].kids.push(kid_copy);
+        }
+        at
+    }
+
+    fn apply(&mut self, mutations: Mutations) {
+        for edit in mutations.edits {
+            match edit {
+                Mutation::PushId { id } => {
+                    let node = self.by_id[&id.raw()];
+                    self.stack.push(node);
+                }
+                Mutation::SetId { id } => {
+                    let node = self.top();
+                    self.by_id.insert(id.raw(), node);
+                }
+                Mutation::Child { index } => {
+                    let parent = self.top();
+                    let kid = self.els[parent].kids[index];
+                    *self.stack.last_mut().expect("mutation stack") = kid;
+                }
+                Mutation::Pop => {
+                    self.stack.pop();
+                }
+                Mutation::CreateElement { tag, .. } => {
+                    let at = self.els.len();
+                    self.els.push(El {
+                        tag,
+                        text: String::new(),
+                        attrs: Vec::new(),
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::CreateText { value } => {
+                    let at = self.els.len();
+                    self.els.push(El {
+                        tag: String::new(),
+                        text: value,
+                        attrs: Vec::new(),
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::Clone => {
+                    let node = self.top();
+                    let copy = self.clone_sub(node);
+                    *self.stack.last_mut().expect("mutation stack") = copy;
+                }
+                Mutation::AppendChildren { m } => {
+                    let parent_at = self.stack.len() - m - 1;
+                    let parent = self.stack[parent_at];
+                    let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                    let at = self.els[parent].kids.len();
+                    self.insert(parent, at, &items);
+                }
+                Mutation::ReplaceWith { m } => {
+                    let target_at = self.stack.len() - m - 1;
+                    let target = self.stack[target_at];
+                    let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                    self.stack.pop();
+                    if let Some(parent) = self.els[target].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == target)
+                            .expect("replace target");
+                        self.detach(target);
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertAfter { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor")
+                            + 1;
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertBefore { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor");
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::SetAttribute { name, value, .. } => {
+                    let node = self.top();
+                    let text = match value {
+                        AttributeValue::Text(found) => Some(found),
+                        AttributeValue::Int(found) => Some(found.to_string()),
+                        AttributeValue::Float(found) => Some(found.to_string()),
+                        AttributeValue::Bool(found) => Some(found.to_string()),
+                        AttributeValue::None | AttributeValue::Any(_) | AttributeValue::Listener(_) => None,
+                    };
+                    self.els[node].attrs.retain(|(key, _)| *key != name);
+                    if let Some(text) = text {
+                        self.els[node].attrs.push((name, text));
+                    }
+                }
+                Mutation::SetText { value } => {
+                    let node = self.top();
+                    self.els[node].text = value;
+                }
+                Mutation::NewEventListener { .. } | Mutation::RemoveEventListener { .. } => {}
+                Mutation::Remove => {
+                    if let Some(node) = self.stack.pop() {
+                        self.detach(node);
+                    }
+                }
+            }
+        }
+    }
+
+    fn text_of(&self, idx: usize) -> String {
+        let mut s = self.els[idx].text.clone();
+        for kid in self.els[idx].kids.clone() {
+            s.push_str(&self.text_of(kid));
+        }
+        s
+    }
+
+    fn button_id(&self, needle: &str) -> ElementId {
+        fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+            out.push(idx);
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, out);
+            }
+        }
+        let mut live = Vec::new();
+        walk(self, 0, &mut live);
+        let node = live
+            .into_iter()
+            .find(|idx| self.els[*idx].tag == "button" && self.text_of(*idx).contains(needle))
+            .expect("button");
+        self.by_id
+            .iter()
+            .find(|(_, found)| **found == node)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+            .expect("button id")
+    }
+}
+
+struct Click;
+
+impl dioxus::html::InteractionLocation for Click {
+    fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
+        dioxus::html::geometry::ClientPoint::new(0.0, 0.0)
+    }
+
+    fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
+        dioxus::html::geometry::ScreenPoint::new(0.0, 0.0)
+    }
+
+    fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
+        dioxus::html::geometry::PagePoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::InteractionElementOffset for Click {
+    fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
+        dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::ModifiersInteraction for Click {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        dioxus::html::Modifiers::empty()
+    }
+}
+
+impl dioxus::html::PointerInteraction for Click {
+    fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
+        None
+    }
+
+    fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
+        dioxus::html::input_data::MouseButtonSet::empty()
+    }
+}
+
+impl dioxus::html::HasMouseData for Click {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct Conv;
+
+impl dioxus::html::HtmlEventConverter for Conv {
+    fn convert_animation_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::AnimationData { panic!("unsupported") }
+    fn convert_before_input_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::BeforeInputData { panic!("unsupported") }
+    fn convert_cancel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData { panic!("unsupported") }
+    fn convert_clipboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ClipboardData { panic!("unsupported") }
+    fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
+    fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
+    fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
+    fn convert_form_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData { panic!("unsupported") }
+    fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
+    fn convert_keyboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData { panic!("unsupported") }
+    fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
+    fn convert_mounted_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData { panic!("unsupported") }
+    fn convert_mouse_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
+        let _ = e.downcast::<Click>().expect("click events carry click data");
+        dioxus::html::MouseData::new(Click)
+    }
+    fn convert_pointer_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData { panic!("unsupported") }
+    fn convert_resize_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData { panic!("unsupported") }
+    fn convert_scroll_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData { panic!("unsupported") }
+    fn convert_selection_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::SelectionData { panic!("unsupported") }
+    fn convert_toggle_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData { panic!("unsupported") }
+    fn convert_touch_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData { panic!("unsupported") }
+    fn convert_transition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TransitionData { panic!("unsupported") }
+    fn convert_visible_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::VisibleData { panic!("unsupported") }
+    fn convert_wheel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData { panic!("unsupported") }
+}
+
+fn install_clicks() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| dioxus::html::set_event_converter(Box::new(Conv)));
+}
+
+fn pump_live(dom: &mut VirtualDom, tree: &mut Tree) {
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        tree.apply(mutations);
+        if done {
+            break;
+        }
+    }
+}
+
+fn click_live(dom: &mut VirtualDom, tree: &Tree, needle: &str) {
+    install_clicks();
+    let id = tree.button_id(needle);
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(Click))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "click", event, id);
+}
+
+#[test]
+fn doc_record_acknowledge_pending_blocks_repeat_and_keyboard_resubmission() {
+    let fake = Fake::ack_blocked();
+    let keys = fake.ack_keys.clone();
+    let gate = fake.ack_gate.clone();
+    let mut dom = VirtualDom::new_with_props(doc_record_root, props(fake, "b1"));
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    pump_live(&mut dom, &mut tree);
+    assert!(tree.text_of(0).contains("Acknowledge delivery"), "{}", tree.text_of(0));
+    click_live(&mut dom, &tree, "Acknowledge delivery");
+    click_live(&mut dom, &tree, "Acknowledge delivery");
+    pump_live(&mut dom, &mut tree);
+    assert_eq!(keys.lock().unwrap().len(), 1);
+    let shown = tree.text_of(0);
+    assert!(shown.contains("Recording acknowledgement…"), "{shown}");
+    assert!(shown.contains("Recording…"), "{shown}");
+    assert!(!shown.contains("Acknowledge delivery"), "{shown}");
+    click_live(&mut dom, &tree, "Recording…");
+    click_live(&mut dom, &tree, "Recording…");
+    pump_live(&mut dom, &mut tree);
+    assert_eq!(keys.lock().unwrap().len(), 1);
+    assert!(tree.text_of(0).contains("Recording…"), "{}", tree.text_of(0));
+    gate.release();
+    pump_live(&mut dom, &mut tree);
+    let shown = tree.text_of(0);
+    assert!(shown.contains("Delivery outcome unknown"), "{shown}");
+    assert!(shown.contains("Try again"), "{shown}");
+    assert_eq!(keys.lock().unwrap().len(), 1);
+    click_live(&mut dom, &tree, "Try again");
+    click_live(&mut dom, &tree, "Try again");
+    pump_live(&mut dom, &mut tree);
+    let seen = keys.lock().unwrap().clone();
+    assert!(seen.len() >= 2, "{seen:?}");
+    assert!(seen[0].starts_with("ack-"), "{seen:?}");
+    assert!(seen.iter().all(|key| key == &seen[0]), "{seen:?}");
+    let before = seen.len();
+    click_live(&mut dom, &tree, "Try again");
+    pump_live(&mut dom, &mut tree);
+    let seen = keys.lock().unwrap().clone();
+    assert_eq!(seen.len(), before + 1, "{seen:?}");
+    assert!(seen.iter().all(|key| key == &seen[0]), "{seen:?}");
+}
+
+struct ActorState {
+    stamp: String,
+    customers: Vec<Customer>,
+    fail: Option<CustomerError>,
+    timeline: String,
+    list_calls: Vec<String>,
+    record_calls: Vec<(String, String)>,
+}
+
+struct ActorPort {
+    state: Arc<Mutex<ActorState>>,
+    gate: Arc<AckGate>,
+}
+
+impl CustomerPort for ActorPort {
+    fn list_customers<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, CustomerPage> {
+        let (stamp, customers, fail) = {
+            let state = self.state.lock().unwrap();
+            (
+                state.stamp.clone(),
+                state.customers.clone(),
+                state.fail.clone(),
+            )
+        };
+        self.state.lock().unwrap().list_calls.push(stamp);
+        let gate = self.gate.clone();
+        Box::pin(async move {
+            poll_fn(move |cx| {
+                if gate.open.load(Ordering::SeqCst) {
+                    Poll::Ready(())
+                } else {
+                    *gate.waker.lock().unwrap() = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            })
+            .await;
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(CustomerPage {
+                    items: customers,
+                    next_cursor: None,
+                }),
+            }
+        })
+    }
+
+    fn get_customer<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TimelinePage>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn get_customer_page<'a>(
+        &'a self,
+        id: &'a str,
+        _cursor: Option<&'a str>,
+    ) -> Fut<'a, Option<TimelineDetail>> {
+        let (stamp, name, title) = {
+            let state = self.state.lock().unwrap();
+            (
+                state.stamp.clone(),
+                state
+                    .customers
+                    .first()
+                    .map(|customer| customer.name.clone())
+                    .unwrap_or_default(),
+                state.timeline.clone(),
+            )
+        };
+        self.state
+            .lock()
+            .unwrap()
+            .record_calls
+            .push((id.to_owned(), stamp));
+        Box::pin(async move {
+            Ok(Some(TimelineDetail {
+                customer: Customer {
+                    id: id.to_owned(),
+                    name,
+                    code: "ACM-1".to_owned(),
+                },
+                items: vec![TimelineItem {
+                    id: "t1".to_owned(),
+                    source_id: "s1".to_owned(),
+                    source_type: "order".to_owned(),
+                    title,
+                    status: "open".to_owned(),
+                    version: 1,
+                    at: 1,
+                    href: "/orders/o1".to_owned(),
+                }],
+                has_more: false,
+                coverage: vec!["orders".to_owned()],
+                limitations: "Visible history only".to_owned(),
+                next_cursor: None,
+            }))
+        })
+    }
+
+    fn list_docs<'a>(&'a self) -> Fut<'a, DocPage> {
+        Box::pin(async move { Ok(DocPage { items: Vec::new() }) })
+    }
+
+    fn get_doc<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn active_organization(&self) -> Option<String> {
+        Some("org1".to_owned())
+    }
+
+    fn scope_stamp(&self) -> String {
+        self.state.lock().unwrap().stamp.clone()
+    }
+}
+
+fn pump_collect(dom: &mut VirtualDom, tree: &mut Tree, seen: &mut Rendered) {
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect(seen, &mutations);
+        tree.apply(mutations);
+        if done {
+            break;
+        }
+    }
+}
+
+fn actor_switch_run(fail_old: bool) -> (VirtualDom, Tree, Rendered, Arc<ActorPort>) {
+    let gate = Arc::new(AckGate::default());
+    let actor = Arc::new(ActorPort {
+        state: Arc::new(Mutex::new(ActorState {
+            stamp: "actor-old".to_owned(),
+            customers: vec![Customer {
+                id: "c1".to_owned(),
+                name: "Old Actor Customer".to_owned(),
+                code: "OLD-1".to_owned(),
+            }],
+            fail: fail_old.then(|| {
+                CustomerError::Unavailable("Old actor error marker".to_owned())
+            }),
+            timeline: "Old actor timeline".to_owned(),
+            list_calls: Vec::new(),
+            record_calls: Vec::new(),
+        })),
+        gate: gate.clone(),
+    });
+    let port: Arc<dyn CustomerPort> = actor.clone();
+    let mut dom = VirtualDom::new_with_props(
+        customer_list_root,
+        RootProps {
+            port: Port(port),
+            holding_slug: "acme".to_owned(),
+            id: String::new(),
+        },
+    );
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    pump_live(&mut dom, &mut tree);
+    let pending = tree.text_of(0);
+    assert!(pending.contains("Loading…"), "{pending}");
+    assert!(!pending.contains("Old Actor Customer"), "{pending}");
+    assert!(!pending.contains("New Actor Customer"), "{pending}");
+    {
+        let mut state = actor.state.lock().unwrap();
+        state.stamp = "actor-new".to_owned();
+        state.customers = vec![Customer {
+            id: "c1".to_owned(),
+            name: "New Actor Customer".to_owned(),
+            code: "NEW-1".to_owned(),
+        }];
+        state.fail = None;
+        state.timeline = "New actor timeline".to_owned();
+    }
+    gate.release();
+    let mut seen = Rendered::default();
+    pump_collect(&mut dom, &mut tree, &mut seen);
+    (dom, tree, seen, actor)
+}
+
+fn assert_actor_switch_settled(tree: &Tree, seen: &Rendered) {
+    let shown = tree.text_of(0);
+    assert!(shown.contains("New Actor Customer"), "{shown}");
+    assert!(!shown.contains("Old Actor Customer"), "{shown}");
+    assert!(!shown.contains("Old actor error marker"), "{shown}");
+    assert!(seen.has("New Actor Customer"), "{:?}", seen.short_texts());
+    assert!(!seen.has("Old Actor Customer"), "{:?}", seen.short_texts());
+    assert!(
+        !seen.has("Old actor error marker"),
+        "{:?}",
+        seen.short_texts()
+    );
+}
+
+#[test]
+fn customer_list_rejects_old_actor_content_after_actor_switch() {
+    let (mut dom, mut tree, seen, actor) = actor_switch_run(false);
+    assert_actor_switch_settled(&tree, &seen);
+    click_live(&mut dom, &tree, "New Actor Customer");
+    pump_live(&mut dom, &mut tree);
+    let shown = tree.text_of(0);
+    assert!(shown.contains("New actor timeline"), "{shown}");
+    assert!(!shown.contains("Old actor timeline"), "{shown}");
+    let state = actor.state.lock().unwrap();
+    assert_eq!(state.list_calls.first().map(String::as_str), Some("actor-old"));
+    assert_eq!(
+        state.list_calls.last().map(String::as_str),
+        Some("actor-new")
+    );
+    assert!(!state.record_calls.is_empty(), "{:?}", state.record_calls);
+    assert!(
+        state
+            .record_calls
+            .iter()
+            .all(|(id, stamp)| id == "c1" && stamp == "actor-new"),
+        "{:?}",
+        state.record_calls
+    );
+}
+
+#[test]
+fn customer_list_rejects_old_actor_error_after_actor_switch() {
+    let (mut dom, mut tree, seen, actor) = actor_switch_run(true);
+    assert_actor_switch_settled(&tree, &seen);
+    click_live(&mut dom, &tree, "New Actor Customer");
+    pump_live(&mut dom, &mut tree);
+    let shown = tree.text_of(0);
+    assert!(shown.contains("New actor timeline"), "{shown}");
+    assert!(!shown.contains("Old actor timeline"), "{shown}");
+    let state = actor.state.lock().unwrap();
+    assert!(
+        state
+            .record_calls
+            .iter()
+            .all(|(id, stamp)| id == "c1" && stamp == "actor-new"),
+        "{:?}",
+        state.record_calls
+    );
+}
+
+struct OrgSwitchState {
+    active: String,
+    timeline_calls: Vec<(String, String)>,
+    switch_calls: Vec<String>,
+}
+
+struct OrgSwitchPort {
+    state: Arc<Mutex<OrgSwitchState>>,
+    gate: Arc<AckGate>,
+}
+
+fn org_customer(org: &str) -> (Customer, &'static str) {
+    if org == "org2" {
+        (
+            Customer {
+                id: "c1".to_owned(),
+                name: "Beta Customer".to_owned(),
+                code: "BETA-2".to_owned(),
+            },
+            "New-org timeline",
+        )
+    } else {
+        (
+            Customer {
+                id: "c1".to_owned(),
+                name: "Stale Alpha Customer".to_owned(),
+                code: "ALPHA-1".to_owned(),
+            },
+            "Old-org timeline",
+        )
+    }
+}
+
+impl CustomerPort for OrgSwitchPort {
+    fn list_customers<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, CustomerPage> {
+        Box::pin(async move {
+            Ok(CustomerPage {
+                items: Vec::new(),
+                next_cursor: None,
+            })
+        })
+    }
+
+    fn get_customer<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TimelinePage>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn get_customer_page<'a>(
+        &'a self,
+        id: &'a str,
+        _cursor: Option<&'a str>,
+    ) -> Fut<'a, Option<TimelineDetail>> {
+        let gate = self.gate.clone();
+        let state = self.state.clone();
+        Box::pin(async move {
+            let org = state.lock().unwrap().active.clone();
+            state
+                .lock()
+                .unwrap()
+                .timeline_calls
+                .push((id.to_owned(), org.clone()));
+            if org == "org1" {
+                poll_fn(move |cx| {
+                    if gate.open.load(Ordering::SeqCst) {
+                        Poll::Ready(())
+                    } else {
+                        *gate.waker.lock().unwrap() = Some(cx.waker().clone());
+                        Poll::Pending
+                    }
+                })
+                .await;
+            }
+            let (customer, title) = org_customer(&org);
+            Ok(Some(TimelineDetail {
+                customer,
+                items: vec![TimelineItem {
+                    id: "t1".to_owned(),
+                    source_id: "s1".to_owned(),
+                    source_type: "order".to_owned(),
+                    title: title.to_owned(),
+                    status: "open".to_owned(),
+                    version: 1,
+                    at: 1,
+                    href: "/orders/o1".to_owned(),
+                }],
+                has_more: false,
+                coverage: vec!["orders".to_owned()],
+                limitations: "Visible history only".to_owned(),
+                next_cursor: None,
+            }))
+        })
+    }
+
+    fn list_docs<'a>(&'a self) -> Fut<'a, DocPage> {
+        Box::pin(async move { Ok(DocPage { items: Vec::new() }) })
+    }
+
+    fn get_doc<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn list_organizations<'a>(&'a self) -> Fut<'a, OrgList> {
+        let active = self.state.lock().unwrap().active.clone();
+        Box::pin(async move {
+            Ok(OrgList {
+                items: vec![
+                    OrgChoice {
+                        id: "org1".to_owned(),
+                        slug: "alpha".to_owned(),
+                        name: "Alpha Org".to_owned(),
+                    },
+                    OrgChoice {
+                        id: "org2".to_owned(),
+                        slug: "beta".to_owned(),
+                        name: "Beta Org".to_owned(),
+                    },
+                ],
+                active_id: Some(active),
+            })
+        })
+    }
+
+    fn active_organization(&self) -> Option<String> {
+        Some(self.state.lock().unwrap().active.clone())
+    }
+
+    fn switch_organization<'a>(&'a self, org_id: &'a str, _key: &'a str) -> Fut<'a, OrgSwitch> {
+        let state = self.state.clone();
+        let org_id = org_id.to_owned();
+        Box::pin(async move {
+            {
+                let mut locked = state.lock().unwrap();
+                locked.switch_calls.push(org_id.clone());
+                locked.active = org_id.clone();
+            }
+            Ok(OrgSwitch {
+                organization_id: org_id,
+            })
+        })
+    }
+
+    fn list_notes<'a>(&'a self, customer_id: &'a str) -> Fut<'a, NotesView> {
+        let org = self.state.lock().unwrap().active.clone();
+        let (customer, _) = org_customer(&org);
+        let body = if org == "org2" {
+            "Beta-only note"
+        } else {
+            "Alpha-only note"
+        };
+        Box::pin(async move {
+            Ok(NotesView {
+                customer: NoteSource {
+                    id: customer_id.to_owned(),
+                    name: customer.name,
+                    code: customer.code,
+                    version: 1,
+                },
+                order: None,
+                notes: vec![NoteRow {
+                    id: "n1".to_owned(),
+                    customer_id: customer_id.to_owned(),
+                    order_id: None,
+                    channel: "phone".to_owned(),
+                    occurred_at: 1_700_000_000_000,
+                    body: body.to_owned(),
+                    status: "active".to_owned(),
+                    version: 1,
+                    created_by: "u1".to_owned(),
+                    created_at: 1_700_000_000_000,
+                    updated_at: 1_700_000_000_000,
+                    can_change: true,
+                }],
+                history: Vec::new(),
+                can_create: true,
+            })
+        })
+    }
+}
+
+#[test]
+fn customer_record_switches_org_while_timeline_pending_denies_stale_and_clears_previous() {
+    let gate = Arc::new(AckGate::default());
+    let state = Arc::new(Mutex::new(OrgSwitchState {
+        active: "org1".to_owned(),
+        timeline_calls: Vec::new(),
+        switch_calls: Vec::new(),
+    }));
+    let org_port: Arc<dyn CustomerPort> = Arc::new(OrgSwitchPort {
+        state: state.clone(),
+        gate: gate.clone(),
+    });
+    let mut dom = VirtualDom::new_with_props(
+        customer_record_root,
+        RootProps {
+            port: Port(org_port),
+            holding_slug: "acme".to_owned(),
+            id: "c1".to_owned(),
+        },
+    );
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    pump_live(&mut dom, &mut tree);
+    let pending = tree.text_of(0);
+    assert!(pending.contains("Loading…"), "{pending}");
+    assert!(pending.contains("Current organization"), "{pending}");
+    assert!(pending.contains("Beta Org"), "{pending}");
+    assert!(!pending.contains("Stale Alpha Customer"), "{pending}");
+    assert!(!pending.contains("Old-org timeline"), "{pending}");
+    assert!(!pending.contains("Beta Customer"), "{pending}");
+    click_live(&mut dom, &tree, "Beta Org");
+    pump_live(&mut dom, &mut tree);
+    let switched = tree.text_of(0);
+    assert!(switched.contains("Beta Customer"), "{switched}");
+    assert!(switched.contains("New-org timeline"), "{switched}");
+    assert!(!switched.contains("Stale Alpha Customer"), "{switched}");
+    assert!(!switched.contains("Old-org timeline"), "{switched}");
+    assert!(!switched.contains("ALPHA-1"), "{switched}");
+    assert!(!switched.contains("Alpha-only note"), "{switched}");
+    let mut seen = Rendered::default();
+    gate.release();
+    pump_collect(&mut dom, &mut tree, &mut seen);
+    let shown = tree.text_of(0);
+    assert!(shown.contains("Beta Customer"), "{shown}");
+    assert!(shown.contains("New-org timeline"), "{shown}");
+    assert!(shown.contains("Beta-only note"), "{shown}");
+    assert!(!shown.contains("Stale Alpha Customer"), "{shown}");
+    assert!(!shown.contains("Old-org timeline"), "{shown}");
+    assert!(!shown.contains("ALPHA-1"), "{shown}");
+    assert!(!shown.contains("Alpha-only note"), "{shown}");
+    assert!(
+        !seen.has("Stale Alpha Customer"),
+        "{:?}",
+        seen.short_texts()
+    );
+    assert!(!seen.has("Old-org timeline"), "{:?}", seen.short_texts());
+    let locked = state.lock().unwrap();
+    assert!(
+        !locked.switch_calls.is_empty()
+            && locked.switch_calls.iter().all(|org| org == "org2"),
+        "{:?}",
+        locked.switch_calls
+    );
+    assert_eq!(
+        locked.timeline_calls.first().map(|(_, org)| org.as_str()),
+        Some("org1")
+    );
+    assert!(
+        locked
+            .timeline_calls
+            .iter()
+            .all(|(id, _)| id == "c1"),
+        "{:?}",
+        locked.timeline_calls
+    );
+    assert!(
+        locked.timeline_calls.iter().any(|(_, org)| org == "org2"),
+        "{:?}",
+        locked.timeline_calls
+    );
 }

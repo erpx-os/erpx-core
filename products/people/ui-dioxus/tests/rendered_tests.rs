@@ -1,17 +1,25 @@
-use std::sync::Arc;
+use std::any::Any;
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll, Waker};
 
-use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId};
 use dioxus::prelude::*;
 use erpx_people_product_ui::port::{
     BenefitDependent, BenefitDetail, BenefitDetailElection, BenefitElection, BenefitEvent,
     BenefitPlan, BenefitWindow, BenefitWorkspace, Fut, LeaveBalance, LeaveHoliday, LeaveItem,
     LeaveSummary, OvertimeDetails, OvertimeItem, OvertimePage, PayslipComponent, PayslipDetail,
     PayslipItem, PayslipPage, PeopleError, PeoplePort, Person, PersonPage, PersonProfile,
-    ProfileFields, Run, RunPage,
+    PersonSave, PersonSaved, ProfileFields, Run, RunPage,
 };
 use erpx_people_product_ui::screens::{
-    BenefitRecord, BenefitsList, LeaveList, MyBenefitsList, OvertimeList, PayslipList,
-    PayslipRecord, PeopleHome, PersonList, PersonRecord, RunList, RunPayslipList, RunRecord,
+    BenefitRecord, BenefitRecordSection, BenefitsList, LeaveList, MyBenefitsList, OvertimeList,
+    PayslipList, PayslipRecord, PeopleHome, PersonCreate, PersonList, PersonRecord, RunList,
+    RunPayslipList, RunRecord, benefit_record_list_path, benefit_record_section_ok,
 };
 
 #[derive(Clone)]
@@ -39,6 +47,23 @@ impl PartialEq for R {
     }
 }
 
+#[derive(Clone)]
+struct S {
+    port: Arc<dyn PeoplePort>,
+    slug: String,
+    id: String,
+    section: String,
+}
+
+impl PartialEq for S {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.port, &other.port)
+            && self.slug == other.slug
+            && self.id == other.id
+            && self.section == other.section
+    }
+}
+
 fn lp(fake: Fake) -> P {
     P {
         port: Arc::new(fake),
@@ -51,6 +76,15 @@ fn rp(fake: Fake, id: &str) -> R {
         port: Arc::new(fake),
         slug: "acme".to_owned(),
         id: id.to_owned(),
+    }
+}
+
+fn sp(fake: Fake, id: &str, section: &str) -> S {
+    S {
+        port: Arc::new(fake),
+        slug: "acme".to_owned(),
+        id: id.to_owned(),
+        section: section.to_owned(),
     }
 }
 
@@ -104,6 +138,10 @@ fn my_benefits(p: P) -> Element {
 
 fn benefit(p: R) -> Element {
     BenefitRecord(p.port, p.slug, p.id)
+}
+
+fn benefit_section(p: S) -> Element {
+    BenefitRecordSection(p.port, p.slug, p.id, p.section)
 }
 
 #[derive(Default)]
@@ -464,6 +502,47 @@ fn sample_overtime() -> OvertimeItem {
     }
 }
 
+#[derive(Default)]
+struct Gate {
+    open: Mutex<bool>,
+    waker: Mutex<Option<Waker>>,
+}
+
+impl Gate {
+    fn open(&self) {
+        *self.open.lock().expect("gate lock") = true;
+        if let Some(wake) = self.waker.lock().expect("gate lock").take() {
+            wake.wake();
+        }
+    }
+}
+
+struct GateWait {
+    gate: Arc<Gate>,
+}
+
+impl Future for GateWait {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if *self.gate.open.lock().expect("gate lock") {
+            return Poll::Ready(());
+        }
+        *self.gate.waker.lock().expect("gate lock") = Some(cx.waker().clone());
+        if *self.gate.open.lock().expect("gate lock") {
+            return Poll::Ready(());
+        }
+        Poll::Pending
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CreateOutcome {
+    Saved,
+    Unavailable,
+    Pending,
+}
+
 struct Fake {
     people: Vec<Person>,
     runs: Vec<Run>,
@@ -472,7 +551,14 @@ struct Fake {
     overtime: Vec<OvertimeItem>,
     benefits: BenefitWorkspace,
     benefit_detail: BenefitDetail,
+    benefit_detail2: Option<BenefitDetail>,
+    benefit_detail_fail: Option<PeopleError>,
     fail: Option<PeopleError>,
+    create_calls: Arc<AtomicUsize>,
+    create_outcome: CreateOutcome,
+    list_gate: Option<Arc<Gate>>,
+    list_calls: Arc<AtomicUsize>,
+    benefit_detail_calls: Arc<AtomicUsize>,
 }
 
 impl Fake {
@@ -530,7 +616,14 @@ impl Fake {
                 purchase: None,
             },
             benefit_detail: sample_benefit_detail(),
+            benefit_detail2: None,
+            benefit_detail_fail: None,
             fail: None,
+            create_calls: Arc::new(AtomicUsize::new(0)),
+            create_outcome: CreateOutcome::Saved,
+            list_gate: None,
+            list_calls: Arc::new(AtomicUsize::new(0)),
+            benefit_detail_calls: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -602,9 +695,24 @@ impl Fake {
 
 impl PeoplePort for Fake {
     fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
-        self.ready(PersonPage {
-            items: self.people.clone(),
-        })
+        self.list_calls.fetch_add(1, Ordering::SeqCst);
+        match &self.list_gate {
+            Some(gate) => {
+                let gate = gate.clone();
+                let fail = self.fail.clone();
+                let people = self.people.clone();
+                Box::pin(async move {
+                    GateWait { gate }.await;
+                    match fail {
+                        Some(error) => Err(error),
+                        None => Ok(PersonPage { items: people }),
+                    }
+                })
+            }
+            None => self.ready(PersonPage {
+                items: self.people.clone(),
+            }),
+        }
     }
 
     fn get_person<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Person>> {
@@ -732,8 +840,19 @@ impl PeoplePort for Fake {
     }
 
     fn get_benefit_detail<'a>(&'a self, id: &'a str) -> Fut<'a, BenefitDetail> {
+        self.benefit_detail_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(error) = &self.benefit_detail_fail {
+            let error = error.clone();
+            return Box::pin(async move { Err(error) });
+        }
         if self.benefit_detail.election.id == id {
             self.ready(self.benefit_detail.clone())
+        } else if self
+            .benefit_detail2
+            .as_ref()
+            .is_some_and(|detail| detail.election.id == id)
+        {
+            self.ready(self.benefit_detail2.clone().expect("checked detail"))
         } else {
             let fail = self.fail.clone();
             Box::pin(async move {
@@ -742,6 +861,22 @@ impl PeoplePort for Fake {
                     None => Err(PeopleError::NotFound),
                 }
             })
+        }
+    }
+
+    fn create_person<'a>(&'a self, _req: &'a PersonSave, _key: &'a str) -> Fut<'a, PersonSaved> {
+        self.create_calls.fetch_add(1, Ordering::SeqCst);
+        match self.create_outcome {
+            CreateOutcome::Saved => self.ready(PersonSaved {
+                id: "person-new".to_owned(),
+                version: 1,
+            }),
+            CreateOutcome::Unavailable => Box::pin(async move {
+                Err(PeopleError::Unavailable("people store is down".to_owned()))
+            }),
+            CreateOutcome::Pending => {
+                Box::pin(std::future::pending::<Result<PersonSaved, PeopleError>>())
+            }
         }
     }
 }
@@ -1141,6 +1276,1000 @@ fn benefit_record_not_found_renders_error() {
     assert_has(&rendered, "Benefit election");
     assert_has(&rendered, "That record was not found.");
     assert_lacks(&rendered, "create · elected · user-1 · Elect coverage");
+}
+
+#[test]
+fn benefit_record_denied_role_suppresses_sensitive_actions() {
+    let authorized = render(benefit, rp(Fake::sample(), "election-1"));
+    assert_has(&authorized, "Available actions:");
+    assert_has(&authorized, "Submit election");
+    assert_has(&authorized, "Cancel");
+    let mut denied = Fake::sample();
+    denied.benefit_detail.can_write = false;
+    denied.benefit_detail.can_review = false;
+    denied.benefit_detail.is_owner = false;
+    let rendered = render(benefit, rp(denied, "election-1"));
+    assert_has(&rendered, "Health Plus");
+    assert_lacks(&rendered, "Available actions:");
+    assert_lacks(&rendered, "Submit election");
+    assert_lacks(&rendered, "Cancel");
+}
+
+#[test]
+fn benefit_record_stale_roles_suppress_matching_actions() {
+    let mut non_owner = Fake::sample();
+    non_owner.benefit_detail.is_owner = false;
+    let rendered = render(benefit, rp(non_owner, "election-1"));
+    assert_has(&rendered, "Available actions:");
+    assert_has(&rendered, "Cancel");
+    assert_lacks(&rendered, "Submit election");
+    let mut non_reviewer = Fake::sample();
+    non_reviewer.benefit_detail.can_review = false;
+    let rendered = render(benefit, rp(non_reviewer, "election-1"));
+    assert_has(&rendered, "Available actions:");
+    assert_has(&rendered, "Submit election");
+    assert_lacks(&rendered, "Cancel");
+}
+
+#[test]
+fn benefits_list_denied_role_suppresses_sensitive_actions() {
+    let authorized = render(benefits, lp(Fake::sample()));
+    assert_has(&authorized, "Retire plan");
+    assert_has(&authorized, "Close window");
+    assert_has(&authorized, "Reject");
+    assert_has(&authorized, "Choose a published plan");
+    assert_has(&authorized, "Add dependent");
+    let mut denied = Fake::sample();
+    denied.benefits.can_write = false;
+    denied.benefits.can_review = false;
+    let rendered = render(benefits, lp(denied));
+    assert_has(&rendered, "Health Plus");
+    assert_has(&rendered, "Ada Junior");
+    assert_lacks(&rendered, "Retire plan");
+    assert_lacks(&rendered, "Close window");
+    assert_lacks(&rendered, "Reject");
+    assert_lacks(&rendered, "Choose a published plan");
+    assert_lacks(&rendered, "Add dependent");
+    let mut stale_reviewer = Fake::sample();
+    stale_reviewer.benefits.can_review = false;
+    let rendered = render(benefits, lp(stale_reviewer));
+    assert_lacks(&rendered, "Retire plan");
+    assert_lacks(&rendered, "Close window");
+    assert_lacks(&rendered, "Reject");
+    assert_has(&rendered, "Choose a published plan");
+    assert_has(&rendered, "Add dependent");
+}
+
+#[test]
+fn benefit_record_unauthorized_suppresses_record_and_actions() {
+    let rendered = render(
+        benefit,
+        rp(Fake::failing(PeopleError::Unauthorized), "election-1"),
+    );
+    assert_has(
+        &rendered,
+        "Sign-in required — your session has expired. Sign in again, then try again.",
+    );
+    assert_lacks(&rendered, "Health Plus");
+    assert_lacks(&rendered, "Ada Lovelace");
+    assert_lacks(&rendered, "500.00 THB");
+    assert_lacks(&rendered, "800.00 THB");
+    assert_lacks(&rendered, "Submit election");
+    assert_lacks(&rendered, "Available actions:");
+    assert_lacks(&rendered, "Elect coverage");
+}
+
+#[test]
+fn payslip_record_unauthorized_suppresses_record_and_download() {
+    let rendered = render(
+        payslip,
+        rp(Fake::failing(PeopleError::Unauthorized), "payslip-1"),
+    );
+    assert_has(
+        &rendered,
+        "Sign-in required — your session has expired. Sign in again, then try again.",
+    );
+    assert_lacks(&rendered, "Ada Lovelace");
+    assert_lacks(&rendered, "900.00 THB");
+    assert_lacks(&rendered, "Download issued payslip");
+}
+
+#[test]
+fn person_record_unauthorized_suppresses_detail_and_profile_action() {
+    let authorized = render(person, rp(Fake::sample(), "person-1"));
+    assert_has(&authorized, "Ada Lovelace");
+    assert_has(&authorized, "ada@example.test");
+    assert_has(&authorized, "View full profile");
+    let rendered = render(
+        person,
+        rp(Fake::failing(PeopleError::Unauthorized), "person-1"),
+    );
+    assert_has(
+        &rendered,
+        "Sign-in required — your session has expired. Sign in again, then try again.",
+    );
+    assert_lacks(&rendered, "Ada Lovelace");
+    assert_lacks(&rendered, "ada@example.test");
+    assert_lacks(&rendered, "View full profile");
+}
+
+struct El {
+    tag: String,
+    text: String,
+    attrs: Vec<(String, String)>,
+    kids: Vec<usize>,
+    parent: Option<usize>,
+}
+
+struct Tree {
+    els: Vec<El>,
+    by_id: HashMap<usize, usize>,
+    stack: Vec<usize>,
+}
+
+impl Tree {
+    fn new() -> Self {
+        Self {
+            els: vec![El {
+                tag: String::new(),
+                text: String::new(),
+                attrs: Vec::new(),
+                kids: Vec::new(),
+                parent: None,
+            }],
+            by_id: HashMap::from([(0, 0)]),
+            stack: Vec::new(),
+        }
+    }
+
+    fn top(&self) -> usize {
+        *self.stack.last().expect("mutation stack")
+    }
+
+    fn detach(&mut self, idx: usize) {
+        if let Some(parent) = self.els[idx].parent.take() {
+            self.els[parent].kids.retain(|kid| *kid != idx);
+        }
+    }
+
+    fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+        for (offset, item) in items.iter().enumerate() {
+            self.detach(*item);
+            self.els[*item].parent = Some(parent);
+            self.els[parent].kids.insert(at + offset, *item);
+        }
+    }
+
+    fn clone_sub(&mut self, idx: usize) -> usize {
+        let src = &self.els[idx];
+        let copy = El {
+            tag: src.tag.clone(),
+            text: src.text.clone(),
+            attrs: src.attrs.clone(),
+            kids: Vec::new(),
+            parent: None,
+        };
+        let at = self.els.len();
+        self.els.push(copy);
+        let kids = self.els[idx].kids.clone();
+        for kid in kids {
+            let kid_copy = self.clone_sub(kid);
+            self.els[kid_copy].parent = Some(at);
+            self.els[at].kids.push(kid_copy);
+        }
+        at
+    }
+
+    fn apply(&mut self, mutations: Mutations) {
+        for edit in mutations.edits {
+            match edit {
+                Mutation::PushId { id } => {
+                    let node = self.by_id[&id.raw()];
+                    self.stack.push(node);
+                }
+                Mutation::SetId { id } => {
+                    let node = self.top();
+                    self.by_id.insert(id.raw(), node);
+                }
+                Mutation::Child { index } => {
+                    let parent = self.top();
+                    let kid = self.els[parent].kids[index];
+                    *self.stack.last_mut().expect("mutation stack") = kid;
+                }
+                Mutation::Pop => {
+                    self.stack.pop();
+                }
+                Mutation::CreateElement { tag, .. } => {
+                    let at = self.els.len();
+                    self.els.push(El {
+                        tag,
+                        text: String::new(),
+                        attrs: Vec::new(),
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::CreateText { value } => {
+                    let at = self.els.len();
+                    self.els.push(El {
+                        tag: String::new(),
+                        text: value,
+                        attrs: Vec::new(),
+                        kids: Vec::new(),
+                        parent: None,
+                    });
+                    self.stack.push(at);
+                }
+                Mutation::Clone => {
+                    let node = self.top();
+                    let copy = self.clone_sub(node);
+                    *self.stack.last_mut().expect("mutation stack") = copy;
+                }
+                Mutation::AppendChildren { m } => {
+                    let parent_at = self.stack.len() - m - 1;
+                    let parent = self.stack[parent_at];
+                    let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                    let at = self.els[parent].kids.len();
+                    self.insert(parent, at, &items);
+                }
+                Mutation::ReplaceWith { m } => {
+                    let target_at = self.stack.len() - m - 1;
+                    let target = self.stack[target_at];
+                    let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                    self.stack.pop();
+                    if let Some(parent) = self.els[target].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == target)
+                            .expect("replace target");
+                        self.detach(target);
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertAfter { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor")
+                            + 1;
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertBefore { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor");
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::SetAttribute { name, value, .. } => {
+                    let node = self.top();
+                    let text = match value {
+                        AttributeValue::Text(found) => Some(found),
+                        AttributeValue::Int(found) => Some(found.to_string()),
+                        AttributeValue::Float(found) => Some(found.to_string()),
+                        AttributeValue::Bool(found) => Some(found.to_string()),
+                        AttributeValue::None | AttributeValue::Any(_) | AttributeValue::Listener(_) => None,
+                    };
+                    self.els[node].attrs.retain(|(key, _)| *key != name);
+                    if let Some(text) = text {
+                        self.els[node].attrs.push((name, text));
+                    }
+                }
+                Mutation::SetText { value } => {
+                    let node = self.top();
+                    self.els[node].text = value;
+                }
+                Mutation::NewEventListener { .. } | Mutation::RemoveEventListener { .. } => {}
+                Mutation::Remove => {
+                    if let Some(node) = self.stack.pop() {
+                        self.detach(node);
+                    }
+                }
+            }
+        }
+    }
+
+    fn text_of(&self, idx: usize) -> String {
+        let mut text = self.els[idx].text.clone();
+        for kid in self.els[idx].kids.clone() {
+            text.push_str(&self.text_of(kid));
+        }
+        text
+    }
+
+    fn live(&self) -> Vec<usize> {
+        fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+            out.push(idx);
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, out);
+            }
+        }
+        let mut live = Vec::new();
+        walk(self, 0, &mut live);
+        live
+    }
+
+    fn id_of(&self, node: usize) -> ElementId {
+        self.by_id
+            .iter()
+            .find(|(_, found)| **found == node)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+            .expect("element id")
+    }
+
+    fn button_id(&self, label: &str) -> ElementId {
+        let node = self
+            .live()
+            .into_iter()
+            .find(|idx| self.els[*idx].tag == "button" && self.text_of(*idx).trim() == label)
+            .expect("button element");
+        self.id_of(node)
+    }
+
+    fn input_id(&self, attr: &str) -> ElementId {
+        let node = self
+            .live()
+            .into_iter()
+            .find(|idx| {
+                self.els[*idx].tag == "input"
+                    && self.els[*idx]
+                        .attrs
+                        .iter()
+                        .any(|(name, value)| name == "id" && value == attr)
+            })
+            .expect("input element");
+        self.id_of(node)
+    }
+
+    fn section_text(&self, label: &str) -> String {
+        let node = self.live().into_iter().find(|idx| {
+            self.els[*idx].tag == "section"
+                && self.els[*idx].attrs.iter().any(|(name, value)| {
+                    (name == "aria-label" || name == "aria_label") && value == label
+                })
+        });
+        match node {
+            Some(idx) => self.text_of(idx),
+            None => String::new(),
+        }
+    }
+}
+
+struct FormText {
+    value: String,
+}
+
+impl dioxus::html::HasFileData for FormText {
+    fn files(&self) -> Vec<dioxus::html::FileData> {
+        Vec::new()
+    }
+}
+
+impl dioxus::html::HasFormData for FormText {
+    fn value(&self) -> String {
+        self.value.clone()
+    }
+
+    fn valid(&self) -> bool {
+        true
+    }
+
+    fn values(&self) -> Vec<(String, dioxus::html::FormValue)> {
+        vec![(
+            "value".to_owned(),
+            dioxus::html::FormValue::Text(self.value.clone()),
+        )]
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct Click;
+
+impl dioxus::html::InteractionLocation for Click {
+    fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
+        dioxus::html::geometry::ClientPoint::new(0.0, 0.0)
+    }
+
+    fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
+        dioxus::html::geometry::ScreenPoint::new(0.0, 0.0)
+    }
+
+    fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
+        dioxus::html::geometry::PagePoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::InteractionElementOffset for Click {
+    fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
+        dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
+    }
+}
+
+impl dioxus::html::ModifiersInteraction for Click {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        dioxus::html::Modifiers::empty()
+    }
+}
+
+impl dioxus::html::PointerInteraction for Click {
+    fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
+        None
+    }
+
+    fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
+        dioxus::html::input_data::MouseButtonSet::empty()
+    }
+}
+
+impl dioxus::html::HasMouseData for Click {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct KeyData {
+    key: dioxus::html::Key,
+    code: dioxus::html::Code,
+}
+
+impl dioxus::html::ModifiersInteraction for KeyData {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        dioxus::html::Modifiers::empty()
+    }
+}
+
+impl dioxus::html::HasKeyboardData for KeyData {
+    fn key(&self) -> dioxus::html::Key {
+        self.key.clone()
+    }
+
+    fn code(&self) -> dioxus::html::Code {
+        self.code
+    }
+
+    fn location(&self) -> dioxus::html::Location {
+        dioxus::html::Location::Standard
+    }
+
+    fn is_auto_repeating(&self) -> bool {
+        false
+    }
+
+    fn is_composing(&self) -> bool {
+        false
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct Conv;
+
+impl dioxus::html::HtmlEventConverter for Conv {
+    fn convert_animation_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::AnimationData { panic!("unsupported") }
+    fn convert_before_input_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::BeforeInputData { panic!("unsupported") }
+    fn convert_cancel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData { panic!("unsupported") }
+    fn convert_clipboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ClipboardData { panic!("unsupported") }
+    fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
+    fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
+    fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
+    fn convert_form_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData {
+        let data = e.downcast::<FormText>().expect("form text events carry text");
+        dioxus::html::FormData::new(FormText {
+            value: data.value.clone(),
+        })
+    }
+    fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
+    fn convert_keyboard_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData {
+        let data = e.downcast::<KeyData>().expect("key events carry key data");
+        dioxus::html::KeyboardData::new(KeyData {
+            key: data.key.clone(),
+            code: data.code,
+        })
+    }
+    fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
+    fn convert_mounted_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData { panic!("unsupported") }
+    fn convert_mouse_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
+        let _ = e.downcast::<Click>().expect("click events carry click data");
+        dioxus::html::MouseData::new(Click)
+    }
+    fn convert_pointer_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData { panic!("unsupported") }
+    fn convert_resize_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData { panic!("unsupported") }
+    fn convert_scroll_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData { panic!("unsupported") }
+    fn convert_selection_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::SelectionData { panic!("unsupported") }
+    fn convert_toggle_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData { panic!("unsupported") }
+    fn convert_touch_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData { panic!("unsupported") }
+    fn convert_transition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TransitionData { panic!("unsupported") }
+    fn convert_visible_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::VisibleData { panic!("unsupported") }
+    fn convert_wheel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData { panic!("unsupported") }
+}
+
+fn install_converter() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| dioxus::html::set_event_converter(Box::new(Conv)));
+}
+
+fn person_create_root(p: P) -> Element {
+    PersonCreate(p.port.clone(), Callback::new(move |_: ()| {}))
+}
+
+struct CreateLive {
+    dom: VirtualDom,
+    tree: Tree,
+}
+
+impl CreateLive {
+    fn start(props: P) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(person_create_root, props),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..64 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            if done {
+                break;
+            }
+        }
+    }
+
+    fn send(&mut self, name: &str, data: Box<dyn Any>, id: ElementId) {
+        install_converter();
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(data)) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, name, event, id);
+        self.settle();
+    }
+
+    fn click(&mut self, needle: &str) {
+        let id = self.tree.button_id(needle);
+        self.send("click", Box::new(Click), id);
+    }
+
+    fn press_enter(&mut self, needle: &str) {
+        let id = self.tree.button_id(needle);
+        self.send(
+            "keydown",
+            Box::new(KeyData {
+                key: dioxus::html::Key::Named(dioxus::html::NamedKey::Enter),
+                code: dioxus::html::Code::Enter,
+            }),
+            id,
+        );
+    }
+
+    fn type_into(&mut self, attr: &str, value: &str) {
+        let id = self.tree.input_id(attr);
+        self.send(
+            "input",
+            Box::new(FormText {
+                value: value.to_owned(),
+            }),
+            id,
+        );
+    }
+
+    fn showing(&self, needle: &str) -> bool {
+        self.tree.text_of(0).contains(needle)
+    }
+}
+
+fn fill_person_form(live: &mut CreateLive) {
+    live.type_into("ppl-person-new-legal", "Ada Lovelace");
+    live.type_into("ppl-person-new-email", "ada@example.test");
+    live.type_into("ppl-person-new-country", "TH");
+    live.type_into("ppl-person-new-branch", "branch-1");
+    live.type_into("ppl-person-new-job", "Engineer");
+    live.type_into("ppl-person-new-start", "2026-01-01");
+}
+
+#[test]
+fn person_create_pending_submit_blocks_keyboard_and_repeat() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut fake = Fake::sample();
+    fake.create_calls = calls.clone();
+    fake.create_outcome = CreateOutcome::Pending;
+    let mut live = CreateLive::start(lp(fake));
+    assert!(live.showing("Add person"));
+    fill_person_form(&mut live);
+    live.click("Create person");
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    live.press_enter("Create person");
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    live.click("Create person");
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn person_create_unknown_outcome_blocks_replacement_submit() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut fake = Fake::sample();
+    fake.create_calls = calls.clone();
+    fake.create_outcome = CreateOutcome::Unavailable;
+    let mut live = CreateLive::start(lp(fake));
+    fill_person_form(&mut live);
+    live.click("Create person");
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert!(live.showing("people store is down"));
+    live.type_into("ppl-person-new-job", "Manager");
+    live.click("Create person");
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert!(live.showing("people store is down"));
+}
+
+#[derive(Clone)]
+struct SwitchP {
+    first: Arc<dyn PeoplePort>,
+    second: Arc<dyn PeoplePort>,
+    gate: Arc<Mutex<Option<Signal<bool>>>>,
+}
+
+fn switch_list(p: SwitchP) -> Element {
+    let on = use_signal(|| false);
+    {
+        let mut gate = p.gate.lock().expect("gate lock");
+        if gate.is_none() {
+            *gate = Some(on);
+        }
+    }
+    let port = if *on.read() {
+        p.second.clone()
+    } else {
+        p.first.clone()
+    };
+    PersonList(port, "acme".to_owned())
+}
+
+struct ListLive {
+    dom: VirtualDom,
+    tree: Tree,
+}
+
+impl ListLive {
+    fn start_switch(
+        first: Fake,
+        second: Fake,
+        gate: Arc<Mutex<Option<Signal<bool>>>>,
+    ) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(
+                switch_list,
+                SwitchP {
+                    first: Arc::new(first),
+                    second: Arc::new(second),
+                    gate,
+                },
+            ),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..64 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            if done {
+                break;
+            }
+        }
+    }
+
+    fn send(&mut self, name: &str, data: Box<dyn Any>, id: ElementId) {
+        install_converter();
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(data)) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, name, event, id);
+        self.settle();
+    }
+
+    fn click(&mut self, needle: &str) {
+        let id = self.tree.button_id(needle);
+        self.send("click", Box::new(Click), id);
+    }
+
+    fn type_into(&mut self, attr: &str, value: &str) {
+        let id = self.tree.input_id(attr);
+        self.send(
+            "input",
+            Box::new(FormText {
+                value: value.to_owned(),
+            }),
+            id,
+        );
+    }
+
+    fn showing(&self, needle: &str) -> bool {
+        self.tree.text_of(0).contains(needle)
+    }
+}
+
+fn actor_fake(name: &str) -> Fake {
+    let mut fake = Fake::sample();
+    fake.people = vec![Person {
+        id: "person-actor".to_owned(),
+        name: name.to_owned(),
+        email: "actor@example.test".to_owned(),
+        job_title: "Engineer".to_owned(),
+        branch: "Bangkok".to_owned(),
+        state: "active".to_owned(),
+    }];
+    fake
+}
+
+#[test]
+fn person_list_deferred_old_actor_after_switch_is_discarded_and_new_scope_retained() {
+    let old_gate = Arc::new(Gate::default());
+    let mut old = actor_fake("Old Actor Person");
+    old.list_gate = Some(old_gate.clone());
+    old.fail = Some(PeopleError::Unavailable(
+        "STALE_OLD_PEOPLE_ERROR".to_owned(),
+    ));
+    let old_list_calls = old.list_calls.clone();
+    let old_create_calls = old.create_calls.clone();
+    let mut new = actor_fake("New Actor Person");
+    let new_list_calls = new.list_calls.clone();
+    let new_create_calls = new.create_calls.clone();
+    let gate = Arc::new(Mutex::new(None));
+    let mut live = ListLive::start_switch(old, new, gate.clone());
+    assert!(live.showing("Loading…"));
+    assert!(!live.showing("Old Actor Person"));
+    assert!(!live.showing("New Actor Person"));
+    assert!(!live.showing("STALE_OLD_PEOPLE_ERROR"));
+    let old_calls_at_mount = old_list_calls.load(Ordering::SeqCst);
+    assert!(old_calls_at_mount >= 1);
+    live.dom.in_runtime(|| {
+        let mut on = gate.lock().expect("gate lock").expect("switch signal");
+        on.set(true);
+    });
+    live.settle();
+    assert!(live.showing("New Actor Person"));
+    assert!(!live.showing("Old Actor Person"));
+    assert!(!live.showing("STALE_OLD_PEOPLE_ERROR"));
+    assert_eq!(
+        old_list_calls.load(Ordering::SeqCst),
+        old_calls_at_mount
+    );
+    assert!(new_list_calls.load(Ordering::SeqCst) >= 1);
+    old_gate.open();
+    live.settle();
+    assert!(live.showing("New Actor Person"));
+    assert!(!live.showing("Old Actor Person"));
+    assert!(!live.showing("STALE_OLD_PEOPLE_ERROR"));
+    live.type_into("ppl-person-new-legal", "Ada Lovelace");
+    live.type_into("ppl-person-new-email", "ada@example.test");
+    live.type_into("ppl-person-new-country", "TH");
+    live.type_into("ppl-person-new-branch", "branch-1");
+    live.type_into("ppl-person-new-job", "Engineer");
+    live.type_into("ppl-person-new-start", "2026-01-01");
+    live.click("Create person");
+    assert_eq!(new_create_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(old_create_calls.load(Ordering::SeqCst), 0);
+    assert!(live.showing("New Actor Person"));
+    assert!(!live.showing("Old Actor Person"));
+    assert!(!live.showing("STALE_OLD_PEOPLE_ERROR"));
+}
+
+fn benefits_root(p: P) -> Element {
+    BenefitsList(p.port, p.slug)
+}
+
+struct BenefitLive {
+    dom: VirtualDom,
+    tree: Tree,
+}
+
+impl BenefitLive {
+    fn start(props: P) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(benefits_root, props),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..64 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            if done {
+                break;
+            }
+        }
+    }
+
+    fn send(&mut self, name: &str, data: Box<dyn Any>, id: ElementId) {
+        install_converter();
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(data)) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, name, event, id);
+        self.settle();
+    }
+
+    fn click(&mut self, needle: &str) {
+        let id = self.tree.button_id(needle);
+        self.send("click", Box::new(Click), id);
+    }
+
+    fn drawer_text(&self) -> String {
+        self.tree.section_text("Benefit election record")
+    }
+}
+
+fn grace_benefit_detail() -> BenefitDetail {
+    let mut detail = sample_benefit_detail();
+    detail.election.id = "election-2".to_owned();
+    detail.election.person_id = "person-2".to_owned();
+    detail.election.employee_name = "Grace Hopper".to_owned();
+    detail.election.employee_deduction_minor = 70_000;
+    detail.election.employer_cost_minor = 90_000;
+    detail.election.status = "submitted".to_owned();
+    detail.history[0].status = "submitted".to_owned();
+    detail.history[0].reason = "Grace enrolment history".to_owned();
+    detail
+}
+
+#[test]
+fn benefits_drawer_selected_employee_switch_shows_only_selected_employee() {
+    let mut fake = Fake::sample();
+    let mut grace = sample_election("election-2", "submitted");
+    grace.person_id = "person-2".to_owned();
+    grace.employee_name = "Grace Hopper".to_owned();
+    grace.employee_deduction_minor = 70_000;
+    grace.employer_cost_minor = 90_000;
+    fake.benefits.elections[1] = grace;
+    fake.benefit_detail2 = Some(grace_benefit_detail());
+    let mut live = BenefitLive::start(lp(fake));
+    assert!(live.drawer_text().is_empty());
+    live.click("Health PlusAda Lovelace · elected · 2026-02-01500.00 THB");
+    let drawer = live.drawer_text();
+    assert!(drawer.contains("Benefit election"), "drawer: {drawer:?}");
+    assert!(drawer.contains("Ada Lovelace"), "drawer: {drawer:?}");
+    assert!(drawer.contains("500.00 THB"), "drawer: {drawer:?}");
+    assert!(drawer.contains("800.00 THB"), "drawer: {drawer:?}");
+    assert!(drawer.contains("Elect coverage"), "drawer: {drawer:?}");
+    assert!(!drawer.contains("Grace Hopper"), "drawer: {drawer:?}");
+    assert!(!drawer.contains("700.00 THB"), "drawer: {drawer:?}");
+    assert!(!drawer.contains("900.00 THB"), "drawer: {drawer:?}");
+    live.click("Health PlusGrace Hopper · submitted · 2026-02-01700.00 THB");
+    let drawer = live.drawer_text();
+    assert!(drawer.contains("Grace Hopper"), "drawer: {drawer:?}");
+    assert!(drawer.contains("700.00 THB"), "drawer: {drawer:?}");
+    assert!(drawer.contains("900.00 THB"), "drawer: {drawer:?}");
+    assert!(
+        drawer.contains("Grace enrolment history"),
+        "drawer: {drawer:?}"
+    );
+    assert!(!drawer.contains("Ada Lovelace"), "drawer: {drawer:?}");
+    assert!(!drawer.contains("500.00 THB"), "drawer: {drawer:?}");
+    assert!(!drawer.contains("800.00 THB"), "drawer: {drawer:?}");
+    assert!(!drawer.contains("Elect coverage"), "drawer: {drawer:?}");
+}
+
+#[test]
+fn benefits_drawer_denied_role_suppresses_employee_and_amounts() {
+    let mut fake = Fake::sample();
+    fake.benefit_detail_fail = Some(PeopleError::Unauthorized);
+    let mut live = BenefitLive::start(lp(fake));
+    assert!(live.drawer_text().is_empty());
+    live.click("Health PlusAda Lovelace · elected · 2026-02-01500.00 THB");
+    let drawer = live.drawer_text();
+    assert!(drawer.contains("Benefit election"), "drawer: {drawer:?}");
+    assert!(
+        drawer.contains(
+            "Sign-in required — your session has expired. Sign in again, then try again."
+        ),
+        "drawer: {drawer:?}"
+    );
+    assert!(!drawer.contains("Ada Lovelace"), "drawer: {drawer:?}");
+    assert!(!drawer.contains("500.00 THB"), "drawer: {drawer:?}");
+    assert!(!drawer.contains("800.00 THB"), "drawer: {drawer:?}");
+    assert!(!drawer.contains("Available actions:"), "drawer: {drawer:?}");
+    assert!(!drawer.contains("Submit election"), "drawer: {drawer:?}");
+    assert!(!drawer.contains("Elect coverage"), "drawer: {drawer:?}");
+}
+
+#[test]
+fn benefit_record_section_unknown_denies_without_port_access_and_overview_renders() {
+    assert!(benefit_record_section_ok(""));
+    assert!(benefit_record_section_ok("overview"));
+    assert!(!benefit_record_section_ok("history"));
+    assert!(!benefit_record_section_ok("Overview"));
+    assert!(!benefit_record_section_ok(" overview"));
+    assert_eq!(
+        benefit_record_list_path("acme"),
+        "/holdings/acme/people-organization/benefits"
+    );
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut denied_fake = Fake::sample();
+    denied_fake.benefit_detail_calls = calls.clone();
+    let denied = render(
+        benefit_section,
+        sp(denied_fake, "election-1", "history"),
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_has(&denied, "Benefit election");
+    assert_has(
+        &denied,
+        "It may belong to another workspace, or it may no longer exist.",
+    );
+    assert_has(&denied, "Back to benefits");
+    assert_has(&denied, "/holdings/acme/people-organization/benefits");
+    assert_lacks(&denied, "Health Plus");
+    assert_lacks(&denied, "Ada Lovelace");
+    assert_lacks(&denied, "500.00 THB");
+    assert_lacks(&denied, "Available actions:");
+    assert_lacks(&denied, "Submit election");
+    let mut overview_fake = Fake::sample();
+    overview_fake.benefit_detail_calls = calls.clone();
+    let overview = render(
+        benefit_section,
+        sp(overview_fake, "election-1", "overview"),
+    );
+    assert!(calls.load(Ordering::SeqCst) >= 1);
+    assert_has(&overview, "Health Plus");
+    assert_has(&overview, "Ada Lovelace");
+    assert_has(&overview, "Available actions:");
+    assert_has(&overview, "Submit election");
+    let mut blank_fake = Fake::sample();
+    blank_fake.benefit_detail_calls = calls.clone();
+    let blank = render(benefit_section, sp(blank_fake, "election-1", ""));
+    assert_has(&blank, "Health Plus");
 }
 
 

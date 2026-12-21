@@ -1,7 +1,21 @@
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::any::Any;
+use std::collections::{BTreeMap, VecDeque};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Poll, Waker};
 
-use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId};
+use dioxus::html::geometry::{ClientPoint, ElementPoint, PagePoint, ScreenPoint};
+use dioxus::html::input_data::{MouseButton, MouseButtonSet};
+use dioxus::html::{
+    AnimationData, BeforeInputData, CancelData, ClipboardData, CompositionData, DragData, FileData,
+    FocusData, FormData, FormValue, HasFileData, HasFormData, HasMouseData, HtmlEventConverter,
+    ImageData, InteractionElementOffset, InteractionLocation, KeyboardData, MediaData,
+    Modifiers, ModifiersInteraction, MountedData, MouseData, PlatformEventData, PointerData,
+    PointerInteraction, ResizeData, ScrollData, SelectionData, ToggleData, TouchData,
+    TransitionData, VisibleData, WheelData, set_event_converter,
+};
 use dioxus::prelude::*;
 use erpx_apps_product_ui::calendar::{Calendar, CalendarViewAt, Milestone};
 use erpx_apps_product_ui::compose::{PostCompose, PostDraftCompose};
@@ -288,7 +302,17 @@ struct Fake {
     menus: Vec<PublishedMenuSummary>,
     menu: Option<PublishedMenu>,
     fail: Option<AppsError>,
+    submit_fail: Option<AppsError>,
+    submit_seq: Arc<Mutex<VecDeque<AppsError>>>,
+    submit_keys: Arc<Mutex<Vec<String>>>,
     act: bool,
+    hb_editor: bool,
+    alt_posts: Vec<Post>,
+    post_stamp: Arc<Mutex<String>>,
+    post_calls: Arc<Mutex<Vec<String>>>,
+    hold_next_post: Arc<AtomicBool>,
+    post_held: Arc<AtomicBool>,
+    post_wake: Arc<Mutex<Option<Waker>>>,
 }
 
 impl Fake {
@@ -387,13 +411,29 @@ impl Fake {
                 ],
             }),
             fail: None,
+            submit_fail: None,
+            submit_seq: Arc::new(Mutex::new(VecDeque::new())),
+            submit_keys: Arc::new(Mutex::new(Vec::new())),
             act: true,
+            hb_editor: true,
+            alt_posts: Vec::new(),
+            post_stamp: Arc::new(Mutex::new(String::new())),
+            post_calls: Arc::new(Mutex::new(Vec::new())),
+            hold_next_post: Arc::new(AtomicBool::new(false)),
+            post_held: Arc::new(AtomicBool::new(true)),
+            post_wake: Arc::new(Mutex::new(None)),
         }
     }
 
     fn failing(error: AppsError) -> Self {
         let mut fake = Self::sample();
         fake.fail = Some(error);
+        fake
+    }
+
+    fn non_editor() -> Self {
+        let mut fake = Self::sample();
+        fake.hb_editor = false;
         fake
     }
 }
@@ -746,12 +786,48 @@ fn sample_executive_data() -> ExecutiveData {
 }
 
 impl AppsPort for Fake {
+    fn scope_stamp(&self) -> String {
+        self.post_stamp.lock().unwrap().clone()
+    }
+
     fn list_posts<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, PostPage> {
+        let stamp = self.post_stamp.lock().unwrap().clone();
+        self.post_calls.lock().unwrap().push(stamp.clone());
+        let fail = self.fail.clone();
+        if self.hold_next_post.swap(false, Ordering::SeqCst) {
+            let page = PostPage {
+                items: self.posts.clone(),
+                next_cursor: None,
+            };
+            let held = Arc::clone(&self.post_held);
+            let wake = Arc::clone(&self.post_wake);
+            return Box::pin(async move {
+                std::future::poll_fn(move |cx| {
+                    if held.load(Ordering::SeqCst) {
+                        *wake.lock().unwrap() = Some(cx.waker().clone());
+                        Poll::Pending
+                    } else {
+                        Poll::Ready(())
+                    }
+                })
+                .await;
+                match fail {
+                    Some(error) => Err(error),
+                    None => Ok(page),
+                }
+            });
+        }
+        let is_new = stamp == "actor-new-511";
+        let items = if is_new {
+            self.alt_posts.clone()
+        } else {
+            self.posts.clone()
+        };
         let page = PostPage {
-            items: self.posts.clone(),
+            items,
             next_cursor: None,
         };
-        let fail = self.fail.clone();
+        let fail = if is_new { None } else { fail };
         Box::pin(async move {
             match fail {
                 Some(error) => Err(error),
@@ -825,9 +901,16 @@ impl AppsPort for Fake {
         menu_id: &'a str,
         expected_version: i64,
         _values: &'a BTreeMap<String, Value>,
-        _key: &'a str,
+        key: &'a str,
     ) -> Fut<'a, SubmittedMenu> {
-        let fail = self.fail.clone();
+        self.submit_keys.lock().unwrap().push(key.to_owned());
+        let fail = self
+            .submit_seq
+            .lock()
+            .unwrap()
+            .pop_front()
+            .or_else(|| self.submit_fail.clone())
+            .or_else(|| self.fail.clone());
         let menu_id = menu_id.to_owned();
         Box::pin(async move {
             match fail {
@@ -902,12 +985,13 @@ impl AppsPort for Fake {
         _cursor: Option<&'a str>,
     ) -> Fut<'a, HandbookPage> {
         let fail = self.fail.clone();
+        let editor = self.hb_editor;
         Box::pin(async move {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(HandbookPage {
                     items: vec![sample_handbook_article()],
-                    editor: true,
+                    editor,
                     owner: false,
                     next_cursor: None,
                     previous_cursor: None,
@@ -924,7 +1008,10 @@ impl AppsPort for Fake {
     ) -> Fut<'a, Option<HandbookDetail>> {
         let fail = self.fail.clone();
         let found = if id == "hb1" {
-            Some(sample_handbook_detail(id))
+            Some(HandbookDetail {
+                editor: self.hb_editor,
+                ..sample_handbook_detail(id)
+            })
         } else {
             None
         };
@@ -2701,4 +2788,670 @@ fn executive_record_forbidden_shows_denied_without_data() {
     );
     assert_has(&rendered, "role denied");
     assert_lacks(&rendered, "Viewer One");
+}
+
+#[test]
+fn handbook_record_non_editor_suppresses_sensitive_actions() {
+    let rendered = render(handbook_record_root, props(Fake::non_editor(), "hb1"));
+    assert_has(&rendered, "Leave body");
+    assert_has(&rendered, "Only handbook editors can change articles.");
+    assert_lacks(&rendered, "Publish article");
+    assert_lacks(&rendered, "Archive article");
+    assert_lacks(&rendered, "Edit draft");
+    assert_lacks(&rendered, "Save draft");
+}
+
+struct El {
+    tag: String,
+    text: String,
+    attrs: Vec<(String, String)>,
+    kids: Vec<usize>,
+    parent: Option<usize>,
+}
+
+impl El {
+    fn blank(tag: &str) -> Self {
+        Self {
+            tag: tag.to_owned(),
+            text: String::new(),
+            attrs: Vec::new(),
+            kids: Vec::new(),
+            parent: None,
+        }
+    }
+}
+
+struct Tree {
+    els: Vec<El>,
+    by_id: BTreeMap<usize, usize>,
+    stack: Vec<usize>,
+}
+
+impl Tree {
+    fn new() -> Self {
+        Self {
+            els: vec![El::blank("#root")],
+            by_id: BTreeMap::from([(0, 0)]),
+            stack: Vec::new(),
+        }
+    }
+
+    fn top(&self) -> usize {
+        *self.stack.last().expect("mutation stack")
+    }
+
+    fn detach(&mut self, idx: usize) {
+        if let Some(parent) = self.els[idx].parent.take() {
+            self.els[parent].kids.retain(|kid| *kid != idx);
+        }
+    }
+
+    fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+        for (offset, item) in items.iter().enumerate() {
+            self.detach(*item);
+            self.els[*item].parent = Some(parent);
+            self.els[parent].kids.insert(at + offset, *item);
+        }
+    }
+
+    fn clone_sub(&mut self, idx: usize) -> usize {
+        let src = &self.els[idx];
+        let copy = El {
+            tag: src.tag.clone(),
+            text: src.text.clone(),
+            attrs: src.attrs.clone(),
+            kids: Vec::new(),
+            parent: None,
+        };
+        let at = self.els.len();
+        self.els.push(copy);
+        let kids = self.els[idx].kids.clone();
+        for kid in kids {
+            let kid_copy = self.clone_sub(kid);
+            self.els[kid_copy].parent = Some(at);
+            self.els[at].kids.push(kid_copy);
+        }
+        at
+    }
+
+    fn apply(&mut self, mutations: Mutations) {
+        for edit in mutations.edits {
+            match edit {
+                Mutation::PushId { id } => {
+                    let node = self.by_id[&id.raw()];
+                    self.stack.push(node);
+                }
+                Mutation::SetId { id } => {
+                    let node = self.top();
+                    self.by_id.insert(id.raw(), node);
+                }
+                Mutation::Child { index } => {
+                    let parent = self.top();
+                    let kid = self.els[parent].kids[index];
+                    *self.stack.last_mut().expect("mutation stack") = kid;
+                }
+                Mutation::Pop => {
+                    self.stack.pop();
+                }
+                Mutation::CreateElement { tag, .. } => {
+                    let at = self.els.len();
+                    self.els.push(El::blank(&tag));
+                    self.stack.push(at);
+                }
+                Mutation::CreateText { value } => {
+                    let at = self.els.len();
+                    let mut el = El::blank("");
+                    el.text = value;
+                    self.els.push(el);
+                    self.stack.push(at);
+                }
+                Mutation::Clone => {
+                    let node = self.top();
+                    let copy = self.clone_sub(node);
+                    *self.stack.last_mut().expect("mutation stack") = copy;
+                }
+                Mutation::AppendChildren { m } => {
+                    let parent_at = self.stack.len() - m - 1;
+                    let parent = self.stack[parent_at];
+                    let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                    let at = self.els[parent].kids.len();
+                    self.insert(parent, at, &items);
+                }
+                Mutation::ReplaceWith { m } => {
+                    let target_at = self.stack.len() - m - 1;
+                    let target = self.stack[target_at];
+                    let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                    self.stack.pop();
+                    if let Some(parent) = self.els[target].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == target)
+                            .expect("replace target");
+                        self.detach(target);
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertAfter { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor")
+                            + 1;
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::InsertBefore { m } => {
+                    let anchor_at = self.stack.len() - m - 1;
+                    let anchor = self.stack[anchor_at];
+                    let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                    if let Some(parent) = self.els[anchor].parent {
+                        let at = self
+                            .els[parent]
+                            .kids
+                            .iter()
+                            .position(|kid| *kid == anchor)
+                            .expect("insert anchor");
+                        self.insert(parent, at, &items);
+                    }
+                }
+                Mutation::SetAttribute { name, value, .. } => {
+                    let node = self.top();
+                    let text = match value {
+                        AttributeValue::Text(found) => Some(found),
+                        AttributeValue::Int(found) => Some(found.to_string()),
+                        AttributeValue::Float(found) => Some(found.to_string()),
+                        AttributeValue::Bool(found) => Some(found.to_string()),
+                        AttributeValue::None | AttributeValue::Any(_) | AttributeValue::Listener(_) => None,
+                    };
+                    self.els[node].attrs.retain(|(key, _)| *key != name);
+                    if let Some(text) = text {
+                        self.els[node].attrs.push((name, text));
+                    }
+                }
+                Mutation::SetText { value } => {
+                    let node = self.top();
+                    self.els[node].text = value;
+                    let kids = std::mem::take(&mut self.els[node].kids);
+                    for kid in kids {
+                        self.els[kid].parent = None;
+                    }
+                }
+                Mutation::NewEventListener { .. } | Mutation::RemoveEventListener { .. } => {}
+                Mutation::Remove => {
+                    if let Some(node) = self.stack.pop() {
+                        self.detach(node);
+                    }
+                }
+            }
+        }
+    }
+
+    fn text_of(&self, idx: usize) -> String {
+        let mut out = self.els[idx].text.clone();
+        for kid in self.els[idx].kids.clone() {
+            out.push_str(&self.text_of(kid));
+        }
+        out
+    }
+
+    fn attr(&self, idx: usize, name: &str) -> Option<&str> {
+        self.els[idx]
+            .attrs
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn id_of(&self, idx: usize) -> Option<ElementId> {
+        self.by_id
+            .iter()
+            .find(|(_, node)| **node == idx)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+    }
+
+    fn live(&self) -> Vec<usize> {
+        fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+            out.push(idx);
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, 0, &mut out);
+        out
+    }
+
+    fn field(&self, id: &str) -> usize {
+        self.live()
+            .into_iter()
+            .find(|idx| self.attr(*idx, "id") == Some(id))
+            .expect("field not found")
+    }
+
+    fn button(&self, needle: &str) -> usize {
+        self.live()
+            .into_iter()
+            .find(|idx| {
+                self.els[*idx].tag == "button" && self.text_of(*idx).contains(needle)
+            })
+            .expect("button not found")
+    }
+}
+
+struct ClickData;
+
+impl InteractionLocation for ClickData {
+    fn client_coordinates(&self) -> ClientPoint {
+        ClientPoint::new(0.0, 0.0)
+    }
+
+    fn screen_coordinates(&self) -> ScreenPoint {
+        ScreenPoint::new(0.0, 0.0)
+    }
+
+    fn page_coordinates(&self) -> PagePoint {
+        PagePoint::new(0.0, 0.0)
+    }
+}
+
+impl InteractionElementOffset for ClickData {
+    fn element_coordinates(&self) -> ElementPoint {
+        ElementPoint::new(0.0, 0.0)
+    }
+}
+
+impl ModifiersInteraction for ClickData {
+    fn modifiers(&self) -> Modifiers {
+        Modifiers::empty()
+    }
+}
+
+impl PointerInteraction for ClickData {
+    fn trigger_button(&self) -> Option<MouseButton> {
+        Some(MouseButton::Primary)
+    }
+
+    fn held_buttons(&self) -> MouseButtonSet {
+        MouseButtonSet::new()
+    }
+}
+
+impl HasMouseData for ClickData {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct Text {
+    value: String,
+}
+
+impl HasFileData for Text {
+    fn files(&self) -> Vec<FileData> {
+        Vec::new()
+    }
+}
+
+impl HasFormData for Text {
+    fn value(&self) -> String {
+        self.value.clone()
+    }
+
+    fn valid(&self) -> bool {
+        true
+    }
+
+    fn values(&self) -> Vec<(String, FormValue)> {
+        vec![("value".to_owned(), FormValue::Text(self.value.clone()))]
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct Conv;
+
+impl HtmlEventConverter for Conv {
+    fn convert_animation_data(&self, _event: &PlatformEventData) -> AnimationData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_before_input_data(&self, _event: &PlatformEventData) -> BeforeInputData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_cancel_data(&self, _event: &PlatformEventData) -> CancelData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_clipboard_data(&self, _event: &PlatformEventData) -> ClipboardData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_composition_data(&self, _event: &PlatformEventData) -> CompositionData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_drag_data(&self, _event: &PlatformEventData) -> DragData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_focus_data(&self, _event: &PlatformEventData) -> FocusData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_form_data(&self, event: &PlatformEventData) -> FormData {
+        let data = event.downcast::<Text>().expect("test text events carry text");
+        FormData::new(Text {
+            value: data.value.clone(),
+        })
+    }
+
+    fn convert_image_data(&self, _event: &PlatformEventData) -> ImageData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_keyboard_data(&self, _event: &PlatformEventData) -> KeyboardData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_media_data(&self, _event: &PlatformEventData) -> MediaData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_mounted_data(&self, _event: &PlatformEventData) -> MountedData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_mouse_data(&self, event: &PlatformEventData) -> MouseData {
+        event
+            .downcast::<MouseData>()
+            .expect("test clicks carry mouse data");
+        MouseData::new(ClickData)
+    }
+
+    fn convert_pointer_data(&self, _event: &PlatformEventData) -> PointerData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_resize_data(&self, _event: &PlatformEventData) -> ResizeData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_scroll_data(&self, _event: &PlatformEventData) -> ScrollData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_selection_data(&self, _event: &PlatformEventData) -> SelectionData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_toggle_data(&self, _event: &PlatformEventData) -> ToggleData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_touch_data(&self, _event: &PlatformEventData) -> TouchData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_transition_data(&self, _event: &PlatformEventData) -> TransitionData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_visible_data(&self, _event: &PlatformEventData) -> VisibleData {
+        panic!("unsupported test event conversion")
+    }
+
+    fn convert_wheel_data(&self, _event: &PlatformEventData) -> WheelData {
+        panic!("unsupported test event conversion")
+    }
+}
+
+fn install_converter() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| set_event_converter(Box::new(Conv)));
+}
+
+struct Live {
+    dom: VirtualDom,
+    tree: Tree,
+}
+
+impl Live {
+    fn start(fake: Fake) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(menu_form_root, props(fake, "")),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn start_list(fake: Fake) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(post_list_root, props(fake, "")),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn settle(&mut self) {
+        let mut empty = 0;
+        for _ in 0..128 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            if done {
+                empty += 1;
+                if empty >= 3 {
+                    break;
+                }
+            } else {
+                empty = 0;
+            }
+        }
+    }
+
+    fn send(&mut self, name: &str, data: Box<dyn Any>, idx: usize) {
+        let id = self.tree.id_of(idx).expect("element id");
+        let event = Event::new(
+            Rc::new(PlatformEventData::new(data)) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, name, event, id);
+        self.settle();
+    }
+
+    fn type_in(&mut self, field: &str, value: &str) {
+        let idx = self.tree.field(field);
+        self.send(
+            "input",
+            Box::new(Text {
+                value: value.to_owned(),
+            }),
+            idx,
+        );
+    }
+
+    fn click_button(&mut self, needle: &str) {
+        let idx = self.tree.button(needle);
+        self.send("click", Box::new(MouseData::new(ClickData)), idx);
+    }
+
+    fn showing(&self, needle: &str) -> bool {
+        self.tree.text_of(0).contains(needle)
+    }
+
+    fn field_value(&self, field: &str) -> Option<String> {
+        let idx = self.tree.field(field);
+        self.tree.attr(idx, "value").map(ToOwned::to_owned)
+    }
+
+    fn button_disabled(&self, needle: &str) -> bool {
+        let idx = self.tree.button(needle);
+        self.tree.attr(idx, "disabled") == Some("true")
+    }
+}
+
+#[test]
+fn menu_form_unknown_submit_then_unauthorized_retry_keeps_single_key() {
+    let keys = Arc::new(Mutex::new(Vec::new()));
+    let mut fake = Fake::sample();
+    fake.submit_keys = Arc::clone(&keys);
+    fake.submit_seq = Arc::new(Mutex::new(VecDeque::from(vec![
+        AppsError::Unavailable("unknown-outcome-471".to_owned()),
+        AppsError::Unauthorized,
+        AppsError::Unavailable("unknown-outcome-471".to_owned()),
+    ])));
+    let mut live = Live::start(fake);
+    live.click_button("Shift record");
+    live.type_in("menu-field-note", "night-secret-471");
+    live.click_button("Submit form");
+    assert_eq!(keys.lock().unwrap().len(), 1);
+    assert!(live.showing("Result unknown"));
+    live.click_button("Try again");
+    assert_eq!(keys.lock().unwrap().len(), 2);
+    assert!(live.showing("Result unknown"));
+    assert!(!live.showing("unknown-outcome-471"));
+    assert_eq!(live.field_value("menu-field-note").as_deref(), Some(""));
+    assert!(live.button_disabled("Shift record"));
+    live.click_button("Shift record");
+    live.type_in("menu-field-note", "edited-secret-471");
+    live.click_button("Submit form");
+    let recorded = keys.lock().unwrap().clone();
+    assert!(!recorded.is_empty());
+    assert!(recorded.iter().all(|key| key == &recorded[0]));
+    assert!(live.showing("Result unknown"));
+    assert_ne!(
+        live.field_value("menu-field-note").as_deref(),
+        Some("edited-secret-471")
+    );
+}
+
+fn switchable_list_fake(old_error: Option<AppsError>) -> Fake {
+    let mut fake = Fake::sample();
+    fake.alt_posts = vec![Post {
+        id: "post-new-511".to_owned(),
+        kind: "post".to_owned(),
+        author_name: "Nia".to_owned(),
+        body: "New scope body".to_owned(),
+        audience: "holding".to_owned(),
+        comment_count: 0,
+        appreciation_count: 0,
+        appreciated: false,
+        followed: false,
+        created_at: 40,
+        version: Some(1),
+    }];
+    fake.fail = old_error;
+    *fake.post_stamp.lock().unwrap() = "actor-old-511".to_owned();
+    fake.hold_next_post.store(true, Ordering::SeqCst);
+    fake
+}
+
+fn switch_actor_and_release(
+    live: &mut Live,
+    stamp: &Arc<Mutex<String>>,
+    held: &Arc<AtomicBool>,
+    wake: &Arc<Mutex<Option<Waker>>>,
+    never: &str,
+) {
+    *stamp.lock().unwrap() = "actor-new-511".to_owned();
+    held.store(false, Ordering::SeqCst);
+    if let Some(waker) = wake.lock().unwrap().take() {
+        waker.wake();
+    }
+    let mut empty = 0;
+    for _ in 0..128 {
+        live.dom.process_events();
+        let mutations = live.dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        live.tree.apply(mutations);
+        assert!(
+            !live.showing(never),
+            "old actor session presented {never:?}"
+        );
+        if done {
+            empty += 1;
+            if empty >= 3 {
+                break;
+            }
+        } else {
+            empty = 0;
+        }
+    }
+}
+
+fn assert_new_actor_scope(live: &mut Live, post_calls: &Arc<Mutex<Vec<String>>>) {
+    assert!(live.showing("Nia"));
+    assert!(!live.showing("Ada"));
+    let calls = post_calls.lock().unwrap().clone();
+    assert!(calls.len() >= 2, "{calls:?}");
+    assert_eq!(calls[0], "actor-old-511");
+    assert!(
+        calls[1..].iter().all(|call| call == "actor-new-511"),
+        "{calls:?}"
+    );
+    live.type_in("app-post-query", "Nia");
+    assert!(live.showing("Nia"));
+    assert!(!live.showing("Ada"));
+}
+
+#[test]
+fn post_list_old_actor_inflight_result_never_presented_after_switch() {
+    let fake = switchable_list_fake(None);
+    let stamp = Arc::clone(&fake.post_stamp);
+    let calls = Arc::clone(&fake.post_calls);
+    let held = Arc::clone(&fake.post_held);
+    let wake = Arc::clone(&fake.post_wake);
+    let mut live = Live::start_list(fake);
+    assert!(!live.showing("Ada"));
+    assert!(!live.showing("Nia"));
+    let before = calls.lock().unwrap().clone();
+    assert!(
+        !before.is_empty() && before.iter().all(|call| call == "actor-old-511"),
+        "{before:?}"
+    );
+    switch_actor_and_release(&mut live, &stamp, &held, &wake, "Ada");
+    assert_new_actor_scope(&mut live, &calls);
+}
+
+#[test]
+fn post_list_old_actor_inflight_error_never_presented_after_switch() {
+    let fake = switchable_list_fake(Some(AppsError::Unavailable(
+        "old-session-failure-511".to_owned(),
+    )));
+    let stamp = Arc::clone(&fake.post_stamp);
+    let calls = Arc::clone(&fake.post_calls);
+    let held = Arc::clone(&fake.post_held);
+    let wake = Arc::clone(&fake.post_wake);
+    let mut live = Live::start_list(fake);
+    assert!(!live.showing("old-session-failure-511"));
+    assert!(!live.showing("Nia"));
+    let before = calls.lock().unwrap().clone();
+    assert!(
+        !before.is_empty() && before.iter().all(|call| call == "actor-old-511"),
+        "{before:?}"
+    );
+    switch_actor_and_release(&mut live, &stamp, &held, &wake, "old-session-failure-511");
+    assert_new_actor_scope(&mut live, &calls);
 }

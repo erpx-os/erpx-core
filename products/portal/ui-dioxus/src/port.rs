@@ -3,11 +3,14 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use erpx_client::wire::{command_key, error_code, error_message, escape, valid_command_key};
+use erpx_client::wire::{
+    command_key, data_envelope, error_code, error_message, escape, public_headers, text_of,
+    valid_command_key,
+};
 use erpx_client::{Transport, TransportResponse};
 use serde_json::Value;
 
-const MAX_SAFE: i64 = 9_007_199_254_740_991;
+const MAX_SAFE: i64 = erpx_client::legal_wire::SAFE_INT;
 const PROJECTION_VERSION: &str = "customer-order-v1";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -261,6 +264,21 @@ pub struct EvidenceUpload {
     pub state: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoginDirectory {
+    pub id: String,
+    pub name: String,
+    pub mode: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoginContext {
+    pub next: Option<String>,
+    pub directory: Option<LoginDirectory>,
+    pub expired_session: bool,
+    pub registration: bool,
+}
+
 pub trait BytesTransport: Send + Sync {
     fn put_bytes(
         &self,
@@ -334,6 +352,115 @@ pub fn upload_media_type(name: &str, content_type: Option<&str>) -> Option<Strin
     Some(media.to_owned())
 }
 
+pub fn login_connection_id(value: Option<&str>) -> Option<String> {
+    let value = value?;
+    let shaped = value.chars().count() == 36
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-');
+    shaped.then(|| value.to_owned())
+}
+
+fn dot_segment(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    let mut decoded: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let Some(byte) = std::str::from_utf8(&bytes[index + 1..index + 3])
+                .ok()
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            {
+                decoded.push(byte);
+                index += 3;
+                continue;
+            }
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    decoded == b"." || decoded == b".."
+}
+
+pub fn login_return_path(value: Option<&str>) -> Option<String> {
+    let value = value?;
+    if value.encode_utf16().count() > 2000 || value.chars().any(|ch| ch <= ' ') {
+        return None;
+    }
+    let path_end = value
+        .find(|ch| ch == '?' || ch == '#')
+        .unwrap_or(value.len());
+    let path = &value[..path_end];
+    if path.contains('\\') {
+        return None;
+    }
+    let bytes = path.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let Some(byte) = std::str::from_utf8(&bytes[index + 1..index + 3])
+                .ok()
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            {
+                if byte == 0x2f || byte == 0x5c || byte <= 0x1f {
+                    return None;
+                }
+            }
+        }
+        index += 1;
+    }
+    let rest = path
+        .strip_prefix("/holdings/")
+        .or_else(|| path.strip_prefix("/platform/"))?;
+    let mut segments = rest.split('/');
+    match segments.next() {
+        Some(first) if !first.is_empty() && !dot_segment(first) => {}
+        _ => return None,
+    }
+    if segments.any(dot_segment) {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
+pub fn login_directory_of(row: &Value) -> Option<LoginDirectory> {
+    let id = login_connection_id(req_text(row, "id").as_deref())?;
+    if req_text(row, "status").as_deref() != Some("active") {
+        return None;
+    }
+    let name = req_text(row, "name")?;
+    if !bounded(&name, 300) {
+        return None;
+    }
+    let config = row.get("config")?;
+    let mode = match config {
+        Value::Object(_) => req_text(config, "mode")?,
+        Value::String(text) => {
+            let parsed: Value = serde_json::from_str(text).ok()?;
+            req_text(&parsed, "mode")?
+        }
+        _ => return None,
+    };
+    if mode != "oidc" && mode != "ldaps" {
+        return None;
+    }
+    Some(LoginDirectory { id, name, mode })
+}
+
+pub fn login_context(
+    next: Option<&str>,
+    reason: Option<&str>,
+    connection: Option<&Value>,
+    registration: bool,
+) -> LoginContext {
+    LoginContext {
+        next: login_return_path(next),
+        directory: connection.and_then(login_directory_of),
+        expired_session: reason == Some("sign_in"),
+        registration,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PortalError {
     Unauthorized,
@@ -371,6 +498,13 @@ pub trait PortalPort: Send + Sync {
     fn list_tickets<'a>(&'a self) -> Fut<'a, TicketProjection>;
 
     fn get_ticket<'a>(&'a self, id: &'a str) -> Fut<'a, Option<TicketItem>>;
+
+    fn get_login_directory<'a>(
+        &'a self,
+        _connection_id: &'a str,
+    ) -> Fut<'a, Option<LoginDirectory>> {
+        Box::pin(async move { Ok(None) })
+    }
 
     fn submit_record_action<'a>(
         &'a self,
@@ -555,6 +689,27 @@ pub trait PortalPort: Send + Sync {
     }
 }
 
+const CTX_HEADERS: [&str; 18] = [
+    "x-erpx-context-company",
+    "x-erpx-context-assignment",
+    "x-erpx-context-revision",
+    "x-erpx-context-assignment-version",
+    "x-erpx-workspace-branch",
+    "x-erpx-workspace-department",
+    "x-erpx-context-user",
+    "x-erpx-context-holding",
+    "x-erpx-context-branch",
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
+    "x-erpx-requested-company",
+    "x-erpx-context-role",
+    "x-erpx-context-roles",
+    "x-erpx-context-department",
+    "x-erpx-context-permissions",
+    "x-erpx-context-record",
+];
+
 pub struct HttpPortalPort<T: Transport> {
     base: String,
     slug: String,
@@ -585,14 +740,7 @@ impl<T: Transport> HttpPortalPort<T> {
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out = self.headers.clone();
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
-        }
-        out
+        public_headers(&self.headers, &CTX_HEADERS)
     }
 
     fn send(&self, url: &str) -> Result<TransportResponse, FetchError> {
@@ -642,7 +790,16 @@ impl<T: Transport> HttpPortalPort<T> {
         extra: &[(String, String)],
     ) -> Result<TransportResponse, PortalError> {
         let mut headers = self.send_headers();
-        headers.extend(extra.iter().cloned());
+        headers.extend(
+            extra
+                .iter()
+                .filter(|(name, _)| {
+                    !CTX_HEADERS
+                        .iter()
+                        .any(|seen| seen.eq_ignore_ascii_case(name))
+                })
+                .cloned(),
+        );
         let reply = bounded_reply(
             self.transport
                 .post(url, &headers, body)
@@ -715,6 +872,42 @@ impl<T: Transport> HttpPortalPort<T> {
 
     fn enroll_url(&self) -> String {
         format!("{}/api/customer-portal/enroll", self.base)
+    }
+
+    fn enroll_post(
+        &self,
+        body: &str,
+        key: &str,
+        keep_cookie: bool,
+    ) -> Result<TransportResponse, PortalError> {
+        let mut headers: Vec<(String, String)> = self
+            .send_headers()
+            .into_iter()
+            .filter(|(name, _)| {
+                !(name.eq_ignore_ascii_case("authorization")
+                    || name.eq_ignore_ascii_case("idempotency-key")
+                    || name.eq_ignore_ascii_case("content-type")
+                    || name.to_ascii_lowercase().starts_with("x-erpx-")
+                    || (!keep_cookie && name.eq_ignore_ascii_case("cookie")))
+            })
+            .collect();
+        headers.extend(command_headers(key));
+        let reply = bounded_reply(
+            self.transport
+                .post(&self.enroll_url(), &headers, body)
+                .map_err(FetchError::Transport),
+        )
+        .map_err(FetchError::into_error)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        }
+        .into_error())
     }
 
     fn check_slug(&self) -> Result<(), PortalError> {
@@ -830,7 +1023,7 @@ fn bounded(value: &str, max: usize) -> bool {
 }
 
 fn req_text(row: &Value, key: &str) -> Option<String> {
-    row.get(key).and_then(Value::as_str).map(str::to_owned)
+    text_of(row, key).map(str::to_owned)
 }
 
 fn req_int(row: &Value, key: &str) -> Option<i64> {
@@ -858,11 +1051,7 @@ fn opt_text(row: &Value, key: &str) -> Option<Option<String>> {
 }
 
 fn data_of(body: &str) -> Result<Value, PortalError> {
-    let root: Value =
-        serde_json::from_str(body).map_err(|error| PortalError::Unavailable(error.to_string()))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| PortalError::Unavailable("missing data envelope".into()))
+    data_envelope(body).map_err(PortalError::Unavailable)
 }
 
 fn fulfillment_of(row: &Value) -> Option<Fulfillment> {
@@ -1550,11 +1739,14 @@ fn signup_reply(body: &str) -> Result<(), PortalError> {
     Ok(())
 }
 
-fn accept_reply(data: &Value) -> Result<String, PortalError> {
+fn accept_reply(data: &Value, base: &str, host: Option<&str>) -> Result<String, PortalError> {
     let malformed = || PortalError::Unavailable("malformed enrollment reply".into());
     let binding_id = req_text(data, "bindingId").ok_or_else(malformed)?;
     let slug = req_text(data, "holdingSlug").ok_or_else(malformed)?;
-    if !valid_id(&binding_id)
+    if binding_id.is_empty()
+        || binding_id.chars().count() > 200
+        || binding_id.contains(['/', '\\'])
+        || binding_id.chars().any(char::is_control)
         || !bounded(&slug, 100)
         || slug.contains(['/', '\\'])
         || data.get("accepted").and_then(Value::as_bool) != Some(true)
@@ -1573,15 +1765,26 @@ fn accept_reply(data: &Value) -> Result<String, PortalError> {
     if url == path {
         return Ok(url);
     }
-    let valid_absolute = url
-        .strip_prefix("https://")
-        .and_then(|rest| rest.split_once('/'))
-        .is_some_and(|(authority, tail)| {
-            !authority.is_empty()
-                && !authority.contains('@')
-                && format!("/{tail}") == path
-        });
-    if valid_absolute {
+    let base = base.trim_end_matches('/');
+    let authority = base
+        .split_once("://")
+        .map(|(_, rest)| rest.split('/').next().unwrap_or(""))
+        .unwrap_or("");
+    let authority_ok = !authority.is_empty()
+        && !authority.contains(['@', '?', '#'])
+        && !authority
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control());
+    let host_ok = host.is_some_and(|host| {
+        !host.is_empty()
+            && host.chars().count() <= 1024
+            && !host.contains(['@', '?', '#', '/', '\\'])
+            && !host.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+    });
+    if url == format!("{base}{path}")
+        || (authority_ok && url == format!("https://{authority}{path}"))
+        || (host_ok && url == format!("https://{}{path}", host.unwrap_or_default()))
+    {
         return Ok(url);
     }
     Err(malformed())
@@ -1836,7 +2039,18 @@ impl<T: Transport + Send + Sync> PortalPort for HttpPortalPort<T> {
                 &body.to_string(),
                 &command_headers(key),
             )?;
-            quick_access_of(&data_of(&reply.body)?)
+            let saved = quick_access_of(&data_of(&reply.body)?)?;
+            let echoed = match (pinned_ids, saved.pinned_ids.as_deref()) {
+                (None, None) => true,
+                (Some(want), Some(got)) => want == got,
+                _ => false,
+            };
+            if !echoed || saved.version < expected_version {
+                return Err(PortalError::Unavailable(
+                    "malformed quick-access reply".into(),
+                ));
+            }
+            Ok(saved)
         })
     }
 
@@ -1868,7 +2082,7 @@ impl<T: Transport + Send + Sync> PortalPort for HttpPortalPort<T> {
                 "name": name,
                 "password": password,
             });
-            let reply = self.post(&self.enroll_url(), &body.to_string(), &command_headers(key))?;
+            let reply = self.enroll_post(&body.to_string(), key, false)?;
             signup_reply(&reply.body)
         })
     }
@@ -1878,8 +2092,13 @@ impl<T: Transport + Send + Sync> PortalPort for HttpPortalPort<T> {
             enroll_token(token)?;
             key_ok(key)?;
             let body = serde_json::json!({"action": "accept", "token": token});
-            let reply = self.post(&self.enroll_url(), &body.to_string(), &command_headers(key))?;
-            accept_reply(&data_of(&reply.body)?)
+            let reply = self.enroll_post(&body.to_string(), key, true)?;
+            let host = self
+                .headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("host"))
+                .map(|(_, value)| value.as_str());
+            accept_reply(&data_of(&reply.body)?, &self.base, host)
         })
     }
 
@@ -2032,7 +2251,9 @@ impl<T: Transport + Send + Sync> PortalPort for HttpPortalPort<T> {
                 &body.to_string(),
                 &command_headers(key),
             )?;
-            evidence_reservation_of(&data_of(&reply.body)?)
+            let reservation = evidence_reservation_of(&data_of(&reply.body)?)?;
+            self.upload_url_for(&reservation)?;
+            Ok(reservation)
         })
     }
 
@@ -2061,5 +2282,669 @@ impl<T: Transport + Send + Sync> PortalPort for HttpPortalPort<T> {
             let reply = self.put_bytes(&url, media_type, bytes)?;
             evidence_upload_of(&data_of(&reply.body)?, reservation)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct Spy(Arc<Mutex<Vec<(String, String)>>>);
+
+    impl Transport for Spy {
+        fn get(
+            &self,
+            _url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            *self.0.lock().unwrap() = headers.to_vec();
+            Ok(TransportResponse {
+                status: 200,
+                body: r#"{"data":{"id":"binding-1","company_id":"co1","branch_id":"bkk","department_id":null,"version":3},"context":{}}"#
+                    .to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            unreachable!()
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn send_strips_stale_window_authority_headers() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let port = HttpPortalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                ("cookie".to_owned(), "session=keep".to_owned()),
+                (
+                    "X-ERPX-Context-Company".to_owned(),
+                    "stale-co".to_owned(),
+                ),
+                (
+                    "x-erpx-workspace-branch".to_owned(),
+                    "stale-bkk".to_owned(),
+                ),
+                (
+                    "x-erpx-workspace-department".to_owned(),
+                    "stale-ops".to_owned(),
+                ),
+                ("x-erpx-context-role".to_owned(), "stale-admin".to_owned()),
+                (
+                    "x-erpx-requested-company".to_owned(),
+                    "stale-req".to_owned(),
+                ),
+            ],
+            Spy(seen.clone()),
+        );
+        port.send(
+            "http://127.0.0.1:4100/api/v1/portals/acme/customer-access/binding/binding-1",
+        )
+        .ok()
+        .expect("send should succeed");
+        let seen = seen.lock().unwrap();
+        for name in CTX_HEADERS {
+            assert!(
+                !seen
+                    .iter()
+                    .any(|(key, _)| key.eq_ignore_ascii_case(name)),
+                "{name}"
+            );
+        }
+        assert!(seen
+            .iter()
+            .any(|(key, value)| key == "host" && value == "acme.jesadakorn.com"));
+        assert!(seen
+            .iter()
+            .any(|(key, value)| key == "cookie" && value == "session=keep"));
+        assert!(seen
+            .iter()
+            .any(|(key, value)| key == "accept" && value == "application/json"));
+    }
+
+    struct CaptureSpy(Arc<Mutex<Vec<(String, String)>>>);
+
+    impl Transport for CaptureSpy {
+        fn get(
+            &self,
+            _url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            *self.0.lock().unwrap() = headers.to_vec();
+            Ok(TransportResponse {
+                status: 200,
+                body: r#"{"data":{}}"#.to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            *self.0.lock().unwrap() = headers.to_vec();
+            Ok(TransportResponse {
+                status: 200,
+                body: r#"{"data":{}}"#.to_owned(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            unreachable!()
+        }
+    }
+
+    struct CaptureBytes(Arc<Mutex<Vec<(String, String)>>>);
+
+    impl BytesTransport for CaptureBytes {
+        fn put_bytes(
+            &self,
+            _url: &str,
+            headers: &[(String, String)],
+            _body: &[u8],
+        ) -> Result<TransportResponse, String> {
+            *self.0.lock().unwrap() = headers.to_vec();
+            Ok(TransportResponse {
+                status: 200,
+                body: r#"{"data":{}}"#.to_owned(),
+            })
+        }
+    }
+
+    #[test]
+    fn outbound_strips_stale_context_record_on_get_post_put() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let port = HttpPortalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                (
+                    "X-ERPX-CONTEXT-RECORD".to_owned(),
+                    "stale-1".to_owned(),
+                ),
+                (
+                    "x-erpx-context-record".to_owned(),
+                    "stale-2".to_owned(),
+                ),
+                (
+                    "X-ErPx-CoNtExT-ReCoRd".to_owned(),
+                    "stale-3".to_owned(),
+                ),
+                ("cookie".to_owned(), "session=keep".to_owned()),
+            ],
+            CaptureSpy(seen.clone()),
+        )
+        .with_upload_transport(Arc::new(CaptureBytes(seen.clone())));
+        let clean = |headers: &[(String, String)]| {
+            !headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-record"))
+        };
+        port.send("http://127.0.0.1:4100/api/customer-portal/acme")
+            .ok()
+            .expect("send should succeed");
+        {
+            let got = seen.lock().unwrap();
+            assert!(clean(&got));
+            assert!(got
+                .iter()
+                .any(|(key, value)| key == "cookie" && value == "session=keep"));
+        }
+        let extra = vec![
+            (
+                "x-erpx-context-record".to_owned(),
+                "stale-extra".to_owned(),
+            ),
+            (
+                "X-ERPX-CONTEXT-RECORD".to_owned(),
+                "stale-extra-2".to_owned(),
+            ),
+            (
+                "content-type".to_owned(),
+                "application/json".to_owned(),
+            ),
+            ("idempotency-key".to_owned(), "post-key-1".to_owned()),
+        ];
+        port.post("http://127.0.0.1:4100/api/customer-portal/acme", "{}", &extra)
+            .unwrap();
+        {
+            let got = seen.lock().unwrap();
+            assert!(clean(&got));
+            assert!(got.iter().any(|(key, value)| {
+                key == "content-type" && value == "application/json"
+            }));
+            assert!(got
+                .iter()
+                .any(|(key, value)| key == "idempotency-key" && value == "post-key-1"));
+        }
+        port.put_bytes(
+            "http://127.0.0.1:4100/api/customer-portal/acme/attachments/uploads/up-1/content",
+            "image/jpeg",
+            b"x",
+        )
+        .unwrap();
+        {
+            let got = seen.lock().unwrap();
+            assert!(clean(&got));
+            assert!(got
+                .iter()
+                .any(|(key, value)| key == "content-type" && value == "image/jpeg"));
+        }
+    }
+
+    struct ReserveSpy(String);
+
+    impl Transport for ReserveSpy {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            unreachable!()
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 201,
+                body: self.0.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            unreachable!()
+        }
+    }
+
+    fn run<T>(future: impl std::future::Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                std::task::Poll::Ready(value) => return value,
+                std::task::Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[test]
+    fn reserve_pins_upload_url_to_slug_and_intent() {
+        let reply = |url: &str| {
+            format!(
+                r#"{{"data":{{"uploadIntentId":"up-1","attachmentLinkId":"link-new","uploadUrl":"{url}","expiresAt":999}},"context":{{}}}}"#
+            )
+        };
+        let reserve = |url: &str| {
+            let port = HttpPortalPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                Vec::new(),
+                ReserveSpy(reply(url)),
+            );
+            run(port.reserve_evidence_file("set-ready", "photo.jpg", "image/jpeg", 10, "reserve-key-001"))
+        };
+        let ok = reserve("/api/customer-portal/acme/attachments/uploads/up-1/content")
+            .expect("scoped upload url");
+        assert_eq!(ok.upload_intent_id, "up-1");
+        for url in [
+            "/api/customer-portal/northstar/attachments/uploads/up-1/content",
+            "/api/customer-portal/acme/attachments/uploads/up-2/content",
+            "https://evil.example/api/customer-portal/acme/attachments/uploads/up-1/content",
+        ] {
+            let err = reserve(url).expect_err("foreign upload url");
+            assert!(matches!(err, PortalError::Unavailable(_)), "{url} gave {err:?}");
+        }
+    }
+
+    struct ScopedSpy {
+        seen: Arc<Mutex<Vec<(String, String)>>>,
+        status: u16,
+        body: String,
+    }
+
+    impl Transport for ScopedSpy {
+        fn get(
+            &self,
+            _url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            *self.seen.lock().unwrap() = headers.to_vec();
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            *self.seen.lock().unwrap() = headers.to_vec();
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn old_scope_failed_reply_never_enters_new_port() {
+        let old_seen = Arc::new(Mutex::new(Vec::new()));
+        let old_port = HttpPortalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("cookie".to_owned(), "session=old".to_owned()),
+                ("x-erpx-context-company".to_owned(), "co-old".to_owned()),
+            ],
+            ScopedSpy {
+                seen: old_seen.clone(),
+                status: 409,
+                body: r#"{"error":{"code":"CUSTOMER_PORTAL_BINDING_CHANGED","message":"co-old detail"}}"#
+                    .to_owned(),
+            },
+        );
+        let failed = run(old_port.submit_record_action(
+            "binding-1",
+            1,
+            "acknowledge_delivery",
+            "",
+            &[],
+            "scope-old-key-001",
+        ))
+        .expect_err("old scope conflict");
+        assert!(matches!(&failed, PortalError::Conflict(message) if message == "co-old detail"));
+        let new_seen = Arc::new(Mutex::new(Vec::new()));
+        let new_port = HttpPortalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("cookie".to_owned(), "session=new".to_owned()),
+                ("x-erpx-context-company".to_owned(), "co-new".to_owned()),
+            ],
+            ScopedSpy {
+                seen: new_seen.clone(),
+                status: 200,
+                body: r#"{"data":{"id":"binding-1","company_id":"co-new","branch_id":null,"department_id":null,"version":1},"context":{}}"#
+                    .to_owned(),
+            },
+        );
+        let scope = run(new_port.get_record_scope("binding-1"))
+            .expect("new scope read")
+            .expect("binding scope");
+        assert_eq!(scope.company_id, "co-new");
+        let clean = |headers: &[(String, String)], cookie: &str| {
+            headers
+                .iter()
+                .any(|(name, value)| name == "cookie" && value == cookie)
+                && !headers
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-company"))
+        };
+        assert!(clean(&old_seen.lock().unwrap(), "session=old"));
+        assert!(clean(&new_seen.lock().unwrap(), "session=new"));
+    }
+
+    #[test]
+    fn save_quick_access_rejects_unechoed_reply() {
+        let save = |body: &str| {
+            let port = HttpPortalPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![],
+                ScopedSpy {
+                    seen: Arc::new(Mutex::new(Vec::new())),
+                    status: 200,
+                    body: body.to_owned(),
+                },
+            );
+            run(port.save_quick_access(
+                Some(&["order:binding-1".to_owned()]),
+                2,
+                "quick-key-0001",
+            ))
+        };
+        let err = save(r#"{"data":{"pinnedIds":["order:other"],"version":3},"context":{}}"#)
+            .expect_err("unechoed pins");
+        assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+        let err = save(r#"{"data":{"pinnedIds":["order:binding-1"],"version":1},"context":{}}"#)
+            .expect_err("stale version");
+        assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+        let saved = save(r#"{"data":{"pinnedIds":["order:binding-1"],"version":3},"context":{}}"#)
+            .expect("echoed save");
+        assert_eq!(saved.version, 3);
+        assert_eq!(saved.pinned_ids, Some(vec!["order:binding-1".to_owned()]));
+    }
+
+    #[test]
+    fn enroll_accept_binds_portal_url_and_headers() {
+        let headers = || {
+            vec![
+                ("cookie".to_owned(), "session=keep".to_owned()),
+                ("authorization".to_owned(), "Bearer stale".to_owned()),
+                ("x-erpx-custom".to_owned(), "stale".to_owned()),
+                ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            ]
+        };
+        let accept = |body: &str| {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let port = HttpPortalPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                headers(),
+                ScopedSpy {
+                    seen: seen.clone(),
+                    status: 200,
+                    body: body.to_owned(),
+                },
+            );
+            (
+                run(port.enroll_accept_with_key("tok", "accept-key-0001")),
+                seen,
+            )
+        };
+        let reply = |url: &str| {
+            format!(
+                r#"{{"data":{{"bindingId":"binding-1","holdingSlug":"acme","accepted":true,"portalUrl":"{url}"}},"context":{{}}}}"#
+            )
+        };
+        let (url, seen) = accept(&reply("/customer-portal/acme"));
+        assert_eq!(url.expect("relative portal url"), "/customer-portal/acme");
+        let seen = seen.lock().unwrap();
+        assert!(seen
+            .iter()
+            .any(|(name, value)| name == "cookie" && value == "session=keep"));
+        assert!(seen
+            .iter()
+            .any(|(name, value)| name == "host" && value == "acme.jesadakorn.com"));
+        assert!(seen.iter().any(|(name, value)| {
+            name == "idempotency-key" && value == "accept-key-0001"
+        }));
+        assert!(!seen
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("authorization")));
+        assert!(!seen
+            .iter()
+            .any(|(name, _)| name.to_ascii_lowercase().starts_with("x-erpx-")));
+        drop(seen);
+        for url in [
+            "http://127.0.0.1:4100/customer-portal/acme",
+            "https://127.0.0.1:4100/customer-portal/acme",
+        ] {
+            let (accepted, _) = accept(&reply(url));
+            assert_eq!(accepted.expect("base portal url"), url);
+        }
+        for url in [
+            "https://evil.example/customer-portal/acme",
+            "https://127.0.0.1:4100/customer-portal/other",
+            "https://evil.example@127.0.0.1:4100/customer-portal/acme",
+        ] {
+            let (accepted, _) = accept(&reply(url));
+            let err = accepted.expect_err("foreign portal url");
+            assert!(matches!(err, PortalError::Unavailable(_)), "{url} gave {err:?}");
+        }
+        let (accepted, _) = accept(
+            r#"{"data":{"bindingId":"a/b","holdingSlug":"acme","accepted":true,"portalUrl":"/customer-portal/acme"},"context":{}}"#,
+        );
+        let err = accepted.expect_err("slash binding id");
+        assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let port = HttpPortalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            headers(),
+            ScopedSpy {
+                seen: seen.clone(),
+                status: 200,
+                body: r#"{"token":null,"user":{"id":"user-1"}}"#.to_owned(),
+            },
+        );
+        run(port.enroll_signup_with_key("tok", "Ada", "correct-horse-12", "signup-key-0001"))
+            .expect("signup");
+        let seen = seen.lock().unwrap();
+        assert!(!seen
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("cookie")));
+        assert!(!seen
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("authorization")));
+        assert!(!seen
+            .iter()
+            .any(|(name, _)| name.to_ascii_lowercase().starts_with("x-erpx-")));
+        assert!(seen
+            .iter()
+            .any(|(name, value)| name == "host" && value == "acme.jesadakorn.com"));
+    }
+
+    #[test]
+    fn login_return_path_mirrors_portal_next_rule() {
+        for accepted in [
+            "/holdings/acme/customer-portal/acme",
+            "/holdings/acme/front?tab=inbox#top",
+            "/platform/admin/home",
+            "/holdings/acme?next=%2Fother",
+        ] {
+            assert_eq!(
+                login_return_path(Some(accepted)).as_deref(),
+                Some(accepted),
+                "{accepted}"
+            );
+        }
+        assert_eq!(login_return_path(None), None);
+        for rejected in [
+            "//evil.test/holdings/acme",
+            "https://evil.test/holdings/acme",
+            "/login?next=/holdings/acme",
+            "/my-access",
+            "/holdings",
+            "/holdings/",
+            "/holdings//x",
+            "/holdings/acme\\x",
+            "/holdings/ac%2fx",
+            "/holdings/ac%5Cx",
+            "/holdings/%2e%2e/platform",
+            "/holdings/../platform/x",
+            "/holdings/ac me",
+            "/holdings/ac\tme",
+        ] {
+            assert_eq!(login_return_path(Some(rejected)), None, "{rejected}");
+        }
+        let longest = format!("/holdings/{}", "a".repeat(1990));
+        assert_eq!(login_return_path(Some(&longest)).as_deref(), Some(longest.as_str()));
+        let too_long = format!("/holdings/{}", "a".repeat(1991));
+        assert_eq!(login_return_path(Some(&too_long)), None);
+    }
+
+    #[test]
+    fn login_directory_fails_closed() {
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        let ready = serde_json::json!({
+            "id": id,
+            "name": "Acme AD",
+            "status": "active",
+            "config": {"mode": "oidc"},
+        });
+        assert_eq!(
+            login_directory_of(&ready),
+            Some(LoginDirectory {
+                id: id.to_owned(),
+                name: "Acme AD".to_owned(),
+                mode: "oidc".to_owned(),
+            })
+        );
+        let stored = serde_json::json!({
+            "id": id,
+            "name": "Acme AD",
+            "status": "active",
+            "config": "{\"mode\":\"ldaps\"}",
+        });
+        assert_eq!(login_directory_of(&stored).map(|row| row.mode), Some("ldaps".to_owned()));
+        for row in [
+            serde_json::json!({"id": id, "name": "Acme AD", "status": "disabled", "config": {"mode": "oidc"}}),
+            serde_json::json!({"id": id, "name": "Acme AD", "status": "active", "config": {"mode": "saml"}}),
+            serde_json::json!({"id": "not-a-connection", "name": "Acme AD", "status": "active", "config": {"mode": "oidc"}}),
+            serde_json::json!({"id": id, "status": "active", "config": {"mode": "oidc"}}),
+            serde_json::json!({"id": id, "name": "Bad\nName", "status": "active", "config": {"mode": "oidc"}}),
+            serde_json::json!({"id": id, "name": "Acme AD", "status": "active"}),
+        ] {
+            assert_eq!(login_directory_of(&row), None, "{row}");
+        }
+        assert_eq!(
+            login_connection_id(Some("01234567-89AB-CDEF-0123-456789ABCDEF")).as_deref(),
+            Some("01234567-89AB-CDEF-0123-456789ABCDEF")
+        );
+        assert_eq!(login_connection_id(Some("0123456789abcdef0123456789abcde")), None);
+    }
+
+    #[test]
+    fn login_context_resolves_portal_branch() {
+        let connection = serde_json::json!({
+            "id": "01234567-89ab-cdef-0123-456789abcdef",
+            "name": "Acme AD",
+            "status": "active",
+            "config": {"mode": "oidc"},
+        });
+        let ready = login_context(
+            Some("/holdings/acme/customer-portal/acme"),
+            Some("sign_in"),
+            Some(&connection),
+            true,
+        );
+        assert_eq!(ready.next.as_deref(), Some("/holdings/acme/customer-portal/acme"));
+        assert!(ready.expired_session && ready.registration);
+        assert_eq!(ready.directory.map(|row| row.mode), Some("oidc".to_owned()));
+        let garbage = serde_json::json!({"id": "x"});
+        let omitted = login_context(Some("/login"), Some("expired"), Some(&garbage), false);
+        assert_eq!(omitted.next, None);
+        assert!(!omitted.expired_session && !omitted.registration);
+        assert_eq!(omitted.directory, None);
+        let bare = login_context(None, None, None, false);
+        assert_eq!(bare.next, None);
+        assert_eq!(bare.directory, None);
+    }
+
+    #[test]
+    fn login_directory_read_omits_without_backend_operation() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let port = HttpPortalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("cookie".to_owned(), "session=stale".to_owned())],
+            ScopedSpy {
+                seen: seen.clone(),
+                status: 200,
+                body: r#"{"data":{"id":"01234567-89ab-cdef-0123-456789abcdef","name":"Acme AD","status":"active","config":{"mode":"oidc"}},"context":{}}"#
+                    .to_owned(),
+            },
+        );
+        assert_eq!(
+            run(port.get_login_directory("01234567-89ab-cdef-0123-456789abcdef")),
+            Ok(None)
+        );
+        assert!(seen.lock().unwrap().is_empty());
     }
 }

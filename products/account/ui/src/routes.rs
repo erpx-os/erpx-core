@@ -3,7 +3,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    AccountError, AccountPort, QuickArea, quick_from_ok, valid_return_path, work_from_ok,
+    AccountError, AccountPort, QuickArea, SessionInfo, quick_from_ok, valid_return_path,
+    work_from_ok,
 };
 use crate::screens::{
     AccountShell, ActivateRecord, AssignmentDetailRecord, ChangePasswordRecord,
@@ -12,7 +13,7 @@ use crate::screens::{
     ProfileImageRecord, ProfileRecord, QuickAccessShelf, ResetPasswordRecord, RoleContext,
     SecurityRecord, SessionsRecord, ShellCurrent, SignInRecord, SignUpRecord, SsoAuthorizeRecord,
     TimePreferenceRecord, VerifyEmailRecord, VerifyEmailTokenRecord, VerifyPasswordRecord,
-    WorkContextRecord, error_line, retryable,
+    WorkContextRecord, error_line, home_allows, home_denied_line, retryable,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +36,7 @@ pub enum AccountRoute {
     ForgotPassword,
     ResetPassword {
         token: String,
+        invalid: bool,
     },
     VerifyEmail,
     VerifyEmailToken {
@@ -66,7 +68,10 @@ pub enum AccountRoute {
         next: Option<String>,
     },
     DeviceReturn {
+        app: Option<String>,
         next: Option<String>,
+        holding: Option<String>,
+        valid: bool,
     },
     WorkRole {
         from: Option<String>,
@@ -262,6 +267,110 @@ pub fn launch_outcome(target: Option<&str>, signed_in: bool) -> LaunchOutcome {
     }
 }
 
+pub fn safe_return_path(value: &str) -> Option<String> {
+    if !valid_return_path(value) {
+        return None;
+    }
+    let before_hash = value.split('#').next().unwrap_or(value);
+    let (path, query) = match before_hash.split_once('?') {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (before_hash, None),
+    };
+    let decoded_path = percent_decode(path, false)?;
+    for prefix in ["/sso", "/api/auth", "/login", "/product-entry"] {
+        if decoded_path == prefix || decoded_path.starts_with(&format!("{prefix}/")) {
+            return None;
+        }
+    }
+    let kept: Vec<&str> = query
+        .unwrap_or_default()
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .filter(|pair| {
+            let key = pair.split('=').next().unwrap_or_default();
+            let key = percent_decode(key, true).unwrap_or_default();
+            !CREDENTIAL_KEYS.contains(&key.as_str())
+        })
+        .collect();
+    let mut out = path.to_owned();
+    if !kept.is_empty() {
+        out.push('?');
+        out.push_str(&kept.join("&"));
+    }
+    Some(out)
+}
+
+fn holding_segment(path: &str) -> Option<&str> {
+    path.strip_prefix("/holdings/")?
+        .split('/')
+        .next()
+        .filter(|segment| !segment.is_empty())
+}
+
+pub fn account_launch_for(
+    current_user: Option<&str>,
+    holding: Option<&str>,
+    next: Option<&str>,
+) -> LaunchOutcome {
+    if holding.is_some_and(|value| !legal_param_ok(value, 100)) {
+        return LaunchOutcome::Invalid;
+    }
+    let signed_in = current_user.is_some_and(|value| !value.is_empty());
+    if let Some(target) = account_workspace_target(next) {
+        return launch_outcome(Some(&target), signed_in);
+    }
+    let (Some(holding), Some(raw)) = (holding, next) else {
+        return LaunchOutcome::Invalid;
+    };
+    let Some(target) = safe_return_path(raw) else {
+        return LaunchOutcome::Invalid;
+    };
+    if !work_from_ok(&target) {
+        return LaunchOutcome::Invalid;
+    }
+    let Some(segment) = holding_segment(&target).and_then(|value| percent_decode(value, false))
+    else {
+        return LaunchOutcome::Invalid;
+    };
+    if segment != holding {
+        return LaunchOutcome::Invalid;
+    }
+    if signed_in {
+        LaunchOutcome::Go(target)
+    } else {
+        LaunchOutcome::Login(format!(
+            "/login?next={}",
+            erpx_client::wire::escape(&target)
+        ))
+    }
+}
+
+pub fn device_return_target(
+    app: Option<&str>,
+    next: Option<&str>,
+    holding: Option<&str>,
+) -> Option<String> {
+    let app = app.filter(|value| legal_param_ok(value, 50))?;
+    if holding.is_some_and(|value| !legal_param_ok(value, 100)) {
+        return None;
+    }
+    let next = next
+        .and_then(safe_return_path)
+        .unwrap_or_else(|| "/".to_owned());
+    let mut out = format!(
+        "/account/device-return?app={}&next={}",
+        erpx_client::wire::escape(app),
+        erpx_client::wire::escape(&next)
+    );
+    if let Some(holding) = holding {
+        out.push_str(&format!(
+            "&holding={}",
+            erpx_client::wire::escape(holding)
+        ));
+    }
+    Some(out)
+}
+
 fn legal_param_ok(value: &str, max: usize) -> bool {
     !value.is_empty()
         && value.chars().count() <= max
@@ -304,6 +413,9 @@ pub fn parse_account_route(path: &str, raw_query: &str) -> AccountRoute {
         "/forgot-password" => AccountRoute::ForgotPassword,
         "/reset-password" => AccountRoute::ResetPassword {
             token: one("token").unwrap_or_default(),
+            invalid: pairs
+                .iter()
+                .any(|(key, value)| key == "error" && !value.is_empty()),
         },
         "/verify-email" => match one("token") {
             Some(token) if !token.is_empty() => AccountRoute::VerifyEmailToken {
@@ -359,7 +471,27 @@ pub fn parse_account_route(path: &str, raw_query: &str) -> AccountRoute {
                 AccountRoute::Launch { next: None }
             }
         }
-        "/account/device-return" => AccountRoute::DeviceReturn { next: one("next") },
+        "/account/device-return" => {
+            let closed = pairs
+                .iter()
+                .all(|(key, _)| matches!(key.as_str(), "app" | "next" | "holding"));
+            let app = one("app").filter(|value| legal_param_ok(value, 50));
+            let holding = one("holding").filter(|value| legal_param_ok(value, 100));
+            let next = one("next").and_then(|value| safe_return_path(&value));
+            let valid = pairs.is_empty()
+                || (closed
+                    && single(&pairs, "app").is_some()
+                    && single(&pairs, "next").is_some()
+                    && single(&pairs, "holding").is_some()
+                    && app.is_some()
+                    && one("holding").is_none_or(|value| legal_param_ok(&value, 100)));
+            AccountRoute::DeviceReturn {
+                app: valid.then_some(app).flatten(),
+                next: valid.then_some(next).flatten(),
+                holding: valid.then_some(holding).flatten(),
+                valid,
+            }
+        }
         "/work-role" => {
             let from = one("from").filter(|value| quick_from_ok(QuickArea::WorkRole, Some(value)));
             AccountRoute::WorkRole { from }
@@ -381,47 +513,78 @@ pub fn parse_account_route(path: &str, raw_query: &str) -> AccountRoute {
 
 #[allow(non_snake_case)]
 fn TimePreferenceRoute(port: Arc<dyn AccountPort>) -> Element {
-    let first = port.clone();
+    let live = use_signal(|| port.clone());
     let session = use_resource(move || {
-        let p = first.clone();
-        async move { p.get_current_session().await }
+        let p = live.read().clone();
+        async move {
+            let result: Result<Option<SessionInfo>, AccountError> =
+                p.get_current_session().await;
+            (p, result)
+        }
     });
     let retry = Callback::new(move |_: ()| {
         let mut r = session;
         r.restart();
     });
-    let resolved = {
-        let got = session.read();
-        match (*got).as_ref() {
-            None => None,
-            Some(Ok(Some(info))) if !info.user_id.is_empty() => Some(Ok(info.user_id.clone())),
-            Some(Ok(_)) => Some(Err(AccountError::Unauthorized)),
-            Some(Err(error)) => Some(Err(error.clone())),
-        }
-    };
-    match resolved {
-        None => rsx! {
-            p { class: "acc-muted", "Loading…" }
-        },
-        Some(Err(error)) => {
-            let line = error_line(&error);
-            let show_retry = retryable(&error);
-            rsx! {
-                div { class: "acc-load-error",
-                    p { class: "acc-error", role: "alert", "{line}" }
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+    }
+    let session_now = (*session.read())
+        .clone()
+        .filter(|pair| Arc::ptr_eq(&pair.0, &port))
+        .map(|pair| pair.1);
+    let empty_user = matches!(&session_now, Some(Ok(Some(info))) if info.user_id.is_empty());
+    if empty_user || home_denied_line(&session_now).is_some() {
+        let line = if empty_user {
+            error_line(&AccountError::Unauthorized)
+        } else {
+            home_denied_line(&session_now).unwrap_or_default()
+        };
+        let show_retry = matches!(&session_now, Some(Err(error)) if retryable(error));
+        rsx! {
+            div { class: "acc-load-error",
+                p { class: "acc-error", role: "alert", "{line}" }
+                div { class: "acc-tools",
+                    a { class: "acc-btn", href: "/login?next=%2Fmy-profile", "Sign in to continue" }
                     if show_retry {
-                        div { class: "acc-tools",
-                            button {
-                                class: "acc-btn",
-                                onclick: move |_| retry.call(()),
-                                "Retry"
-                            }
+                        button {
+                            class: "acc-btn acc-btn-ghost",
+                            onclick: move |_| retry.call(()),
+                            "Retry"
                         }
                     }
                 }
             }
         }
-        Some(Ok(user_id)) => TimePreferenceRecord(port, user_id),
+    } else if !home_allows(&session_now) {
+        rsx! {
+            p { class: "acc-muted", "Loading…" }
+        }
+    } else {
+        match &session_now {
+            Some(Ok(Some(info))) => TimePreferenceRecord(port, info.user_id.clone()),
+            _ => rsx! {
+                p { class: "acc-muted", "Loading…" }
+            },
+        }
+    }
+}
+
+fn locale_of(raw: &str) -> &'static str {
+    let primary = raw.trim().split(['-', '_']).next().unwrap_or_default();
+    if primary.eq_ignore_ascii_case("th") {
+        "th"
+    } else {
+        "en"
+    }
+}
+
+fn theme_of(raw: &str) -> &'static str {
+    match raw.trim() {
+        "light" => "light",
+        "dark" => "dark",
+        _ => "system",
     }
 }
 
@@ -433,10 +596,34 @@ pub fn AccountApp(
     apps_href: String,
     legal_base: String,
 ) -> Element {
-    match route {
+    let locale = locale_of(&language);
+    let live = use_signal(|| port.clone());
+    let pref = use_resource(move || {
+        let p = live.read().clone();
+        async move {
+            let result = p.get_profile().await;
+            (p, result)
+        }
+    });
+    if !Arc::ptr_eq(&live.read(), &port) {
+        let mut l = live;
+        l.set(port.clone());
+    }
+    let theme = {
+        let got = pref.read();
+        match (*got)
+            .as_ref()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &port))
+            .map(|pair| &pair.1)
+        {
+            Some(Ok(profile)) => theme_of(&profile.appearance),
+            _ => "system",
+        }
+    };
+    let body = match route {
         AccountRoute::Home | AccountRoute::ProductEntry | AccountRoute::MyProfile => rsx! {
             div {
-                {AccountShell(ShellCurrent::Profile, language.clone(), apps_href.clone())}
+                {AccountShell(ShellCurrent::Profile, locale.to_owned(), apps_href.clone())}
                 {ProfileRecord(port.clone())}
                 {ProfileImageRecord(port.clone())}
                 {TimePreferenceRoute(port.clone())}
@@ -462,7 +649,10 @@ pub fn AccountApp(
         ),
         AccountRoute::Activate { token } => ActivateRecord(port, token),
         AccountRoute::ForgotPassword => ForgotPasswordRecord(port),
-        AccountRoute::ResetPassword { token } => ResetPasswordRecord(port, token),
+        AccountRoute::ResetPassword { token, invalid } => ResetPasswordRecord(
+            port,
+            if invalid { String::new() } else { token },
+        ),
         AccountRoute::VerifyEmail => VerifyEmailRecord(port),
         AccountRoute::VerifyEmailToken {
             token,
@@ -476,8 +666,8 @@ pub fn AccountApp(
         AccountRoute::Join { holding, token } => JoinRecord(port, holding, token),
         AccountRoute::MyAccessList => rsx! {
             div {
-                {AccountShell(ShellCurrent::Access, language.clone(), apps_href.clone())}
-                {MyAccess(port.clone())}
+                {AccountShell(ShellCurrent::Access, locale.to_owned(), apps_href.clone())}
+                {MyAccess(port.clone(), false)}
                 {InvitationListRecord(port.clone())}
                 {QuickAccessShelf(port.clone(), QuickArea::MyAccess, None, false, false)}
             }
@@ -485,7 +675,7 @@ pub fn AccountApp(
         AccountRoute::AssignmentDetail { id } => AssignmentDetailRecord(port, id),
         AccountRoute::Security => rsx! {
             div {
-                {AccountShell(ShellCurrent::Security, language.clone(), apps_href.clone())}
+                {AccountShell(ShellCurrent::Security, locale.to_owned(), apps_href.clone())}
                 {SecurityRecord(port.clone())}
                 {ChangePasswordRecord(port.clone())}
                 {VerifyPasswordRecord(port.clone())}
@@ -497,7 +687,13 @@ pub fn AccountApp(
         AccountRoute::LegalEnroll { token } => LegalEnrollRecord(port, legal_base, token),
         AccountRoute::LegalContinue { holding, share } => LegalContinueRecord(port, holding, share),
         AccountRoute::Launch { next } => LaunchRecord(port, next),
-        AccountRoute::DeviceReturn { .. } => DeviceAccountsRecord(port),
+        AccountRoute::DeviceReturn { valid, .. } => {
+            if valid {
+                DeviceAccountsRecord(port)
+            } else {
+                NotFoundRecord(port)
+            }
+        }
         AccountRoute::WorkContext { from, company_id } => {
             WorkContextRecord(port, from, company_id)
         }
@@ -508,6 +704,11 @@ pub fn AccountApp(
             }
         },
         AccountRoute::NotFound => NotFoundRecord(port),
+    };
+    rsx! {
+        div { lang: "{locale}", dir: "ltr", "data-locale": "{locale}", "data-theme": "{theme}", "data-layout": "account",
+            {body}
+        }
     }
 }
 
@@ -553,6 +754,143 @@ mod tests {
             LaunchOutcome::Login("/login?next=%2Faccount%2Flaunch%3Fnext%3D%252Fmy-access".to_owned())
         );
         assert_eq!(launch_outcome(None, true), LaunchOutcome::Invalid);
+    }
+
+    #[test]
+    fn safe_return_strips_credentials_and_rejects_auth_prefixes() {
+        assert_eq!(
+            safe_return_path("/holdings/acme/front?token=secret&tab=inbox#top"),
+            Some("/holdings/acme/front?tab=inbox".to_owned())
+        );
+        assert_eq!(safe_return_path("/login?next=%2Fmy-access"), None);
+        assert_eq!(safe_return_path("/sso/authorize?transaction=x"), None);
+        assert_eq!(safe_return_path("/api/auth/session"), None);
+        assert_eq!(safe_return_path("/product-entry"), None);
+        assert_eq!(safe_return_path("//evil.test/holdings/acme"), None);
+        assert_eq!(safe_return_path("https://evil.test/my-access"), None);
+    }
+
+    #[test]
+    fn launch_adapter_uses_current_user_and_holding() {
+        assert_eq!(
+            account_launch_for(Some("user-1"), Some("acme"), Some("/security")),
+            LaunchOutcome::Go("/security".to_owned())
+        );
+        assert_eq!(
+            account_launch_for(None, Some("acme"), Some("/security")),
+            LaunchOutcome::Login(
+                "/login?next=%2Faccount%2Flaunch%3Fnext%3D%252Fsecurity".to_owned()
+            )
+        );
+        assert_eq!(
+            account_launch_for(Some("user-1"), Some("acme"), Some("/holdings/acme/front?tab=inbox")),
+            LaunchOutcome::Go("/holdings/acme/front?tab=inbox".to_owned())
+        );
+        assert_eq!(
+            account_launch_for(Some(""), Some("acme"), Some("/holdings/acme/front")),
+            LaunchOutcome::Login("/login?next=%2Fholdings%2Facme%2Ffront".to_owned())
+        );
+        assert_eq!(
+            account_launch_for(Some("user-1"), Some("acme"), Some("/holdings/northstar/front")),
+            LaunchOutcome::Invalid
+        );
+        assert_eq!(
+            account_launch_for(Some("user-1"), None, Some("/holdings/acme/front")),
+            LaunchOutcome::Invalid
+        );
+        assert_eq!(
+            account_launch_for(Some("user-1"), Some("bad slug"), Some("/security")),
+            LaunchOutcome::Invalid
+        );
+        assert_eq!(
+            account_launch_for(Some("user-1"), Some("acme"), Some("/login")),
+            LaunchOutcome::Invalid
+        );
+        assert_eq!(
+            account_launch_for(Some("user-1"), Some("acme"), Some("/")),
+            LaunchOutcome::Invalid
+        );
+    }
+
+    #[test]
+    fn device_return_target_builds_closed_bridge() {
+        assert_eq!(
+            device_return_target(Some("finance"), Some("/holdings/acme/front?token=secret"), Some("acme")),
+            Some(
+                "/account/device-return?app=finance&next=%2Fholdings%2Facme%2Ffront&holding=acme"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            device_return_target(Some("apps"), None, None),
+            Some("/account/device-return?app=apps&next=%2F".to_owned())
+        );
+        assert_eq!(device_return_target(None, Some("/my-access"), None), None);
+        assert_eq!(
+            device_return_target(Some("bad app"), Some("/my-access"), None),
+            None
+        );
+        assert_eq!(
+            device_return_target(Some("apps"), Some("/my-access"), Some("bad slug")),
+            None
+        );
+    }
+
+    #[test]
+    fn parser_maps_recovery_and_device_return_deep_links() {
+        assert_eq!(
+            parse_account_route("/reset-password", "token=abc&error=invalid"),
+            AccountRoute::ResetPassword {
+                token: "abc".to_owned(),
+                invalid: true
+            }
+        );
+        assert_eq!(
+            parse_account_route("/reset-password", "token=abc&error="),
+            AccountRoute::ResetPassword {
+                token: "abc".to_owned(),
+                invalid: false
+            }
+        );
+        assert_eq!(
+            parse_account_route("/account/device-return", ""),
+            AccountRoute::DeviceReturn {
+                app: None,
+                next: None,
+                holding: None,
+                valid: true
+            }
+        );
+        assert_eq!(
+            parse_account_route(
+                "/account/device-return",
+                "app=finance&next=%2Fholdings%2Facme%2Ffront&holding=acme"
+            ),
+            AccountRoute::DeviceReturn {
+                app: Some("finance".to_owned()),
+                next: Some("/holdings/acme/front".to_owned()),
+                holding: Some("acme".to_owned()),
+                valid: true
+            }
+        );
+        for query in [
+            "app=finance&next=%2Fmy-access&extra=x",
+            "app=finance&app=apps&next=%2Fmy-access",
+            "next=%2Fmy-access",
+            "app=bad%20app&next=%2Fmy-access",
+            "app=finance&next=%2Fmy-access&holding=bad%20slug",
+        ] {
+            assert_eq!(
+                parse_account_route("/account/device-return", query),
+                AccountRoute::DeviceReturn {
+                    app: None,
+                    next: None,
+                    holding: None,
+                    valid: false
+                },
+                "{query}"
+            );
+        }
     }
 
     #[test]
@@ -797,7 +1135,33 @@ mod tests {
     use dioxus::prelude::VirtualDom;
     use std::sync::Arc;
 
-    struct Stub;
+    #[derive(Clone)]
+    enum StubSession {
+        SignedIn,
+        Anonymous,
+        EmptyUser,
+        Failed(AccountError),
+        Pending,
+    }
+
+    fn sample_info(user_id: &str) -> SessionInfo {
+        SessionInfo {
+            user_id: user_id.to_owned(),
+            name: "Ada Example".to_owned(),
+            email: "ada@example.test".to_owned(),
+            email_verified: true,
+            image: None,
+            session_id: "session-1".to_owned(),
+            expires_at: "2027-01-15T20:30:00.000Z".to_owned(),
+            created_at: "2027-01-15T08:30:00.000Z".to_owned(),
+            updated_at: "2027-01-15T08:30:00.000Z".to_owned(),
+        }
+    }
+
+    struct Stub {
+        appearance: &'static str,
+        session: StubSession,
+    }
 
     impl AccountPort for Stub {
         fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
@@ -806,7 +1170,7 @@ mod tests {
                     name: "Ada Example".to_owned(),
                     email: "ada@example.test".to_owned(),
                     language: "en".to_owned(),
-                    appearance: "system".to_owned(),
+                    appearance: self.appearance.to_owned(),
                     version: 1,
                 })
             })
@@ -818,7 +1182,7 @@ mod tests {
                     name: "Ada Example".to_owned(),
                     email: "ada@example.test".to_owned(),
                     language: "en".to_owned(),
-                    appearance: "system".to_owned(),
+                    appearance: self.appearance.to_owned(),
                     version: 2,
                 })
             })
@@ -879,18 +1243,15 @@ mod tests {
         }
 
         fn get_current_session<'a>(&'a self) -> Fut<'a, Option<SessionInfo>> {
+            let session = self.session.clone();
             Box::pin(async move {
-                Ok(Some(SessionInfo {
-                    user_id: "user-1".to_owned(),
-                    name: "Ada Example".to_owned(),
-                    email: "ada@example.test".to_owned(),
-                    email_verified: true,
-                    image: None,
-                    session_id: "session-1".to_owned(),
-                    expires_at: "2027-01-15T20:30:00.000Z".to_owned(),
-                    created_at: "2027-01-15T08:30:00.000Z".to_owned(),
-                    updated_at: "2027-01-15T08:30:00.000Z".to_owned(),
-                }))
+                match session {
+                    StubSession::SignedIn => Ok(Some(sample_info("user-1"))),
+                    StubSession::Anonymous => Ok(None),
+                    StubSession::EmptyUser => Ok(Some(sample_info(""))),
+                    StubSession::Failed(error) => Err(error),
+                    StubSession::Pending => std::future::pending().await,
+                }
             })
         }
 
@@ -910,13 +1271,14 @@ mod tests {
     struct AppP {
         port: Arc<dyn AccountPort>,
         route: AccountRoute,
+        language: String,
     }
 
     fn app(p: AppP) -> Element {
         AccountApp(
             p.port,
             p.route,
-            "en".to_owned(),
+            p.language,
             "/apps".to_owned(),
             "https://legal.example.test".to_owned(),
         )
@@ -925,11 +1287,18 @@ mod tests {
     #[derive(Default)]
     struct Out {
         texts: Vec<String>,
+        attrs: Vec<(String, String)>,
     }
 
     impl Out {
         fn has(&self, needle: &str) -> bool {
             self.texts.iter().any(|text| text.contains(needle))
+        }
+
+        fn has_attr(&self, name: &str, value: &str) -> bool {
+            self.attrs
+                .iter()
+                .any(|(key, text)| key == name && text == value)
         }
     }
 
@@ -940,20 +1309,38 @@ mod tests {
                     out.texts.push(value.clone());
                 }
                 Mutation::SetAttribute {
+                    name,
                     value: AttributeValue::Text(value),
                     ..
-                } => out.texts.push(value.clone()),
+                } => {
+                    out.attrs.push((name.clone(), value.clone()));
+                    out.texts.push(value.clone());
+                }
                 _ => {}
             }
         }
     }
 
     fn render(route: AccountRoute) -> Out {
+        render_lang(route, "en")
+    }
+
+    fn render_lang(route: AccountRoute, language: &str) -> Out {
+        render_with(route, language, "system", StubSession::SignedIn)
+    }
+
+    fn render_with(
+        route: AccountRoute,
+        language: &str,
+        appearance: &'static str,
+        session: StubSession,
+    ) -> Out {
         let mut dom = VirtualDom::new_with_props(
             app,
             AppP {
-                port: Arc::new(Stub),
+                port: Arc::new(Stub { appearance, session }),
                 route,
+                language: language.to_owned(),
             },
         );
         let mut out = Out::default();
@@ -1029,5 +1416,130 @@ mod tests {
     fn my_profile_lacks_quick_shelf() {
         let out = render(AccountRoute::MyProfile);
         assert!(!out.has("Quick access"), "{:?}", out.texts);
+    }
+
+    #[test]
+    fn root_locale_and_theme_use_safe_allowlist() {
+        assert_eq!(locale_of("en"), "en");
+        assert_eq!(locale_of("en-US"), "en");
+        assert_eq!(locale_of("th"), "th");
+        assert_eq!(locale_of("th-TH"), "th");
+        assert_eq!(locale_of("TH"), "th");
+        assert_eq!(locale_of("fr"), "en");
+        assert_eq!(locale_of("fr-FR"), "en");
+        assert_eq!(locale_of(""), "en");
+        assert_eq!(locale_of("en\" onload=\"x"), "en");
+        assert_eq!(theme_of("light"), "light");
+        assert_eq!(theme_of("dark"), "dark");
+        assert_eq!(theme_of("system"), "system");
+        assert_eq!(theme_of("blue"), "system");
+        assert_eq!(theme_of(""), "system");
+    }
+
+    #[test]
+    fn root_carries_safe_layout_metadata_for_unsupported_locale() {
+        let login = AccountRoute::Login {
+            next: None,
+            reason: None,
+            revision: None,
+        };
+        let out = render_lang(login.clone(), "fr");
+        assert!(out.has_attr("lang", "en"), "{:?}", out.attrs);
+        assert!(out.has_attr("data-locale", "en"), "{:?}", out.attrs);
+        assert!(out.has_attr("dir", "ltr"), "{:?}", out.attrs);
+        assert!(out.has_attr("data-theme", "system"), "{:?}", out.attrs);
+        assert!(out.has_attr("data-layout", "account"), "{:?}", out.attrs);
+        assert!(!out.has_attr("lang", "fr"), "{:?}", out.attrs);
+        assert!(!out.has_attr("data-locale", "fr"), "{:?}", out.attrs);
+        assert_eq!(
+            out.attrs
+                .iter()
+                .filter(|(key, text)| key == "class" && text == "acc-root")
+                .count(),
+            1,
+            "{:?}",
+            out.attrs
+        );
+        assert!(out.texts.iter().any(|text| text == "ltr"), "{:?}", out.texts);
+        assert!(out.texts.iter().any(|text| text == "account"), "{:?}", out.texts);
+        assert!(!out.texts.iter().any(|text| text == "fr"), "{:?}", out.texts);
+        let out = render_lang(login.clone(), "th-TH");
+        assert!(out.has_attr("lang", "th"), "{:?}", out.attrs);
+        assert!(out.has_attr("data-locale", "th"), "{:?}", out.attrs);
+        assert!(out.has_attr("dir", "ltr"), "{:?}", out.attrs);
+        assert!(out.has_attr("data-theme", "system"), "{:?}", out.attrs);
+        let out = render_with(login, "en", "dark", StubSession::SignedIn);
+        assert!(out.has_attr("data-locale", "en"), "{:?}", out.attrs);
+        assert!(out.has_attr("data-theme", "dark"), "{:?}", out.attrs);
+    }
+
+    #[test]
+    fn home_gate_pending_shows_loading_without_sign_in_prompt() {
+        let out = render_with(
+            AccountRoute::Home,
+            "en",
+            "system",
+            StubSession::Pending,
+        );
+        assert!(out.has("Loading…"), "{:?}", out.texts);
+        assert!(!out.has("Sign-in required"), "{:?}", out.texts);
+        assert!(!out.has("Sign in to continue"), "{:?}", out.texts);
+        assert!(!out.has("Retry"), "{:?}", out.texts);
+        assert!(!out.has("Time settings"), "{:?}", out.texts);
+    }
+
+    #[test]
+    fn home_gate_anonymous_shows_sign_in_without_retry_or_time_settings() {
+        let out = render_with(
+            AccountRoute::Home,
+            "en",
+            "system",
+            StubSession::Anonymous,
+        );
+        assert!(out.has("Sign-in required"), "{:?}", out.texts);
+        assert!(
+            out.has_attr("href", "/login?next=%2Fmy-profile"),
+            "{:?}",
+            out.attrs
+        );
+        assert!(!out.has("Retry"), "{:?}", out.texts);
+        assert!(!out.has("Time settings"), "{:?}", out.texts);
+        assert!(!out.has("Save profile"), "{:?}", out.texts);
+    }
+
+    #[test]
+    fn home_gate_session_error_shows_line_sign_in_and_retry() {
+        let out = render_with(
+            AccountRoute::Home,
+            "en",
+            "system",
+            StubSession::Failed(AccountError::Unavailable("session down".to_owned())),
+        );
+        assert!(out.has("session down"), "{:?}", out.texts);
+        assert!(
+            out.has_attr("href", "/login?next=%2Fmy-profile"),
+            "{:?}",
+            out.attrs
+        );
+        assert!(out.has("Retry"), "{:?}", out.texts);
+        assert!(!out.has("Time settings"), "{:?}", out.texts);
+    }
+
+    #[test]
+    fn home_gate_empty_user_is_denied_without_retry_or_time_settings() {
+        let out = render_with(
+            AccountRoute::Home,
+            "en",
+            "system",
+            StubSession::EmptyUser,
+        );
+        assert!(out.has("Sign-in required"), "{:?}", out.texts);
+        assert!(
+            out.has_attr("href", "/login?next=%2Fmy-profile"),
+            "{:?}",
+            out.attrs
+        );
+        assert!(!out.has("Retry"), "{:?}", out.texts);
+        assert!(!out.has("Time settings"), "{:?}", out.texts);
     }
 }

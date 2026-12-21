@@ -3,8 +3,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use erpx_client::wire::{error_code, error_message, escape};
-use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::wire::{error_code, error_message, escape, public_headers};
+use erpx_client::{Context, ContextIdentity, Transport, TransportResponse};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -292,6 +292,24 @@ pub struct InboxReceipt {
     pub id: String,
     pub read_at: Option<i64>,
     pub archived_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleOption {
+    pub assignment_id: String,
+    pub assignment_version: i64,
+    pub role: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleChoices {
+    pub company_id: String,
+    pub user_id: String,
+    pub revision: i64,
+    pub selected_id: Option<String>,
+    pub selected_version: Option<i64>,
+    pub options: Vec<WorkRoleOption>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1611,6 +1629,10 @@ impl std::error::Error for ServiceError {}
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, ServiceError>> + Send + 'a>>;
 
 pub trait ServicePort: Send + Sync {
+    fn scope_stamp(&self) -> String {
+        String::new()
+    }
+
     fn list_jobs<'a>(&'a self) -> Fut<'a, JobPage>;
     fn get_job<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Job>>;
     fn list_exceptions<'a>(&'a self) -> Fut<'a, ExceptionPage>;
@@ -2363,15 +2385,30 @@ pub trait ServicePort: Send + Sync {
             ))
         })
     }
+
+    fn get_work_role_choices<'a>(&'a self, _company_id: &'a str) -> Fut<'a, WorkRoleChoices> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Work role choices are not available from this client.".to_owned(),
+            ))
+        })
+    }
 }
 
-const CTX_HEADERS: [&str; 6] = [
+const CTX_HEADERS: [&str; 13] = [
     "x-erpx-context-company",
     "x-erpx-context-assignment",
     "x-erpx-context-revision",
     "x-erpx-context-assignment-version",
     "x-erpx-workspace-branch",
     "x-erpx-workspace-department",
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
+    "x-erpx-context-user",
+    "x-erpx-context-role",
+    "x-erpx-context-roles",
+    "x-erpx-requested-company",
 ];
 
 pub struct HttpServicePort<T: Transport> {
@@ -2414,6 +2451,8 @@ impl<T: Transport> HttpServicePort<T> {
             && user_id.chars().all(|ch| (' '..='~').contains(&ch))
         {
             self.context_user = Some(user_id);
+        } else {
+            self.context_user = None;
         }
         self
     }
@@ -2424,16 +2463,7 @@ impl<T: Transport> HttpServicePort<T> {
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
+        let mut out = public_headers(&self.headers, &CTX_HEADERS);
         if let Some(context) = &self.context {
             out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
             out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
@@ -2448,16 +2478,18 @@ impl<T: Transport> HttpServicePort<T> {
             if let Some(department) = context.department() {
                 out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
             }
+            if let Some(module) = context.module() {
+                out.push((CTX_HEADERS[6].to_owned(), module.to_owned()));
+            }
+            if let Some(destination) = context.destination() {
+                out.push((CTX_HEADERS[7].to_owned(), destination.to_owned()));
+            }
+            if let Some(proof) = context.proof() {
+                out.push((CTX_HEADERS[8].to_owned(), proof.to_owned()));
+            }
         }
         if let Some(user_id) = &self.context_user {
-            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
-            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
-        }
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
+            out.push((CTX_HEADERS[9].to_owned(), user_id.clone()));
         }
         out
     }
@@ -2519,6 +2551,35 @@ impl<T: Transport> HttpServicePort<T> {
         }
     }
 
+    fn get_root_company(
+        &self,
+        suffix: &str,
+        company_id: &str,
+    ) -> Result<TransportResponse, ServiceError> {
+        if self.slug.is_empty() {
+            return Err(ServiceError::Invalid("holding slug is required".into()));
+        }
+        let mut headers = self.send_headers();
+        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-requested-company"));
+        headers.push((
+            "x-erpx-requested-company".to_owned(),
+            company_id.to_owned(),
+        ));
+        let reply = self
+            .transport
+            .get(&self.root_url(suffix), &headers)
+            .map_err(|e| FetchError::Transport(e).into_error())?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(FetchError::Http {
+            status: reply.status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {}", reply.status)),
+        }
+        .into_error())
+    }
+
     fn check_record(&self, id: &str, missing: &str) -> Result<(), ServiceError> {
         if id.is_empty() {
             return Err(ServiceError::Invalid(missing.into()));
@@ -2554,6 +2615,10 @@ impl<T: Transport> HttpServicePort<T> {
             return Err(ServiceError::Invalid("holding slug is required".into()));
         }
         let mut headers = self.send_headers();
+        headers.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("content-type")
+                && !name.eq_ignore_ascii_case("idempotency-key")
+        });
         headers.push(("content-type".to_owned(), "application/json".to_owned()));
         headers.push(("idempotency-key".to_owned(), key.to_owned()));
         let reply = self
@@ -2786,7 +2851,14 @@ impl<T: Transport> HttpServicePort<T> {
         let len = file.bytes.len().to_string();
         let reserve_key = erpx_client::wire::command_key(
             "service-visit-file-reserve",
-            &[set_id.as_str(), file.name.trim(), len.as_str(), key.as_str()],
+            &[
+                set_id.as_str(),
+                file.name.trim(),
+                file.media_type.as_str(),
+                len.as_str(),
+                caption.unwrap_or_default(),
+                key.as_str(),
+            ],
         );
         let reservation = self.visit_reserve_now(set_id.as_str(), file, caption, &reserve_key)?;
         self.visit_upload_now(&reservation, file)?;
@@ -2926,6 +2998,16 @@ impl<T: Transport> HttpServicePort<T> {
         };
         let data = data_of(&reply.body)?;
         Ok(Some(job_detail_of(&data, id, finance_read_of(&reply.body))?))
+    }
+
+    fn work_role_choices_now(&self, company_id: &str) -> Result<WorkRoleChoices, ServiceError> {
+        let company_id = company_id.trim();
+        if company_id.is_empty() || company_id.len() > 256 {
+            return Err(ServiceError::Invalid("company id is required".into()));
+        }
+        let reply = self.get_root_company("/assignments/active", company_id)?;
+        let data = data_of(&reply.body)?;
+        work_role_choices_of(&data, company_id, self.context_user.as_deref())
     }
 
     fn saved_job(&self, id: &str, version: i64, status: &str) -> Result<Job, ServiceError> {
@@ -3209,7 +3291,11 @@ impl<T: Transport> HttpServicePort<T> {
     fn agreement_workspace_now(&self) -> Result<AgreementWorkspace, ServiceError> {
         let reply = self.get("/workspace")?;
         let data = data_of(&reply.body)?;
-        agreement_workspace_of(&data)
+        let workspace = agreement_workspace_of(&data)?;
+        if !agreement_workspace_context_ok(&reply.body, self.context.as_ref(), &workspace) {
+            return Err(ServiceError::Unavailable("malformed agreement workspace".into()));
+        }
+        Ok(workspace)
     }
 
     fn agreement_create_readback_now(
@@ -3794,6 +3880,17 @@ fn card_of(row: &Value) -> Option<Card> {
     })
 }
 
+fn duplicate_id<'a>(ids: impl Iterator<Item = &'a str>) -> bool {
+    let mut seen: Vec<&str> = Vec::new();
+    for id in ids {
+        if seen.contains(&id) {
+            return true;
+        }
+        seen.push(id);
+    }
+    false
+}
+
 fn collab_page_of(data: &Value) -> Result<CollabPage, ServiceError> {
     let malformed = || ServiceError::Unavailable("malformed collaboration workspace".into());
     let text_list = |key: &str| -> Option<Vec<String>> {
@@ -3841,6 +3938,12 @@ fn collab_page_of(data: &Value) -> Result<CollabPage, ServiceError> {
         .iter()
         .map(|row| person_of(row).ok_or_else(malformed))
         .collect::<Result<Vec<Person>, ServiceError>>()?;
+    if duplicate_id(relations.iter().map(|row| row.id.as_str()))
+        || duplicate_id(cards.iter().map(|row| row.id.as_str()))
+        || duplicate_id(people.iter().map(|row| row.id.as_str()))
+    {
+        return Err(malformed());
+    }
     Ok(CollabPage {
         relations,
         cards,
@@ -5091,6 +5194,100 @@ fn agreement_workspace_of(data: &Value) -> Result<AgreementWorkspace, ServiceErr
         nodes,
         assets,
     })
+}
+
+fn agreement_workspace_context_ok(
+    body: &str,
+    context: Option<&Context>,
+    workspace: &AgreementWorkspace,
+) -> bool {
+    let Ok(root) = serde_json::from_str::<Value>(body) else {
+        return false;
+    };
+    let Some(envelope) = root.get("context").filter(|value| value.is_object()) else {
+        return false;
+    };
+    let Some(current) = context else {
+        return false;
+    };
+    const KEYS: [&str; 15] = [
+        "userId",
+        "holdingId",
+        "companyId",
+        "branchId",
+        "departmentId",
+        "branchSlug",
+        "departmentSlug",
+        "assignmentId",
+        "assignmentVersion",
+        "revision",
+        "role",
+        "assignmentScopeKind",
+        "modules",
+        "permissions",
+        "expiresAt",
+    ];
+    let Some(object) = envelope.as_object() else {
+        return false;
+    };
+    if object.len() != KEYS.len() || !KEYS.iter().all(|key| object.contains_key(*key)) {
+        return false;
+    }
+    let nonempty = |key: &str| {
+        req_text(envelope, key).is_some_and(|value| !value.is_empty())
+    };
+    if !nonempty("userId")
+        || !nonempty("holdingId")
+        || !nonempty("companyId")
+        || !nonempty("assignmentId")
+        || !nonempty("role")
+        || !matches!(
+            req_text(envelope, "assignmentScopeKind").as_deref(),
+            Some("holding" | "branch" | "department")
+        )
+    {
+        return false;
+    }
+    for key in ["branchId", "departmentId", "branchSlug", "departmentSlug"] {
+        if agreement_opt_id(envelope, key).is_none() {
+            return false;
+        }
+    }
+    if req_int(envelope, "expiresAt")
+        .is_none_or(|value| !(1..=9_007_199_254_740_991).contains(&value))
+    {
+        return false;
+    }
+    for key in ["modules", "permissions"] {
+        let valid = envelope
+            .get(key)
+            .and_then(Value::as_array)
+            .is_some_and(|rows| {
+                rows.iter()
+                    .all(|row| row.as_str().is_some_and(|value| !value.is_empty()))
+            });
+        if !valid {
+            return false;
+        }
+    }
+    req_text(envelope, "companyId").as_deref() == Some(current.company())
+        && req_text(envelope, "assignmentId").as_deref() == Some(current.assignment())
+        && envelope
+            .get("revision")
+            .and_then(Value::as_u64)
+            .is_some_and(|value| value == current.revision())
+        && envelope
+            .get("assignmentVersion")
+            .and_then(Value::as_u64)
+            .is_some_and(|value| value == current.assignment_version())
+        && agreement_opt_id(envelope, "branchSlug")
+            == Some(current.branch().map(str::to_owned))
+        && agreement_opt_id(envelope, "departmentSlug")
+            == Some(current.department().map(str::to_owned))
+        && agreement_opt_id(envelope, "branchId")
+            == Some(workspace.scope_branch_id.clone())
+        && agreement_opt_id(envelope, "departmentId")
+            == Some(workspace.scope_department_id.clone())
 }
 
 fn parts_context_key(value: &str) -> Result<String, ServiceError> {
@@ -7789,6 +7986,101 @@ fn support_detail_of(
     })
 }
 
+fn work_role_choices_of(
+    data: &Value,
+    company_id: &str,
+    user_id: Option<&str>,
+) -> Result<WorkRoleChoices, ServiceError> {
+    let malformed = || ServiceError::Unavailable("malformed work role choices".into());
+    let company = req_text(data, "companyId")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?;
+    if company != company_id {
+        return Err(ServiceError::Unavailable(
+            "work role company mismatch".into(),
+        ));
+    }
+    let user = req_text(data, "userId")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?;
+    if user_id.is_some_and(|expected| expected != user) {
+        return Err(ServiceError::Unavailable("work role user mismatch".into()));
+    }
+    let revision = req_int(data, "revision")
+        .filter(|value| (0..=9_007_199_254_740_991).contains(value))
+        .ok_or_else(malformed)?;
+    let valid = data
+        .get("valid")
+        .and_then(Value::as_bool)
+        .ok_or_else(malformed)?;
+    let rows = data
+        .get("options")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if rows.len() > 1000 {
+        return Err(malformed());
+    }
+    let mut options = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id = req_text(row, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?;
+        let version = req_int(row, "version")
+            .filter(|value| (1..=9_007_199_254_740_991).contains(value))
+            .ok_or_else(malformed)?;
+        let role = req_text(row, "role")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?;
+        let label = req_text(row, "label")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?;
+        if req_text(row, "companyId").as_deref() != Some(company_id)
+            || options.iter().any(|option: &WorkRoleOption| option.assignment_id == id)
+        {
+            return Err(malformed());
+        }
+        options.push(WorkRoleOption {
+            assignment_id: id,
+            assignment_version: version,
+            role,
+            label,
+        });
+    }
+    let (selected_id, selected_version) = if valid {
+        let id = req_text(data, "assignmentId")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?;
+        let version = req_int(data, "assignmentVersion")
+            .filter(|value| (1..=9_007_199_254_740_991).contains(value))
+            .ok_or_else(malformed)?;
+        if !options.iter().any(|option| {
+            option.assignment_id == id && option.assignment_version == version
+        }) {
+            return Err(ServiceError::Unavailable(
+                "work role selection mismatch".into(),
+            ));
+        }
+        (Some(id), Some(version))
+    } else {
+        if data.get("assignmentId").is_some_and(|value| !value.is_null())
+            || data
+                .get("assignmentVersion")
+                .is_some_and(|value| !value.is_null())
+        {
+            return Err(malformed());
+        }
+        (None, None)
+    };
+    Ok(WorkRoleChoices {
+        company_id: company,
+        user_id: user,
+        revision,
+        selected_id,
+        selected_version,
+        options,
+    })
+}
+
 fn data_of(body: &str) -> Result<Value, ServiceError> {
     let root: Value =
         serde_json::from_str(body).map_err(|error| ServiceError::Unavailable(error.to_string()))?;
@@ -8470,7 +8762,11 @@ fn executive_evidence_body(
 ) -> Result<String, ServiceError> {
     query.validate()?;
     let cleaned = record_id.map(str::trim);
-    if record_id.is_some() && cleaned.is_none_or(|id| id.is_empty()) {
+    if record_id.is_some()
+        && cleaned.is_none_or(|id| {
+            id.is_empty() || id.chars().count() > 200 || id.chars().any(char::is_control)
+        })
+    {
         return Err(ServiceError::Invalid(
             "Review the Field evidence request.".into(),
         ));
@@ -8486,8 +8782,10 @@ fn executive_evidence_body(
         "limit": query.limit,
         "recordId": cleaned,
     });
-    if let Some(cursor) = &query.cursor {
-        body["cursor"] = Value::String(cursor.clone());
+    if record_id.is_none() {
+        if let Some(cursor) = &query.cursor {
+            body["cursor"] = Value::String(cursor.clone());
+        }
     }
     Ok(body.to_string())
 }
@@ -8674,6 +8972,19 @@ fn executive_evidence_open_of(
 }
 
 impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
+    fn scope_stamp(&self) -> String {
+        let base = if self.context.is_none() && self.context_user.is_none() {
+            self.slug.clone()
+        } else {
+            format!(
+                "{}\u{1f}{}",
+                self.slug,
+                ContextIdentity::stamp_with_user(&self.context, self.context_user.as_deref())
+            )
+        };
+        ContextIdentity::stamp_with_selector(&base, &self.send_headers())
+    }
+
     fn list_jobs<'a>(&'a self) -> Fut<'a, JobPage> {
         Box::pin(async move {
             let reply = self.get("/workspace")?;
@@ -10193,6 +10504,10 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             self.visit_withdraw_now(job_id, purpose, expected_version, link_id, reason, key)
         })
     }
+
+    fn get_work_role_choices<'a>(&'a self, company_id: &'a str) -> Fut<'a, WorkRoleChoices> {
+        Box::pin(async move { self.work_role_choices_now(company_id) })
+    }
 }
 
 #[cfg(test)]
@@ -10502,7 +10817,358 @@ mod tests {
         .with_context_user("");
         run(port.list_jobs()).expect("page");
         let calls = stub.calls();
-        assert_eq!(user_headers(&calls[0].2), vec!["stale-user"]);
+        assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn http_scope_stamp_tracks_slug_actor_company_branch_and_assignment() {
+        fn build(
+            slug: &str,
+            context: Option<Context>,
+            user: Option<&str>,
+        ) -> HttpServicePort<Stub> {
+            let port =
+                HttpServicePort::new("http://127.0.0.1:4100", slug, vec![], Stub::new(200, "{}"));
+            let port = match context {
+                Some(context) => port.with_context(context),
+                None => port,
+            };
+            match user {
+                Some(user) => port.with_context_user(user),
+                None => port,
+            }
+        }
+        let plain = build("acme", None, None);
+        assert_eq!(plain.scope_stamp(), "4:acme|0|");
+        assert_eq!(
+            build("acme", None, Some("u-1")).scope_stamp(),
+            "9:acme\u{1f}|u-1|0|"
+        );
+        assert_ne!(build("northstar", None, None).scope_stamp(), plain.scope_stamp());
+        let ctx = || {
+            Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context")
+        };
+        let scoped = build("acme", Some(ctx()), Some("u-1"));
+        assert_eq!(scoped.scope_stamp(), build("acme", Some(ctx()), Some("u-1")).scope_stamp());
+        assert_ne!(scoped.scope_stamp(), plain.scope_stamp());
+        assert_ne!(
+            scoped.scope_stamp(),
+            build("acme", Some(ctx()), Some("u-2")).scope_stamp()
+        );
+        assert_ne!(
+            scoped.scope_stamp(),
+            build("acme", Some(ctx()), None).scope_stamp()
+        );
+        let other_company = Context::new("co2", "asg1", 7, 3, Some("bkk".to_owned()), None)
+            .expect("context");
+        assert_ne!(
+            scoped.scope_stamp(),
+            build("acme", Some(other_company), Some("u-1")).scope_stamp()
+        );
+        let other_branch = Context::new("co1", "asg1", 7, 3, Some("cnx".to_owned()), None)
+            .expect("context");
+        assert_ne!(
+            scoped.scope_stamp(),
+            build("acme", Some(other_branch), Some("u-1")).scope_stamp()
+        );
+        let other_assignment =
+            Context::new("co1", "asg2", 7, 3, Some("bkk".to_owned()), None).expect("context");
+        assert_ne!(
+            scoped.scope_stamp(),
+            build("acme", Some(other_assignment), Some("u-1")).scope_stamp()
+        );
+        let newer_revision =
+            Context::new("co1", "asg1", 8, 3, Some("bkk".to_owned()), None).expect("context");
+        assert_ne!(
+            scoped.scope_stamp(),
+            build("acme", Some(newer_revision), Some("u-1")).scope_stamp()
+        );
+        let selected = |selector: &str| {
+            HttpServicePort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![("x-erpx-requested-company".to_owned(), selector.to_owned())],
+                Stub::new(200, "{}"),
+            )
+        };
+        assert_eq!(selected("co1").scope_stamp(), plain.scope_stamp());
+        assert_eq!(
+            selected("co1").scope_stamp(),
+            selected("co2").scope_stamp()
+        );
+        for colliding in ["", "acme|0|", "4:acme|0|", "0|"] {
+            assert_eq!(selected(colliding).scope_stamp(), "4:acme|0|", "{colliding}");
+        }
+        let colliding_slug = build("acme|0|", None, None);
+        assert_eq!(colliding_slug.scope_stamp(), "7:acme|0||0|");
+        assert_ne!(colliding_slug.scope_stamp(), plain.scope_stamp());
+        let guarded_context = Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None)
+            .expect("context")
+            .with_proof("proof-secret");
+        let guarded = HttpServicePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("Authorization".to_owned(), "Bearer secret-token".to_owned()),
+                ("x-erpx-requested-company".to_owned(), "co-other".to_owned()),
+            ],
+            Stub::new(200, "{}"),
+        )
+        .with_context(guarded_context.clone())
+        .with_context_user("u-1");
+        let guarded_stamp = guarded.scope_stamp();
+        let plain_scoped = build("acme", Some(guarded_context), Some("u-1"));
+        assert_eq!(guarded_stamp, plain_scoped.scope_stamp());
+        assert!(guarded_stamp.ends_with("|0|"));
+        assert!(!guarded_stamp.contains("secret-token"));
+        assert!(!guarded_stamp.contains("proof-secret"));
+        assert!(!guarded_stamp.contains("co-other"));
+    }
+
+    #[test]
+    fn http_context_user_sequential_rejection_clears_prior_actor() {
+        fn user_headers(headers: &[(String, String)]) -> Vec<&str> {
+            headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        fn header_values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            headers
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        let context = Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None)
+            .expect("context");
+        for rejected in ["".to_owned(), "bad\nuser".to_owned(), "x".repeat(257)] {
+            let stub = Stub::new(200, r#"{"data":{"orders":[]},"context":{}}"#);
+            let port = HttpServicePort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![
+                    ("Authorization".to_owned(), "Bearer token".to_owned()),
+                    ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+                ],
+                stub.clone(),
+            )
+            .with_context(context.clone())
+            .with_context_user("u-1")
+            .with_context_user(rejected);
+            run(port.list_jobs()).expect("page");
+            let calls = stub.calls();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+            assert_eq!(
+                header_values(&calls[0].2, "authorization"),
+                vec!["Bearer token"]
+            );
+        }
+        let stub = Stub::new(200, r#"{"data":{"orders":[]},"context":{}}"#);
+        let port = HttpServicePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+            stub.clone(),
+        )
+        .with_context(context.clone())
+        .with_context_user("u-1")
+        .with_context_user("u-2")
+        .with_context(context);
+        run(port.list_jobs()).expect("page");
+        let calls = stub.calls();
+        assert_eq!(user_headers(&calls[0].2), vec!["u-2"]);
+    }
+
+    #[test]
+    fn http_stale_authority_headers_never_override_context() {
+        fn values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            headers
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        let context = Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None)
+            .expect("context")
+            .with_module("field-service")
+            .with_destination("console")
+            .with_proof("proof-1");
+        let stub = Stub::new(200, r#"{"data":{"orders":[]},"context":{}}"#);
+        let port = HttpServicePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("Authorization".to_owned(), "Bearer token".to_owned()),
+                ("x-custom".to_owned(), "keep".to_owned()),
+                ("X-ERPX-CONTEXT-COMPANY".to_owned(), "stale-co".to_owned()),
+                ("x-erpx-workspace-branch".to_owned(), "stale-branch".to_owned()),
+                (
+                    "x-erpx-workspace-department".to_owned(),
+                    "stale-dept".to_owned(),
+                ),
+                ("x-erpx-context-module".to_owned(), "stale-module".to_owned()),
+                (
+                    "x-erpx-context-destination".to_owned(),
+                    "stale-dest".to_owned(),
+                ),
+                ("x-erpx-context-proof".to_owned(), "stale-proof".to_owned()),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+                ("x-erpx-context-user".to_owned(), "stale-user-2".to_owned()),
+                ("x-erpx-context-role".to_owned(), "owner".to_owned()),
+                ("x-erpx-context-roles".to_owned(), "owner".to_owned()),
+                ("x-erpx-requested-company".to_owned(), "stale-co".to_owned()),
+            ],
+            stub.clone(),
+        )
+        .with_context(context);
+        run(port.list_jobs()).expect("page");
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 1);
+        let sent = &calls[0].2;
+        assert_eq!(values(sent, "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(values(sent, "x-erpx-workspace-branch"), vec!["bkk"]);
+        assert_eq!(values(sent, "x-erpx-workspace-department"), Vec::<&str>::new());
+        assert_eq!(values(sent, "x-erpx-context-module"), vec!["field-service"]);
+        assert_eq!(values(sent, "x-erpx-context-destination"), vec!["console"]);
+        assert_eq!(values(sent, "x-erpx-context-proof"), vec!["proof-1"]);
+        assert_eq!(values(sent, "x-erpx-context-user"), Vec::<&str>::new());
+        assert_eq!(values(sent, "x-erpx-context-role"), Vec::<&str>::new());
+        assert_eq!(values(sent, "x-erpx-context-roles"), Vec::<&str>::new());
+        assert_eq!(values(sent, "x-erpx-requested-company"), Vec::<&str>::new());
+        assert_eq!(values(sent, "authorization"), vec!["Bearer token"]);
+        assert_eq!(values(sent, "x-custom"), vec!["keep"]);
+        assert_eq!(values(sent, "accept"), vec!["application/json"]);
+    }
+
+    #[test]
+    fn http_stale_context_record_never_reaches_service_get_or_post() {
+        fn values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            headers
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        fn stale_headers() -> Vec<(String, String)> {
+            vec![
+                ("Authorization".to_owned(), "Bearer token".to_owned()),
+                ("x-custom".to_owned(), "keep".to_owned()),
+                ("X-ERPX-CONTEXT-RECORD".to_owned(), "stale-1".to_owned()),
+                ("x-erpx-context-record".to_owned(), "stale-2".to_owned()),
+                ("X-ErPx-CoNtExT-ReCoRd".to_owned(), "stale-3".to_owned()),
+                ("x-erpx-context-company".to_owned(), "stale-co".to_owned()),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ]
+        }
+        let context = Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None)
+            .expect("context");
+        let stub = Stub::new(200, r#"{"data":{"orders":[]},"context":{}}"#);
+        let port = HttpServicePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale_headers(),
+            stub.clone(),
+        )
+        .with_context(context.clone())
+        .with_context_user("u-1");
+        run(port.list_jobs()).expect("page");
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            values(&calls[0].2, "x-erpx-context-record"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(values(&calls[0].2, "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(values(&calls[0].2, "x-erpx-context-user"), vec!["u-1"]);
+        assert_eq!(values(&calls[0].2, "authorization"), vec!["Bearer token"]);
+        assert_eq!(values(&calls[0].2, "x-custom"), vec!["keep"]);
+        let stub = Stub::new(
+            200,
+            r#"{"data":{"order":{"id":"job1","version":4,"status":"dispatched","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
+        );
+        let port = HttpServicePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale_headers(),
+            stub.clone(),
+        )
+        .with_context(context)
+        .with_context_user("u-1");
+        run(port.visit_action(
+            "job1",
+            DispatchAction::Dispatch,
+            3,
+            None,
+            None,
+            "Ready now",
+            "key-1",
+        ))
+        .expect("job");
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(calls[1].0, "GET");
+        for call in &calls {
+            assert_eq!(
+                values(&call.2, "x-erpx-context-record"),
+                Vec::<&str>::new()
+            );
+            assert_eq!(values(&call.2, "x-erpx-context-company"), vec!["co1"]);
+            assert_eq!(values(&call.2, "x-erpx-context-user"), vec!["u-1"]);
+            assert_eq!(values(&call.2, "authorization"), vec!["Bearer token"]);
+        }
+    }
+
+    #[test]
+    fn http_stale_idempotency_key_and_content_type_never_reach_post() {
+        fn values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            headers
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        let context = Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None)
+            .expect("context");
+        let stub = Stub::new(
+            200,
+            r#"{"data":{"order":{"id":"job1","version":4,"status":"dispatched","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
+        );
+        let port = HttpServicePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("Authorization".to_owned(), "Bearer token".to_owned()),
+                ("Idempotency-Key".to_owned(), "stale-nonce-1".to_owned()),
+                ("idempotency-key".to_owned(), "stale-nonce-2".to_owned()),
+                ("CONTENT-TYPE".to_owned(), "text/plain".to_owned()),
+            ],
+            stub.clone(),
+        )
+        .with_context(context)
+        .with_context_user("u-1");
+        run(port.visit_action(
+            "job1",
+            DispatchAction::Dispatch,
+            3,
+            None,
+            None,
+            "Ready now",
+            "key-1",
+        ))
+        .expect("job");
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(values(&calls[0].2, "idempotency-key"), vec!["key-1"]);
+        assert_eq!(
+            values(&calls[0].2, "content-type"),
+            vec!["application/json"]
+        );
     }
 
     #[test]
@@ -10797,6 +11463,49 @@ mod tests {
             .expect("detail")
             .expect("some");
         assert_eq!(detail.actor_id, None);
+    }
+
+    #[test]
+    fn exception_detail_mismatched_id_and_denied_fail_closed() {
+        let stub = Stub::new(200, exception_body_text());
+        let detail = run(port(stub.clone()).get_exception_detail("exc1"))
+            .expect("matching detail")
+            .expect("some detail");
+        assert_eq!(detail.exception.id, "exc1");
+        let stub = Stub::new(200, exception_body_text());
+        let err = run(port(stub.clone()).get_exception_detail("exc2")).expect_err("mismatched id");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable("exception id mismatch".to_owned())
+        );
+        assert_eq!(stub.calls().len(), 1);
+        let stub = Stub::new(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+        );
+        let err = run(port(stub.clone()).get_exception_detail("exc1")).expect_err("denied");
+        assert_eq!(err, ServiceError::Forbidden);
+        assert_eq!(stub.calls().len(), 1);
+        let stub = Stub::new(
+            403,
+            r#"{"error":{"code":"PACKAGE_REQUIRED","message":"Current Service purchase history is required."}}"#,
+        );
+        let err = run(port(stub.clone()).get_exception_detail("exc1")).expect_err("package");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Current Service purchase history is required.".to_owned()
+            )
+        );
+        assert_eq!(stub.calls().len(), 1);
+        let stub = Stub::new(
+            404,
+            r#"{"error":{"code":"OPERATIONS_EXCEPTION_NOT_FOUND","message":"Exception not found in this scope."}}"#,
+        );
+        assert_eq!(
+            run(port(stub).get_exception_detail("exc1")).expect("missing read"),
+            None
+        );
     }
 
     #[test]
@@ -13066,6 +13775,51 @@ mod tests {
         assert!(!detail.can_use_parts);
     }
 
+    #[test]
+    fn job_detail_mismatched_id_and_denied_fail_closed() {
+        let stub = Stub::new(200, &reserve_detail_text(2, true));
+        let detail = run(port(stub.clone()).get_job_detail("job1"))
+            .expect("matching detail")
+            .expect("some detail");
+        assert_eq!(detail.job.id, "job1");
+        assert_eq!(stub.calls().len(), 1);
+        let mismatched = reserve_detail_text(2, true).replace(r#""id":"job1""#, r#""id":"job2""#);
+        let stub = Stub::new(200, &mismatched);
+        let err = run(port(stub.clone()).get_job_detail("job1")).expect_err("mismatched id");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable("job id mismatch".to_owned())
+        );
+        assert_eq!(stub.calls().len(), 1);
+        let stub = Stub::new(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+        );
+        let err = run(port(stub.clone()).get_job_detail("job1")).expect_err("denied");
+        assert_eq!(err, ServiceError::Forbidden);
+        assert_eq!(stub.calls().len(), 1);
+        let stub = Stub::new(
+            403,
+            r#"{"error":{"code":"PACKAGE_REQUIRED","message":"Current Service purchase history is required."}}"#,
+        );
+        let err = run(port(stub.clone()).get_job_detail("job1")).expect_err("package");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Current Service purchase history is required.".to_owned()
+            )
+        );
+        assert_eq!(stub.calls().len(), 1);
+        let stub = Stub::new(
+            404,
+            r#"{"error":{"code":"FIELD_SERVICE_ORDER_NOT_FOUND","message":"Order not found in this scope."}}"#,
+        );
+        assert_eq!(
+            run(port(stub).get_job_detail("job1")).expect("missing read"),
+            None
+        );
+    }
+
     fn support_body(
         id: &str,
         company: &str,
@@ -13161,6 +13915,48 @@ mod tests {
         let err = run(client.get_support(&long)).expect_err("long id must fail");
         assert!(matches!(err, ServiceError::Invalid(_)));
         assert!(stub.calls().is_empty());
+    }
+
+    #[test]
+    fn support_detail_mismatch_and_denied_fail_closed() {
+        let stub = Stub::new(
+            200,
+            &support_body("t1", "co1", "field_service", true, 2, false),
+        );
+        let detail = run(support_port(stub.clone()).get_support("t1"))
+            .expect("matching support")
+            .expect("some support");
+        assert_eq!(detail.support.id, "t1");
+        assert_eq!(stub.calls().len(), 1);
+        let stub = Stub::new(
+            200,
+            &support_body("other", "co1", "field_service", true, 1, false),
+        );
+        let err = run(support_port(stub.clone()).get_support("t1")).expect_err("mismatched id");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable("support id mismatch".to_owned())
+        );
+        assert_eq!(stub.calls().len(), 1);
+        let stub = Stub::new(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+        );
+        let err = run(support_port(stub.clone()).get_support("t1")).expect_err("denied");
+        assert_eq!(err, ServiceError::Forbidden);
+        assert_eq!(stub.calls().len(), 1);
+        let stub = Stub::new(
+            403,
+            r#"{"error":{"code":"PACKAGE_REQUIRED","message":"Current Service purchase history is required."}}"#,
+        );
+        let err = run(support_port(stub.clone()).get_support("t1")).expect_err("package");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Current Service purchase history is required.".to_owned()
+            )
+        );
+        assert_eq!(stub.calls().len(), 1);
     }
 
     fn collab_relation(id: &str, version: i64) -> String {
@@ -13467,6 +14263,51 @@ mod tests {
                 Some("COLLABORATION_SOURCE_CHANGED".to_owned())
             )
         );
+    }
+
+    #[test]
+    fn collab_page_rejects_duplicate_ids() {
+        let good = collab_body(
+            &collab_relation("rel1", 1),
+            &collab_card("card1", "open", 1, None),
+        );
+        let stub = Stub::new(200, &good);
+        let page = run(port(stub.clone()).list_collaboration()).expect("matching page");
+        assert_eq!(page.relations.len(), 1);
+        assert_eq!(page.cards.len(), 1);
+        assert_eq!(page.people.len(), 1);
+        assert_eq!(stub.calls().len(), 1);
+        let dup_people = good.replace(
+            r#""people":[{"id":"user1","name":"User One"}]"#,
+            r#""people":[{"id":"user1","name":"User One"},{"id":"user1","name":"User One"}]"#,
+        );
+        let err = run(port(Stub::new(200, &dup_people)).list_collaboration())
+            .expect_err("duplicate person must fail");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        let relation = collab_relation("rel1", 1);
+        let dup_rel = collab_body(&format!("{relation},{relation}"), "");
+        let err = run(port(Stub::new(200, &dup_rel)).list_collaboration())
+            .expect_err("duplicate relation must fail");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        let card = collab_card("card1", "open", 1, None);
+        let dup_card = collab_body("", &format!("{card},{card}"));
+        let err = run(port(Stub::new(200, &dup_card)).list_collaboration())
+            .expect_err("duplicate card must fail");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        let receipt = r#"{"data":{"id":"action-card-k-dup-1","version":1,"status":"open"},"context":{}}"#;
+        let page = collab_body("", &format!("{0},{0}", collab_card("action-card-k-dup-1", "open", 1, None)));
+        let stub = StubSeq::new(&[(200, receipt), (200, &page)]);
+        let err = run(seq_port(stub.clone()).create_card(
+            "job1",
+            "Confirm site access",
+            "user1",
+            1_800_000_000_000,
+            "Site contact needed",
+            "k-dup-1",
+        ))
+        .expect_err("duplicate reread must fail");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        assert_eq!(stub.calls().len(), 2);
     }
 
     #[test]
@@ -14107,6 +14948,88 @@ mod tests {
     }
 
     #[test]
+    fn agreement_workspace_stale_context_fails_closed() {
+        let context = Context::new(
+            "co1",
+            "asg1",
+            7,
+            3,
+            Some("bkk".to_owned()),
+            Some("field".to_owned()),
+        )
+        .expect("context");
+        let matching = order_source_text("").replace(
+            r#""context":{}"#,
+            r#""context":{"userId":"user1","holdingId":"holding1","companyId":"co1","branchId":"br1","departmentId":"dept1","branchSlug":"bkk","departmentSlug":"field","assignmentId":"asg1","assignmentVersion":3,"revision":7,"role":"worker","assignmentScopeKind":"department","modules":["field_service"],"permissions":["records.read"],"expiresAt":1800000000000}"#,
+        );
+        let stub = Stub::new(200, &matching);
+        let workspace = run(
+            port(stub.clone())
+                .with_context(context.clone())
+                .get_agreement_workspace(),
+        )
+        .expect("matching workspace");
+        assert_eq!(workspace.scope_branch_id.as_deref(), Some("br1"));
+        assert_eq!(workspace.scope_department_id.as_deref(), Some("dept1"));
+        assert_eq!(stub.calls().len(), 1);
+        let stale_slug = matching.replace(r#""branchSlug":"bkk""#, r#""branchSlug":"hn""#);
+        let err = run(
+            port(Stub::new(200, &stale_slug))
+                .with_context(context.clone())
+                .get_agreement_workspace(),
+        )
+        .expect_err("stale branch slug");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable("malformed agreement workspace".to_owned())
+        );
+        let stale_scope = matching.replace(
+            r#""companyId":"co1","branchId":"br1""#,
+            r#""companyId":"co1","branchId":"br2""#,
+        );
+        let err = run(
+            port(Stub::new(200, &stale_scope))
+                .with_context(context.clone())
+                .get_agreement_workspace(),
+        )
+        .expect_err("stale scope branch");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable("malformed agreement workspace".to_owned())
+        );
+        let absent = order_source_text("").replace(r#","context":{}"#, "");
+        let null_context =
+            order_source_text("").replace(r#""context":{}"#, r#""context":null"#);
+        let string_context =
+            order_source_text("").replace(r#""context":{}"#, r#""context":"x""#);
+        let stale_company = matching.replace(r#""companyId":"co1""#, r#""companyId":"co2""#);
+        for body in [
+            absent,
+            null_context,
+            string_context,
+            order_source_text(""),
+            stale_company,
+        ] {
+            let err = run(
+                port(Stub::new(200, &body))
+                    .with_context(context.clone())
+                    .get_agreement_workspace(),
+            )
+            .expect_err("malformed envelope context");
+            assert_eq!(
+                err,
+                ServiceError::Unavailable("malformed agreement workspace".to_owned())
+            );
+        }
+        let err = run(port(Stub::new(200, &matching)).get_agreement_workspace())
+            .expect_err("matching envelope without client context");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable("malformed agreement workspace".to_owned())
+        );
+    }
+
+    #[test]
     fn create_order_posts_then_reads_back() {
         let stub = StubSeq::new(&[
             (
@@ -14514,6 +15437,20 @@ mod tests {
             executive_evidence_body(&evidence_query(), Some("  job1  ")).expect("open body");
         let open_value: Value = serde_json::from_str(&open_body).expect("json");
         assert_eq!(open_value["recordId"], "job1");
+        let mut paged_open = evidence_query();
+        paged_open.cursor = Some("opaque-cursor".to_owned());
+        let paged_open_body =
+            executive_evidence_body(&paged_open, Some("job1")).expect("open body");
+        let paged_open_value: Value = serde_json::from_str(&paged_open_body).expect("json");
+        assert!(paged_open_value.get("cursor").is_none());
+        assert!(matches!(
+            executive_evidence_body(&evidence_query(), Some(&"x".repeat(201))),
+            Err(ServiceError::Invalid(_))
+        ));
+        assert!(matches!(
+            executive_evidence_body(&evidence_query(), Some("job\t1")),
+            Err(ServiceError::Invalid(_))
+        ));
         let mut bad = evidence_query();
         bad.currency = "thb".to_owned();
         assert!(matches!(
@@ -15387,6 +16324,53 @@ mod tests {
     }
 
     #[test]
+    fn visit_add_reserve_key_binds_media_type_and_caption() {
+        fn reserve_key(caption: Option<&str>, media: &str) -> String {
+            let listed = format!(
+                "{{\"data\":[{}]}}",
+                visit_set_text("draft", "draft", "available", "\"src-1\"")
+            );
+            let created = format!("{{\"data\":{}}}", visit_empty_set_text());
+            let stub = StubSeq::new(&[
+                (200, "{\"data\":[]}"),
+                (201, created.as_str()),
+                (
+                    201,
+                    r#"{"data":{"uploadIntentId":"up-1","attachmentLinkId":"link-1","uploadUrl":"/api/v1/holdings/acme/field-service/uploads/up-1/content","expiresAt":1700001000000}}"#,
+                ),
+                (200, listed.as_str()),
+            ]);
+            let file = UploadFile::new(
+                "site.jpg".to_owned(),
+                media.to_owned(),
+                b"bytes".to_vec(),
+            )
+            .expect("valid visit file");
+            run(visit_port(stub.clone(), visit_upload_reply()).add_visit_file(
+                "job1",
+                VisitPurpose::SitePhoto,
+                3,
+                &file,
+                caption,
+                "k1",
+            ))
+            .expect("visit file added");
+            let calls = stub.calls();
+            calls[2]
+                .2
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+                .map(|(_, value)| value.clone())
+                .expect("reserve key")
+        }
+        let first = reserve_key(Some("Arrival"), "image/jpeg");
+        assert_eq!(reserve_key(Some("Arrival"), "image/jpeg"), first);
+        assert_ne!(reserve_key(Some("Other"), "image/jpeg"), first);
+        assert_ne!(reserve_key(Some("Arrival"), "image/png"), first);
+        assert_ne!(reserve_key(None, "image/jpeg"), first);
+    }
+
+    #[test]
     fn visit_add_validation_and_missing_transport_skip_network() {
         let pdf = UploadFile::new(
             "report.pdf".to_owned(),
@@ -15560,5 +16544,87 @@ mod tests {
             bytes: Arc::new(b"bytes".to_vec()),
         };
         assert!(!visit_file_ok(VisitPurpose::SignedJobSheet, &text));
+    }
+
+    #[test]
+    fn work_role_choices_read_active_assignments_scoped_to_company() {
+        let stub = Stub::new(
+            200,
+            r#"{"data":{"valid":true,"options":[{"id":"asg1","version":3,"role":"field_worker","companyId":"co1","branchId":null,"modules":["field_service"],"scopeKind":"department","scopeNodeId":"dept1","label":"Field worker","validUntil":9000,"branchSlug":"bkk","departmentSlug":"field","href":"/holdings/acme/branches/bkk/departments/field/home"},{"id":"asg2","version":1,"role":"dispatcher","companyId":"co1","branchId":null,"modules":["field_service"],"scopeKind":"holding","scopeNodeId":null,"label":"Dispatcher","validUntil":9000,"branchSlug":null,"departmentSlug":null,"href":"/holdings/acme/home"}],"revision":7,"assignmentVersion":3,"assignmentId":"asg1","companyId":"co1","userId":"user1"}}"#,
+        );
+        let choices = run(port(stub.clone()).get_work_role_choices("co1"))
+            .expect("work role choices");
+        assert_eq!(choices.company_id, "co1");
+        assert_eq!(choices.user_id, "user1");
+        assert_eq!(choices.revision, 7);
+        assert_eq!(choices.selected_id.as_deref(), Some("asg1"));
+        assert_eq!(choices.selected_version, Some(3));
+        assert_eq!(choices.options.len(), 2);
+        assert_eq!(choices.options[0].assignment_id, "asg1");
+        assert_eq!(choices.options[0].assignment_version, 3);
+        assert_eq!(choices.options[0].role, "field_worker");
+        assert_eq!(choices.options[0].label, "Field worker");
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/assignments/active"
+        );
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name.eq_ignore_ascii_case("x-erpx-requested-company")
+                && value == "co1"));
+    }
+
+    #[test]
+    fn work_role_choices_reject_foreign_or_stale_responses() {
+        let foreign = r#"{"data":{"valid":false,"options":[],"revision":0,"assignmentVersion":null,"assignmentId":null,"companyId":"co2","userId":"user1"}}"#;
+        let err = run(port(Stub::new(200, foreign)).get_work_role_choices("co1"))
+            .expect_err("foreign company response");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        let stale = r#"{"data":{"valid":true,"options":[{"id":"asg1","version":3,"role":"field_worker","companyId":"co1","label":"Field worker"}],"revision":7,"assignmentVersion":2,"assignmentId":"asg1","companyId":"co1","userId":"user1"}}"#;
+        let err = run(port(Stub::new(200, stale)).get_work_role_choices("co1"))
+            .expect_err("stale selection response");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        let ghost = r#"{"data":{"valid":false,"options":[],"revision":0,"assignmentVersion":3,"assignmentId":"asg1","companyId":"co1","userId":"user1"}}"#;
+        let err = run(port(Stub::new(200, ghost)).get_work_role_choices("co1"))
+            .expect_err("invalid selection carrying an assignment");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn work_role_choices_map_auth_errors() {
+        let err = run(
+            port(Stub::new(
+                401,
+                r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in."}}"#,
+            ))
+            .get_work_role_choices("co1"),
+        )
+        .expect_err("unauthorized");
+        assert!(matches!(err, ServiceError::Unauthorized));
+        let err = run(
+            port(Stub::new(
+                403,
+                r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access."}}"#,
+            ))
+            .get_work_role_choices("co1"),
+        )
+        .expect_err("forbidden");
+        assert!(matches!(err, ServiceError::Forbidden));
+        let err = run(
+            port(Stub::new(
+                404,
+                r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+            ))
+            .get_work_role_choices("co1"),
+        )
+        .expect_err("not found");
+        assert!(matches!(err, ServiceError::NotFound));
+        let err = run(port(Stub::new(200, "{}")).get_work_role_choices(" "))
+            .expect_err("company required");
+        assert!(matches!(err, ServiceError::Invalid(_)));
     }
 }

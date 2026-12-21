@@ -3,11 +3,12 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
+use erpx_client::legal_wire;
+use erpx_client::wire::{cursor_suffix, error_code, error_message, escape, valid_command_key};
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
 
-pub(crate) const MAX_SAFE_VERSION: i64 = 9_007_199_254_740_991;
+pub(crate) const MAX_SAFE_VERSION: i64 = legal_wire::SAFE_INT;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Doc {
@@ -378,6 +379,35 @@ pub struct CuInput {
 pub struct CuReceipt {
     pub id: String,
     pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TlCustomer {
+    pub id: String,
+    pub name: String,
+    pub code: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TlItem {
+    pub id: String,
+    pub source_id: String,
+    pub source_type: String,
+    pub title: String,
+    pub status: String,
+    pub version: i64,
+    pub at: i64,
+    pub href: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomerTimeline {
+    pub customer: TlCustomer,
+    pub items: Vec<TlItem>,
+    pub has_more: bool,
+    pub coverage: Vec<String>,
+    pub limitations: String,
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1280,6 +1310,29 @@ pub struct IsReceipt {
     pub version: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IsWarehouseIn {
+    pub code: String,
+    pub name: String,
+    pub branch_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IsProductIn {
+    pub sku: String,
+    pub name: String,
+    pub unit: String,
+    pub tracking_mode: String,
+    pub price_minor: i64,
+    pub tax_bps: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IsMasterReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CnAdapter {
     Disabled,
@@ -1449,6 +1502,64 @@ pub struct StReceipt {
     pub id: String,
     pub payment_id: String,
     pub outstanding_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EcLine {
+    pub id: String,
+    pub listing_id: String,
+    pub listing_version: i64,
+    pub product_id: String,
+    pub quantity_milli: i64,
+    pub price_minor: i64,
+    pub ordinal: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EcCart {
+    pub id: String,
+    pub company_id: String,
+    pub branch_id: String,
+    pub department_id: Option<String>,
+    pub channel_id: String,
+    pub party_id: String,
+    pub warehouse_id: String,
+    pub currency: String,
+    pub status: String,
+    pub version: i64,
+    pub lines: Vec<EcLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EcCartSummary {
+    pub id: String,
+    pub company_id: String,
+    pub branch_id: String,
+    pub department_id: Option<String>,
+    pub channel_id: String,
+    pub party_id: String,
+    pub warehouse_id: String,
+    pub currency: String,
+    pub status: String,
+    pub created_by: String,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EcListing {
+    pub id: String,
+    pub company_id: String,
+    pub channel_id: String,
+    pub product_id: String,
+    pub title: String,
+    pub currency: String,
+    pub price_minor: i64,
+    pub status: String,
+    pub product_name: String,
+    pub channel_name: String,
+    pub version: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1893,6 +2004,28 @@ pub trait SalesPort: Send + Sync {
             ))
         })
     }
+    fn create_initial_warehouse<'a>(
+        &'a self,
+        _input: &'a IsWarehouseIn,
+        _key: &'a str,
+    ) -> Fut<'a, IsMasterReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "initial stock setup is not available from this source".into(),
+            ))
+        })
+    }
+    fn create_initial_product<'a>(
+        &'a self,
+        _input: &'a IsProductIn,
+        _key: &'a str,
+    ) -> Fut<'a, IsMasterReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "initial stock setup is not available from this source".into(),
+            ))
+        })
+    }
     fn update_notification_settings<'a>(
         &'a self,
         _expected_version: i64,
@@ -2010,6 +2143,31 @@ pub trait SalesPort: Send + Sync {
             ))
         })
     }
+    fn ecommerce_cart<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: Option<i64>,
+    ) -> Fut<'a, Option<EcCart>> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "ecommerce cart is not available from this source".into(),
+            ))
+        })
+    }
+    fn ecommerce_workspace_carts<'a>(&'a self) -> Fut<'a, Vec<EcCartSummary>> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "ecommerce workspace carts are not available from this source".into(),
+            ))
+        })
+    }
+    fn ecommerce_listing<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<EcListing>> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "ecommerce listing is not available from this source".into(),
+            ))
+        })
+    }
     fn create_lead<'a>(&'a self, _input: &'a PlLeadIn, _key: &'a str) -> Fut<'a, PlLeadReceipt> {
         Box::pin(async move {
             Err(SalesError::Unavailable(
@@ -2064,6 +2222,17 @@ pub trait SalesPort: Send + Sync {
             ))
         })
     }
+    fn customer_timeline<'a>(
+        &'a self,
+        _id: &'a str,
+        _cursor: Option<&'a str>,
+    ) -> Fut<'a, CustomerTimeline> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "customer timeline is not available from this source".into(),
+            ))
+        })
+    }
     fn save_customer<'a>(
         &'a self,
         _id: Option<&'a str>,
@@ -2085,6 +2254,15 @@ const CTX_HEADERS: [&str; 6] = [
     "x-erpx-context-assignment-version",
     "x-erpx-workspace-branch",
     "x-erpx-workspace-department",
+];
+
+const STALE_HEADERS: [&str; 6] = [
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
+    "x-erpx-context-role",
+    "x-erpx-context-roles",
+    "x-erpx-context-record",
 ];
 
 pub struct HttpSalesPort<T: Transport> {
@@ -2125,46 +2303,47 @@ impl<T: Transport> HttpSalesPort<T> {
             && user_id.chars().all(|ch| (' '..='~').contains(&ch))
         {
             self.context_user = Some(user_id);
+        } else {
+            self.context_user = None;
         }
         self
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
+        let mut out = legal_wire::scoped_headers(
+            &self.headers,
+            self.context.as_ref(),
+            self.context_user.as_deref(),
+        );
+        out.retain(|(name, _)| {
+            !STALE_HEADERS
+                .iter()
+                .any(|seen| seen.eq_ignore_ascii_case(name))
+        });
+        out
+    }
+
+    fn with_extra(&self, extra: &[(String, String)]) -> Vec<(String, String)> {
+        let kept: Vec<(String, String)> = extra
             .iter()
             .filter(|(name, _)| {
-                !CTX_HEADERS
+                !STALE_HEADERS
                     .iter()
                     .any(|seen| seen.eq_ignore_ascii_case(name))
+                    && !CTX_HEADERS
+                        .iter()
+                        .any(|seen| seen.eq_ignore_ascii_case(name))
+                    && !name.eq_ignore_ascii_case("x-erpx-context-user")
             })
             .cloned()
             .collect();
-        if let Some(context) = &self.context {
-            out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
-            out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((CTX_HEADERS[2].to_owned(), context.revision().to_string()));
-            out.push((
-                CTX_HEADERS[3].to_owned(),
-                context.assignment_version().to_string(),
-            ));
-            if let Some(branch) = context.branch() {
-                out.push((CTX_HEADERS[4].to_owned(), branch.to_owned()));
-            }
-            if let Some(department) = context.department() {
-                out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
-            }
-        }
-        if let Some(user_id) = &self.context_user {
-            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
-            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
-        }
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
-        }
+        let mut out = self.send_headers();
+        out.retain(|(name, _)| {
+            !kept
+                .iter()
+                .any(|(extra_name, _)| extra_name.eq_ignore_ascii_case(name))
+        });
+        out.extend(kept);
         out
     }
 
@@ -2207,6 +2386,7 @@ impl<T: Transport> HttpSalesPort<T> {
         &self,
         suffix: &str,
         extra: &[(String, String)],
+        record: Option<&str>,
     ) -> Result<TransportResponse, SalesError> {
         if self.slug.is_empty() {
             return Err(SalesError::Invalid("holding slug is required".into()));
@@ -2214,13 +2394,10 @@ impl<T: Transport> HttpSalesPort<T> {
         if !seg_ok(&self.slug) {
             return Err(SalesError::Invalid("holding slug is invalid".into()));
         }
-        let mut headers = self.send_headers();
-        headers.retain(|(name, _)| {
-            !extra
-                .iter()
-                .any(|(extra_name, _)| extra_name.eq_ignore_ascii_case(name))
-        });
-        headers.extend(extra.iter().cloned());
+        let mut headers = self.with_extra(extra);
+        if let Some(record) = record {
+            headers.push(("x-erpx-context-record".to_owned(), record.to_owned()));
+        }
         let reply = self
             .transport
             .get(&self.url(suffix), &headers)
@@ -2265,8 +2442,7 @@ impl<T: Transport> HttpSalesPort<T> {
         if !seg_ok(&self.slug) {
             return Err(SalesError::Invalid("holding slug is invalid".into()));
         }
-        let mut headers = self.send_headers();
-        headers.extend(extra.iter().cloned());
+        let headers = self.with_extra(extra);
         let reply = self
             .transport
             .post(&self.url(suffix), &headers, body)
@@ -3031,6 +3207,419 @@ fn st_invoice_of(data: &Value, id: &str) -> Result<StInvoice, SalesError> {
     })
 }
 
+fn ec_line_of(row: &Value) -> Option<EcLine> {
+    if !exact_keys(
+        row,
+        &[
+            "id",
+            "listingId",
+            "listingVersion",
+            "productId",
+            "quantityMilli",
+            "priceMinor",
+            "ordinal",
+        ],
+    ) {
+        return None;
+    }
+    let id = text_req(row, &["id"])?;
+    let listing_id = text_req(row, &["listingId"])?;
+    let product_id = text_req(row, &["productId"])?;
+    if !cart_id_like(&id) || !cart_id_like(&listing_id) || !cart_id_like(&product_id) {
+        return None;
+    }
+    let listing_version = num_req(row, "listingVersion")?;
+    let quantity_milli = num_req(row, "quantityMilli")?;
+    let price_minor = num_req(row, "priceMinor")?;
+    let ordinal = num_req(row, "ordinal")?;
+    if !(1..=MAX_SAFE_VERSION).contains(&listing_version)
+        || !(1..=MAX_SAFE_VERSION).contains(&quantity_milli)
+        || !(0..=MAX_SAFE_VERSION).contains(&price_minor)
+        || !(0..=MAX_SAFE_VERSION).contains(&ordinal)
+    {
+        return None;
+    }
+    Some(EcLine {
+        id,
+        listing_id,
+        listing_version,
+        product_id,
+        quantity_milli,
+        price_minor,
+        ordinal,
+    })
+}
+
+fn ec_cart_of(
+    data: &Value,
+    id: &str,
+    company: Option<&str>,
+    branch: Option<&str>,
+    department: Option<&str>,
+    expected_version: Option<i64>,
+) -> Result<EcCart, SalesError> {
+    let bad = || SalesError::Unavailable("malformed ecommerce cart".into());
+    if !exact_keys(
+        data,
+        &[
+            "id",
+            "companyId",
+            "branchId",
+            "departmentId",
+            "channelId",
+            "partyId",
+            "warehouseId",
+            "currency",
+            "status",
+            "version",
+            "lines",
+        ],
+    ) {
+        return Err(bad());
+    }
+    let rid = text_req(data, &["id"]).ok_or_else(bad)?;
+    if !cart_id_like(&rid) {
+        return Err(bad());
+    }
+    if rid != id {
+        return Err(SalesError::Unavailable(
+            "ecommerce cart id mismatch".into(),
+        ));
+    }
+    let company_id = text_req(data, &["companyId"]).ok_or_else(bad)?;
+    if !cart_id_like(&company_id) || company.is_some_and(|held| held != company_id) {
+        return Err(bad());
+    }
+    let branch_id = text_req(data, &["branchId"]).ok_or_else(bad)?;
+    let channel_id = text_req(data, &["channelId"]).ok_or_else(bad)?;
+    let party_id = text_req(data, &["partyId"]).ok_or_else(bad)?;
+    let warehouse_id = text_req(data, &["warehouseId"]).ok_or_else(bad)?;
+    if !cart_id_like(&branch_id)
+        || !cart_id_like(&channel_id)
+        || !cart_id_like(&party_id)
+        || !cart_id_like(&warehouse_id)
+        || branch.is_some_and(|held| held != branch_id)
+    {
+        return Err(bad());
+    }
+    let department_id = null_text(data, "departmentId").ok_or_else(bad)?;
+    if department_id
+        .as_deref()
+        .is_some_and(|held| !cart_id_like(held))
+        || department.is_some_and(|held| department_id.as_deref() != Some(held))
+    {
+        return Err(bad());
+    }
+    let currency = text_req(data, &["currency"]).ok_or_else(bad)?;
+    if currency.chars().count() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err(bad());
+    }
+    let status = text_req(data, &["status"]).ok_or_else(bad)?;
+    if !matches!(status.as_str(), "open" | "checked_out" | "abandoned") {
+        return Err(bad());
+    }
+    let version = num_req(data, "version")
+        .filter(|value| (1..=MAX_SAFE_VERSION).contains(value))
+        .ok_or_else(bad)?;
+    if expected_version.is_some_and(|held| held != version) {
+        return Err(SalesError::Unavailable(
+            "ecommerce cart version mismatch".into(),
+        ));
+    }
+    let rows = data
+        .get("lines")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 10_000)
+        .ok_or_else(bad)?;
+    let mut lines = Vec::with_capacity(rows.len());
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    let mut listings: BTreeSet<String> = BTreeSet::new();
+    let mut ordinals: BTreeSet<i64> = BTreeSet::new();
+    for row in rows {
+        let line = ec_line_of(row).ok_or_else(bad)?;
+        if !ids.insert(line.id.clone())
+            || !listings.insert(line.listing_id.clone())
+            || !ordinals.insert(line.ordinal)
+        {
+            return Err(bad());
+        }
+        lines.push(line);
+    }
+    lines.sort_by_key(|line| line.ordinal);
+    Ok(EcCart {
+        id: rid,
+        company_id,
+        branch_id,
+        department_id,
+        channel_id,
+        party_id,
+        warehouse_id,
+        currency,
+        status,
+        version,
+        lines,
+    })
+}
+
+const EC_LIST_MAX: usize = 5000;
+
+fn ec_cart_summary_of(
+    row: &Value,
+    company: &str,
+    branch: Option<&str>,
+    department: Option<&str>,
+) -> Option<EcCartSummary> {
+    if !exact_keys(
+        row,
+        &[
+            "id",
+            "company_id",
+            "branch_id",
+            "department_id",
+            "channel_id",
+            "party_id",
+            "warehouse_id",
+            "currency",
+            "status",
+            "created_by",
+            "version",
+            "created_at",
+            "updated_at",
+        ],
+    ) {
+        return None;
+    }
+    let id = text_req(row, &["id"])?;
+    let company_id = text_req(row, &["company_id"])?;
+    let branch_id = text_req(row, &["branch_id"])?;
+    let channel_id = text_req(row, &["channel_id"])?;
+    let party_id = text_req(row, &["party_id"])?;
+    let warehouse_id = text_req(row, &["warehouse_id"])?;
+    let created_by = text_req(row, &["created_by"])?;
+    if !id_like(&id)
+        || !id_like(&company_id)
+        || !id_like(&branch_id)
+        || !id_like(&channel_id)
+        || !id_like(&party_id)
+        || !id_like(&warehouse_id)
+        || !id_like(&created_by)
+        || company_id != company
+        || branch.is_some_and(|held| held != branch_id)
+    {
+        return None;
+    }
+    let department_id = null_text(row, "department_id")?;
+    if department_id
+        .as_deref()
+        .is_some_and(|held| !id_like(held))
+        || department.is_some_and(|held| department_id.as_deref() != Some(held))
+    {
+        return None;
+    }
+    let currency = text_req(row, &["currency"])?;
+    if currency.chars().count() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return None;
+    }
+    let status = text_req(row, &["status"])?;
+    if !matches!(status.as_str(), "open" | "checked_out" | "abandoned") {
+        return None;
+    }
+    let version = num_req(row, "version")?;
+    let created_at = num_req(row, "created_at")?;
+    let updated_at = num_req(row, "updated_at")?;
+    if !(1..=MAX_SAFE_VERSION).contains(&version)
+        || !(0..=MAX_SAFE_VERSION).contains(&created_at)
+        || !(0..=MAX_SAFE_VERSION).contains(&updated_at)
+    {
+        return None;
+    }
+    Some(EcCartSummary {
+        id,
+        company_id,
+        branch_id,
+        department_id,
+        channel_id,
+        party_id,
+        warehouse_id,
+        currency,
+        status,
+        created_by,
+        version,
+        created_at,
+        updated_at,
+    })
+}
+
+fn ec_carts_of(
+    body: &str,
+    company: &str,
+    branch: Option<&str>,
+    department: Option<&str>,
+) -> Result<Vec<EcCartSummary>, SalesError> {
+    let bad = || SalesError::Unavailable("malformed ecommerce workspace list".into());
+    let root: Value = serde_json::from_str(body).map_err(|_| bad())?;
+    if !exact_keys(&root, &["channels", "carts"]) {
+        return Err(bad());
+    }
+    root.get("channels")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= EC_LIST_MAX)
+        .ok_or_else(bad)?;
+    let rows = root
+        .get("carts")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= EC_LIST_MAX)
+        .ok_or_else(bad)?;
+    let mut carts = Vec::with_capacity(rows.len());
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    for row in rows {
+        let cart = ec_cart_summary_of(row, company, branch, department).ok_or_else(bad)?;
+        if !ids.insert(cart.id.clone()) {
+            return Err(bad());
+        }
+        carts.push(cart);
+    }
+    Ok(carts)
+}
+
+fn ec_listing_of(row: &Value, company: &str) -> Option<EcListing> {
+    if !exact_keys(
+        row,
+        &[
+            "id",
+            "company_id",
+            "channel_id",
+            "product_id",
+            "title",
+            "currency",
+            "price_minor",
+            "status",
+            "created_by",
+            "reviewed_by",
+            "version",
+            "created_at",
+            "updated_at",
+            "product_name",
+            "channel_name",
+        ],
+    ) {
+        return None;
+    }
+    let id = text_req(row, &["id"])?;
+    let company_id = text_req(row, &["company_id"])?;
+    let channel_id = text_req(row, &["channel_id"])?;
+    let product_id = text_req(row, &["product_id"])?;
+    let created_by = text_req(row, &["created_by"])?;
+    if !id_like(&id)
+        || !id_like(&company_id)
+        || company_id != company
+        || !id_like(&channel_id)
+        || !id_like(&product_id)
+        || !id_like(&created_by)
+    {
+        return None;
+    }
+    let reviewed_by = null_text(row, "reviewed_by")?;
+    if reviewed_by.as_deref().is_some_and(|held| !id_like(held)) {
+        return None;
+    }
+    let title = text_req(row, &["title"])?;
+    let product_name = text_req(row, &["product_name"])?;
+    let channel_name = text_req(row, &["channel_name"])?;
+    if !pl_text_ok(&title, 512, false)
+        || !pl_text_ok(&product_name, 512, false)
+        || !pl_text_ok(&channel_name, 512, false)
+        || title.trim().is_empty()
+        || product_name.trim().is_empty()
+        || channel_name.trim().is_empty()
+    {
+        return None;
+    }
+    let currency = text_req(row, &["currency"])?;
+    if currency.chars().count() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return None;
+    }
+    let status = text_req(row, &["status"])?;
+    if !matches!(status.as_str(), "draft" | "published" | "rejected" | "retired") {
+        return None;
+    }
+    let price_minor = num_req(row, "price_minor")?;
+    let version = num_req(row, "version")?;
+    let created_at = num_req(row, "created_at")?;
+    let updated_at = num_req(row, "updated_at")?;
+    if !(0..=MAX_SAFE_VERSION).contains(&price_minor)
+        || !(1..=MAX_SAFE_VERSION).contains(&version)
+        || !(0..=MAX_SAFE_VERSION).contains(&created_at)
+        || !(0..=MAX_SAFE_VERSION).contains(&updated_at)
+        || updated_at < created_at
+    {
+        return None;
+    }
+    Some(EcListing {
+        id,
+        company_id,
+        channel_id,
+        product_id,
+        title,
+        currency,
+        price_minor,
+        status,
+        product_name,
+        channel_name,
+        version,
+    })
+}
+
+fn ec_listing_lookup(
+    body: &str,
+    id: &str,
+    company: &str,
+) -> Result<Option<EcListing>, SalesError> {
+    let bad = || SalesError::Unavailable("malformed ecommerce listing".into());
+    let root: Value = serde_json::from_str(body).map_err(|_| bad())?;
+    if !exact_keys(&root, &["listings", "checkouts"]) {
+        return Err(bad());
+    }
+    let checkouts = root
+        .get("checkouts")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= EC_LIST_MAX)
+        .ok_or_else(bad)?;
+    for row in checkouts {
+        let scalar = row.as_object().is_some_and(|object| {
+            object.values().all(|value| {
+                matches!(value, Value::Null | Value::String(_) | Value::Number(_))
+            })
+        });
+        if !scalar
+            || !text_req(row, &["id"]).is_some_and(|held| id_like(&held))
+            || text_req(row, &["company_id"]).as_deref() != Some(company)
+        {
+            return Err(bad());
+        }
+    }
+    let rows = root
+        .get("listings")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= EC_LIST_MAX)
+        .ok_or_else(bad)?;
+    let mut found = None;
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut pairs: BTreeSet<(String, String)> = BTreeSet::new();
+    for row in rows {
+        let listing = ec_listing_of(row, company).ok_or_else(bad)?;
+        if !seen.insert(listing.id.clone())
+            || !pairs.insert((listing.channel_id.clone(), listing.product_id.clone()))
+        {
+            return Err(bad());
+        }
+        if listing.id == id {
+            found = Some(listing);
+        }
+    }
+    Ok(found)
+}
+
 fn rt_line_of(row: &Value) -> Option<RtLine> {
     if !exact_keys(
         row,
@@ -3178,10 +3767,20 @@ fn id_like(value: &str) -> bool {
             .any(|character| character.is_control() || character.is_whitespace())
 }
 
+fn cart_id_like(value: &str) -> bool {
+    !value.is_empty()
+        && value.encode_utf16().count() <= 200
+        && value != "."
+        && value != ".."
+        && !value.contains('/')
+        && !value.contains('\\')
+        && !value
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+}
+
 fn exact_keys(row: &Value, keys: &[&str]) -> bool {
-    row.as_object().is_some_and(|object| {
-        object.len() == keys.len() && keys.iter().all(|key| object.contains_key(*key))
-    })
+    legal_wire::exact_keys(row, keys)
 }
 
 fn null_text(row: &Value, key: &str) -> Option<Option<String>> {
@@ -3824,6 +4423,171 @@ fn cu_receipt_of(data: &Value, want_id: &str, want_version: i64) -> Result<CuRec
         return Err(bad());
     }
     Ok(CuReceipt { id, version })
+}
+
+fn tl_customer_ok(value: &str) -> bool {
+    seg_ok(value)
+        && id_like(value)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+}
+
+fn tl_cursor_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 1000
+        && !value.chars().any(char::is_control)
+}
+
+fn tl_customer_of(row: &Value, customer_id: &str) -> Option<TlCustomer> {
+    if !exact_keys(row, &["id", "name", "code"]) {
+        return None;
+    }
+    let id = svc_text(row, "id", 200)?;
+    let name = svc_text(row, "name", 300)?;
+    let code = svc_text(row, "code", 200)?;
+    if id != customer_id || name.is_empty() || code.is_empty() {
+        return None;
+    }
+    Some(TlCustomer { id, name, code })
+}
+
+fn tl_item_of(row: &Value) -> Option<TlItem> {
+    if !exact_keys(
+        row,
+        &[
+            "id",
+            "source_id",
+            "source_type",
+            "title",
+            "status",
+            "version",
+            "at",
+            "href",
+        ],
+    ) {
+        return None;
+    }
+    let id = svc_text(row, "id", 300)?;
+    let source_id = svc_text(row, "source_id", 200)?;
+    let source_type = text_req(row, &["source_type"])?;
+    let title = svc_text(row, "title", 500)?;
+    let status = svc_text(row, "status", 200)?;
+    let version = num_req(row, "version")?;
+    let at = num_req(row, "at")?;
+    let href = svc_text(row, "href", 500)?;
+    let pair_ok = match source_type.as_str() {
+        "order" => id.starts_with("order:"),
+        "fulfillment" => id.starts_with("fulfillment:"),
+        "return" => id.starts_with("return:"),
+        "contact" => id.starts_with("contact:"),
+        "followup" => id.starts_with("followup:"),
+        "support" => id.starts_with("support:"),
+        "field_service" => id.starts_with("service-agreement:") || id.starts_with("service-order:"),
+        "legal" => id.starts_with("legal:"),
+        "invoice" => id.starts_with("invoice:"),
+        "crm" => id.starts_with("crm:"),
+        "crm_activity" => id.starts_with("crm-activity:"),
+        _ => false,
+    };
+    let suffix = id.split_once(':').map(|(_, suffix)| suffix).unwrap_or_default();
+    if !pair_ok
+        || !id_like(&id)
+        || !id_like(suffix)
+        || !id_like(&source_id)
+        || title.is_empty()
+        || status.is_empty()
+        || !(1..=MAX_SAFE_VERSION).contains(&version)
+        || !(0..=MAX_SAFE_VERSION).contains(&at)
+        || !href.starts_with('/')
+        || href.starts_with("//")
+    {
+        return None;
+    }
+    Some(TlItem {
+        id,
+        source_id,
+        source_type,
+        title,
+        status,
+        version,
+        at,
+        href,
+    })
+}
+
+fn tl_of(data: &Value, customer_id: &str) -> Result<CustomerTimeline, SalesError> {
+    let bad = || SalesError::Unavailable("malformed customer timeline".into());
+    if !exact_keys(
+        data,
+        &[
+            "customer",
+            "items",
+            "hasMore",
+            "nextCursor",
+            "coverage",
+            "limitations",
+        ],
+    ) {
+        return Err(bad());
+    }
+    let customer = data
+        .get("customer")
+        .and_then(|row| tl_customer_of(row, customer_id))
+        .ok_or_else(bad)?;
+    let rows = data
+        .get("items")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 100)
+        .ok_or_else(bad)?;
+    let mut items = Vec::new();
+    for row in rows {
+        let item = tl_item_of(row).ok_or_else(bad)?;
+        if items.iter().any(|seen: &TlItem| seen.id == item.id) {
+            return Err(bad());
+        }
+        items.push(item);
+    }
+    let has_more = data
+        .get("hasMore")
+        .and_then(Value::as_bool)
+        .ok_or_else(bad)?;
+    let next_cursor = match data.get("nextCursor") {
+        Some(Value::Null) => None,
+        Some(Value::String(cursor)) if tl_cursor_ok(cursor) => Some(cursor.clone()),
+        _ => return Err(bad()),
+    };
+    if has_more != next_cursor.is_some() || (has_more && items.is_empty()) {
+        return Err(bad());
+    }
+    let coverage_rows = data
+        .get("coverage")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 12)
+        .ok_or_else(bad)?;
+    let mut coverage = Vec::new();
+    for entry in coverage_rows {
+        let text = entry.as_str().ok_or_else(bad)?;
+        if text.is_empty()
+            || text.chars().count() > 200
+            || text.chars().any(char::is_control)
+            || coverage.iter().any(|seen: &String| seen == text)
+        {
+            return Err(bad());
+        }
+        coverage.push(text.to_owned());
+    }
+    let limitations = svc_text(data, "limitations", 2000)
+        .filter(|text| !text.is_empty())
+        .ok_or_else(bad)?;
+    Ok(CustomerTimeline {
+        customer,
+        items,
+        has_more,
+        coverage,
+        limitations,
+        next_cursor,
+    })
 }
 
 fn ed_party_of(row: &Value, currency: &str) -> Option<EdParty> {
@@ -6205,7 +6969,7 @@ fn ps_view_of(data: &Value, company: Option<&str>) -> Result<PsView, SalesError>
         return Err(bad());
     }
     let company_id = rep_text(data, "companyId", 200, false).ok_or_else(bad)?;
-    if company.is_some_and(|held| held != company_id) {
+    if company != Some(company_id.as_str()) {
         return Err(bad());
     }
     let available = ps_bool(data, "available").ok_or_else(bad)?;
@@ -6425,7 +7189,7 @@ fn gd_view_of(data: &Value, company: Option<&str>) -> Result<GdView, SalesError>
         return Err(bad());
     }
     let company_id = rep_text(data, "companyId", 200, false).ok_or_else(bad)?;
-    if company.is_some_and(|held| held != company_id) {
+    if company != Some(company_id.as_str()) {
         return Err(bad());
     }
     let available = ps_bool(data, "available").ok_or_else(bad)?;
@@ -6823,7 +7587,7 @@ fn gd_body(input: &GdIn) -> Result<Value, SalesError> {
 
 fn ps_company_ok(data: &Value, company: Option<&str>) -> bool {
     match text_req(data, &["companyId"]) {
-        Some(held) => company.is_none_or(|want| want == held),
+        Some(held) => company == Some(held.as_str()),
         None => false,
     }
 }
@@ -7037,7 +7801,7 @@ fn gd_receipt_of(data: &Value, company: Option<&str>) -> Result<PsReceipt, Sales
     }
     let id = text_req(data, &["id"]).ok_or_else(bad)?;
     if !id_like(&id)
-        || company.is_some_and(|want| want != id)
+        || company != Some(id.as_str())
         || text_req(data, &["status"]).as_deref() != Some("configured")
         || num_req(data, "version") != Some(1)
     {
@@ -7720,6 +8484,71 @@ fn is_receipt_of(
     })
 }
 
+fn is_warehouse_body(input: &IsWarehouseIn) -> Result<Value, SalesError> {
+    let invalid = |message: &str| SalesError::Invalid(message.to_owned());
+    let code = ps_trim(&input.code, 2, 40)
+        .ok_or_else(|| invalid("Use a warehouse code of 2 to 40 characters."))?;
+    let name = ps_trim(&input.name, 2, 160)
+        .ok_or_else(|| invalid("Use a warehouse name of 2 to 160 characters."))?;
+    if input.branch_id.is_empty() || input.branch_id.chars().any(char::is_control) {
+        return Err(invalid("Choose an active branch in this company."));
+    }
+    Ok(serde_json::json!({
+        "code": code,
+        "name": name,
+        "branchId": input.branch_id,
+        "status": "active",
+    }))
+}
+
+fn is_product_body(input: &IsProductIn) -> Result<Value, SalesError> {
+    let invalid = |message: &str| SalesError::Invalid(message.to_owned());
+    let sku = ps_trim(&input.sku, 2, 40)
+        .ok_or_else(|| invalid("Use a stock item code of 2 to 40 characters."))?;
+    let name = ps_trim(&input.name, 2, 160)
+        .ok_or_else(|| invalid("Use a stock item name of 2 to 160 characters."))?;
+    let unit = ps_trim(&input.unit, 1, 30)
+        .ok_or_else(|| invalid("Use a stock item unit of 1 to 30 characters."))?;
+    if !matches!(input.tracking_mode.as_str(), "none" | "lot" | "serial") {
+        return Err(invalid("Choose a stock item tracking mode."));
+    }
+    if !(0..=MAX_SAFE_VERSION).contains(&input.price_minor) {
+        return Err(invalid("Enter a stock item price with up to two decimals."));
+    }
+    if !(0..=10000).contains(&input.tax_bps) {
+        return Err(invalid(
+            "Use a stock item tax rate of 0 to 10000 basis points.",
+        ));
+    }
+    Ok(serde_json::json!({
+        "itemType": "stock",
+        "sku": sku,
+        "name": name,
+        "unit": unit,
+        "trackingMode": input.tracking_mode,
+        "price": price_wire(input.price_minor),
+        "taxBps": input.tax_bps,
+        "status": "active",
+    }))
+}
+
+fn is_master_receipt_of(
+    data: &Value,
+    kind: &str,
+    key: &str,
+) -> Result<IsMasterReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed initial stock master receipt".into());
+    if !exact_keys(data, &["id", "version"]) {
+        return Err(bad());
+    }
+    let id = text_req(data, &["id"]).ok_or_else(bad)?;
+    let version = num_req(data, "version").ok_or_else(bad)?;
+    if id != format!("{kind}-{key}") || !id_like(&id) || version != 1 {
+        return Err(bad());
+    }
+    Ok(IsMasterReceipt { id, version })
+}
+
 fn is_count_id(id: &str) -> Result<String, SalesError> {
     let held = id.trim();
     if held.is_empty() || held.chars().count() > 200 || !seg_ok(held) {
@@ -7968,11 +8797,7 @@ fn price_key_ok(key: &str) -> bool {
 }
 
 fn data_of(body: &str) -> Result<Value, SalesError> {
-    let root: Value =
-        serde_json::from_str(body).map_err(|error| SalesError::Unavailable(error.to_string()))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| SalesError::Unavailable("missing data envelope".into()))
+    legal_wire::data_of(body).map_err(SalesError::Unavailable)
 }
 
 fn kind_suffix(kind: &str, cursor: Option<&str>) -> Result<String, SalesError> {
@@ -8542,7 +9367,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
 
     fn create_document<'a>(&'a self, input: &'a DocInput, key: &'a str) -> Fut<'a, DocReceipt> {
         Box::pin(async move {
-            if !price_key_ok(key) {
+            if !valid_command_key(key) {
                 return Err(SalesError::Invalid("idempotency key is required".into()));
             }
             let body = doc_body(input, None)?;
@@ -8576,7 +9401,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
             if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
                 return Err(SalesError::Invalid("expected version is required".into()));
             }
-            if !price_key_ok(key) {
+            if !valid_command_key(key) {
                 return Err(SalesError::Invalid("idempotency key is required".into()));
             }
             let body = doc_body(input, Some(expected_version))?;
@@ -8743,7 +9568,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
         key: &'a str,
     ) -> Fut<'a, SvcReceipt> {
         Box::pin(async move {
-            if !price_key_ok(key) {
+            if !valid_command_key(key) {
                 return Err(SalesError::Invalid("idempotency key is required".into()));
             }
             let body = svc_body(input)?;
@@ -8766,6 +9591,36 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
         })
     }
 
+    fn customer_timeline<'a>(
+        &'a self,
+        id: &'a str,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, CustomerTimeline> {
+        let id = id.to_owned();
+        let cursor = cursor.map(str::to_owned);
+        Box::pin(async move {
+            if !tl_customer_ok(&id) {
+                return Err(SalesError::Invalid(
+                    "Choose a customer available in this workspace.".into(),
+                ));
+            }
+            if let Some(value) = cursor.as_deref() {
+                if !tl_cursor_ok(value) {
+                    return Err(SalesError::Invalid(
+                        "Restart this customer timeline to load history.".into(),
+                    ));
+                }
+            }
+            let suffix = format!(
+                "/customers/{}/timeline{}",
+                escape(&id),
+                cursor_suffix(cursor.as_deref())
+            );
+            let reply = self.get(&suffix)?;
+            tl_of(&data_of(&reply.body)?, &id)
+        })
+    }
+
     fn save_customer<'a>(
         &'a self,
         id: Option<&'a str>,
@@ -8776,7 +9631,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
         let input = input.clone();
         let key = key.to_owned();
         Box::pin(async move {
-            if !price_key_ok(&key) {
+            if !valid_command_key(&key) {
                 return Err(SalesError::Invalid("idempotency key is required".into()));
             }
             if let Some(value) = &id {
@@ -9536,6 +10391,50 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
         })
     }
 
+    fn create_initial_warehouse<'a>(
+        &'a self,
+        input: &'a IsWarehouseIn,
+        key: &'a str,
+    ) -> Fut<'a, IsMasterReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = is_warehouse_body(input)?;
+            let reply = self.post(
+                "/commerce/warehouses",
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            is_master_receipt_of(&data_of(&reply.body)?, "warehouses", key)
+        })
+    }
+
+    fn create_initial_product<'a>(
+        &'a self,
+        input: &'a IsProductIn,
+        key: &'a str,
+    ) -> Fut<'a, IsMasterReceipt> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = is_product_body(input)?;
+            let reply = self.post(
+                "/commerce/products",
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            is_master_receipt_of(&data_of(&reply.body)?, "products", key)
+        })
+    }
+
     fn update_notification_settings<'a>(
         &'a self,
         expected_version: i64,
@@ -9955,16 +10854,10 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                 .context
                 .as_ref()
                 .map(|context| context.company().to_owned());
-            let Some(company) = company.filter(|value| id_like(value)) else {
+            if !company.is_some_and(|value| id_like(&value)) {
                 return Err(SalesError::Invalid("company context is required".into()));
-            };
-            let reply = self.get_with_extra(
-                "/commerce/return-lines",
-                &[
-                    (CTX_HEADERS[0].to_owned(), company),
-                    ("x-erpx-context-record".to_owned(), order_id.to_owned()),
-                ],
-            )?;
+            }
+            let reply = self.get_with_extra("/commerce/return-lines", &[], Some(order_id))?;
             rt_lines_of(&data_of(&reply.body)?)
         })
     }
@@ -10076,6 +10969,101 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                 ],
             )?;
             st_receipt_of(&data_of(&reply.body)?)
+        })
+    }
+
+    fn ecommerce_cart<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: Option<i64>,
+    ) -> Fut<'a, Option<EcCart>> {
+        Box::pin(async move {
+            if !cart_id_like(id) {
+                return Err(SalesError::Invalid("invalid ecommerce cart id".into()));
+            }
+            if expected_version
+                .is_some_and(|held| !(1..=MAX_SAFE_VERSION).contains(&held))
+            {
+                return Err(SalesError::Invalid("invalid ecommerce cart version".into()));
+            }
+            let Some(context) = self.context.as_ref() else {
+                return Err(SalesError::Invalid(
+                    "ecommerce cart context is required".into(),
+                ));
+            };
+            let company = context.company().to_owned();
+            let branch = context.branch().map(str::to_owned);
+            let department = context.department().map(str::to_owned);
+            if !cart_id_like(&company)
+                || branch
+                    .as_deref()
+                    .is_some_and(|held| !cart_id_like(held))
+                || department
+                    .as_deref()
+                    .is_some_and(|held| !cart_id_like(held))
+            {
+                return Err(SalesError::Invalid(
+                    "ecommerce cart context is required".into(),
+                ));
+            }
+            let suffix = format!("/ecommerce/carts/{}", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["CART_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            Ok(Some(ec_cart_of(
+                &data_of(&reply.body)?,
+                id,
+                Some(&company),
+                branch.as_deref(),
+                department.as_deref(),
+                expected_version,
+            )?))
+        })
+    }
+
+    fn ecommerce_workspace_carts<'a>(&'a self) -> Fut<'a, Vec<EcCartSummary>> {
+        Box::pin(async move {
+            let Some(context) = self.context.as_ref() else {
+                return Err(SalesError::Invalid(
+                    "ecommerce workspace context is required".into(),
+                ));
+            };
+            let company = context.company().to_owned();
+            let branch = context.branch().map(str::to_owned);
+            let department = context.department().map(str::to_owned);
+            if !id_like(&company) {
+                return Err(SalesError::Invalid(
+                    "ecommerce workspace context is required".into(),
+                ));
+            }
+            let reply = self.post("/ecommerce/lane39-workspace-lists", "{}", &[])?;
+            ec_carts_of(
+                &reply.body,
+                &company,
+                branch.as_deref(),
+                department.as_deref(),
+            )
+        })
+    }
+
+    fn ecommerce_listing<'a>(&'a self, id: &'a str) -> Fut<'a, Option<EcListing>> {
+        Box::pin(async move {
+            if !id_like(id) {
+                return Err(SalesError::Invalid("invalid ecommerce listing id".into()));
+            }
+            let Some(context) = self.context.as_ref() else {
+                return Err(SalesError::Invalid(
+                    "ecommerce listing context is required".into(),
+                ));
+            };
+            let company = context.company().to_owned();
+            if !id_like(&company) {
+                return Err(SalesError::Invalid(
+                    "ecommerce listing context is required".into(),
+                ));
+            }
+            let reply = self.post("/ecommerce/lane39-workspace-rows", "{}", &[])?;
+            ec_listing_lookup(&reply.body, id, &company)
         })
     }
 }
@@ -11681,12 +12669,310 @@ mod pl_write_tests {
         )
         .with_context(Context::new("co1", "as1", 3, 1, None, None).expect("valid context"))
         .with_context_user("");
-        run(port.list_quotes(None)).expect("quote list passthrough");
+        run(port.list_quotes(None)).expect("quote list denial");
         let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0]
+                .2
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                .count(),
+            0
+        );
+        assert_eq!(header(&calls[0].2, "x-erpx-context-user"), None);
+        let rec = Rec::new(200, r#"{"data":{"items":[],"nextCursor":null}}"#);
+        let port = HttpSalesPort::new(
+            "https://sales.example.test",
+            "acme",
+            vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+            rec.clone(),
+        )
+        .with_context(Context::new("co1", "as1", 3, 1, None, None).expect("valid context"))
+        .with_context_user("u-1")
+        .with_context_user("bad\nuser");
+        run(port.list_orders(None)).expect("order list denial");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0]
+                .2
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                .count(),
+            0
+        );
+        assert_eq!(header(&calls[0].2, "x-erpx-context-user"), None);
+        let rec = Rec::new(200, r#"{"data":{"items":[],"nextCursor":null}}"#);
+        let port = HttpSalesPort::new(
+            "https://sales.example.test",
+            "acme",
+            vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+            rec.clone(),
+        )
+        .with_context(Context::new("co1", "as1", 3, 1, None, None).expect("valid context"))
+        .with_context_user("bad\nuser")
+        .with_context_user("u-2");
+        run(port.list_quotes(None)).expect("quote list control");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0]
+                .2
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                .count(),
+            1
+        );
+        assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u-2"));
+    }
+
+    #[test]
+    fn http_invalid_context_user_replacement_clears_prior_actor() {
+        let long = "a".repeat(257);
+        for replacement in ["", long.as_str()] {
+            let rec = Rec::new(200, r#"{"data":{"items":[],"nextCursor":null}}"#);
+            let port = HttpSalesPort::new(
+                "https://sales.example.test",
+                "acme",
+                vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+                rec.clone(),
+            )
+            .with_context(Context::new("co1", "as1", 3, 1, None, None).expect("valid context"))
+            .with_context_user("u-1")
+            .with_context_user(replacement);
+            run(port.list_quotes(None)).expect("quote list denial");
+            let calls = rec.calls();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(
+                calls[0]
+                    .2
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                    .count(),
+                0
+            );
+            assert_eq!(header(&calls[0].2, "x-erpx-context-user"), None);
+        }
+        let boundary = "b".repeat(256);
+        let rec = Rec::new(200, r#"{"data":{"items":[],"nextCursor":null}}"#);
+        let port = HttpSalesPort::new(
+            "https://sales.example.test",
+            "acme",
+            vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+            rec.clone(),
+        )
+        .with_context_user("u-1")
+        .with_context_user(boundary.as_str());
+        run(port.list_orders(None)).expect("order list");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
         assert_eq!(
             header(&calls[0].2, "x-erpx-context-user"),
-            Some("stale-user")
+            Some(boundary.as_str())
         );
+        let rec = Rec::new(200, r#"{"data":{"items":[],"nextCursor":null}}"#);
+        let port = HttpSalesPort::new(
+            "https://sales.example.test",
+            "acme",
+            vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+            rec.clone(),
+        )
+        .with_context_user("u-1")
+        .with_context(Context::new("co2", "as2", 4, 2, None, None).expect("valid context"));
+        run(port.list_orders(None)).expect("order list");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co2"));
+    }
+
+    #[test]
+    fn http_stale_identity_headers_never_override_current_scope() {
+        let stale = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let base_headers = vec![
+            stale("authorization", "Bearer test"),
+            stale("x-erpx-context-company", "stale-co"),
+            stale("X-ERPX-CONTEXT-COMPANY", "stale-co-2"),
+            stale("x-erpx-context-assignment", "stale-asg"),
+            stale("x-erpx-context-revision", "99"),
+            stale("x-erpx-context-assignment-version", "99"),
+            stale("x-erpx-workspace-branch", "stale-branch"),
+            stale("x-erpx-workspace-department", "stale-dept"),
+            stale("x-erpx-context-module", "stale-module"),
+            stale("x-erpx-context-destination", "stale-dest"),
+            stale("x-erpx-context-proof", "stale-proof"),
+            stale("x-erpx-context-role", "stale-role"),
+            stale("x-erpx-context-roles", "stale-roles"),
+            stale("x-erpx-context-record", "stale-record"),
+            stale("content-type", "text/plain"),
+            stale("idempotency-key", "stale-key"),
+        ];
+        let context = Context::new(
+            "co1",
+            "as1",
+            3,
+            1,
+            Some("branch-1".to_owned()),
+            Some("dept-1".to_owned()),
+        )
+        .expect("valid context");
+        let rec = Rec::new(200, r#"{"data":{"items":[],"nextCursor":null}}"#);
+        let port = HttpSalesPort::new(
+            "https://sales.example.test",
+            "acme",
+            base_headers.clone(),
+            rec.clone(),
+        )
+        .with_context(context.clone());
+        run(port.list_quotes(None)).expect("quote list");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        let sent = &calls[0].2;
+        let count = |name: &str| {
+            sent.iter()
+                .filter(|(held, _)| held.eq_ignore_ascii_case(name))
+                .count()
+        };
+        assert_eq!(count("authorization"), 1);
+        assert_eq!(header(sent, "authorization"), Some("Bearer test"));
+        assert_eq!(count("x-erpx-context-company"), 1);
+        assert_eq!(header(sent, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(header(sent, "x-erpx-context-assignment"), Some("as1"));
+        assert_eq!(header(sent, "x-erpx-context-revision"), Some("3"));
+        assert_eq!(
+            header(sent, "x-erpx-context-assignment-version"),
+            Some("1")
+        );
+        assert_eq!(count("x-erpx-workspace-branch"), 1);
+        assert_eq!(header(sent, "x-erpx-workspace-branch"), Some("branch-1"));
+        assert_eq!(count("x-erpx-workspace-department"), 1);
+        assert_eq!(
+            header(sent, "x-erpx-workspace-department"),
+            Some("dept-1")
+        );
+        for name in [
+            "x-erpx-context-module",
+            "x-erpx-context-destination",
+            "x-erpx-context-proof",
+            "x-erpx-context-role",
+            "x-erpx-context-roles",
+            "x-erpx-context-record",
+        ] {
+            assert_eq!(count(name), 0, "{name}");
+        }
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"lead-1","version":1},"context":{"companyId":"co"}}"#,
+        );
+        let port = HttpSalesPort::new(
+            "https://sales.example.test",
+            "acme",
+            base_headers,
+            rec.clone(),
+        )
+        .with_context(context);
+        run(port.create_lead(&lead_in(), KEY)).expect("create must succeed");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        let sent = &calls[0].2;
+        let count = |name: &str| {
+            sent.iter()
+                .filter(|(held, _)| held.eq_ignore_ascii_case(name))
+                .count()
+        };
+        assert_eq!(count("content-type"), 1);
+        assert_eq!(header(sent, "content-type"), Some("application/json"));
+        assert_eq!(count("idempotency-key"), 1);
+        assert_eq!(header(sent, "idempotency-key"), Some(KEY));
+        assert_eq!(count("x-erpx-context-company"), 1);
+        assert_eq!(header(sent, "x-erpx-context-company"), Some("co1"));
+    }
+
+    #[test]
+    fn http_extra_cannot_smuggle_stale_record_or_scope() {
+        let stale = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let base = vec![
+            stale("x-erpx-context-record", "stale-1"),
+            stale("X-ERPX-CONTEXT-RECORD", "stale-2"),
+            stale("x-erpx-context-module", "stale-module"),
+            stale("x-erpx-context-proof", "stale-proof"),
+            stale("x-erpx-context-role", "stale-role"),
+            stale("x-erpx-context-company", "stale-co"),
+            stale("x-erpx-context-user", "stale-user"),
+        ];
+        let hostile = vec![
+            stale("x-erpx-context-record", "smuggled-1"),
+            stale("X-ERPX-CONTEXT-RECORD", "smuggled-2"),
+            stale("x-erpx-context-module", "smuggled-module"),
+            stale("x-erpx-context-proof", "smuggled-proof"),
+            stale("x-erpx-context-company", "smuggled-co"),
+            stale("x-erpx-context-user", "smuggled-user"),
+            stale("x-custom", "kept"),
+        ];
+        let context =
+            Context::new("co1", "as1", 3, 1, Some("branch-1".to_owned()), None).expect("context");
+        fn values<'a>(sent: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            sent.iter()
+                .filter(|(held, _)| held.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>()
+        }
+        let rec = Rec::new(200, "{}");
+        let port = HttpSalesPort::new(
+            "https://sales.example.test",
+            "acme",
+            base.clone(),
+            rec.clone(),
+        )
+        .with_context(context.clone())
+        .with_context_user("u-1");
+        port.get_with_extra("/commerce/return-lines", &hostile, Some("order-9"))
+            .expect("get");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        let sent = &calls[0].2;
+        assert_eq!(values(sent, "x-erpx-context-record"), vec!["order-9"]);
+        assert_eq!(values(sent, "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(values(sent, "x-erpx-context-user"), vec!["u-1"]);
+        assert_eq!(values(sent, "x-custom"), vec!["kept"]);
+        for name in [
+            "x-erpx-context-module",
+            "x-erpx-context-proof",
+            "x-erpx-context-role",
+        ] {
+            assert!(values(sent, name).is_empty(), "{name}");
+        }
+        assert_eq!(
+            sent.last().map(|held| held.0.as_str()),
+            Some("x-erpx-context-record")
+        );
+        let rec = Rec::new(200, "{}");
+        let port = HttpSalesPort::new(
+            "https://sales.example.test",
+            "acme",
+            base,
+            rec.clone(),
+        )
+        .with_context(context)
+        .with_context_user("u-1");
+        let mut post_extra = hostile;
+        post_extra.push(stale("content-type", "application/json"));
+        port.post("/crm/leads", "{}", &post_extra).expect("post");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        let sent = &calls[0].2;
+        assert!(values(sent, "x-erpx-context-record").is_empty());
+        assert_eq!(values(sent, "content-type"), vec!["application/json"]);
+        assert_eq!(values(sent, "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(values(sent, "x-erpx-context-user"), vec!["u-1"]);
+        for name in [
+            "x-erpx-context-module",
+            "x-erpx-context-proof",
+            "x-erpx-context-role",
+        ] {
+            assert!(values(sent, name).is_empty(), "{name}");
+        }
     }
 
     fn lead_in() -> PlLeadIn {
@@ -12620,6 +13906,536 @@ mod st_tests {
         );
     }
 
+    fn ec_cart_row() -> Value {
+        serde_json::json!({
+            "id": "cart-1",
+            "companyId": "co1",
+            "branchId": "bkk",
+            "departmentId": null,
+            "channelId": "chan-1",
+            "partyId": "party-1",
+            "warehouseId": "wh-1",
+            "currency": "THB",
+            "status": "open",
+            "version": 2,
+            "lines": [{
+                "id": "line-1",
+                "listingId": "lst-1",
+                "listingVersion": 3,
+                "productId": "prod-1",
+                "quantityMilli": 1500,
+                "priceMinor": 2500,
+                "ordinal": 0
+            }]
+        })
+    }
+
+    #[test]
+    fn ec_cart_parses_scoped_row_and_rejects_foreign_stale_and_other_id() {
+        let bad = SalesError::Unavailable("malformed ecommerce cart".to_owned());
+        let got =
+            ec_cart_of(&ec_cart_row(), "cart-1", Some("co1"), Some("bkk"), None, Some(2))
+                .expect("cart");
+        assert_eq!(got.company_id, "co1");
+        assert_eq!(got.branch_id, "bkk");
+        assert_eq!(got.department_id, None);
+        assert_eq!(got.lines.len(), 1);
+        assert_eq!(got.lines[0].quantity_milli, 1500);
+        assert_eq!(
+            ec_cart_of(&ec_cart_row(), "cart-1", Some("co2"), Some("bkk"), None, None),
+            Err(bad.clone())
+        );
+        assert_eq!(
+            ec_cart_of(&ec_cart_row(), "cart-1", Some("co1"), Some("other"), None, None),
+            Err(bad.clone())
+        );
+        assert_eq!(
+            ec_cart_of(&ec_cart_row(), "cart-1", Some("co1"), Some("bkk"), Some("sales"), None),
+            Err(bad.clone())
+        );
+        assert_eq!(
+            ec_cart_of(&ec_cart_row(), "cart-1", Some("co1"), Some("bkk"), None, Some(1)),
+            Err(SalesError::Unavailable(
+                "ecommerce cart version mismatch".to_owned()
+            ))
+        );
+        assert_eq!(
+            ec_cart_of(&ec_cart_row(), "cart-9", Some("co1"), Some("bkk"), None, None),
+            Err(SalesError::Unavailable(
+                "ecommerce cart id mismatch".to_owned()
+            ))
+        );
+        let mut dup = ec_cart_row();
+        let first_line = dup["lines"][0].clone();
+        dup["lines"]
+            .as_array_mut()
+            .expect("lines")
+            .push(first_line);
+        assert!(ec_cart_of(&dup, "cart-1", Some("co1"), Some("bkk"), None, None).is_err());
+        for field in ["branchId", "channelId", "partyId", "warehouseId"] {
+            let mut dotted = ec_cart_row();
+            dotted[field] = Value::String("..".to_owned());
+            assert_eq!(
+                ec_cart_of(&dotted, "cart-1", Some("co1"), Some("bkk"), None, None),
+                Err(bad.clone()),
+                "{field}"
+            );
+        }
+        let mut dotted_line = ec_cart_row();
+        dotted_line["lines"][0]["productId"] = Value::String(".".to_owned());
+        assert_eq!(
+            ec_cart_of(&dotted_line, "cart-1", Some("co1"), Some("bkk"), None, None),
+            Err(bad.clone())
+        );
+        let mut unicode = ec_cart_row();
+        unicode["id"] = Value::String("\u{304b}\u{3054}-\u{fc}-1".to_owned());
+        unicode["lines"][0]["listingId"] = Value::String("\u{76ee}\u{9332}-0".to_owned());
+        assert!(
+            ec_cart_of(
+                &unicode,
+                "\u{304b}\u{3054}-\u{fc}-1",
+                Some("co1"),
+                Some("bkk"),
+                None,
+                None
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn ec_http_cart_gets_scoped_detail_with_current_context() {
+        let body = serde_json::json!({
+            "data": ec_cart_row(),
+            "context": {"userId": "user-1", "companyId": "co1"}
+        })
+        .to_string();
+        let rec = StRec::new(200, &body);
+        let port = st_http(rec.clone());
+        let got = run(port.ecommerce_cart("cart-1", Some(2)))
+            .expect("cart")
+            .expect("match");
+        assert_eq!(got.id, "cart-1");
+        assert_eq!(got.company_id, "co1");
+        assert_eq!(got.branch_id, "bkk");
+        assert_eq!(got.version, 2);
+        assert_eq!(got.lines.len(), 1);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(
+            calls[0]
+                .1
+                .ends_with("/api/v1/holdings/acme/ecommerce/carts/cart-1"),
+            "{}",
+            calls[0].1
+        );
+        let sent = |name: &str| {
+            calls[0]
+                .2
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+        };
+        assert_eq!(sent("x-erpx-context-company").as_deref(), Some("co1"));
+        assert_eq!(sent("x-erpx-workspace-branch").as_deref(), Some("bkk"));
+        assert_eq!(sent("x-erpx-workspace-department"), None);
+    }
+
+    #[test]
+    fn ec_http_cart_denies_bad_id_version_missing_context_forbidden_and_foreign_row() {
+        let rec = StRec::new(200, "{}");
+        let port = st_http(rec.clone());
+        assert!(matches!(
+            run(port.ecommerce_cart("bad/id", None)),
+            Err(SalesError::Invalid(_))
+        ));
+        for dotted in [".", "..", "../cart-1", " cart-1", "cart-1 "] {
+            assert!(
+                matches!(
+                    run(port.ecommerce_cart(dotted, None)),
+                    Err(SalesError::Invalid(_))
+                ),
+                "{dotted:?}"
+            );
+        }
+        assert!(matches!(
+            run(port.ecommerce_cart(&"\u{1f600}".repeat(101), None)),
+            Err(SalesError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(port.ecommerce_cart("cart-1", Some(0))),
+            Err(SalesError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+        let bare_rec = StRec::new(200, "{}");
+        let bare = HttpSalesPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            bare_rec.clone(),
+        );
+        assert!(matches!(
+            run(bare.ecommerce_cart("cart-1", None)),
+            Err(SalesError::Invalid(_))
+        ));
+        assert!(bare_rec.calls().is_empty());
+        let denied = st_http(StRec::new(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"Forbidden"}}"#,
+        ));
+        assert_eq!(
+            run(denied.ecommerce_cart("cart-1", None)),
+            Err(SalesError::Forbidden)
+        );
+        let missing = st_http(StRec::new(
+            404,
+            r#"{"error":{"code":"CART_NOT_FOUND","message":"Cart not found."}}"#,
+        ));
+        assert_eq!(run(missing.ecommerce_cart("cart-9", None)), Ok(None));
+        let unmounted = st_http(StRec::new(
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+        ));
+        assert_eq!(
+            run(unmounted.ecommerce_cart("cart-1", None)),
+            Err(SalesError::NotFound)
+        );
+        let mut foreign = ec_cart_row();
+        foreign["companyId"] = Value::String("co2".to_owned());
+        let stale = st_http(StRec::new(
+            200,
+            &serde_json::json!({"data": foreign}).to_string(),
+        ));
+        assert_eq!(
+            run(stale.ecommerce_cart("cart-1", None)),
+            Err(SalesError::Unavailable(
+                "malformed ecommerce cart".to_owned()
+            ))
+        );
+        let mut other = ec_cart_row();
+        other["id"] = Value::String("cart-9".to_owned());
+        let wrong = st_http(StRec::new(
+            200,
+            &serde_json::json!({"data": other}).to_string(),
+        ));
+        assert_eq!(
+            run(wrong.ecommerce_cart("cart-1", None)),
+            Err(SalesError::Unavailable(
+                "ecommerce cart id mismatch".to_owned()
+            ))
+        );
+    }
+
+    fn ec_list_row() -> Value {
+        serde_json::json!({
+            "id": "cart-1",
+            "company_id": "co1",
+            "branch_id": "bkk",
+            "department_id": null,
+            "channel_id": "chan-1",
+            "party_id": "party-1",
+            "warehouse_id": "wh-1",
+            "currency": "THB",
+            "status": "open",
+            "created_by": "user-1",
+            "version": 2,
+            "created_at": 10,
+            "updated_at": 20
+        })
+    }
+
+    fn ec_list_body(carts: Value) -> String {
+        serde_json::json!({"channels": [], "carts": carts}).to_string()
+    }
+
+    #[test]
+    fn ec_carts_parses_scoped_rows_and_rejects_stale_foreign_duplicate_and_oversized() {
+        let bad = SalesError::Unavailable("malformed ecommerce workspace list".to_owned());
+        let got = ec_carts_of(&ec_list_body(serde_json::json!([ec_list_row()])), "co1", Some("bkk"), None)
+            .expect("carts");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].id, "cart-1");
+        assert_eq!(got[0].department_id, None);
+        assert_eq!(got[0].version, 2);
+        let mut foreign = ec_list_row();
+        foreign["company_id"] = Value::String("co2".to_owned());
+        assert_eq!(
+            ec_carts_of(&ec_list_body(serde_json::json!([foreign])), "co1", Some("bkk"), None),
+            Err(bad.clone())
+        );
+        let mut stale_branch = ec_list_row();
+        stale_branch["branch_id"] = Value::String("other".to_owned());
+        assert_eq!(
+            ec_carts_of(
+                &ec_list_body(serde_json::json!([stale_branch])),
+                "co1",
+                Some("bkk"),
+                None
+            ),
+            Err(bad.clone())
+        );
+        assert_eq!(
+            ec_carts_of(&ec_list_body(serde_json::json!([ec_list_row()])), "co1", Some("bkk"), Some("sales")),
+            Err(bad.clone())
+        );
+        assert_eq!(
+            ec_carts_of(
+                &ec_list_body(serde_json::json!([ec_list_row(), ec_list_row()])),
+                "co1",
+                Some("bkk"),
+                None
+            ),
+            Err(bad.clone())
+        );
+        let many: Vec<Value> = (0..=EC_LIST_MAX).map(|_| ec_list_row()).collect();
+        assert_eq!(
+            ec_carts_of(&ec_list_body(Value::Array(many)), "co1", Some("bkk"), None),
+            Err(bad)
+        );
+    }
+
+    #[test]
+    fn ec_http_workspace_lists_posts_to_registered_backend_with_current_scope() {
+        let rec = StRec::new(200, &ec_list_body(serde_json::json!([ec_list_row()])));
+        let port = st_http(rec.clone());
+        let got = run(port.ecommerce_workspace_carts()).expect("carts");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].id, "cart-1");
+        assert_eq!(got[0].company_id, "co1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.starts_with("POST"), "{}", calls[0].0);
+        assert!(
+            calls[0]
+                .1
+                .ends_with("/ecommerce/lane39-workspace-lists"),
+            "{}",
+            calls[0].1
+        );
+        let sent = |name: &str| {
+            calls[0]
+                .2
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+        };
+        assert_eq!(sent("x-erpx-context-company").as_deref(), Some("co1"));
+        assert_eq!(sent("x-erpx-workspace-branch").as_deref(), Some("bkk"));
+        assert_eq!(sent("x-erpx-workspace-department"), None);
+    }
+
+    #[test]
+    fn ec_http_workspace_lists_denies_stale_response_and_missing_context_without_scope() {
+        let mut stale = ec_list_row();
+        stale["company_id"] = Value::String("co2".to_owned());
+        let rec = StRec::new(200, &ec_list_body(serde_json::json!([stale])));
+        let port = st_http(rec.clone());
+        assert_eq!(
+            run(port.ecommerce_workspace_carts()),
+            Err(SalesError::Unavailable(
+                "malformed ecommerce workspace list".to_owned()
+            ))
+        );
+        assert_eq!(rec.calls().len(), 1);
+        let bare_rec = StRec::new(200, &ec_list_body(serde_json::json!([ec_list_row()])));
+        let bare = HttpSalesPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            bare_rec.clone(),
+        );
+        assert!(matches!(
+            run(bare.ecommerce_workspace_carts()),
+            Err(SalesError::Invalid(_))
+        ));
+        assert!(bare_rec.calls().is_empty());
+    }
+
+    fn ec_listing_row() -> Value {
+        serde_json::json!({
+            "id": "lst-1",
+            "company_id": "co1",
+            "channel_id": "chan-1",
+            "product_id": "prod-1",
+            "title": "Tea",
+            "currency": "THB",
+            "price_minor": 2500,
+            "status": "published",
+            "created_by": "user-1",
+            "reviewed_by": null,
+            "version": 3,
+            "created_at": 10,
+            "updated_at": 20,
+            "product_name": "Green Tea",
+            "channel_name": "Web"
+        })
+    }
+
+    fn ec_rows_body(listings: Value) -> String {
+        serde_json::json!({"listings": listings, "checkouts": []}).to_string()
+    }
+
+    #[test]
+    fn ec_listing_lookup_matches_exact_unique_id_and_rejects_foreign_duplicate_and_extra() {
+        let bad = SalesError::Unavailable("malformed ecommerce listing".to_owned());
+        let got = ec_listing_lookup(&ec_rows_body(serde_json::json!([ec_listing_row()])), "lst-1", "co1")
+            .expect("listing")
+            .expect("match");
+        assert_eq!(got.company_id, "co1");
+        assert_eq!(got.product_id, "prod-1");
+        assert_eq!(got.price_minor, 2500);
+        assert_eq!(got.version, 3);
+        assert_eq!(
+            ec_listing_lookup(&ec_rows_body(serde_json::json!([ec_listing_row()])), "lst-9", "co1"),
+            Ok(None)
+        );
+        let mut foreign = ec_listing_row();
+        foreign["company_id"] = Value::String("co2".to_owned());
+        assert_eq!(
+            ec_listing_lookup(&ec_rows_body(serde_json::json!([foreign])), "lst-1", "co1"),
+            Err(bad.clone())
+        );
+        assert_eq!(
+            ec_listing_lookup(
+                &ec_rows_body(serde_json::json!([ec_listing_row(), ec_listing_row()])),
+                "lst-1",
+                "co1"
+            ),
+            Err(bad.clone())
+        );
+        let mut extra = ec_listing_row();
+        extra["created_by_note"] = Value::String("leak".to_owned());
+        assert_eq!(
+            ec_listing_lookup(&ec_rows_body(serde_json::json!([extra])), "lst-1", "co1"),
+            Err(bad)
+        );
+    }
+
+    #[test]
+    fn ec_listing_lookup_rejects_drifted_timestamps_names_pairs_and_checkouts() {
+        let bad = SalesError::Unavailable("malformed ecommerce listing".to_owned());
+        let mut stale = ec_listing_row();
+        stale["updated_at"] = serde_json::json!(5);
+        assert_eq!(
+            ec_listing_lookup(&ec_rows_body(serde_json::json!([stale])), "lst-1", "co1"),
+            Err(bad.clone())
+        );
+        let mut blank = ec_listing_row();
+        blank["title"] = Value::String("   ".to_owned());
+        assert_eq!(
+            ec_listing_lookup(&ec_rows_body(serde_json::json!([blank])), "lst-1", "co1"),
+            Err(bad.clone())
+        );
+        let mut twin = ec_listing_row();
+        twin["id"] = Value::String("lst-2".to_owned());
+        assert_eq!(
+            ec_listing_lookup(
+                &ec_rows_body(serde_json::json!([ec_listing_row(), twin])),
+                "lst-1",
+                "co1"
+            ),
+            Err(bad.clone())
+        );
+        let foreign_checkout = serde_json::json!({
+            "listings": [ec_listing_row()],
+            "checkouts": [{"id": "x-1", "company_id": "co2"}]
+        })
+        .to_string();
+        assert_eq!(
+            ec_listing_lookup(&foreign_checkout, "lst-1", "co1"),
+            Err(bad.clone())
+        );
+        let nested_checkout = serde_json::json!({
+            "listings": [ec_listing_row()],
+            "checkouts": [{"id": "x-1", "company_id": "co1", "meta": {"leak": true}}]
+        })
+        .to_string();
+        assert_eq!(ec_listing_lookup(&nested_checkout, "lst-1", "co1"), Err(bad));
+        let sound_checkout = serde_json::json!({
+            "listings": [ec_listing_row()],
+            "checkouts": [{"id": "x-1", "company_id": "co1", "status": "confirmed"}]
+        })
+        .to_string();
+        assert!(
+            ec_listing_lookup(&sound_checkout, "lst-1", "co1")
+                .expect("listing")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn ec_http_listing_lookup_posts_to_workspace_rows_with_current_scope() {
+        let rec = StRec::new(200, &ec_rows_body(serde_json::json!([ec_listing_row()])));
+        let port = st_http(rec.clone());
+        let got = run(port.ecommerce_listing("lst-1"))
+            .expect("listing")
+            .expect("match");
+        assert_eq!(got.id, "lst-1");
+        assert_eq!(got.channel_name, "Web");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.starts_with("POST"), "{}", calls[0].0);
+        assert!(
+            calls[0].1.ends_with("/ecommerce/lane39-workspace-rows"),
+            "{}",
+            calls[0].1
+        );
+        let sent = |name: &str| {
+            calls[0]
+                .2
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.clone())
+        };
+        assert_eq!(sent("x-erpx-context-company").as_deref(), Some("co1"));
+        assert_eq!(sent("x-erpx-workspace-branch").as_deref(), Some("bkk"));
+        assert_eq!(sent("x-erpx-workspace-department"), None);
+    }
+
+    #[test]
+    fn ec_http_listing_lookup_denies_bad_id_missing_context_forbidden_and_foreign_row() {
+        let rec = StRec::new(200, &ec_rows_body(serde_json::json!([ec_listing_row()])));
+        let port = st_http(rec.clone());
+        assert!(matches!(
+            run(port.ecommerce_listing("bad/id")),
+            Err(SalesError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+        let bare_rec = StRec::new(200, &ec_rows_body(serde_json::json!([ec_listing_row()])));
+        let bare = HttpSalesPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            bare_rec.clone(),
+        );
+        assert!(matches!(
+            run(bare.ecommerce_listing("lst-1")),
+            Err(SalesError::Invalid(_))
+        ));
+        assert!(bare_rec.calls().is_empty());
+        let denied = st_http(StRec::new(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"Forbidden"}}"#,
+        ));
+        assert_eq!(
+            run(denied.ecommerce_listing("lst-1")),
+            Err(SalesError::Forbidden)
+        );
+        let mut foreign = ec_listing_row();
+        foreign["company_id"] = Value::String("co2".to_owned());
+        let stale = st_http(StRec::new(
+            200,
+            &ec_rows_body(serde_json::json!([foreign])),
+        ));
+        assert_eq!(
+            run(stale.ecommerce_listing("lst-1")),
+            Err(SalesError::Unavailable(
+                "malformed ecommerce listing".to_owned()
+            ))
+        );
+    }
+
     #[test]
     fn facts_not_found_code_is_none_and_mismatch_is_unavailable() {
         let missing = StRec::new(
@@ -12905,6 +14721,9 @@ mod rt_lines_tests {
             vec![
                 ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
                 ("x-erpx-context-record".to_owned(), "stale-1".to_owned()),
+                ("X-ERPX-CONTEXT-RECORD".to_owned(), "stale-2".to_owned()),
+                ("x-erpx-context-module".to_owned(), "stale-module".to_owned()),
+                ("x-erpx-context-proof".to_owned(), "stale-proof".to_owned()),
             ],
             rec,
         )
@@ -12972,6 +14791,13 @@ mod rt_lines_tests {
             header_values(&calls[0].2, "x-erpx-context-company"),
             vec!["co1"]
         );
+        for name in [
+            "x-erpx-context-module",
+            "x-erpx-context-proof",
+            "x-erpx-context-role",
+        ] {
+            assert!(header_values(&calls[0].2, name).is_empty(), "{name}");
+        }
     }
 
     #[test]
@@ -13329,6 +15155,215 @@ mod cu_tests {
         ));
     }
 
+    fn timeline_body() -> String {
+        serde_json::json!({
+            "data": {
+                "customer": {"id": "party-1", "name": "Buyer One", "code": "CUS-1"},
+                "items": [
+                    {
+                        "id": "order:order-1",
+                        "source_id": "order-1",
+                        "source_type": "order",
+                        "title": "ใบสั่งขาย SO-1",
+                        "status": "confirmed",
+                        "version": 2,
+                        "at": 1735689600000_i64,
+                        "href": "/commerce/orders/order-1",
+                    },
+                    {
+                        "id": "support:ticket-9",
+                        "source_id": "ticket-9",
+                        "source_type": "support",
+                        "title": "Support case T-9",
+                        "status": "open",
+                        "version": 1,
+                        "at": 1735689500000_i64,
+                        "href": "/support/tickets/ticket-9",
+                    },
+                ],
+                "hasMore": true,
+                "nextCursor": "next-page-cursor",
+                "coverage": ["Sales quotations/orders", "Support case history"],
+                "limitations": "Internal staff projection.",
+            },
+            "context": {"company": "company-1"},
+        })
+        .to_string()
+    }
+
+    fn tl_variant(mutate: impl Fn(&mut Value)) -> String {
+        let mut root: Value = serde_json::from_str(&timeline_body()).expect("fixture");
+        mutate(&mut root);
+        root.to_string()
+    }
+
+    #[test]
+    fn cu_http_timeline_shape_and_cursor() {
+        let rec = CuRec::new(200, &timeline_body());
+        let port = http(rec.clone());
+        let page = run(port.customer_timeline("party-1", None)).expect("timeline");
+        assert_eq!(page.customer.id, "party-1");
+        assert_eq!(page.customer.name, "Buyer One");
+        assert_eq!(page.customer.code, "CUS-1");
+        assert_eq!(page.items.len(), 2);
+        let first = &page.items[0];
+        assert_eq!(first.id, "order:order-1");
+        assert_eq!(first.source_id, "order-1");
+        assert_eq!(first.source_type, "order");
+        assert_eq!(first.title, "ใบสั่งขาย SO-1");
+        assert_eq!(first.status, "confirmed");
+        assert_eq!(first.version, 2);
+        assert_eq!(first.at, 1735689600000);
+        assert_eq!(first.href, "/commerce/orders/order-1");
+        assert_eq!(page.items[1].source_type, "support");
+        assert!(page.has_more);
+        assert_eq!(page.next_cursor.as_deref(), Some("next-page-cursor"));
+        assert_eq!(
+            page.coverage,
+            vec![
+                "Sales quotations/orders".to_owned(),
+                "Support case history".to_owned()
+            ]
+        );
+        assert_eq!(page.limitations, "Internal staff projection.");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(
+            calls[0]
+                .1
+                .ends_with("/api/v1/holdings/acme/customers/party-1/timeline"),
+            "{}",
+            calls[0].1
+        );
+        let rec = CuRec::new(200, &timeline_body());
+        let port = http(rec.clone());
+        run(port.customer_timeline("party-1", Some("a/b%c+d e"))).expect("timeline cursor");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0].1.ends_with(
+                "/api/v1/holdings/acme/customers/party-1/timeline?cursor=a%2Fb%25c%2Bd%20e"
+            ),
+            "{}",
+            calls[0].1
+        );
+    }
+
+    #[test]
+    fn cu_http_timeline_malformed_and_denied() {
+        let bodies = vec![
+            tl_variant(|root| {
+                root["data"]["customer"]["id"] = Value::String("party-2".into());
+            }),
+            tl_variant(|root| {
+                root["data"]["nextCursor"] = Value::Null;
+            }),
+            tl_variant(|root| {
+                root["data"]["hasMore"] = Value::Bool(false);
+            }),
+            tl_variant(|root| {
+                root["data"]["items"][0]["source_type"] = Value::String("support".into());
+            }),
+            tl_variant(|root| {
+                root["data"]["items"][0]["href"] =
+                    Value::String("//evil.example/orders/order-1".into());
+            }),
+            tl_variant(|root| {
+                root["data"]["items"][0]["href"] =
+                    Value::String("https://evil.example/orders/order-1".into());
+            }),
+            tl_variant(|root| {
+                let first = root["data"]["items"][0].clone();
+                root["data"]["items"][1] = first;
+            }),
+            tl_variant(|root| {
+                root["data"]["customer"]["currency"] = Value::String("THB".into());
+            }),
+            tl_variant(|root| {
+                root["data"]["items"][0]["title"] = Value::String("ก".repeat(501));
+            }),
+            tl_variant(|root| {
+                root["data"]["items"][0]["version"] = serde_json::json!(0);
+            }),
+            tl_variant(|root| {
+                root["data"]["limitations"] = Value::String(String::new());
+            }),
+            r#"{"context":{"company":"company-1"}}"#.to_owned(),
+        ];
+        for body in bodies {
+            let rec = CuRec::new(200, &body);
+            let port = http(rec.clone());
+            assert!(
+                matches!(
+                    run(port.customer_timeline("party-1", None)),
+                    Err(SalesError::Unavailable(_))
+                ),
+                "body {body} must be unavailable"
+            );
+            assert_eq!(rec.calls().len(), 1);
+        }
+        let denied = [
+            (403_u16, SalesError::Forbidden),
+            (404, SalesError::NotFound),
+        ];
+        for (status, want) in denied {
+            let rec = CuRec::new(
+                status,
+                r#"{"error":{"code":"CUSTOMER_TIMELINE_DENIED","message":"denied"}}"#,
+            );
+            let port = http(rec);
+            assert_eq!(
+                run(port.customer_timeline("party-1", None)),
+                Err(want),
+                "status {status} must fail closed"
+            );
+        }
+        let rec = CuRec::new(
+            409,
+            r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"changed"}}"#,
+        );
+        let port = http(rec);
+        assert!(matches!(
+            run(port.customer_timeline("party-1", None)),
+            Err(SalesError::Conflict(_))
+        ));
+        let port = http(CuRec::down());
+        assert!(matches!(
+            run(port.customer_timeline("party-1", None)),
+            Err(SalesError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn cu_http_timeline_boundary_stays_local() {
+        let rec = CuRec::new(200, &timeline_body());
+        let port = http(rec.clone());
+        let long = "x".repeat(1001);
+        let long_thai = "ก".repeat(1001);
+        let cases: Vec<(&str, Option<&str>)> = vec![
+            ("", None),
+            ("party 1", None),
+            ("party/1", None),
+            ("party\\1", None),
+            ("..", None),
+            ("party-1", Some("")),
+            ("party-1", Some(long.as_str())),
+            ("party-1", Some(long_thai.as_str())),
+            ("party-1", Some("a\nb")),
+        ];
+        for (id, cursor) in cases {
+            assert!(
+                matches!(
+                    run(port.customer_timeline(id, cursor)),
+                    Err(SalesError::Invalid(_))
+                ),
+                "id {id:?} cursor {cursor:?} must stay local"
+            );
+        }
+        assert!(rec.calls().is_empty());
+    }
+
     #[test]
     fn cu_http_create_shape_and_receipt() {
         let rec = CuRec::new(
@@ -13365,6 +15400,35 @@ mod cu_tests {
                 "notificationConsent": "unknown",
             })
         );
+    }
+
+    #[test]
+    fn cu_http_create_accepts_owner_valid_long_key() {
+        let key = format!("sales-customer-{}-v0-nonce1", "p".repeat(90));
+        assert!(key.len() > 100 && key.len() <= 180, "{}", key.len());
+        let want_id = format!("parties-{key}");
+        let body = format!(r#"{{"data":{{"id":"{want_id}","version":1}}}}"#);
+        let rec = CuRec::new(200, &body);
+        let port = http(rec.clone());
+        let receipt = run(port.save_customer(None, &create_in(), &key)).expect("create long key");
+        assert_eq!(receipt.id, want_id);
+        assert_eq!(receipt.version, 1);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0]
+                .2
+                .iter()
+                .any(|(name, value)| name == "idempotency-key" && value == &key)
+        );
+        let over = "a".repeat(181);
+        let rec = CuRec::new(200, &body);
+        let port = http(rec.clone());
+        assert!(matches!(
+            run(port.save_customer(None, &create_in(), &over)),
+            Err(SalesError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
     }
 
     #[test]
@@ -13497,5 +15561,443 @@ mod cu_tests {
             run(Stub.save_customer(None, &create_in(), "sales-customer-new-v0-nonce1")),
             Err(SalesError::Unavailable(_))
         ));
+        assert!(matches!(
+            run(Stub.customer_timeline("party-1", None)),
+            Err(SalesError::Unavailable(_))
+        ));
+    }
+}
+
+#[cfg(test)]
+mod is_master_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct Rec {
+        log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>, String)>>>,
+        reply: Arc<Option<(u16, String)>>,
+    }
+
+    impl Rec {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                reply: Arc::new(Some((status, body.to_owned()))),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, Vec<(String, String)>, String)> {
+            self.log.lock().expect("log lock").clone()
+        }
+    }
+
+    impl Transport for Rec {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                String::new(),
+            ));
+            match self.reply.as_ref().as_ref() {
+                Some((status, body)) => Ok(TransportResponse {
+                    status: *status,
+                    body: body.clone(),
+                }),
+                None => Err("transport down".to_owned()),
+            }
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push((
+                "POST".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_owned(),
+            ));
+            match self.reply.as_ref().as_ref() {
+                Some((status, body)) => Ok(TransportResponse {
+                    status: *status,
+                    body: body.clone(),
+                }),
+                None => Err("transport down".to_owned()),
+            }
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used by initial masters".to_owned())
+        }
+    }
+
+    fn http(rec: Rec) -> HttpSalesPort<Rec> {
+        HttpSalesPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            rec,
+        )
+    }
+
+    fn warehouse_in() -> IsWarehouseIn {
+        IsWarehouseIn {
+            code: "WH1".to_owned(),
+            name: "Main Warehouse".to_owned(),
+            branch_id: "branch-1".to_owned(),
+        }
+    }
+
+    fn product_in() -> IsProductIn {
+        IsProductIn {
+            sku: "AB-1".to_owned(),
+            name: "Widget".to_owned(),
+            unit: "each".to_owned(),
+            tracking_mode: "lot".to_owned(),
+            price_minor: 1250,
+            tax_bps: 700,
+        }
+    }
+
+    #[test]
+    fn is_master_create_warehouse_shape_and_receipt() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"warehouses-sales-initial-warehouse-nonce1","version":1}}"#,
+        );
+        let port = http(rec.clone());
+        let receipt = run(
+            port.create_initial_warehouse(&warehouse_in(), "sales-initial-warehouse-nonce1"),
+        )
+        .expect("create warehouse");
+        assert_eq!(receipt.id, "warehouses-sales-initial-warehouse-nonce1");
+        assert_eq!(receipt.version, 1);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert!(
+            calls[0].1.ends_with("/commerce/warehouses"),
+            "{}",
+            calls[0].1
+        );
+        assert!(calls[0].2.iter().any(|(name, value)| {
+            name == "idempotency-key" && value == "sales-initial-warehouse-nonce1"
+        }));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent body");
+        assert_eq!(
+            sent,
+            serde_json::json!({
+                "code": "WH1",
+                "name": "Main Warehouse",
+                "branchId": "branch-1",
+                "status": "active",
+            })
+        );
+    }
+
+    #[test]
+    fn is_master_create_product_shape_and_receipt() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"products-sales-initial-product-nonce1","version":1}}"#,
+        );
+        let port = http(rec.clone());
+        let receipt =
+            run(port.create_initial_product(&product_in(), "sales-initial-product-nonce1"))
+                .expect("create product");
+        assert_eq!(receipt.id, "products-sales-initial-product-nonce1");
+        assert_eq!(receipt.version, 1);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert!(calls[0].1.ends_with("/commerce/products"), "{}", calls[0].1);
+        assert!(calls[0].2.iter().any(|(name, value)| {
+            name == "idempotency-key" && value == "sales-initial-product-nonce1"
+        }));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent body");
+        assert_eq!(
+            sent,
+            serde_json::json!({
+                "itemType": "stock",
+                "sku": "AB-1",
+                "name": "Widget",
+                "unit": "each",
+                "trackingMode": "lot",
+                "price": "12.50",
+                "taxBps": 700,
+                "status": "active",
+            })
+        );
+    }
+
+    #[test]
+    fn is_master_validation_stays_local() {
+        let rec = Rec::new(200, r#"{"data":{"id":"unused","version":1}}"#);
+        let port = http(rec.clone());
+        let mut bad_code = warehouse_in();
+        bad_code.code = "W".to_owned();
+        let mut no_branch = warehouse_in();
+        no_branch.branch_id = String::new();
+        let mut bad_sku = product_in();
+        bad_sku.sku = "A".to_owned();
+        let mut bad_unit = product_in();
+        bad_unit.unit = String::new();
+        let mut bad_tracking = product_in();
+        bad_tracking.tracking_mode = "batch".to_owned();
+        let mut bad_price = product_in();
+        bad_price.price_minor = -1;
+        let mut bad_tax = product_in();
+        bad_tax.tax_bps = 10001;
+        for input in [bad_code, no_branch] {
+            assert!(matches!(
+                run(port.create_initial_warehouse(&input, "sales-initial-warehouse-nonce1")),
+                Err(SalesError::Invalid(_))
+            ));
+        }
+        for input in [bad_sku, bad_unit, bad_tracking, bad_price, bad_tax] {
+            assert!(matches!(
+                run(port.create_initial_product(&input, "sales-initial-product-nonce1")),
+                Err(SalesError::Invalid(_))
+            ));
+        }
+        assert!(matches!(
+            run(port.create_initial_product(&product_in(), "short")),
+            Err(SalesError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn is_master_receipt_mismatch_and_denied_fail_closed() {
+        let bodies = [
+            r#"{"data":{"id":"warehouses-other","version":1}}"#,
+            r#"{"data":{"id":"warehouses-sales-initial-warehouse-nonce1","version":2}}"#,
+            r#"{"data":{"id":"warehouses-sales-initial-warehouse-nonce1","version":1,"extra":true}}"#,
+        ];
+        for body in bodies {
+            let rec = Rec::new(200, body);
+            let port = http(rec);
+            assert!(matches!(
+                run(port.create_initial_warehouse(
+                    &warehouse_in(),
+                    "sales-initial-warehouse-nonce1"
+                )),
+                Err(SalesError::Unavailable(_))
+            ));
+        }
+        let denied = Rec::new(
+            403,
+            r#"{"error":{"code":"PERMISSION_REQUIRED","message":"denied"}}"#,
+        );
+        let port = http(denied);
+        assert!(matches!(
+            run(port.create_initial_product(&product_in(), "sales-initial-product-nonce1")),
+            Err(SalesError::Forbidden)
+        ));
+    }
+
+    #[test]
+    fn is_master_default_port_is_unavailable() {
+        struct Stub;
+
+        impl SalesPort for Stub {
+            fn list_quotes<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, DocPage> {
+                Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+            }
+            fn get_quote<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
+                Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+            }
+            fn list_orders<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, DocPage> {
+                Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+            }
+            fn get_order<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
+                Box::pin(async move { Err(SalesError::Unavailable("stub".into())) })
+            }
+        }
+
+        assert!(matches!(
+            run(Stub.create_initial_warehouse(&warehouse_in(), "sales-initial-warehouse-nonce1")),
+            Err(SalesError::Unavailable(_))
+        ));
+        assert!(matches!(
+            run(Stub.create_initial_product(&product_in(), "sales-initial-product-nonce1")),
+            Err(SalesError::Unavailable(_))
+        ));
+    }
+}
+
+#[cfg(test)]
+mod ps_scope_tests {
+    use super::*;
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    struct PsRec(u16, String);
+
+    impl Transport for PsRec {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: self.0,
+                body: self.1.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: self.0,
+                body: self.1.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used".to_owned())
+        }
+    }
+
+    fn port(rec: PsRec, scoped: bool) -> HttpSalesPort<PsRec> {
+        let made = HttpSalesPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            rec,
+        );
+        if scoped {
+            made.with_context(
+                Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None)
+                    .expect("context"),
+            )
+        } else {
+            made
+        }
+    }
+
+    fn ctx() -> String {
+        "a".repeat(64)
+    }
+
+    fn gd_in() -> GdIn {
+        GdIn {
+            context_key: ctx(),
+            reason: "Initial goods posting setup".to_owned(),
+            chart_id: "chart-1".to_owned(),
+            currency: "THB".to_owned(),
+            receivable_account_id: "acc-1".to_owned(),
+            payable_account_id: "acc-2".to_owned(),
+            revenue_account_id: "acc-3".to_owned(),
+            inventory_account_id: "acc-4".to_owned(),
+            clearing_account_id: "acc-5".to_owned(),
+            cogs_account_id: "acc-6".to_owned(),
+            input_tax_account_id: "acc-7".to_owned(),
+            output_tax_account_id: "acc-8".to_owned(),
+            cash_account_id: "acc-9".to_owned(),
+            expected_sales_defaults: None,
+        }
+    }
+
+    #[test]
+    fn ps_view_requires_company_scope() {
+        let body = format!(
+            r#"{{"data":{{"companyId":"co1","available":true,"contextKey":"{}","unavailableReason":null,"canCreateChart":true,"canCreateAccount":true,"canCreatePeriod":true,"canConfirmRate":true,"canPrepareDefaults":true,"charts":[],"accounts":[],"periods":[],"rates":[],"defaults":[]}}}}"#,
+            ctx()
+        );
+        let unscoped = port(PsRec(200, body.clone()), false);
+        assert!(matches!(
+            run(unscoped.posting_view()),
+            Err(SalesError::Unavailable(_))
+        ));
+        let scoped = port(PsRec(200, body), true);
+        assert_eq!(
+            run(scoped.posting_view()).expect("scoped view").company_id,
+            "co1"
+        );
+    }
+
+    #[test]
+    fn gd_view_requires_company_scope() {
+        let body = format!(
+            r#"{{"data":{{"companyId":"co1","available":true,"configured":false,"version":0,"canConfigure":true,"contextKey":"{}","configuration":null,"charts":[],"accounts":[],"expectedSalesDefaults":null,"requiresApprovedDefaults":false,"unavailableReason":null}}}}"#,
+            ctx()
+        );
+        let unscoped = port(PsRec(200, body.clone()), false);
+        assert!(matches!(
+            run(unscoped.goods_posting_view()),
+            Err(SalesError::Unavailable(_))
+        ));
+        let scoped = port(PsRec(200, body), true);
+        assert_eq!(
+            run(scoped.goods_posting_view())
+                .expect("scoped goods view")
+                .company_id,
+            "co1"
+        );
+    }
+
+    #[test]
+    fn gd_receipt_requires_company_scope() {
+        let body = r#"{"data":{"id":"co1","status":"configured","version":1}}"#.to_owned();
+        let key = "sales-goods-setup-co1-v1-abcdef0123456789";
+        let unscoped = port(PsRec(200, body.clone()), false);
+        assert!(matches!(
+            run(unscoped.init_goods_posting(&gd_in(), key)),
+            Err(SalesError::Unavailable(_))
+        ));
+        let scoped = port(PsRec(200, body), true);
+        assert_eq!(
+            run(scoped.init_goods_posting(&gd_in(), key))
+                .expect("scoped receipt")
+                .id,
+            "co1"
+        );
     }
 }

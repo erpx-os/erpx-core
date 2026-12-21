@@ -11,7 +11,8 @@ use crate::port::{
     CalcLabel, CalcRun, DecidedAssetPolicy, DecidedAssetPolicyRun, DecidedCalc, EngineWorkspace,
     BookAdjustmentLineInput, BookAdjustmentPage, BookAdjustmentPrepareInput, BookMapping, BookRule,
     BookRuleMappingInput, BookRulePrepareInput, BookWorkspace, ChartRef, CreatedAccrual,
-    CreatedDimension, CreatedJournal, CreatedPayment, CreatedPeriod, DecidedAccrual,
+    CreatedDimension, CreatedExpense, CreatedJournal, CreatedPayment, CreatedPeriod, DecidedAccrual,
+    ExpenseCreateInput,
     DecidedBookAdjustment,
     DecidedBookRule, DecidedDueDraft, DecidedFixedAsset, DecidedFixedDisposal, DecidedPayment,
     DecidedYearClosing, DimensionCreateInput,
@@ -28,14 +29,14 @@ use crate::port::{
     BusinessBillingFields, BusinessContract, BusinessContractPrepareInput,
     ContractCorrection, DecidedBillingCorrection, PreparedBillingCorrection,
     BusinessContractWorkspace, BusinessRecognition, ContractAccount, ContractChart,
-    ContractObligationInput, ContractParty, ContractPeriod, ContractPricing, ContractTierInput,
+    ContractObligationInput, ContractParty, ContractPeriod, ContractPricing,
     DecidedBusinessContract, PreparedBusinessBill, PreparedBusinessContract,
     CreatedSalesInvoice, IssuedSalesReceipt, SalesAccountRef, SalesChartRef,
     SalesDefaultsDecideInput, SalesDefaultsEdition, SalesDefaultsOutcome,
     SalesDefaultsPrepareInput, SalesDefaultsWorkspaceData, SalesInvoiceCreateInput,
     SalesInvoiceLineInput, SalesInvoiceListData, SalesInvoiceRow, SalesListFilters,
-    SalesMoneyRow, SalesPartyRef, SalesReceiptAllocation, SalesReceiptDetail,
-    SalesReceiptExportData, StatementPackage,
+    SalesMoneyRow, SalesReceiptAllocation, SalesReceiptDetail,
+    SalesReceiptExportData, StatementPackage, SupplierBatchPage,
     CashForecast, CashForecastMonth, CollectionCase, CollectionInvoice, CollectionPage,
     CollectionPrepareInput,
     CollectionReviseInput, CollectionWorkspace, DecidedCollection, PreparedCollection,
@@ -74,9 +75,9 @@ use crate::port::{
     validate_adjustment_reverse, validate_approve, validate_book_adjustment_prepare,
     validate_calc_decision,
     validate_book_decision, validate_book_prepare, validate_decision, validate_dimension,
-    validate_payment_create,
-    collection_decision_body, collection_decision_key, collection_prepare_body,
-    collection_prepare_key, collection_revise_body, collection_revise_key,
+    validate_expense_create, validate_payment_create,
+    collection_decision_key,
+    collection_prepare_key, collection_revise_key,
     validate_collection_decision, validate_collection_prepare, validate_collection_revise,
     BankAutomationTxn, BankAutomationWorkspace, BankCashLine, BankCsvImportInput,
     BankCsvMappingInput, BankMatchGroup, BankMatchGroupBank, BankMatchGroupInput,
@@ -88,8 +89,8 @@ use crate::port::{
     business_contract_bill_key, business_contract_decision_key, business_contract_prepare_key,
     parse_contract_dimensions, parse_contract_obligations, parse_contract_tiers,
     validate_business_bill, validate_business_contract_prepare, billing_correction_decision_body,
-    billing_correction_decision_key, business_bill_correction_body, business_bill_correction_key,
-    business_bill_revision_body, business_bill_revision_key, sales_invoice_create_body,
+    billing_correction_decision_key, business_bill_correction_key,
+    business_bill_revision_key,
     sales_invoice_create_key, sales_receipt_issue_key, validate_business_bill_correction,
     sales_defaults_decision_key, sales_defaults_prepare_key,
     validate_business_bill_revision, validate_sales_defaults_decide,
@@ -141,6 +142,19 @@ pub fn view<'a, T>(value: Option<&'a Result<T, FinanceError>>) -> View<'a, T> {
         Some(Ok(page)) => View::Ready(page),
         Some(Err(error)) => View::Fail(error),
     }
+}
+
+pub fn fresh<'a, T>(
+    came: &'a Option<(String, Result<T, FinanceError>)>,
+    want: &str,
+) -> Option<&'a Result<T, FinanceError>> {
+    came.as_ref()
+        .filter(|(id, _)| id == want)
+        .map(|(_, result)| result)
+}
+
+pub fn ctx_scope(holding_slug: &str, port: usize, id: &str) -> String {
+    format!("{holding_slug}\u{1f}{port:x}\u{1f}{id}")
 }
 
 pub fn money(minor: i64, currency: &str) -> String {
@@ -419,6 +433,10 @@ pub fn line_desc(line: &JournalLine) -> String {
     } else {
         text.to_owned()
     }
+}
+
+pub fn line_prefix(index: usize) -> String {
+    format!("Line {} ", index + 1)
 }
 
 pub fn balance_line(detail: &JournalDetail) -> String {
@@ -2967,7 +2985,7 @@ pub fn build_due_schedule(
     })
 }
 
-pub fn due_schedule_notice(scheduled: &ScheduledDueDraft, draft: &DueScheduleDraft) -> String {
+pub fn due_schedule_notice(scheduled: &ScheduledDueDraft, _draft: &DueScheduleDraft) -> String {
     format!(
         "Due draft scheduled — server confirms status {} (version {}), id {}.",
         scheduled.status, scheduled.version, scheduled.id
@@ -4840,6 +4858,165 @@ pub fn today_rows(today: &Today) -> Vec<Row> {
     today.attention.iter().map(today_row).collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TodayFilter {
+    All,
+    InvoiceDraft,
+    InvoiceReceivableOpen,
+    InvoicePayableOpen,
+    JournalDraft,
+}
+
+impl TodayFilter {
+    pub fn id(self) -> &'static str {
+        match self {
+            TodayFilter::All => "all",
+            TodayFilter::InvoiceDraft => "invoice-draft",
+            TodayFilter::InvoiceReceivableOpen => "invoice-receivable-open",
+            TodayFilter::InvoicePayableOpen => "invoice-payable-open",
+            TodayFilter::JournalDraft => "journal-draft",
+        }
+    }
+
+    pub fn line(self) -> Option<&'static str> {
+        match self {
+            TodayFilter::All => None,
+            TodayFilter::InvoiceDraft => Some("Showing draft invoices filtered from Today."),
+            TodayFilter::InvoiceReceivableOpen | TodayFilter::InvoicePayableOpen => Some(
+                "Showing open invoices (posted or partially paid). This list does not separate receivable from payable invoices; open an invoice to confirm its kind.",
+            ),
+            TodayFilter::JournalDraft => Some("Showing draft journals filtered from Today."),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TodayOpen {
+    pub tab: FinanceTab,
+    pub filter: TodayFilter,
+    pub create: bool,
+}
+
+pub fn today_open(item: &TodayAttention) -> Option<TodayOpen> {
+    let href = item.href.trim();
+    let (path, query) = match href.split_once('?') {
+        Some((path, query)) => (path, query),
+        None => (href, ""),
+    };
+    if path.contains('#') || query.contains('#') {
+        return None;
+    }
+    let mut segments = path.strip_prefix('/').unwrap_or(path).split('/');
+    if segments.next() != Some("finance") {
+        return None;
+    }
+    let section = segments.next().unwrap_or("");
+    if segments.next().is_some() {
+        return None;
+    }
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
+    if !query.is_empty() {
+        for part in query.split('&') {
+            let (key, value) = part.split_once('=')?;
+            if key.is_empty() || value.is_empty() || pairs.iter().any(|(k, _)| *k == key) {
+                return None;
+            }
+            pairs.push((key, value));
+        }
+    }
+    let pair = |key: &str| pairs.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+    match section {
+        "invoices"
+            if (pairs.len() == 1 && pair("new") == Some("1"))
+                || (pairs.len() == 2
+                    && pair("new") == Some("1")
+                    && pair("kind") == Some("receivable")) =>
+        {
+            Some(TodayOpen {
+                tab: FinanceTab::Invoices,
+                filter: TodayFilter::All,
+                create: true,
+            })
+        }
+        "invoices" if pairs.len() == 1 && pair("status") == Some("draft") => Some(TodayOpen {
+            tab: FinanceTab::Invoices,
+            filter: TodayFilter::InvoiceDraft,
+            create: false,
+        }),
+        "invoices"
+            if pairs.len() == 2
+                && pair("queue") == Some("open")
+                && matches!(pair("kind"), Some("receivable" | "payable")) =>
+        {
+            Some(TodayOpen {
+                tab: FinanceTab::Invoices,
+                filter: if pair("kind") == Some("receivable") {
+                    TodayFilter::InvoiceReceivableOpen
+                } else {
+                    TodayFilter::InvoicePayableOpen
+                },
+                create: false,
+            })
+        }
+        "accounting" if pairs.len() == 1 && pair("status") == Some("draft") => {
+            Some(TodayOpen {
+                tab: FinanceTab::Journals,
+                filter: TodayFilter::JournalDraft,
+                create: false,
+            })
+        }
+        "payments" if pairs.is_empty() => Some(TodayOpen {
+            tab: FinanceTab::Payments,
+            filter: TodayFilter::All,
+            create: false,
+        }),
+        "bank" if pairs.is_empty() => Some(TodayOpen {
+            tab: FinanceTab::Bank,
+            filter: TodayFilter::All,
+            create: false,
+        }),
+        "close" if pairs.is_empty() => Some(TodayOpen {
+            tab: FinanceTab::Periods,
+            filter: TodayFilter::All,
+            create: false,
+        }),
+        _ => None,
+    }
+}
+
+pub fn today_tab(item: &TodayAttention) -> Option<FinanceTab> {
+    today_open(item).map(|open| open.tab)
+}
+
+pub fn today_add_document(today: &Today) -> Option<TodayOpen> {
+    if today.can_prepare {
+        Some(TodayOpen {
+            tab: FinanceTab::Invoices,
+            filter: TodayFilter::All,
+            create: true,
+        })
+    } else {
+        None
+    }
+}
+
+pub fn invoice_matches(filter: TodayFilter, invoice: &Invoice) -> bool {
+    match filter {
+        TodayFilter::InvoiceDraft => invoice.state == "draft",
+        TodayFilter::InvoiceReceivableOpen | TodayFilter::InvoicePayableOpen => {
+            matches!(invoice.state.as_str(), "posted" | "partially_paid")
+        }
+        TodayFilter::All | TodayFilter::JournalDraft => true,
+    }
+}
+
+pub fn journal_matches(filter: TodayFilter, journal: &Journal) -> bool {
+    match filter {
+        TodayFilter::JournalDraft => journal.state == "draft",
+        _ => true,
+    }
+}
+
 pub fn account_row(account: &AccountRef) -> Row {
     Row {
         id: account.id.clone(),
@@ -5658,7 +5835,7 @@ pub fn tax_package_action_notice(
 
 pub fn tax_package_export_notice(
     exported: &ExportedTaxPackage,
-    draft: &TaxPackageActionDraft,
+    _draft: &TaxPackageActionDraft,
 ) -> String {
     format!(
         "Workpaper exported as {} — server confirms status {} (version {}), hash {}.",
@@ -6698,7 +6875,7 @@ pub fn build_accrual_create(
     Ok(AccrualCreateDraft { input })
 }
 
-pub fn accrual_create_notice(created: &CreatedAccrual, draft: &AccrualCreateDraft) -> String {
+pub fn accrual_create_notice(created: &CreatedAccrual, _draft: &AccrualCreateDraft) -> String {
     format!(
         "Accrual schedule {} created — server confirms status {} (version {}), {} periods.",
         created.description, created.status, created.version, created.period_count
@@ -9729,6 +9906,15 @@ struct CreateAttempt {
     key: String,
     input: JournalDraftInput,
     base: String,
+    tick: u64,
+}
+
+fn enter_can_prepare(prepared_none: bool, receipt_none: bool, busy: bool) -> bool {
+    prepared_none && receipt_none && !busy
+}
+
+fn create_outcome_current(attempt_tick: u64, attempt_key: &str, came_tick: u64, came_key: &str) -> bool {
+    attempt_tick == came_tick && attempt_key == came_key
 }
 
 fn held_uncertain(held: Option<&Prepared>, failed: Option<&(String, FinanceError)>) -> bool {
@@ -9828,9 +10014,10 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
     let create_res = use_resource(move || {
         let p = create_port.clone();
         async move {
-            let _run = tick.read();
+            let run = *tick.read();
             match attempt.read().clone() {
                 Some(a) => Some((
+                    run,
                     a.key.clone(),
                     p.create_journal(&a.input, &a.base, &a.key).await,
                 )),
@@ -9844,10 +10031,10 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
             return;
         };
         let outcome = (*create_res.read()).clone().flatten();
-        let Some((came_key, result)) = outcome else {
+        let Some((came_tick, came_key, result)) = outcome else {
             return;
         };
-        if came_key != current.key {
+        if !create_outcome_current(current.tick, &current.key, came_tick, &came_key) {
             return;
         }
         attempt.set(None);
@@ -9981,6 +10168,9 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
     let chart_for_prepare = effective_chart.clone();
     let periods_for_prepare = periods_now.clone();
     let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
         let held_now = prepared.read().clone();
         let failed_now = failed.read().clone();
         if held_now.is_some()
@@ -10066,12 +10256,13 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
         let Some(current) = prepared.read().clone() else {
             return;
         };
+        let next_tick = tick.read().saturating_add(1);
         attempt.set(Some(CreateAttempt {
             key: current.key.clone(),
             input: current.input.clone(),
             base: base_for_create.clone(),
+            tick: next_tick,
         }));
-        let next_tick = tick.read().saturating_add(1);
         tick.set(next_tick);
         failed.set(None);
     });
@@ -10093,7 +10284,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
         failed.set(None);
         receipt.set(None);
     });
-    let can_prepare = prepared_now.is_none() && receipt_now.is_none() && !busy;
+    let can_prepare = enter_can_prepare(prepared_now.is_none(), receipt_now.is_none(), busy);
     let retry_access = Callback::new(move |_: ()| {
         let mut r = access_res;
         r.restart();
@@ -10326,7 +10517,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
                             "Remove"
                         }
                     }
-                    label { class: "fin-label", r#for: "fin-line-account-{index}", "Account" }
+                    label { class: "fin-label", r#for: "fin-line-account-{index}", "{line_prefix(index)}Account" }
                     select {
                         id: "fin-line-account-{index}",
                         class: "fin-select",
@@ -10356,7 +10547,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
                     }
                     div { class: "fin-line-grid",
                         div {
-                            label { class: "fin-label", r#for: "fin-line-desc-{index}", "Description" }
+                            label { class: "fin-label", r#for: "fin-line-desc-{index}", "{line_prefix(index)}Description" }
                             input {
                                 id: "fin-line-desc-{index}",
                                 class: "fin-input",
@@ -10377,7 +10568,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
                             }
                         }
                         div {
-                            label { class: "fin-label", r#for: "fin-line-debit-{index}", "Debit ({currency_now})" }
+                            label { class: "fin-label", r#for: "fin-line-debit-{index}", "{line_prefix(index)}Debit ({currency_now})" }
                             input {
                                 id: "fin-line-debit-{index}",
                                 class: "fin-input",
@@ -10400,7 +10591,7 @@ fn JournalCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Elem
                             }
                         }
                         div {
-                            label { class: "fin-label", r#for: "fin-line-credit-{index}", "Credit ({currency_now})" }
+                            label { class: "fin-label", r#for: "fin-line-credit-{index}", "{line_prefix(index)}Credit ({currency_now})" }
                             input {
                                 id: "fin-line-credit-{index}",
                                 class: "fin-input",
@@ -10815,6 +11006,9 @@ fn JournalCorrectionForm(
     let basis_version = basis.version;
     let periods_for_prepare = periods_now.clone();
     let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
         let held_now = prepared.read().clone();
         let failed_now = failed.read().clone();
         if held_now.is_some()
@@ -10926,7 +11120,7 @@ fn JournalCorrectionForm(
         prep_error.set(None);
         failed.set(None);
     });
-    let can_prepare = prepared_now.is_none() && receipt_now.is_none() && !busy;
+    let can_prepare = enter_can_prepare(prepared_now.is_none(), receipt_now.is_none(), busy);
     rsx! {
         div { class: "fin-void",
             p { class: "fin-void-title", "Correct this draft journal" }
@@ -11045,7 +11239,7 @@ fn JournalCorrectionForm(
                             "Remove"
                         }
                     }
-                    label { class: "fin-label", r#for: "fin-edit-line-account-{index}", "Account" }
+                    label { class: "fin-label", r#for: "fin-edit-line-account-{index}", "{line_prefix(index)}Account" }
                     select {
                         id: "fin-edit-line-account-{index}",
                         class: "fin-select",
@@ -11074,7 +11268,7 @@ fn JournalCorrectionForm(
                     }
                     div { class: "fin-line-grid",
                         div {
-                            label { class: "fin-label", r#for: "fin-edit-line-desc-{index}", "Description" }
+                            label { class: "fin-label", r#for: "fin-edit-line-desc-{index}", "{line_prefix(index)}Description" }
                             input {
                                 id: "fin-edit-line-desc-{index}",
                                 class: "fin-input",
@@ -11094,7 +11288,7 @@ fn JournalCorrectionForm(
                             }
                         }
                         div {
-                            label { class: "fin-label", r#for: "fin-edit-line-debit-{index}", "Debit ({basis.currency})" }
+                            label { class: "fin-label", r#for: "fin-edit-line-debit-{index}", "{line_prefix(index)}Debit ({basis.currency})" }
                             input {
                                 id: "fin-edit-line-debit-{index}",
                                 class: "fin-input",
@@ -11116,7 +11310,7 @@ fn JournalCorrectionForm(
                             }
                         }
                         div {
-                            label { class: "fin-label", r#for: "fin-edit-line-credit-{index}", "Credit ({basis.currency})" }
+                            label { class: "fin-label", r#for: "fin-edit-line-credit-{index}", "{line_prefix(index)}Credit ({basis.currency})" }
                             input {
                                 id: "fin-edit-line-credit-{index}",
                                 class: "fin-input",
@@ -11428,7 +11622,7 @@ fn JournalReversalForm(
         && (*latched_uncertain.read()
             || held_reverse_uncertain(prepared_now.as_ref(), failed_now.as_ref()));
     let locked = busy || uncertain || receipt_now.is_some();
-    let can_prepare = prepared_now.is_none() && receipt_now.is_none();
+    let can_prepare = enter_can_prepare(prepared_now.is_none(), receipt_now.is_none(), busy);
     let detail_prep = detail.clone();
     let periods_known = periods_now.clone();
     let prepare_cb = Callback::new(move |_: ()| {
@@ -12213,7 +12407,7 @@ fn BankReconcileForm(port: Arc<dyn FinancePort>) -> Element {
         && (*latched_uncertain.read()
             || held_reconcile_uncertain(prepared_now.as_ref(), failed_now.as_ref()));
     let locked = busy || uncertain;
-    let can_prepare = prepared_now.is_none();
+    let can_prepare = enter_can_prepare(prepared_now.is_none(), receipt_now.is_none(), busy);
     let more_busy = more_req.read().is_some();
     let list_got = list_res.read();
     let (first_items, first_cursor, list_error, list_waiting): (
@@ -16113,6 +16307,21 @@ fn RefundExceptionForm(
 
 #[allow(non_snake_case)]
 pub fn FinanceHome(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            FinanceHomeBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn FinanceHomeBodyView(port: AppPort, holding_slug: String) -> Element {
+    FinanceHomeBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn FinanceHomeBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let invoices = use_resource(move || {
         let p = first.clone();
@@ -16195,6 +16404,34 @@ fn not_found(title: &str) -> Element {
 
 #[allow(non_snake_case)]
 pub fn InvoiceList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    InvoiceListFiltered(port, holding_slug, TodayFilter::All)
+}
+
+#[allow(non_snake_case)]
+pub fn InvoiceListFiltered(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    filter: TodayFilter,
+) -> Element {
+    let scope = ctx_scope(
+        &holding_slug,
+        Arc::as_ptr(&port) as *const () as usize,
+        filter.id(),
+    );
+    rsx! {
+        div { key: "{scope}",
+            InvoiceListBodyView { port: AppPort(port), holding_slug: holding_slug, filter: filter }
+        }
+    }
+}
+
+#[component]
+fn InvoiceListBodyView(port: AppPort, holding_slug: String, filter: TodayFilter) -> Element {
+    InvoiceListBody(port.0, holding_slug, filter)
+}
+
+#[allow(non_snake_case)]
+fn InvoiceListBody(port: Arc<dyn FinancePort>, holding_slug: String, filter: TodayFilter) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -16205,10 +16442,9 @@ pub fn InvoiceList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
     let record = use_resource(move || {
         let p = second.clone();
         async move {
-            let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_invoice_detail(&id).await,
-                None => Ok(None),
+            match picked.read().clone() {
+                Some(id) => Some((id.clone(), p.get_invoice_detail(&id).await)),
+                None => None,
             }
         }
     });
@@ -16271,12 +16507,33 @@ pub fn InvoiceList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
     let more_now = more_items.read().clone();
     let (rows, list_error) = match view((*got).as_ref()) {
         View::Ready(page) => {
-            let mut merged = invoice_rows(page);
-            merged.extend(more_now.iter().map(invoice_row));
-            (merged, None)
+            let mut items: Vec<Invoice> = page
+                .items
+                .iter()
+                .filter(|invoice| invoice_matches(filter, invoice))
+                .cloned()
+                .collect();
+            items.extend(
+                more_now
+                    .iter()
+                    .filter(|invoice| invoice_matches(filter, invoice))
+                    .cloned(),
+            );
+            (items.iter().map(invoice_row).collect(), None)
         }
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
+    };
+    let (empty_title, empty_hint) = if filter.line().is_some() {
+        (
+            "No records match this filter",
+            "None of the loaded records match the filter from Today. Load more to check further records.",
+        )
+    } else {
+        (
+            "No invoices yet",
+            "New invoices will appear here as soon as they arrive.",
+        )
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
@@ -16343,6 +16600,9 @@ pub fn InvoiceList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
             {head("Invoices", &holding_slug)}
             section { class: "fin-card", aria_label: "Invoices",
                 h2 { class: "fin-h2", "Invoices" }
+                if let Some(line) = filter.line() {
+                    p { class: "fin-muted", "{line}" }
+                }
                 if waiting {
                     p { class: "fin-muted", "Loading…" }
                 }
@@ -16351,8 +16611,8 @@ pub fn InvoiceList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
                 }
                 if !waiting && list_error.is_none() && rows.is_empty() {
                     div { class: "fin-empty",
-                        p { class: "fin-empty-title", "No invoices yet" }
-                        p { class: "fin-muted", "New invoices will appear here as soon as they arrive." }
+                        p { class: "fin-empty-title", "{empty_title}" }
+                        p { class: "fin-muted", "{empty_hint}" }
                     }
                 }
                 div { class: "fin-rows",
@@ -16387,10 +16647,10 @@ pub fn InvoiceList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
             if let Some(id) = &want {
                 section { class: "fin-card", aria_label: "Invoice record",
                     h2 { class: "fin-h2", "Invoice {id}" }
-                    match view((*got_record).as_ref()) {
-                        View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
-                        View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! {
+                    match (*got_record).as_ref().and_then(|came| fresh(came, id)) {
+                        None => rsx! { p { class: "fin-muted", "Loading…" } },
+                        Some(Err(error)) => fail_block(error, retry_record),
+                        Some(Ok(Some(detail))) => rsx! {
                             if detail.invoice.id == *id {
                                 {invoice_detail(detail)}
                                 InvoiceVoidView { port: VoidPort(port.clone()), detail: detail.clone(), done: refreshed }
@@ -16398,7 +16658,7 @@ pub fn InvoiceList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
                                 p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
                             }
                         },
-                        View::Ready(None) => not_found("Invoice not found"),
+                        Some(Ok(None)) => not_found("Invoice not found"),
                     }
                 }
             }
@@ -16408,6 +16668,21 @@ pub fn InvoiceList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
 
 #[allow(non_snake_case)]
 pub fn InvoiceRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            InvoiceRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn InvoiceRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    InvoiceRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn InvoiceRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -16511,6 +16786,34 @@ pub fn InvoiceRecordPaneSection(
 
 #[allow(non_snake_case)]
 pub fn JournalList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    JournalListFiltered(port, holding_slug, TodayFilter::All)
+}
+
+#[allow(non_snake_case)]
+pub fn JournalListFiltered(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    filter: TodayFilter,
+) -> Element {
+    let scope = ctx_scope(
+        &holding_slug,
+        Arc::as_ptr(&port) as *const () as usize,
+        filter.id(),
+    );
+    rsx! {
+        div { key: "{scope}",
+            JournalListBodyView { port: AppPort(port), holding_slug: holding_slug, filter: filter }
+        }
+    }
+}
+
+#[component]
+fn JournalListBodyView(port: AppPort, holding_slug: String, filter: TodayFilter) -> Element {
+    JournalListBody(port.0, holding_slug, filter)
+}
+
+#[allow(non_snake_case)]
+fn JournalListBody(port: Arc<dyn FinancePort>, holding_slug: String, filter: TodayFilter) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -16521,10 +16824,9 @@ pub fn JournalList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
     let record = use_resource(move || {
         let p = second.clone();
         async move {
-            let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_journal_detail(&id).await,
-                None => Ok(None),
+            match picked.read().clone() {
+                Some(id) => Some((id.clone(), p.get_journal_detail(&id).await)),
+                None => None,
             }
         }
     });
@@ -16587,13 +16889,34 @@ pub fn JournalList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
     let more_now = more_items.read().clone();
     let (rows, list_error) = match view((*got).as_ref()) {
         View::Ready(page) => {
-            let mut merged = journal_rows(page);
-            merged.extend(more_now.iter().map(journal_row));
-            (merged, None)
+            let mut items: Vec<Journal> = page
+                .items
+                .iter()
+                .filter(|journal| journal_matches(filter, journal))
+                .cloned()
+                .collect();
+            items.extend(
+                more_now
+                    .iter()
+                    .filter(|journal| journal_matches(filter, journal))
+                    .cloned(),
+            );
+            (items.iter().map(journal_row).collect(), None)
         }
         View::Fail(error) if chartless(error) => (Vec::new(), None),
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
+    };
+    let (empty_title, empty_hint) = if filter.line().is_some() {
+        (
+            "No records match this filter",
+            "None of the loaded records match the filter from Today. Load more to check further records.",
+        )
+    } else {
+        (
+            "No journals yet",
+            "New journals will appear here as soon as they arrive.",
+        )
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
@@ -16666,6 +16989,9 @@ pub fn JournalList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
             {head("Journals", &holding_slug)}
             section { class: "fin-card", aria_label: "Journals",
                 h2 { class: "fin-h2", "Journals" }
+                if let Some(line) = filter.line() {
+                    p { class: "fin-muted", "{line}" }
+                }
                 if waiting {
                     p { class: "fin-muted", "Loading…" }
                 }
@@ -16674,8 +17000,8 @@ pub fn JournalList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
                 }
                 if !waiting && list_error.is_none() && rows.is_empty() {
                     div { class: "fin-empty",
-                        p { class: "fin-empty-title", "No journals yet" }
-                        p { class: "fin-muted", "New journals will appear here as soon as they arrive." }
+                        p { class: "fin-empty-title", "{empty_title}" }
+                        p { class: "fin-muted", "{empty_hint}" }
                     }
                 }
                 div { class: "fin-rows",
@@ -16711,17 +17037,17 @@ pub fn JournalList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
             if let Some(id) = &want {
                 section { class: "fin-card", aria_label: "Journal record",
                     h2 { class: "fin-h2", "Journal {id}" }
-                    match view((*got_record).as_ref()) {
-                        View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
-                        View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! {
+                    match (*got_record).as_ref().and_then(|came| fresh(came, id)) {
+                        None => rsx! { p { class: "fin-muted", "Loading…" } },
+                        Some(Err(error)) => fail_block(error, retry_record),
+                        Some(Ok(Some(detail))) => rsx! {
                             if detail.journal.id == *id {
                                 div { key: "{detail.journal.id}", JournalDetailView { detail: detail.clone() } JournalCorrectionView { port: CorrectionPort(port.clone()), detail: detail.clone(), done: refreshed } JournalPostView { port: PostPort(port.clone()), detail: detail.clone(), done: refreshed } JournalReversalView { port: ReversalPort(port.clone()), detail: detail.clone(), done: refreshed } }
                             } else {
                                 p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
                             }
                         },
-                        View::Ready(None) => not_found("Journal not found"),
+                        Some(Ok(None)) => not_found("Journal not found"),
                     }
                 }
             }
@@ -16731,6 +17057,21 @@ pub fn JournalList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
 
 #[allow(non_snake_case)]
 pub fn JournalCreate(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            JournalCreateBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn JournalCreateBodyView(port: AppPort, holding_slug: String) -> Element {
+    JournalCreateBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn JournalCreateBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let done = Callback::new(move |_: String| {});
     rsx! {
         div { class: "fin-root",
@@ -16743,6 +17084,21 @@ pub fn JournalCreate(port: Arc<dyn FinancePort>, holding_slug: String) -> Elemen
 
 #[allow(non_snake_case)]
 pub fn JournalRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            JournalRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn JournalRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    JournalRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn JournalRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -16836,6 +17192,21 @@ pub fn JournalRecordPaneSection(
 
 #[allow(non_snake_case)]
 pub fn BankReconciliation(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            BankReconciliationBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn BankReconciliationBodyView(port: AppPort, holding_slug: String) -> Element {
+    BankReconciliationBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn BankReconciliationBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
@@ -16848,6 +17219,21 @@ pub fn BankReconciliation(port: Arc<dyn FinancePort>, holding_slug: String) -> E
 
 #[allow(non_snake_case)]
 pub fn RefundList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            RefundListBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn RefundListBodyView(port: AppPort, holding_slug: String) -> Element {
+    RefundListBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn RefundListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -16858,10 +17244,9 @@ pub fn RefundList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let record = use_resource(move || {
         let p = second.clone();
         async move {
-            let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_refund_detail(&id).await,
-                None => Ok(None),
+            match picked.read().clone() {
+                Some(id) => Some((id.clone(), p.get_refund_detail(&id).await)),
+                None => None,
             }
         }
     });
@@ -16925,10 +17310,10 @@ pub fn RefundList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
             if let Some(id) = &want {
                 section { class: "fin-card", aria_label: "Refund record",
                     h2 { class: "fin-h2", "Refund {id}" }
-                    match view((*got_record).as_ref()) {
-                        View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
-                        View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! {
+                    match (*got_record).as_ref().and_then(|came| fresh(came, id)) {
+                        None => rsx! { p { class: "fin-muted", "Loading…" } },
+                        Some(Err(error)) => fail_block(error, retry_record),
+                        Some(Ok(Some(detail))) => rsx! {
                             if detail.refund.id == *id {
                                 div { key: "{detail.refund.id}",
                                     {refund_detail(detail)}
@@ -16938,7 +17323,7 @@ pub fn RefundList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                                 p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
                             }
                         },
-                        View::Ready(None) => not_found("Refund not found"),
+                        Some(Ok(None)) => not_found("Refund not found"),
                     }
                 }
             }
@@ -16948,6 +17333,21 @@ pub fn RefundList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn RefundRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            RefundRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn RefundRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    RefundRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn RefundRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -17052,6 +17452,21 @@ pub fn RefundRecordPaneSection(
 
 #[allow(non_snake_case)]
 pub fn PaymentList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            PaymentListBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn PaymentListBodyView(port: AppPort, holding_slug: String) -> Element {
+    PaymentListBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn PaymentListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -17062,10 +17477,9 @@ pub fn PaymentList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
     let record = use_resource(move || {
         let p = second.clone();
         async move {
-            let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_payment_detail(&id).await,
-                None => Ok(None),
+            match picked.read().clone() {
+                Some(id) => Some((id.clone(), p.get_payment_detail(&id).await)),
+                None => None,
             }
         }
     });
@@ -17142,10 +17556,10 @@ pub fn PaymentList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
             if let Some(id) = &want {
                 section { class: "fin-card", aria_label: "Payment record",
                     h2 { class: "fin-h2", "Payment {id}" }
-                    match view((*got_record).as_ref()) {
-                        View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
-                        View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! {
+                    match (*got_record).as_ref().and_then(|came| fresh(came, id)) {
+                        None => rsx! { p { class: "fin-muted", "Loading…" } },
+                        Some(Err(error)) => fail_block(error, retry_record),
+                        Some(Ok(Some(detail))) => rsx! {
                             if detail.payment.id == *id {
                                 div { key: "{detail.payment.id}",
                                     {payment_detail(detail)}
@@ -17156,7 +17570,7 @@ pub fn PaymentList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
                                 p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
                             }
                         },
-                        View::Ready(None) => not_found("Payment not found"),
+                        Some(Ok(None)) => not_found("Payment not found"),
                     }
                 }
             }
@@ -17172,6 +17586,21 @@ pub fn PaymentList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
 
 #[allow(non_snake_case)]
 pub fn PaymentRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            PaymentRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn PaymentRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    PaymentRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn PaymentRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -18642,6 +19071,21 @@ fn book_rule_detail(workspace: &BookWorkspace, rule: &BookRule) -> Element {
 
 #[allow(non_snake_case)]
 pub fn BookMappings(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            BookMappingsBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn BookMappingsBodyView(port: AppPort, holding_slug: String) -> Element {
+    BookMappingsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn BookMappingsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let workspace = use_resource(move || {
         let p = first.clone();
@@ -19576,6 +20020,21 @@ fn due_detail(draft: &DueDraft) -> Element {
 
 #[allow(non_snake_case)]
 pub fn DueDrafts(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            DueDraftsBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn DueDraftsBodyView(port: AppPort, holding_slug: String) -> Element {
+    DueDraftsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn DueDraftsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let drafts = use_resource(move || {
         let p = first.clone();
@@ -20785,6 +21244,21 @@ fn AdjustmentActionForm(
 
 #[allow(non_snake_case)]
 pub fn BookAdjustments(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            BookAdjustmentsBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn BookAdjustmentsBodyView(port: AppPort, holding_slug: String) -> Element {
+    BookAdjustmentsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn BookAdjustmentsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let adjustments = use_resource(move || {
         let p = first.clone();
@@ -22226,6 +22700,21 @@ fn accrual_run_detail(run: &AccrualRun) -> Element {
 
 #[allow(non_snake_case)]
 pub fn Accruals(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            AccrualsBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn AccrualsBodyView(port: AppPort, holding_slug: String) -> Element {
+    AccrualsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn AccrualsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let workspace_res = use_resource(move || {
         let p = first.clone();
@@ -22330,6 +22819,567 @@ pub fn Accruals(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                 }
             }
         }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn AccrualScheduleRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            AccrualScheduleRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn AccrualScheduleRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    AccrualScheduleRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn AccrualScheduleRecordBody(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let first = port.clone();
+    let workspace_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_accrual_workspace().await }
+    });
+    let got = workspace_res.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = workspace_res;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Accrual schedule", &holding_slug)}
+            section { class: "fin-card", aria_label: "Accrual schedule record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(ws) => match ws.schedules.iter().find(|item| item.id == id) {
+                        Some(item) => {
+                            let runs = accrual_runs_for(ws, &item.id);
+                            rsx! {
+                                div { key: "{item.id}",
+                                    h2 { class: "fin-h2", "{item.description}" }
+                                    div { {accrual_schedule_detail(item, ws)} }
+                                    if runs.is_empty() {
+                                        p { class: "fin-muted", "No runs yet for this schedule." }
+                                    }
+                                    for run in runs {
+                                        div { key: "{run.id}", class: "fin-void",
+                                            p { class: "fin-void-title", "Accrual run {run.period_start} to {run.period_end}" }
+                                            div { {accrual_run_detail(run)} }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        None => not_found("Accrual schedule not found"),
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn AccrualScheduleRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Accrual schedule", &holding_slug)}
+                section { class: "fin-card", aria_label: "Accrual schedule record",
+                    {not_found("Accrual schedule not found")}
+                }
+            }
+        }
+    } else {
+        AccrualScheduleRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn AccrualRunRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            AccrualRunRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn AccrualRunRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    AccrualRunRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn AccrualRunRecordBody(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let first = port.clone();
+    let workspace_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_accrual_workspace().await }
+    });
+    let got = workspace_res.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = workspace_res;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Accrual run", &holding_slug)}
+            section { class: "fin-card", aria_label: "Accrual run record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(ws) => match ws.runs.iter().find(|run| run.id == id) {
+                        Some(run) => rsx! {
+                            div { key: "{run.id}",
+                                h2 { class: "fin-h2", "Accrual run {run.period_start} to {run.period_end}" }
+                                div { {accrual_run_detail(run)} }
+                            }
+                        },
+                        None => not_found("Accrual run not found"),
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn AccrualRunRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Accrual run", &holding_slug)}
+                section { class: "fin-card", aria_label: "Accrual run record",
+                    {not_found("Accrual run not found")}
+                }
+            }
+        }
+    } else {
+        AccrualRunRecord(port, holding_slug, id)
+    }
+}
+
+pub const AGING_BUCKET_UNAVAILABLE: &str = "Aging bucket detail is not available on this connection. Nothing was loaded \u{2014} open this bucket from the workspace app.";
+
+pub fn aging_bucket_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view aging buckets.".to_owned())
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn AgingBucketRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            AgingBucketRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn AgingBucketRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    AgingBucketRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn AgingBucketRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let access_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.access().await }
+    });
+    let got = access_res.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = access_res;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Aging bucket", &holding_slug)}
+            section { class: "fin-card", aria_label: "Aging bucket record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(access) => rsx! {
+                        h2 { class: "fin-h2", "Aging bucket {id}" }
+                        match aging_bucket_denied_note(access) {
+                            Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                            None => rsx! { p { class: "fin-error", role: "alert", "{AGING_BUCKET_UNAVAILABLE}" } },
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn AgingBucketRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Aging bucket", &holding_slug)}
+                section { class: "fin-card", aria_label: "Aging bucket record",
+                    {not_found("Aging bucket not found")}
+                }
+            }
+        }
+    } else {
+        AgingBucketRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn AgingBucketRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    AgingBucketRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn AgingBucketRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Aging bucket", &holding_slug)}
+                section { class: "fin-card", aria_label: "Aging bucket record",
+                    {not_found("Aging bucket not found")}
+                }
+            }
+        }
+    } else {
+        AgingBucketRecordPane(port, holding_slug, id)
+    }
+}
+
+pub const GROUP_SOURCE_UNAVAILABLE: &str = "Retained group journal detail is not available on this connection. Nothing was loaded \u{2014} open this retained journal from the workspace app.";
+
+pub fn group_source_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view retained group journals.".to_owned())
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn GroupSourceRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            GroupSourceRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn GroupSourceRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    GroupSourceRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn GroupSourceRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let access_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.access().await }
+    });
+    let got = access_res.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = access_res;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Retained group journal", &holding_slug)}
+            section { class: "fin-card", aria_label: "Retained group journal record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(access) => rsx! {
+                        h2 { class: "fin-h2", "Retained group journal {id}" }
+                        match group_source_denied_note(access) {
+                            Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                            None => rsx! { p { class: "fin-error", role: "alert", "{GROUP_SOURCE_UNAVAILABLE}" } },
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn GroupSourceRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Retained group journal", &holding_slug)}
+                section { class: "fin-card", aria_label: "Retained group journal record",
+                    {not_found("Retained group journal not found")}
+                }
+            }
+        }
+    } else {
+        GroupSourceRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn GroupSourceRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    GroupSourceRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn GroupSourceRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Retained group journal", &holding_slug)}
+                section { class: "fin-card", aria_label: "Retained group journal record",
+                    {not_found("Retained group journal not found")}
+                }
+            }
+        }
+    } else {
+        GroupSourceRecordPane(port, holding_slug, id)
+    }
+}
+
+pub const STATEMENT_SOURCE_UNAVAILABLE: &str = "Statement source account rows are not available on this connection. Nothing was loaded for the source accounts \u{2014} open this retained statement from the workspace app.";
+
+pub fn statement_source_denied_note(access: &Access) -> Option<String> {
+    if access.read {
+        None
+    } else {
+        Some("Your role cannot view statement source accounts.".to_owned())
+    }
+}
+
+pub fn statement_source_package<'a>(
+    packages: &'a [StatementPackage],
+    id: &str,
+) -> Option<&'a StatementPackage> {
+    let id = id.trim();
+    if id.is_empty() {
+        None
+    } else {
+        packages.iter().find(|package| package.id == id)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StatementSourceData {
+    access: Access,
+    package: Option<StatementPackage>,
+}
+
+fn statement_source_detail(package: &StatementPackage) -> Element {
+    rsx! {
+        dl { class: "fin-fields",
+            div { class: "fin-field", dt { "Statement period" } dd { "{package.start_date} to {package.end_date}" } }
+            div { class: "fin-field", dt { "Comparative period" } dd { "{package.comparative_start_date} to {package.comparative_end_date}" } }
+            div { class: "fin-field", dt { "Edition" } dd { "{package.edition}" } }
+            div { class: "fin-field", dt { "Status" } dd { "{package.status}" } }
+            div { class: "fin-field", dt { "Version" } dd { "{package.version}" } }
+            div { class: "fin-field", dt { "Prepared by" } dd { "{package.prepared_by}" } }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn StatementSourceRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            StatementSourceRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn StatementSourceRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    StatementSourceRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn StatementSourceRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let first = port.clone();
+    let want = id.clone();
+    let data_res = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            let access = p.access().await?;
+            if !access.read || want.trim().is_empty() {
+                return Ok::<StatementSourceData, FinanceError>(StatementSourceData {
+                    access,
+                    package: None,
+                });
+            }
+            let charts = p.list_charts().await?;
+            let mut packages = Vec::new();
+            for chart in &charts {
+                packages.extend(p.list_statement_packages(&chart.id).await?);
+            }
+            let package = statement_source_package(&packages, &want).cloned();
+            Ok::<StatementSourceData, FinanceError>(StatementSourceData { access, package })
+        }
+    });
+    let got = data_res.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = data_res;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Statement source accounts", &holding_slug)}
+            section { class: "fin-card", aria_label: "Statement source accounts record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(data) => match statement_source_denied_note(&data.access) {
+                        Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                        None => match &data.package {
+                            Some(package) => rsx! {
+                                h2 { class: "fin-h2", "Statement source accounts {package.id}" }
+                                div { {statement_source_detail(package)} }
+                                p { class: "fin-error", role: "alert", "{STATEMENT_SOURCE_UNAVAILABLE}" }
+                            },
+                            None => not_found("Statement source accounts not found"),
+                        },
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn StatementSourceRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Statement source accounts", &holding_slug)}
+                section { class: "fin-card", aria_label: "Statement source accounts record",
+                    {not_found("Statement source accounts not found")}
+                }
+            }
+        }
+    } else {
+        StatementSourceRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn StatementSourceRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    StatementSourceRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn StatementSourceRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Statement source accounts", &holding_slug)}
+                section { class: "fin-card", aria_label: "Statement source accounts record",
+                    {not_found("Statement source accounts not found")}
+                }
+            }
+        }
+    } else {
+        StatementSourceRecordPane(port, holding_slug, id)
     }
 }
 
@@ -24470,6 +25520,21 @@ fn year_closing_detail(
 
 #[allow(non_snake_case)]
 pub fn YearClosings(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            YearClosingsBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn YearClosingsBodyView(port: AppPort, holding_slug: String) -> Element {
+    YearClosingsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn YearClosingsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let refs_port = port.clone();
     let refs_res = use_resource(move || {
         let p = refs_port.clone();
@@ -24620,6 +25685,21 @@ pub fn YearClosings(port: Arc<dyn FinancePort>, holding_slug: String) -> Element
 
 #[allow(non_snake_case)]
 pub fn AccountingProfiles(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            AccountingProfilesBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn AccountingProfilesBodyView(port: AppPort, holding_slug: String) -> Element {
+    AccountingProfilesBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn AccountingProfilesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let main_port = port.clone();
     let workspace_res = use_resource(move || {
         let p = main_port.clone();
@@ -24717,6 +25797,21 @@ pub fn AccountingProfiles(port: Arc<dyn FinancePort>, holding_slug: String) -> E
 
 #[allow(non_snake_case)]
 pub fn Periods(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            PeriodsBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn PeriodsBodyView(port: AppPort, holding_slug: String) -> Element {
+    PeriodsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn PeriodsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let list_port = port.clone();
     let list_res = use_resource(move || {
         let p = list_port.clone();
@@ -24829,6 +25924,135 @@ pub fn Periods(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     }
 }
 
+pub fn period_close_record_workspace<'a>(
+    workspace: &'a PeriodCloseWorkspace,
+    id: &str,
+) -> Option<&'a PeriodCloseWorkspace> {
+    if workspace.access.read && workspace.period.id == id.trim() {
+        Some(workspace)
+    } else {
+        None
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PeriodCloseRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, id.trim());
+    rsx! {
+        div { key: "{scope}",
+            PeriodCloseRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn PeriodCloseRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    PeriodCloseRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn PeriodCloseRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let trimmed = id.trim().to_owned();
+    let first = port.clone();
+    let want = trimmed.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            if want.is_empty() {
+                Ok(None)
+            } else {
+                p.get_period_close_workspace(&want).await.map(Some)
+            }
+        }
+    });
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let refreshed = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Period close", &holding_slug)}
+            section { class: "fin-card", aria_label: "Period close record",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(workspace)) => match period_close_record_workspace(workspace, &trimmed) {
+                        Some(workspace) => rsx! {
+                            div { key: "{workspace.period.id}",
+                                h2 { class: "fin-h2", "Period {workspace.period.name}" }
+                                div { {period_close_detail(workspace)} }
+                                {PeriodActionView(port.clone(), workspace.clone(), refreshed)}
+                            }
+                        },
+                        None => not_found("Period not found"),
+                    },
+                    View::Ready(None) => not_found("Period not found"),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PeriodCloseRecordSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Period close", &holding_slug)}
+                section { class: "fin-card", aria_label: "Period close record",
+                    {not_found("Period not found")}
+                }
+            }
+        }
+    } else {
+        PeriodCloseRecord(port, holding_slug, id)
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PeriodCloseRecordPane(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    PeriodCloseRecord(port, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+pub fn PeriodCloseRecordPaneSection(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+) -> Element {
+    if record_section(section.as_deref()).is_none() {
+        rsx! {
+            div { class: "fin-root",
+                style { "{CSS}" }
+                {head("Period close", &holding_slug)}
+                section { class: "fin-card", aria_label: "Period close record",
+                    {not_found("Period not found")}
+                }
+            }
+        }
+    } else {
+        PeriodCloseRecordPane(port, holding_slug, id)
+    }
+}
+
 fn calc_detail(detail: &CalcDetail, labels: &[CalcLabel]) -> Element {
     let run = &detail.run;
     let period = run.period_id.as_deref().unwrap_or("—");
@@ -24876,6 +26100,21 @@ fn calc_detail(detail: &CalcDetail, labels: &[CalcLabel]) -> Element {
 
 #[allow(non_snake_case)]
 pub fn Engines(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            EnginesBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn EnginesBodyView(port: AppPort, holding_slug: String) -> Element {
+    EnginesBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn EnginesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let list_port = port.clone();
     let list_res = use_resource(move || {
         let p = list_port.clone();
@@ -27102,6 +28341,21 @@ fn asset_run_detail(run: &AssetPolicyRun, workspace: &AssetPolicyWorkspace) -> E
 
 #[allow(non_snake_case)]
 pub fn AssetPolicies(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            AssetPoliciesBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn AssetPoliciesBodyView(port: AppPort, holding_slug: String) -> Element {
+    AssetPoliciesBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn AssetPoliciesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let workspace_res = use_resource(move || {
         let p = first.clone();
@@ -27232,6 +28486,21 @@ pub fn AssetPolicies(port: Arc<dyn FinancePort>, holding_slug: String) -> Elemen
 
 #[allow(non_snake_case)]
 pub fn FixedAssets(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            FixedAssetsBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn FixedAssetsBodyView(port: AppPort, holding_slug: String) -> Element {
+    FixedAssetsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn FixedAssetsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let assets = use_resource(move || {
         let p = first.clone();
@@ -27338,6 +28607,21 @@ pub fn FixedAssets(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
 
 #[allow(non_snake_case)]
 pub fn FixedAssetRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            FixedAssetRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn FixedAssetRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    FixedAssetRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn FixedAssetRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -30524,6 +31808,21 @@ fn FixedDisposalDecideForm(
 
 #[allow(non_snake_case)]
 pub fn Instruments(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            InstrumentsBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn InstrumentsBodyView(port: AppPort, holding_slug: String) -> Element {
+    InstrumentsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn InstrumentsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let workspace_res = use_resource(move || {
         let p = first.clone();
@@ -30619,6 +31918,25 @@ pub fn InstrumentRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            InstrumentRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn InstrumentRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    InstrumentRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn InstrumentRecordBody(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
     let first = port.clone();
     let want = id.clone();
     let workspace_res = use_resource(move || {
@@ -30660,6 +31978,25 @@ pub fn InstrumentRecord(
 
 #[allow(non_snake_case)]
 pub fn InstrumentRunRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            InstrumentRunRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn InstrumentRunRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    InstrumentRunRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn InstrumentRunRecordBody(
     port: Arc<dyn FinancePort>,
     holding_slug: String,
     id: String,
@@ -32790,6 +34127,21 @@ fn InstrumentReverseForm(
 
 #[allow(non_snake_case)]
 pub fn TaxRegister(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            TaxRegisterBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn TaxRegisterBodyView(port: AppPort, holding_slug: String) -> Element {
+    TaxRegisterBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn TaxRegisterBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let mut chart_sel = use_signal(String::new);
     let mut month_in = use_signal(String::new);
     let chart_sig = chart_sel;
@@ -32974,6 +34326,25 @@ pub fn TaxPackages(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
 
 #[allow(non_snake_case)]
 pub fn TaxEntryRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            TaxEntryRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn TaxEntryRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    TaxEntryRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn TaxEntryRecordBody(
     port: Arc<dyn FinancePort>,
     holding_slug: String,
     id: String,
@@ -34182,6 +35553,25 @@ pub fn TaxCorrectionRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            TaxCorrectionRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn TaxCorrectionRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    TaxCorrectionRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn TaxCorrectionRecordBody(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
     let first = port.clone();
     let want = id.clone();
     let detail_res = use_resource(move || {
@@ -34320,7 +35710,7 @@ fn held_tax_correction_decide_uncertain(
     held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
 }
 
-fn uncertain_tax_correction_decide_line(held: &PreparedTaxCorrectionDecide) -> String {
+fn uncertain_tax_correction_decide_line(_held: &PreparedTaxCorrectionDecide) -> String {
     format!(
         "Result unknown: this correction review may already have landed. Try again resends exactly this decision under the same reference, so it cannot decide twice. Terms are locked until this resolves — reopen the correction, or reload, to see whether it landed before changing anything."
     )
@@ -34995,6 +36385,25 @@ pub fn TaxPackageRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            TaxPackageRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn TaxPackageRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    TaxPackageRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn TaxPackageRecordBody(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
     let first = port.clone();
     let want = id.clone();
     let detail_res = use_resource(move || {
@@ -35488,7 +36897,7 @@ fn held_tax_export_uncertain(
     held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
 }
 
-fn uncertain_tax_export_line(held: &PreparedTaxExport) -> String {
+fn uncertain_tax_export_line(_held: &PreparedTaxExport) -> String {
     "Result unknown: this export may already have landed. Try again resends exactly this export under the same reference, so it cannot export twice. Terms are locked until this resolves — reopen the package, or reload, to see whether it landed before changing anything.".to_owned()
 }
 
@@ -36114,6 +37523,21 @@ fn TaxFilingForm(
 
 #[allow(non_snake_case)]
 pub fn Reports(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            ReportsBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn ReportsBodyView(port: AppPort, holding_slug: String) -> Element {
+    ReportsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let mut chart_sel = use_signal(String::new);
     let mut period_in = use_signal(String::new);
     let mut start_in = use_signal(String::new);
@@ -36316,8 +37740,136 @@ pub fn Reports(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     }
 }
 
+pub const GO_LIVE_POLICY_TEXT: &str = "Define independent preparers and approvers, Thai tax settings, bank accounts, mappings from PMS, POS, service, and manufacturing systems, and close owners. A chart of accounts alone does not mean the company is ready for production.";
+
+pub fn setup_context_line(charts: Option<&[ChartRef]>) -> String {
+    match charts.and_then(|list| list.first()) {
+        Some(chart) => format!("{} · {}", chart.name, chart.base_currency),
+        None => "Company setup".to_owned(),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetupCheck {
+    pub label: String,
+    pub complete: bool,
+    pub detail: String,
+}
+
+impl SetupCheck {
+    pub fn mark(&self) -> &'static str {
+        if self.complete { "✓ " } else { "· " }
+    }
+}
+
+fn setup_check(
+    label: &str,
+    loaded: Option<Option<String>>,
+    error: Option<&FinanceError>,
+    empty: &str,
+) -> SetupCheck {
+    if let Some(error) = error {
+        SetupCheck {
+            label: label.to_owned(),
+            complete: false,
+            detail: error_line(error),
+        }
+    } else {
+        match loaded {
+            None => SetupCheck {
+                label: label.to_owned(),
+                complete: false,
+                detail: "Loading…".to_owned(),
+            },
+            Some(None) => SetupCheck {
+                label: label.to_owned(),
+                complete: false,
+                detail: empty.to_owned(),
+            },
+            Some(Some(detail)) => SetupCheck {
+                label: label.to_owned(),
+                complete: true,
+                detail,
+            },
+        }
+    }
+}
+
+fn setup_count(count: Option<usize>, ready: impl Fn(usize) -> String) -> Option<Option<String>> {
+    count.map(|n| if n == 0 { None } else { Some(ready(n)) })
+}
+
+pub fn setup_checks(
+    charts: Option<&[ChartRef]>,
+    chart_error: Option<&FinanceError>,
+    book_rules: Option<usize>,
+    book_error: Option<&FinanceError>,
+    profiles: Option<usize>,
+    profile_error: Option<&FinanceError>,
+    periods: Option<usize>,
+    period_error: Option<&FinanceError>,
+) -> Vec<SetupCheck> {
+    let chart_loaded = charts.map(|list| {
+        list.first()
+            .map(|chart| format!("{} · {}", chart.name, chart.base_currency))
+    });
+    vec![
+        setup_check(
+            "Chart of accounts",
+            chart_loaded,
+            chart_error,
+            "No chart of accounts yet — create ledgers and accounts under Books.",
+        ),
+        setup_check(
+            "Book rules",
+            setup_count(book_rules, |n| format!("{n} book rules configured")),
+            book_error,
+            "No book rules yet — define secondary-book rules under Books.",
+        ),
+        setup_check(
+            "Accounting profiles",
+            setup_count(profiles, |n| {
+                format!("{n} accounting profiles configured")
+            }),
+            profile_error,
+            "No accounting profile yet — set the fiscal year under Accounting profiles.",
+        ),
+        setup_check(
+            "Periods",
+            setup_count(periods, |n| format!("{n} periods configured")),
+            period_error,
+            "No periods yet — open the first period under Periods.",
+        ),
+    ]
+}
+
+pub fn setup_ready(checks: &[SetupCheck]) -> (String, String) {
+    let complete = checks.iter().filter(|check| check.complete).count();
+    let headline = if !checks.is_empty() && complete == checks.len() {
+        "Ready to test the workflow"
+    } else {
+        "Setup still required"
+    };
+    (format!("{complete}/{}", checks.len()), headline.to_owned())
+}
+
 #[allow(non_snake_case)]
 pub fn Setup(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            SetupBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn SetupBodyView(port: AppPort, holding_slug: String) -> Element {
+    SetupBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn SetupBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let charts = use_resource(move || {
         let p = first.clone();
@@ -36355,6 +37907,62 @@ pub fn Setup(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let (period_value, period_caption) = tile(view((*got_periods).as_ref()), |page: &PeriodPage| {
         (page.items.len(), false)
     });
+    let retry_charts = Callback::new(move |_: ()| {
+        let mut r = charts;
+        r.restart();
+    });
+    let retry_books = Callback::new(move |_: ()| {
+        let mut r = books;
+        r.restart();
+    });
+    let retry_profiles = Callback::new(move |_: ()| {
+        let mut r = profiles;
+        r.restart();
+    });
+    let retry_periods = Callback::new(move |_: ()| {
+        let mut r = periods;
+        r.restart();
+    });
+    let (charts_list, chart_error) = match view((*got_charts).as_ref()) {
+        View::Ready(list) => (Some(list.clone()), None),
+        View::Fail(err) => (None, Some(err.clone())),
+        View::Wait => (None, None),
+    };
+    let book_error = match view((*got_books).as_ref()) {
+        View::Fail(err) => Some(err.clone()),
+        _ => None,
+    };
+    let profile_error = match view((*got_profiles).as_ref()) {
+        View::Fail(err) => Some(err.clone()),
+        _ => None,
+    };
+    let period_error = match view((*got_periods).as_ref()) {
+        View::Fail(err) => Some(err.clone()),
+        _ => None,
+    };
+    let book_rule_count = match view((*got_books).as_ref()) {
+        View::Ready(ws) => Some(ws.rules.len()),
+        _ => None,
+    };
+    let profile_count = match view((*got_profiles).as_ref()) {
+        View::Ready(ws) => Some(ws.profiles.len()),
+        _ => None,
+    };
+    let period_count = match view((*got_periods).as_ref()) {
+        View::Ready(page) => Some(page.items.len()),
+        _ => None,
+    };
+    let checks = setup_checks(
+        charts_list.as_deref(),
+        chart_error.as_ref(),
+        book_rule_count,
+        book_error.as_ref(),
+        profile_count,
+        profile_error.as_ref(),
+        period_count,
+        period_error.as_ref(),
+    );
+    let (ready_count, ready_headline) = setup_ready(&checks);
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
@@ -36381,6 +37989,65 @@ pub fn Setup(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                     span { class: "fin-tile-caption", "{period_caption}" }
                 }
             }
+            if let Some(err) = &chart_error {
+                {fail_block(err, retry_charts)}
+            }
+            if let Some(err) = &book_error {
+                {fail_block(err, retry_books)}
+            }
+            if let Some(err) = &profile_error {
+                {fail_block(err, retry_profiles)}
+            }
+            if let Some(err) = &period_error {
+                {fail_block(err, retry_periods)}
+            }
+            section { class: "fin-card", aria_label: "Readiness",
+                p { class: "fin-eyebrow", "Readiness" }
+                h2 { class: "fin-h2", "{ready_count}" }
+                p { class: "fin-muted", "Key setup checks found by the system" }
+                p { class: "fin-muted", "{ready_headline}" }
+                p { class: "fin-muted", "Go-live requires a close simulation and accountable data review." }
+            }
+            section { class: "fin-card", aria_label: "Getting-started checklist",
+                h2 { class: "fin-h2", "Getting-started checklist" }
+                div { class: "fin-rows",
+                    for check in checks.clone() {
+                        div { class: "fin-row", key: "{check.label}",
+                            span {
+                                span { class: "fin-row-title", "{check.mark()}{check.label}" }
+                                span { class: "fin-row-sub", "{check.detail}" }
+                            }
+                        }
+                    }
+                }
+            }
+            section { class: "fin-card", aria_label: "Charts of accounts",
+                h2 { class: "fin-h2", "Charts of accounts" }
+                if let Some(list) = &charts_list {
+                    if list.is_empty() {
+                        div { class: "fin-empty",
+                            p { class: "fin-empty-title", "No charts of accounts yet" }
+                            p { class: "fin-muted", "Create a chart of accounts before importing opening balances." }
+                        }
+                    }
+                    div { class: "fin-rows",
+                        for chart in list.clone() {
+                            div { class: "fin-row", key: "{chart.id}",
+                                span {
+                                    span { class: "fin-row-title", "{chart.name}" }
+                                    span { class: "fin-row-sub", "{chart.status}" }
+                                }
+                                span { class: "fin-row-amount", "{chart.base_currency}" }
+                            }
+                        }
+                    }
+                }
+            }
+            section { class: "fin-card", aria_label: "Go-live policy",
+                h2 { class: "fin-h2", "Go-live policy" }
+                p { class: "fin-muted", "{setup_context_line(charts_list.as_deref())}" }
+                p { class: "fin-muted", "{GO_LIVE_POLICY_TEXT}" }
+            }
             section { class: "fin-card", aria_label: "Setup areas",
                 h2 { class: "fin-h2", "Setup areas" }
                 p { class: "fin-muted", "Ledgers and accounts are configured under Books. Statutory accounting profiles decide fiscal years. Periods control opening, closing and reopening." }
@@ -36391,6 +38058,21 @@ pub fn Setup(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn Accounts(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            AccountsBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn AccountsBodyView(port: AppPort, holding_slug: String) -> Element {
+    AccountsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn AccountsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let mut chart_sel = use_signal(String::new);
     let chart_sig = chart_sel;
     let first = port.clone();
@@ -36492,26 +38174,77 @@ pub fn Accounts(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn Today(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            TodayBodyView { port: AppPort(port), holding_slug: holding_slug, open_tab: None }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn TodayWithOpen(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    open: Callback<TodayOpen>,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            TodayBodyView { port: AppPort(port), holding_slug: holding_slug, open_tab: Some(open) }
+        }
+    }
+}
+
+#[component]
+fn TodayBodyView(port: AppPort, holding_slug: String, open_tab: Option<Callback<TodayOpen>>) -> Element {
+    TodayBody(port.0, holding_slug, open_tab)
+}
+
+#[allow(non_snake_case)]
+fn TodayBody(port: Arc<dyn FinancePort>, holding_slug: String, open_tab: Option<Callback<TodayOpen>>) -> Element {
+    let scope_now = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    let mut live_scope = use_signal(|| scope_now.clone());
+    if *live_scope.read() != scope_now {
+        live_scope.set(scope_now.clone());
+    }
     let first = port.clone();
     let today_res = use_resource(move || {
         let p = first.clone();
-        async move { p.get_today().await }
+        async move {
+            let stamp = live_scope.read().clone();
+            (stamp, p.get_today().await)
+        }
     });
     let retry_today = Callback::new(move |_: ()| {
         let mut r = today_res;
         r.restart();
     });
     let got = today_res.read();
-    let (data, error) = match view((*got).as_ref()) {
+    let current = fresh(&*got, &scope_now);
+    let waiting = current.is_none();
+    let (data, error) = match view(current) {
         View::Ready(today) => (Some(today.clone()), None),
         View::Fail(err) => (None, Some(err.clone())),
         View::Wait => (None, None),
     };
-    let waiting = (*got).is_none();
     let currency_line = data
         .as_ref()
         .and_then(|today| today.currency.as_deref())
         .unwrap_or("Currency not configured");
+    let attention: Vec<(TodayAttention, Option<TodayOpen>)> = data
+        .as_ref()
+        .map(|today| {
+            today
+                .attention
+                .iter()
+                .map(|item| (item.clone(), today_open(item)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let add_document = data.as_ref().and_then(today_add_document);
+    let mut create_open = use_signal(|| false);
+    let create_now = *create_open.read();
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
@@ -36529,7 +38262,25 @@ pub fn Today(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                     p { class: "fin-muted", "Needs attention {today.total_attention}" }
                     p { class: "fin-muted", "Current queue ordered by cash impact and period-close impact" }
                     p { class: "fin-muted", "Company currency {currency_line}" }
+                    if let Some(target) = add_document {
+                        if let Some(open) = open_tab {
+                            button {
+                                class: "fin-btn fin-btn-ghost",
+                                onclick: move |_| open.call(target),
+                                "Add document"
+                            }
+                        } else {
+                            button {
+                                class: "fin-btn fin-btn-ghost",
+                                onclick: move |_| create_open.set(true),
+                                "Add document"
+                            }
+                        }
+                    }
                 }
+            }
+            if create_now {
+                SalesNewBodyView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() }
             }
             section { class: "fin-card", aria_label: "Next actions",
                 h2 { class: "fin-h2", "Next actions" }
@@ -36542,13 +38293,22 @@ pub fn Today(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                         }
                     }
                     div { class: "fin-rows",
-                        for row in today_rows(today) {
-                            div { class: "fin-row", key: "{row.id}",
+                        for (item, target) in attention.clone() {
+                            div { class: "fin-row", key: "{item.id}",
                                 span {
-                                    span { class: "fin-row-title", "{row.title}" }
-                                    span { class: "fin-row-sub", "{row.sub}" }
+                                    span { class: "fin-row-title", "{item.label}" }
+                                    span { class: "fin-row-sub", "{join_bits(&[&item.description, &item.tone])}" }
                                 }
-                                span { class: "fin-row-amount", "{row.amount}" }
+                                if let Some(target) = target {
+                                    if let Some(open) = open_tab {
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            onclick: move |_| open.call(target),
+                                            "Open"
+                                        }
+                                    }
+                                }
+                                span { class: "fin-row-amount", "{item.count} {today_attention_amount(&item)}" }
                             }
                         }
                     }
@@ -36762,13 +38522,17 @@ fn HomeSectionView(port: AppPort, holding_slug: String) -> Element {
 }
 
 #[component]
-fn InvoicesSectionView(port: AppPort, holding_slug: String) -> Element {
-    InvoiceList(port.0, holding_slug)
+fn InvoicesSectionView(port: AppPort, holding_slug: String, filter: TodayFilter, create: bool) -> Element {
+    if create {
+        rsx! { SalesNewBodyView { port: port, holding_slug: holding_slug } }
+    } else {
+        InvoiceListFiltered(port.0, holding_slug, filter)
+    }
 }
 
 #[component]
-fn JournalsSectionView(port: AppPort, holding_slug: String) -> Element {
-    JournalList(port.0, holding_slug)
+fn JournalsSectionView(port: AppPort, holding_slug: String, filter: TodayFilter) -> Element {
+    JournalListFiltered(port.0, holding_slug, filter)
 }
 
 #[component]
@@ -36882,15 +38646,42 @@ fn AccountsSectionView(port: AppPort, holding_slug: String) -> Element {
 }
 
 #[component]
-fn TodaySectionView(port: AppPort, holding_slug: String) -> Element {
-    Today(port.0, holding_slug)
+fn TodaySectionView(port: AppPort, holding_slug: String, open_tab: Option<Callback<TodayOpen>>) -> Element {
+    rsx! { TodayBodyView { port, holding_slug, open_tab } }
 }
 
 #[allow(non_snake_case)]
 pub fn FinanceApp(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            FinanceAppBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn FinanceAppBodyView(port: AppPort, holding_slug: String) -> Element {
+    FinanceAppBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn FinanceAppBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let mut tab = use_signal(|| FinanceTab::Home);
     let mut tab_focus = use_signal(|| 0usize);
+    let mut open_filter = use_signal(|| TodayFilter::All);
+    let mut open_create = use_signal(|| false);
     let current = *tab.read();
+    let today_filter = *open_filter.read();
+    let today_create = *open_create.read();
+    let open_tab = Callback::new(move |next: TodayOpen| {
+        open_filter.set(next.filter);
+        open_create.set(next.create);
+        tab.set(next.tab);
+        if let Some(index) = FinanceTab::ALL.iter().position(|item| *item == next.tab) {
+            tab_focus.set(index);
+        }
+    });
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
@@ -36911,15 +38702,19 @@ pub fn FinanceApp(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                         class: if item == current { "fin-tab fin-tab-active" } else { "fin-tab" },
                         aria_pressed: if item == current { "true" } else { "false" },
                         onfocus: move |_| tab_focus.set(i),
-                        onclick: move |_| tab.set(item),
+                        onclick: move |_| {
+                            open_filter.set(TodayFilter::All);
+                            open_create.set(false);
+                            tab.set(item);
+                        },
                         "{item.label()}"
                     }
                 }
             }
             match current {
                 FinanceTab::Home => rsx! { HomeSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
-                FinanceTab::Invoices => rsx! { InvoicesSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
-                FinanceTab::Journals => rsx! { JournalsSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::Invoices => rsx! { InvoicesSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone(), filter: today_filter, create: today_create } },
+                FinanceTab::Journals => rsx! { JournalsSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone(), filter: today_filter } },
                 FinanceTab::NewJournal => rsx! { NewJournalSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
                 FinanceTab::Bank => rsx! { BankSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
                 FinanceTab::Payments => rsx! { PaymentsSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
@@ -36942,7 +38737,7 @@ pub fn FinanceApp(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                 FinanceTab::Reports => rsx! { ReportsSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
                 FinanceTab::Setup => rsx! { SetupSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
                 FinanceTab::Accounts => rsx! { AccountsSectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
-                FinanceTab::Today => rsx! { TodaySectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() } },
+                FinanceTab::Today => rsx! { TodaySectionView { port: AppPort(port.clone()), holding_slug: holding_slug.clone(), open_tab: Some(open_tab) } },
             }
         }
     }
@@ -37015,6 +38810,36 @@ mod review_tests {
     }
 
     #[test]
+    fn ctx_scope_changes_on_switch() {
+        let base = ctx_scope("acme", 0x1000, "inv-1");
+        assert_eq!(base, ctx_scope("acme", 0x1000, "inv-1"));
+        assert_ne!(base, ctx_scope("northstar", 0x1000, "inv-1"));
+        assert_ne!(base, ctx_scope("acme", 0x2000, "inv-1"));
+        assert_ne!(base, ctx_scope("acme", 0x1000, "inv-2"));
+    }
+
+    #[test]
+    fn fresh_rejects_prior_selection_for_data_none_and_error() {
+        type Outcome = Option<(String, Result<Option<i32>, FinanceError>)>;
+        let data: Outcome = Some(("inv-1".to_owned(), Ok(Some(1))));
+        let none: Outcome = Some(("inv-1".to_owned(), Ok(None)));
+        let err: Outcome = Some((
+            "inv-1".to_owned(),
+            Err(FinanceError::Unavailable("old".to_owned())),
+        ));
+        let pending: Outcome = None;
+        for came in [&data, &none, &err, &pending] {
+            assert!(matches!(fresh(came, "inv-2"), None));
+        }
+        assert!(matches!(fresh(&data, "inv-1"), Some(Ok(Some(1)))));
+        assert!(matches!(fresh(&none, "inv-1"), Some(Ok(None))));
+        assert!(matches!(
+            fresh(&err, "inv-1"),
+            Some(Err(FinanceError::Unavailable(_)))
+        ));
+    }
+
+    #[test]
     fn labels_fall_back_without_hardcoded_accounts() {
         assert_eq!(
             line_account_label(&line("1000", "Cash", 1, 0), 0),
@@ -37031,6 +38856,14 @@ mod review_tests {
         };
         assert_eq!(line_account_label(&bare, 2), "Line 3");
         assert_eq!(line_desc(&bare), "—");
+    }
+
+    #[test]
+    fn line_prefix_distinguishes_repeated_line_labels() {
+        assert_eq!(line_prefix(0), "Line 1 ");
+        assert_eq!(line_prefix(1), "Line 2 ");
+        assert_ne!(line_prefix(0), line_prefix(1));
+        assert_eq!(format!("{}Debit (THB)", line_prefix(2)), "Line 3 Debit (THB)");
     }
 
     #[test]
@@ -40439,6 +42272,20 @@ mod review_tests {
     }
 
     #[test]
+    fn period_close_record_requires_exact_authorized_match() {
+        let open = period_workspace("open", viewer_access(), Some("user-1"), 0, None, None);
+        assert!(period_close_record_workspace(&open, "period-1").is_some());
+        assert!(period_close_record_workspace(&open, " period-1 ").is_some());
+        assert!(period_close_record_workspace(&open, "period-2").is_none());
+        assert!(period_close_record_workspace(&open, "PERIOD-1").is_none());
+        assert!(period_close_record_workspace(&open, "").is_none());
+        assert!(period_close_record_workspace(&open, "   ").is_none());
+        let unauthorized =
+            period_workspace("open", Access::none(), Some("user-1"), 0, None, None);
+        assert!(period_close_record_workspace(&unauthorized, "period-1").is_none());
+    }
+
+    #[test]
     fn period_confirm_and_create_round_trip() {
         let draft = build_period_create(
             &full_access(),
@@ -42846,6 +44693,55 @@ mod review_tests {
     }
 
     #[test]
+    fn setup_go_live_policy_and_context_line() {
+        assert!(GO_LIVE_POLICY_TEXT.contains("independent preparers and approvers"));
+        assert!(GO_LIVE_POLICY_TEXT.contains("Thai tax settings"));
+        assert!(GO_LIVE_POLICY_TEXT.contains("chart of accounts alone does not mean"));
+        assert_eq!(setup_context_line(None), "Company setup");
+        assert_eq!(setup_context_line(Some(&[])), "Company setup");
+        let charts = vec![ChartRef {
+            id: "chart-1".to_owned(),
+            name: "Main chart".to_owned(),
+            base_currency: "THB".to_owned(),
+            status: "active".to_owned(),
+        }];
+        assert_eq!(setup_context_line(Some(&charts)), "Main chart · THB");
+    }
+
+    #[test]
+    fn setup_checks_report_readiness_empty_denied_and_waiting() {
+        let charts = vec![ChartRef {
+            id: "chart-1".to_owned(),
+            name: "Main chart".to_owned(),
+            base_currency: "THB".to_owned(),
+            status: "active".to_owned(),
+        }];
+        let ready = setup_checks(Some(&charts), None, Some(2), None, Some(1), None, Some(3), None);
+        assert_eq!(ready.len(), 4);
+        assert!(ready.iter().all(|check| check.complete));
+        assert_eq!(ready[0].detail, "Main chart · THB");
+        assert_eq!(ready[0].mark(), "✓ ");
+        assert_eq!(ready[1].detail, "2 book rules configured");
+        assert_eq!(setup_ready(&ready), ("4/4".to_owned(), "Ready to test the workflow".to_owned()));
+
+        let empty = setup_checks(Some(&[]), None, Some(0), None, Some(0), None, Some(0), None);
+        assert!(empty.iter().all(|check| !check.complete));
+        assert!(empty[0].detail.contains("No chart of accounts yet"));
+        assert_eq!(empty[0].mark(), "· ");
+        assert_eq!(setup_ready(&empty), ("0/4".to_owned(), "Setup still required".to_owned()));
+
+        let denied = FinanceError::Forbidden("finance.read denied".to_owned());
+        let blocked = setup_checks(None, Some(&denied), None, None, None, None, None, None);
+        assert!(!blocked[0].complete);
+        assert_eq!(blocked[0].detail, "finance.read denied");
+        assert_eq!(blocked[1].detail, "Loading…");
+        assert_eq!(setup_ready(&blocked).0, "0/4");
+
+        let partial = setup_checks(Some(&charts), None, Some(0), None, Some(1), None, Some(0), None);
+        assert_eq!(setup_ready(&partial), ("2/4".to_owned(), "Setup still required".to_owned()));
+    }
+
+    #[test]
     fn today_tab_round_trips() {
         assert_eq!(FinanceTab::Today.id(), "today");
         assert_eq!(FinanceTab::Today.label(), "Today");
@@ -42880,6 +44776,210 @@ mod review_tests {
         let rows = today_rows(&today);
         assert_eq!(rows[0].title, "Overdue receivables");
         assert_eq!(rows[0].amount, "2 100.00 THB");
+    }
+
+    #[test]
+    fn today_add_document_requires_can_prepare() {
+        let today = |can_prepare: bool| Today {
+            can_approve: false,
+            can_pay: false,
+            can_prepare,
+            currency: None,
+            total_attention: 0,
+            attention: Vec::new(),
+        };
+        assert_eq!(
+            today_add_document(&today(true)),
+            Some(TodayOpen {
+                tab: FinanceTab::Invoices,
+                filter: TodayFilter::All,
+                create: true,
+            })
+        );
+        assert_eq!(today_add_document(&today(false)), None);
+    }
+
+    #[test]
+    fn today_tab_maps_server_hrefs() {
+        let item = |href: &str| TodayAttention {
+            id: "x".to_owned(),
+            label: "x".to_owned(),
+            description: String::new(),
+            count: 1,
+            amount_minor: None,
+            currency: None,
+            amounts: Vec::new(),
+            href: href.to_owned(),
+            tone: "urgent".to_owned(),
+        };
+        assert_eq!(
+            today_tab(&item("finance/invoices?kind=receivable&queue=open")),
+            Some(FinanceTab::Invoices)
+        );
+        assert_eq!(
+            today_tab(&item("finance/invoices?status=draft")),
+            Some(FinanceTab::Invoices)
+        );
+        assert_eq!(
+            today_tab(&item("finance/accounting?status=draft")),
+            Some(FinanceTab::Journals)
+        );
+        assert_eq!(
+            today_tab(&item("finance/payments")),
+            Some(FinanceTab::Payments)
+        );
+        assert_eq!(today_tab(&item("finance/bank")), Some(FinanceTab::Bank));
+        assert_eq!(
+            today_tab(&item("finance/close")),
+            Some(FinanceTab::Periods)
+        );
+        assert_eq!(today_tab(&item("expenses")), None);
+        assert_eq!(today_tab(&item("https://example.com/finance/invoices")), None);
+        assert_eq!(today_tab(&item("")), None);
+        assert_eq!(today_tab(&item("finance/unknown")), None);
+    }
+
+    #[test]
+    fn today_open_preserves_approved_filters() {
+        let item = |href: &str| TodayAttention {
+            id: "x".to_owned(),
+            label: "x".to_owned(),
+            description: String::new(),
+            count: 1,
+            amount_minor: None,
+            currency: None,
+            amounts: Vec::new(),
+            href: href.to_owned(),
+            tone: "urgent".to_owned(),
+        };
+        let open = |tab: FinanceTab, filter: TodayFilter| {
+            Some(TodayOpen { tab, filter, create: false })
+        };
+        let open_create = Some(TodayOpen {
+            tab: FinanceTab::Invoices,
+            filter: TodayFilter::All,
+            create: true,
+        });
+        assert_eq!(
+            today_open(&item("finance/invoices?status=draft")),
+            open(FinanceTab::Invoices, TodayFilter::InvoiceDraft)
+        );
+        assert_eq!(
+            today_open(&item("/finance/invoices?status=draft")),
+            open(FinanceTab::Invoices, TodayFilter::InvoiceDraft)
+        );
+        assert_eq!(
+            today_open(&item("finance/invoices?kind=receivable&queue=open")),
+            open(FinanceTab::Invoices, TodayFilter::InvoiceReceivableOpen)
+        );
+        assert_eq!(
+            today_open(&item("finance/invoices?queue=open&kind=payable")),
+            open(FinanceTab::Invoices, TodayFilter::InvoicePayableOpen)
+        );
+        assert_eq!(
+            today_open(&item("finance/accounting?status=draft")),
+            open(FinanceTab::Journals, TodayFilter::JournalDraft)
+        );
+        assert_eq!(
+            today_open(&item("finance/invoices?kind=receivable&new=1")),
+            open_create
+        );
+        assert_eq!(today_open(&item("finance/invoices?new=1&kind=receivable")), open_create);
+        assert_eq!(today_open(&item("finance/invoices?new=1")), open_create);
+        assert_eq!(
+            today_add_document(&Today {
+                can_approve: false,
+                can_pay: false,
+                can_prepare: true,
+                currency: None,
+                total_attention: 0,
+                attention: Vec::new(),
+            }),
+            open_create
+        );
+        assert_eq!(
+            today_open(&item("finance/payments")),
+            open(FinanceTab::Payments, TodayFilter::All)
+        );
+        assert_eq!(
+            today_open(&item("finance/bank")),
+            open(FinanceTab::Bank, TodayFilter::All)
+        );
+        assert_eq!(
+            today_open(&item("finance/close")),
+            open(FinanceTab::Periods, TodayFilter::All)
+        );
+        for href in [
+            "finance/invoices?kind=receivable",
+            "finance/invoices?kind=payable&new=1",
+            "finance/invoices?new=0",
+            "finance/invoices?new=1&status=draft",
+            "finance/invoices?queue=open",
+            "finance/invoices?status=posted",
+            "finance/invoices?status=draft&kind=receivable",
+            "finance/invoices?status=draft&status=draft",
+            "finance/invoices?kind=other&queue=open",
+            "finance/invoices?kind=receivable&queue=closed",
+            "finance/accounting?status=posted",
+            "finance/accounting?kind=receivable&queue=open",
+            "finance/payments?status=draft",
+            "finance/bank?queue=open",
+            "finance/close?status=draft",
+            "finance/invoices?status=draft#top",
+            "finance/invoices/extra?status=draft",
+            "finance/invoices/?status=draft",
+            "finance/payments/extra",
+            "finance/close/2026",
+            "//finance/invoices?status=draft",
+            "expenses",
+            "",
+        ] {
+            assert_eq!(today_open(&item(href)), None, "{href}");
+            assert_eq!(today_tab(&item(href)), None, "{href}");
+        }
+        let invoice = |state: &str| Invoice {
+            id: "inv-1".to_owned(),
+            number: "INV-1".to_owned(),
+            counterparty: "Acme".to_owned(),
+            total_minor: 100,
+            currency: "THB".to_owned(),
+            state: state.to_owned(),
+        };
+        assert!(invoice_matches(TodayFilter::InvoiceDraft, &invoice("draft")));
+        assert!(!invoice_matches(TodayFilter::InvoiceDraft, &invoice("posted")));
+        assert!(invoice_matches(
+            TodayFilter::InvoiceReceivableOpen,
+            &invoice("posted")
+        ));
+        assert!(invoice_matches(
+            TodayFilter::InvoicePayableOpen,
+            &invoice("partially_paid")
+        ));
+        assert!(!invoice_matches(
+            TodayFilter::InvoiceReceivableOpen,
+            &invoice("draft")
+        ));
+        assert!(invoice_matches(TodayFilter::All, &invoice("voided")));
+        let journal = |state: &str| Journal {
+            id: "j-1".to_owned(),
+            number: "JV-1".to_owned(),
+            memo: String::new(),
+            total_minor: 100,
+            currency: "THB".to_owned(),
+            state: state.to_owned(),
+        };
+        assert!(journal_matches(TodayFilter::JournalDraft, &journal("draft")));
+        assert!(!journal_matches(
+            TodayFilter::JournalDraft,
+            &journal("posted")
+        ));
+        assert!(journal_matches(TodayFilter::All, &journal("posted")));
+        assert_eq!(TodayFilter::All.line(), None);
+        assert!(TodayFilter::InvoiceDraft.line().is_some());
+        assert!(TodayFilter::JournalDraft.line().is_some());
+        assert!(TodayFilter::InvoiceReceivableOpen
+            .line()
+            .is_some_and(|line| line.contains("does not separate receivable")));
     }
 
     #[test]
@@ -43087,6 +45187,19 @@ pub fn forecast_invoice_label(id: &str, invoices: &[CollectionInvoice]) -> Strin
         .find(|invoice| invoice.id == id)
         .map(|invoice| format!("{} ({})", invoice.invoice_number, invoice.party_name))
         .unwrap_or_else(|| id.to_string())
+}
+
+pub fn live_forecast_pick(
+    picked: &Option<String>,
+    forecast: Option<&CashForecast>,
+) -> Option<String> {
+    let want = picked.as_ref()?;
+    let forecast = forecast?;
+    forecast
+        .months
+        .iter()
+        .find(|month| &month.month == want)
+        .map(|month| month.month.clone())
 }
 
 
@@ -45540,6 +47653,21 @@ fn BankAutomationView(port: Arc<dyn FinancePort>) -> Element {
 
 #[allow(non_snake_case)]
 pub fn BankMatchGroupRecord(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            BankMatchGroupRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn BankMatchGroupRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    BankMatchGroupRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn BankMatchGroupRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let workspace_res = use_resource(move || {
         let p = first.clone();
@@ -45593,6 +47721,21 @@ pub fn BankMatchGroupRecord(port: Arc<dyn FinancePort>, holding_slug: String, id
 
 #[allow(non_snake_case)]
 pub fn Collections(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            CollectionsBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn CollectionsBodyView(port: AppPort, holding_slug: String) -> Element {
+    CollectionsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn CollectionsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let mut as_of_in = use_signal(String::new);
     let mut invoice_cursor = use_signal(|| None::<String>);
     let mut case_cursor = use_signal(|| None::<String>);
@@ -45688,7 +47831,8 @@ pub fn Collections(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
     let chart_now = chart_sel.read().clone();
     let picked_invoice_now = picked_invoice.read().clone();
     let picked_case_now = picked_case.read().clone();
-    let picked_month_now = picked_month.read().clone();
+    let picked_month_now =
+        live_forecast_pick(&picked_month.read().clone(), forecast.as_ref());
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
@@ -45787,7 +47931,12 @@ pub fn Collections(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
                     h2 { class: "fin-h2", "Cash forecast" }
                     label { class: "fin-label", r#for: "fin-forecast-chart", "Statutory chart" }
                     select { id: "fin-forecast-chart", class: "fin-select", value: "{chart_now}",
-                        onchange: move |event| chart_sel.set(event.value()),
+                        onchange: move |event| {
+                            chart_sel.set(event.value());
+                            picked_month.set(None);
+                            let mut f = forecast_res;
+                            f.restart();
+                        },
                         for chart in charts_now.clone() {
                             option { key: "{chart.id}", value: "{chart.id}", "{chart.id}" }
                         }
@@ -45825,6 +47974,25 @@ pub fn Collections(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
 
 #[allow(non_snake_case)]
 pub fn CollectionCaseRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            CollectionCaseRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn CollectionCaseRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    CollectionCaseRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn CollectionCaseRecordBody(
     port: Arc<dyn FinancePort>,
     holding_slug: String,
     id: String,
@@ -45873,6 +48041,25 @@ pub fn CollectionCaseRecord(
 
 #[allow(non_snake_case)]
 pub fn CashForecastRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            CashForecastRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn CashForecastRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    CashForecastRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn CashForecastRecordBody(
     port: Arc<dyn FinancePort>,
     holding_slug: String,
     id: String,
@@ -46147,6 +48334,33 @@ mod collection_tests {
         let row = forecast_month_row(&month, false);
         assert!(row.contains("2026-03"), "{row}");
         assert!(row.contains("2,000.00"), "{row}");
+    }
+
+    #[test]
+    fn forecast_pick_drops_when_forecast_missing_or_month_absent() {
+        let forecast = CashForecast {
+            chart_id: "chart-1".to_owned(),
+            as_of: "2026-02-10".to_owned(),
+            currency: "THB".to_owned(),
+            opening: "0.00".to_owned(),
+            basis: "basis".to_owned(),
+            months: vec![CashForecastMonth {
+                month: "2026-03".to_owned(),
+                movement: "1,000.00".to_owned(),
+                closing: "2,000.00".to_owned(),
+                invoice_ids: Vec::new(),
+            }],
+            access: access(false, false),
+        };
+        let picked = Some("2026-03".to_owned());
+        assert_eq!(
+            live_forecast_pick(&picked, Some(&forecast)).as_deref(),
+            Some("2026-03")
+        );
+        assert_eq!(live_forecast_pick(&picked, None), None);
+        let other = Some("2026-04".to_owned());
+        assert_eq!(live_forecast_pick(&other, Some(&forecast)), None);
+        assert_eq!(live_forecast_pick(&None, Some(&forecast)), None);
     }
 
     fn bank_group(status: &str, proposed_by: &str) -> BankMatchGroup {
@@ -47823,6 +50037,21 @@ fn ContractView(
 
 #[allow(non_snake_case)]
 pub fn Contracts(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            ContractsBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn ContractsBodyView(port: AppPort, holding_slug: String) -> Element {
+    ContractsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn ContractsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let workspace_res = use_resource(move || {
         let p = first.clone();
@@ -47954,6 +50183,25 @@ pub fn ContractRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            ContractRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn ContractRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    ContractRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn ContractRecordBody(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
     let first = port.clone();
     let workspace_res = use_resource(move || {
         let p = first.clone();
@@ -47998,6 +50246,25 @@ pub fn ContractRecord(
 
 #[allow(non_snake_case)]
 pub fn BusinessBillRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            BusinessBillRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn BusinessBillRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    BusinessBillRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn BusinessBillRecordBody(
     port: Arc<dyn FinancePort>,
     holding_slug: String,
     id: String,
@@ -50551,6 +52818,21 @@ fn BillingCorrectionDecideForm(
 
 #[allow(non_snake_case)]
 pub fn Sales(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            SalesBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn SalesBodyView(port: AppPort, holding_slug: String) -> Element {
+    SalesBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let mut q_in = use_signal(String::new);
     let mut status_in = use_signal(String::new);
     let mut queue_in = use_signal(String::new);
@@ -50782,6 +53064,21 @@ pub fn Sales(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn SalesNew(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            SalesNewBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn SalesNewBodyView(port: AppPort, holding_slug: String) -> Element {
+    SalesNewBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn SalesNewBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let defaults_res = use_resource(move || {
         let p = first.clone();
@@ -50826,8 +53123,633 @@ pub fn SalesNew(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpenseNewDraft {
+    pub request_kind: String,
+    pub person_id: Option<String>,
+    pub payee_party_id: Option<String>,
+    pub expense_date: String,
+    pub merchant: String,
+    pub receipt_reference: String,
+    pub business_purpose: String,
+    pub category_account_id: Option<String>,
+    pub currency: String,
+    pub amount_minor: i64,
+    pub tax_minor: Option<i64>,
+}
+
+pub fn can_create_expense(access: &Access) -> bool {
+    access.can_write()
+}
+
+pub fn expense_new_denied_note(access: &Access) -> Option<String> {
+    if can_create_expense(access) {
+        None
+    } else {
+        Some("Your role cannot create expenses.".to_owned())
+    }
+}
+
+pub async fn load_expense_access(port: &dyn FinancePort) -> Result<Access, FinanceError> {
+    match port.expense_access().await {
+        Err(FinanceError::Unavailable(_)) => Ok(Access::none()),
+        result => result,
+    }
+}
+
+pub const EXPENSE_NEW_UNAVAILABLE: &str = "Expense submission is not available on this connection. Nothing was submitted \u{2014} keep these entries and send the claim from the workspace app.";
+
+pub const EXPENSE_NEW_PREFLIGHT_UNAVAILABLE: &str =
+    "expense create is not available on this connection";
+
+pub fn expense_new_not_submitted(message: &str) -> bool {
+    message.trim() == EXPENSE_NEW_PREFLIGHT_UNAVAILABLE
+}
+
+pub fn build_expense_new(
+    request_kind: &str,
+    person_id: &str,
+    payee_party_id: &str,
+    expense_date: &str,
+    merchant: &str,
+    receipt_reference: &str,
+    business_purpose: &str,
+    category_account_id: &str,
+    currency: &str,
+    amount: &str,
+    tax: &str,
+) -> Result<ExpenseNewDraft, String> {
+    let request_kind = request_kind.trim().to_owned();
+    let request_kind = if request_kind.is_empty() {
+        "expense".to_owned()
+    } else if matches!(request_kind.as_str(), "expense" | "payment") {
+        request_kind
+    } else {
+        return Err("Choose expense or payment.".to_owned());
+    };
+    let person_id = person_id.trim().to_owned();
+    if person_id.chars().count() > 200 {
+        return Err("Person is too long \u{2014} shorten it, then try again.".to_owned());
+    }
+    let payee_party_id = if request_kind == "payment" {
+        let payee = payee_party_id.trim().to_owned();
+        if payee.chars().count() > 160 {
+            return Err("Payee is too long \u{2014} shorten it, then try again.".to_owned());
+        }
+        if payee.is_empty() {
+            None
+        } else {
+            Some(payee)
+        }
+    } else {
+        None
+    };
+    let expense_date = expense_date.trim().to_owned();
+    if expense_date.is_empty() || !valid_date(&expense_date) {
+        return Err("Enter the expense date as YYYY-MM-DD.".to_owned());
+    }
+    let merchant = merchant.trim().to_owned();
+    if merchant.is_empty() {
+        return Err("Enter the merchant for this expense.".to_owned());
+    }
+    if merchant.chars().count() > 200 {
+        return Err("Merchant is too long \u{2014} shorten it, then try again.".to_owned());
+    }
+    let receipt_reference = receipt_reference.trim().to_owned();
+    if receipt_reference.is_empty() {
+        return Err("Enter the receipt or document reference.".to_owned());
+    }
+    if receipt_reference.chars().count() > 100 {
+        return Err("Receipt reference is too long \u{2014} shorten it, then try again.".to_owned());
+    }
+    let business_purpose = business_purpose.trim().to_owned();
+    if business_purpose.chars().count() < 5 {
+        return Err("Describe the business purpose in at least 5 characters.".to_owned());
+    }
+    if business_purpose.chars().count() > 2000 {
+        return Err("Business purpose is too long \u{2014} shorten it, then try again.".to_owned());
+    }
+    let category_account_id = category_account_id.trim().to_owned();
+    if category_account_id.is_empty() {
+        return Err("Choose the expense category account.".to_owned());
+    }
+    if category_account_id.chars().count() > 200 {
+        return Err("Category account is too long \u{2014} shorten it, then try again.".to_owned());
+    }
+    let currency = currency.trim().to_uppercase();
+    if currency.chars().count() != 3 || !currency.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return Err("Use a three-letter currency code, such as THB.".to_owned());
+    }
+    let amount_minor = parse_minor(amount)
+        .filter(|value| *value > 0)
+        .ok_or_else(|| "Enter an amount above zero, such as 250.00.".to_owned())?;
+    let tax_text = tax.trim();
+    let tax_minor = if tax_text.is_empty() {
+        None
+    } else {
+        Some(parse_minor(tax_text).ok_or_else(|| {
+            "Enter recoverable tax as an amount with at most two decimal places.".to_owned()
+        })?)
+    };
+    Ok(ExpenseNewDraft {
+        request_kind,
+        person_id: if person_id.is_empty() {
+            None
+        } else {
+            Some(person_id)
+        },
+        payee_party_id,
+        expense_date,
+        merchant,
+        receipt_reference,
+        business_purpose,
+        category_account_id: Some(category_account_id),
+        currency,
+        amount_minor,
+        tax_minor,
+    })
+}
+
+pub fn expense_new_input(draft: &ExpenseNewDraft) -> ExpenseCreateInput {
+    ExpenseCreateInput {
+        request_kind: draft.request_kind.clone(),
+        person_id: draft.person_id.clone(),
+        expense_date: Some(draft.expense_date.clone()),
+        merchant: Some(draft.merchant.clone()),
+        receipt_reference: Some(draft.receipt_reference.clone()),
+        business_purpose: draft.business_purpose.clone(),
+        currency: Some(draft.currency.clone()),
+        amount: minor_text(draft.amount_minor),
+        tax: draft.tax_minor.map(minor_text),
+        category_account_id: draft.category_account_id.clone(),
+        payee_party_id: draft.payee_party_id.clone(),
+    }
+}
+
+pub fn expense_new_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(erpx_client::wire::command_key(
+        "finance-expense-create",
+        &[nonce],
+    ))
+}
+
+pub async fn create_expense_new(
+    port: &dyn FinancePort,
+    draft: &ExpenseNewDraft,
+    key: &str,
+) -> Result<CreatedExpense, FinanceError> {
+    let input = expense_new_input(draft);
+    validate_expense_create(&input).map_err(FinanceError::Invalid)?;
+    port.create_expense(&input, key).await
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedExpenseNew {
+    draft: ExpenseNewDraft,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExpenseNewAttempt {
+    key: String,
+    draft: ExpenseNewDraft,
+}
+
+fn expense_new_latched_after_error(error: &FinanceError) -> bool {
+    matches!(error, FinanceError::Unavailable(message) if !expense_new_not_submitted(message))
+}
+
+fn held_expense_new_uncertain(
+    held: Option<&PreparedExpenseNew>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, error)) = failed else {
+        return false;
+    };
+    expense_new_latched_after_error(error)
+        && held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn expense_new_receipt(created: CreatedExpense) -> Option<CreatedExpense> {
+    if created.status == "draft" {
+        Some(created)
+    } else {
+        None
+    }
+}
+
+fn uncertain_expense_new_line(held: &PreparedExpenseNew) -> String {
+    format!(
+        "Result unknown: this expense draft may already have been created ({} {} {}). Sending again resends exactly this claim under the same reference, so it cannot create twice. Terms are locked until this resolves \u{2014} reload to check whether it landed before changing anything.",
+        held.draft.merchant,
+        minor_text(held.draft.amount_minor),
+        held.draft.currency
+    )
+}
+
+#[allow(non_snake_case)]
+pub fn ExpenseNew(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            ExpenseNewBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn ExpenseNewBodyView(port: AppPort, holding_slug: String) -> Element {
+    ExpenseNewBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn ExpenseNewBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let access_res = use_resource(move || {
+        let p = first.clone();
+        async move { load_expense_access(&*p).await }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut r = access_res;
+        r.restart();
+    });
+    let got = access_res.read();
+    let (data, error) = match view((*got).as_ref()) {
+        View::Ready(access) => (Some(access.clone()), None),
+        View::Fail(err) => (None, Some(err.clone())),
+        View::Wait => (None, None),
+    };
+    let waiting = (*got).is_none();
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Expense claim", &holding_slug)}
+            p { class: "fin-muted", "Attach evidence, describe the expense, and review who receives it before sending. Viewing this form creates nothing." }
+            if waiting {
+                p { class: "fin-muted", "Loading\u{2026}" }
+            }
+            if let Some(err) = &error {
+                {fail_block(err, retry)}
+            }
+            if let Some(access) = &data {
+                {ExpenseNewForm(port.clone(), access.clone())}
+            }
+        }
+    }
+}
+
+fn ExpenseNewForm(port: Arc<dyn FinancePort>, access: Access) -> Element {
+    let mut kind_sel = use_signal(|| "expense".to_owned());
+    let mut person_in = use_signal(String::new);
+    let mut payee_in = use_signal(String::new);
+    let mut date_in = use_signal(String::new);
+    let mut merchant_in = use_signal(String::new);
+    let mut receipt_in = use_signal(String::new);
+    let mut purpose_in = use_signal(String::new);
+    let mut category_in = use_signal(String::new);
+    let mut currency_in = use_signal(String::new);
+    let mut amount_in = use_signal(String::new);
+    let mut tax_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<PreparedExpenseNew>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<ExpenseNewAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<CreatedExpense>);
+    let create_port = port.clone();
+    let create_res = use_resource(move || {
+        let p = create_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    create_expense_new(&*p, &a.draft, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*create_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(created) => match expense_new_receipt(created) {
+                Some(created) => {
+                    latched_uncertain.set(false);
+                    receipt.set(Some(created));
+                    prepared.set(None);
+                    failed.set(None);
+                    prep_error.set(None);
+                }
+                None => {
+                    latched_uncertain.set(true);
+                    failed.set(Some((
+                        current.key,
+                        FinanceError::Unavailable("malformed created expense".to_owned()),
+                    )));
+                }
+            },
+            Err(error) => {
+                latched_uncertain.set(expense_new_latched_after_error(&error));
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let can_create = can_create_expense(&access);
+    let access_prepare = access.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if *latched_uncertain.read()
+            || held_expense_new_uncertain(held.as_ref(), failed_now.as_ref())
+        {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_expense_new_line(held_item)));
+            }
+            return;
+        }
+        if !can_create_expense(&access_prepare) {
+            prep_error.set(Some("Your role cannot create expenses.".to_owned()));
+            prepared.set(None);
+            return;
+        }
+        match build_expense_new(
+            &kind_sel.read().clone(),
+            &person_in.read().clone(),
+            &payee_in.read().clone(),
+            &date_in.read().clone(),
+            &merchant_in.read().clone(),
+            &receipt_in.read().clone(),
+            &purpose_in.read().clone(),
+            &category_in.read().clone(),
+            &currency_in.read().clone(),
+            &amount_in.read().clone(),
+            &tax_in.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(draft) => {
+                if let Err(message) = validate_expense_create(&expense_new_input(&draft)) {
+                    prep_error.set(Some(message));
+                    prepared.set(None);
+                    return;
+                }
+                match erpx_client::new_intent_nonce().and_then(|nonce| expense_new_key(&nonce)) {
+                    Some(key) => {
+                        prepared.set(Some(PreparedExpenseNew { draft, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable \u{2014} reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(ExpenseNewAttempt {
+            key: current.key.clone(),
+            draft: current.draft.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if *latched_uncertain.read()
+            || held_expense_new_uncertain(held.as_ref(), failed_now.as_ref())
+        {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if *latched_uncertain.read()
+            || held_expense_new_uncertain(held.as_ref(), failed_now.as_ref())
+        {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_expense_new_line(held_item)));
+            }
+            return;
+        }
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+    });
+    let kind_now = kind_sel.read().clone();
+    let is_payment = kind_now == "payment";
+    let person_now = person_in.read().clone();
+    let payee_now = payee_in.read().clone();
+    let date_now = date_in.read().clone();
+    let merchant_now = merchant_in.read().clone();
+    let receipt_text_now = receipt_in.read().clone();
+    let purpose_now = purpose_in.read().clone();
+    let category_now = category_in.read().clone();
+    let currency_now = currency_in.read().clone();
+    let amount_now = amount_in.read().clone();
+    let tax_now = tax_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let busy = attempt.read().is_some();
+    let uncertain =
+        *latched_uncertain.read() || held_expense_new_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    let fields_disabled = !can_create || busy || locked;
+    let failed_line = failed_now.as_ref().map(|(_, error)| match error {
+        FinanceError::Unavailable(message) if expense_new_not_submitted(message) => {
+            EXPENSE_NEW_UNAVAILABLE.to_owned()
+        }
+        FinanceError::Unavailable(_) if uncertain => match &prepared_now {
+            Some(held_item) => uncertain_expense_new_line(held_item),
+            None => error_line(error),
+        },
+        other => error_line(other),
+    });
+    let date_label = if is_payment { "Document date" } else { "Expense date" };
+    let merchant_label = if is_payment {
+        "Supplier or merchant"
+    } else {
+        "Merchant"
+    };
+    let receipt_label = if is_payment {
+        "Invoice or supporting document number"
+    } else {
+        "Receipt number"
+    };
+    let amount_label = if is_payment {
+        "Amount requested"
+    } else {
+        "Amount paid"
+    };
+    let send_label = if uncertain {
+        "Send again with same reference"
+    } else {
+        "Send expense claim"
+    };
+    rsx! {
+        section { class: "fin-card", aria_label: "New expense",
+            h3 { class: "fin-h2", "New expense" }
+            p { class: "fin-muted", "Describe the expense, enter who it is for and its category account, then review before sending. Sending creates a draft claim only \u{2014} approval and payment stay separate." }
+            if let Some(note) = expense_new_denied_note(&access) {
+                p { class: "fin-muted", "{note}" }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some(message) = &failed_line {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some(created) = &receipt_now {
+                p { class: "fin-muted", role: "status", "Expense draft created \u{2014} {created.id} (version {created.version})." }
+            }
+            if receipt_now.is_none() {
+                label { class: "fin-label", r#for: "fin-expense-kind", "What are you requesting?" }
+                select { id: "fin-expense-kind", class: "fin-select", value: "{kind_now}", disabled: fields_disabled,
+                    onchange: move |event| { kind_sel.set(event.value()); reset_prepared.call(()); },
+                    option { value: "expense", "I paid and need reimbursement" }
+                    option { value: "payment", "The company needs to make a payment" }
+                }
+                label { class: "fin-label", r#for: "fin-expense-person", "Claimant person id" }
+                input { id: "fin-expense-person", class: "fin-input", value: "{person_now}", placeholder: "Leave blank for myself", disabled: fields_disabled,
+                    oninput: move |event| { person_in.set(event.value()); reset_prepared.call(()); } }
+                if is_payment {
+                    label { class: "fin-label", r#for: "fin-expense-payee", "Who should be paid?" }
+                    input { id: "fin-expense-payee", class: "fin-input", value: "{payee_now}", placeholder: "Leave blank for employee payment", disabled: fields_disabled,
+                        oninput: move |event| { payee_in.set(event.value()); reset_prepared.call(()); } }
+                }
+                label { class: "fin-label", r#for: "fin-expense-date", "{date_label}" }
+                input { id: "fin-expense-date", class: "fin-input", value: "{date_now}", placeholder: "YYYY-MM-DD", disabled: fields_disabled,
+                    oninput: move |event| { date_in.set(event.value()); reset_prepared.call(()); } }
+                label { class: "fin-label", r#for: "fin-expense-merchant", "{merchant_label}" }
+                input { id: "fin-expense-merchant", class: "fin-input", value: "{merchant_now}", disabled: fields_disabled,
+                    oninput: move |event| { merchant_in.set(event.value()); reset_prepared.call(()); } }
+                label { class: "fin-label", r#for: "fin-expense-receipt", "{receipt_label}" }
+                input { id: "fin-expense-receipt", class: "fin-input", value: "{receipt_text_now}", disabled: fields_disabled,
+                    oninput: move |event| { receipt_in.set(event.value()); reset_prepared.call(()); } }
+                label { class: "fin-label", r#for: "fin-expense-category", "Expense category account id" }
+                input { id: "fin-expense-category", class: "fin-input", value: "{category_now}", disabled: fields_disabled,
+                    oninput: move |event| { category_in.set(event.value()); reset_prepared.call(()); } }
+                label { class: "fin-label", r#for: "fin-expense-currency", "Currency" }
+                input { id: "fin-expense-currency", class: "fin-input", value: "{currency_now}", placeholder: "THB", disabled: fields_disabled,
+                    oninput: move |event| { currency_in.set(event.value()); reset_prepared.call(()); } }
+                label { class: "fin-label", r#for: "fin-expense-amount", "{amount_label}" }
+                input { id: "fin-expense-amount", class: "fin-input", value: "{amount_now}", placeholder: "0.00", disabled: fields_disabled,
+                    oninput: move |event| { amount_in.set(event.value()); reset_prepared.call(()); } }
+                label { class: "fin-label", r#for: "fin-expense-tax", "Recoverable tax (optional)" }
+                input { id: "fin-expense-tax", class: "fin-input", value: "{tax_now}", placeholder: "0.00", disabled: fields_disabled,
+                    oninput: move |event| { tax_in.set(event.value()); reset_prepared.call(()); } }
+                p { class: "fin-muted", "If you enter recoverable tax, enter the amount before that tax above. The request total is both amounts added together." }
+                label { class: "fin-label", r#for: "fin-expense-purpose", "Business purpose" }
+                textarea { id: "fin-expense-purpose", class: "fin-input", value: "{purpose_now}", disabled: fields_disabled,
+                    oninput: move |event| { purpose_in.set(event.value()); reset_prepared.call(()); } }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        button { class: "fin-btn", disabled: fields_disabled, onclick: move |_| prepare_cb.call(()), "Prepare expense claim" }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending expense claim\u{2026}" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared expense claim" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Kind" } dd { "{current.draft.request_kind}" } }
+                            div { class: "fin-field", dt { "Merchant" } dd { "{current.draft.merchant}" } }
+                            div { class: "fin-field", dt { "Date" } dd { "{current.draft.expense_date}" } }
+                            div { class: "fin-field", dt { "Amount" } dd { "{minor_text(current.draft.amount_minor)} {current.draft.currency}" } }
+                            if let Some(tax_minor) = current.draft.tax_minor {
+                                div { class: "fin-field", dt { "Recoverable tax" } dd { "{minor_text(tax_minor)} {current.draft.currency}" } }
+                            }
+                            if let Some(person_id) = &current.draft.person_id {
+                                div { class: "fin-field", dt { "Claimant" } dd { "{person_id}" } }
+                            }
+                            if let Some(payee_id) = &current.draft.payee_party_id {
+                                div { class: "fin-field", dt { "Payee" } dd { "{payee_id}" } }
+                            }
+                            div { class: "fin-field", dt { "Category account" } dd { "{current.draft.category_account_id.as_deref().unwrap_or_default()}" } }
+                            div { class: "fin-field", dt { "Reference" } dd { "{current.draft.receipt_reference}" } }
+                            div { class: "fin-field", dt { "Business purpose" } dd { "{current.draft.business_purpose}" } }
+                        }
+                        div { class: "fin-void-actions",
+                            button { class: "fin-btn", disabled: busy || !can_create, onclick: move |_| submit_cb.call(()),
+                                "{send_label}" }
+                        }
+                    }
+                }
+                if failed_now.is_some() && !uncertain {
+                    div { class: "fin-void-actions",
+                        button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| refresh_cb.call(()), "Start again" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn SalesSettings(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            SalesSettingsBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn SalesSettingsBodyView(port: AppPort, holding_slug: String) -> Element {
+    SalesSettingsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn SalesSettingsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let first = port.clone();
     let defaults_res = use_resource(move || {
         let p = first.clone();
@@ -50894,8 +53816,34 @@ pub fn SalesSettings(port: Arc<dyn FinancePort>, holding_slug: String) -> Elemen
     }
 }
 
+fn sales_receipt_export_blocked(
+    want_export: bool,
+    got: &Option<Result<Option<SalesReceiptExportData>, FinanceError>>,
+) -> bool {
+    want_export && !matches!(got, Some(Err(_)))
+}
+
 #[allow(non_snake_case)]
 pub fn SalesReceiptRecord(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            SalesReceiptRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn SalesReceiptRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    SalesReceiptRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn SalesReceiptRecordBody(
     port: Arc<dyn FinancePort>,
     holding_slug: String,
     id: String,
@@ -50927,6 +53875,9 @@ pub fn SalesReceiptRecord(
         r.restart();
     });
     let load_export = Callback::new(move |_: ()| {
+        if sales_receipt_export_blocked(*want_export.read(), &export_res.read().clone()) {
+            return;
+        }
         want_export.set(true);
         let mut r = export_res;
         r.restart();
@@ -50952,6 +53903,8 @@ pub fn SalesReceiptRecord(
                             .join("\n")
                     })
                     .unwrap_or_default();
+                let export_blocked =
+                    sales_receipt_export_blocked(*want_export.read(), &(*export_got).clone());
                 rsx! {
                     div { class: "fin-root",
                         style { "{CSS}" }
@@ -50978,7 +53931,7 @@ pub fn SalesReceiptRecord(
                                 p { class: "fin-muted", "Issued by {detail.issued_by} · Receipt date {detail.receipt_date}" }
                             }
                             div { class: "fin-void-actions",
-                                button { class: "fin-btn fin-btn-ghost", onclick: move |_| load_export.call(()), "Open retained issued copy" }
+                                button { class: "fin-btn fin-btn-ghost", disabled: export_blocked, onclick: move |_| load_export.call(()), "Open retained issued copy" }
                             }
                             if let Some(error) = &export_error {
                                 p { class: "fin-error", role: "alert", "{error_line(error)}" }
@@ -51489,6 +54442,33 @@ mod sales_billing_tests {
             assert!(seen.insert(id), "duplicate finance tab id {id}");
         }
     }
+
+    #[test]
+    fn enter_can_prepare_only_when_idle_and_unprepared() {
+        assert!(enter_can_prepare(true, true, false));
+        assert!(!enter_can_prepare(false, true, false));
+        assert!(!enter_can_prepare(true, false, false));
+        assert!(!enter_can_prepare(true, true, true));
+    }
+
+    #[test]
+    fn create_outcome_requires_current_tick_and_key() {
+        assert!(create_outcome_current(2, "key-1", 2, "key-1"));
+        assert!(!create_outcome_current(2, "key-1", 1, "key-1"));
+        assert!(!create_outcome_current(2, "key-1", 2, "key-2"));
+        assert!(!create_outcome_current(3, "key-1", 2, "key-1"));
+    }
+
+    #[test]
+    fn sales_receipt_export_blocked_until_error() {
+        assert!(!sales_receipt_export_blocked(false, &None));
+        assert!(sales_receipt_export_blocked(true, &None));
+        assert!(sales_receipt_export_blocked(true, &Some(Ok(None))));
+        assert!(!sales_receipt_export_blocked(
+            true,
+            &Some(Err(FinanceError::Unavailable("down".into())))
+        ));
+    }
 }
 
 pub fn corrections_for_bill(
@@ -51501,4 +54481,899 @@ pub fn corrections_for_bill(
         .filter(|item| item.billing_run_id.as_deref() == Some(bill_id))
         .cloned()
         .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupplierBatch {
+    pub id: String,
+    pub planned_date: String,
+    pub currency: String,
+    pub status: String,
+    pub pending_count: Option<i64>,
+    pub failed_count: Option<i64>,
+    pub unknown_count: Option<i64>,
+}
+
+pub fn supplier_batch_pending_line(batch: &SupplierBatch) -> String {
+    let mut parts = vec![format!("{} pending", batch.pending_count.unwrap_or(0))];
+    if batch.failed_count.unwrap_or(0) > 0 {
+        parts.push(format!(
+            "{} failed with unpaid invoices",
+            batch.failed_count.unwrap_or(0)
+        ));
+    }
+    if batch.unknown_count.unwrap_or(0) > 0 {
+        parts.push("Bank result uncertain".to_owned());
+    }
+    parts.join(" · ")
+}
+
+pub fn supplier_batch_row(batch: &SupplierBatch) -> Row {
+    let title = if batch.planned_date.trim().is_empty() {
+        batch.id.clone()
+    } else {
+        batch.planned_date.clone()
+    };
+    Row {
+        id: batch.id.clone(),
+        title,
+        sub: join_bits(&[&batch.currency, &batch.status]),
+        amount: supplier_batch_pending_line(batch),
+    }
+}
+
+pub fn supplier_batch_rows(batches: &[SupplierBatch]) -> Vec<Row> {
+    batches.iter().map(supplier_batch_row).collect()
+}
+
+pub fn supplier_batch_summary(batches: &[SupplierBatch]) -> String {
+    join_bits(&[
+        &format!("{} supplier payment batches", batches.len()),
+        &format!(
+            "{} pending",
+            batches
+                .iter()
+                .map(|batch| batch.pending_count.unwrap_or(0))
+                .sum::<i64>()
+        ),
+        &format!(
+            "{} failed",
+            batches
+                .iter()
+                .map(|batch| batch.failed_count.unwrap_or(0))
+                .sum::<i64>()
+        ),
+        &format!(
+            "{} uncertain",
+            batches
+                .iter()
+                .map(|batch| batch.unknown_count.unwrap_or(0))
+                .sum::<i64>()
+        ),
+    ])
+}
+
+pub fn supplier_batches_denied(access: &Access) -> bool {
+    !access.read
+}
+
+pub fn supplier_batch_denied_note(access: &Access) -> Option<String> {
+    if supplier_batches_denied(access) {
+        Some(
+            "You do not have finance.read access for this holding, so supplier payment batches are not listed."
+                .to_owned(),
+        )
+    } else {
+        None
+    }
+}
+
+pub fn can_prepare_supplier_batch(access: &Access) -> bool {
+    access.read && access.can_write()
+}
+
+pub fn supplier_batch_prepare_note(access: &Access) -> Option<String> {
+    if can_prepare_supplier_batch(access) {
+        None
+    } else {
+        Some(
+            "Your role can view supplier payment batches but cannot prepare a new batch. Preparing needs the finance.write permission."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn supplier_batch_create_blocked_line() -> String {
+    "Batch preparation is not available on this connection yet.".to_owned()
+}
+
+fn local_supplier_batches(page: &SupplierBatchPage) -> Vec<SupplierBatch> {
+    page.items
+        .iter()
+        .map(|batch| SupplierBatch {
+            id: batch.id.clone(),
+            planned_date: batch.planned_date.clone(),
+            currency: batch.currency.clone(),
+            status: batch.status.clone(),
+            pending_count: Some(batch.pending_count),
+            failed_count: Some(batch.failed_count),
+            unknown_count: Some(batch.unknown_count),
+        })
+        .collect()
+}
+
+fn supplier_batch_detail(batch: &SupplierBatch) -> Element {
+    rsx! {
+        dl { class: "fin-fields",
+            div { class: "fin-field", dt { "Planned date" } dd { "{batch.planned_date}" } }
+            div { class: "fin-field", dt { "Currency" } dd { "{batch.currency}" } }
+            div { class: "fin-field", dt { "State" } dd { "{batch.status}" } }
+            div { class: "fin-field", dt { "Instructions" } dd { "{supplier_batch_pending_line(batch)}" } }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SupplierBatches(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(
+        &holding_slug,
+        Arc::as_ptr(&port) as *const () as usize,
+        "supplier-batches",
+    );
+    rsx! {
+        div { key: "{scope}",
+            SupplierBatchesBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn SupplierBatchesBodyView(port: AppPort, holding_slug: String) -> Element {
+    SupplierBatchesBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn SupplierBatchesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let access_port = port.clone();
+    let access_res = use_resource(move || {
+        let p = access_port.clone();
+        async move { p.access().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let mut creating = use_signal(|| false);
+    let batches_port = port.clone();
+    let batches_res = use_resource(move || {
+        let p = batches_port.clone();
+        async move { p.list_supplier_batches().await }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut r = access_res;
+        r.restart();
+        let mut b = batches_res;
+        b.restart();
+    });
+    let batches_got = batches_res.read();
+    let (batches, batches_error): (Vec<SupplierBatch>, Option<FinanceError>) =
+        match view((*batches_got).as_ref()) {
+            View::Ready(page) => (local_supplier_batches(page), None),
+            View::Fail(err) => (Vec::new(), Some(err.clone())),
+            View::Wait => (Vec::new(), None),
+        };
+    let rows = supplier_batch_rows(&batches);
+    let got = access_res.read();
+    let (access_now, error): (Option<Access>, Option<FinanceError>) = match view((*got).as_ref()) {
+        View::Ready(found) => (Some(found.clone()), None),
+        View::Fail(err) => (None, Some(err.clone())),
+        View::Wait => (None, None),
+    };
+    let waiting = (*got).is_none() || (*batches_got).is_none();
+    let want = picked.read().clone();
+    let creating_now = *creating.read();
+    let picked_batch = batches
+        .iter()
+        .find(|batch| want.as_ref() == Some(&batch.id))
+        .cloned();
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            { head("Supplier payment batches", &holding_slug) }
+            if waiting {
+                p { class: "fin-muted", "Loading…" }
+            }
+            if let Some(error) = &error {
+                { fail_block(error, retry) }
+            }
+            if let Some(error) = &batches_error {
+                { fail_block(error, retry) }
+            }
+            if let Some(access) = &access_now {
+                if supplier_batches_denied(access) {
+                    section { class: "fin-card", aria_label: "Supplier payment batches",
+                        h2 { class: "fin-h2", "Supplier payment batches" }
+                        if let Some(note) = supplier_batch_denied_note(access) {
+                            p { class: "fin-muted", "{note}" }
+                        }
+                    }
+                }
+                if !supplier_batches_denied(access) && creating_now {
+                    section { class: "fin-card", aria_label: "New supplier batch",
+                        h2 { class: "fin-h2", "New supplier batch" }
+                        p { class: "fin-muted", "{supplier_batch_create_blocked_line()}" }
+                        div { class: "fin-void-actions",
+                            button {
+                                class: "fin-btn fin-btn-ghost",
+                                onclick: move |_| creating.set(false),
+                                "Back to supplier payment batches"
+                            }
+                        }
+                    }
+                }
+                if !supplier_batches_denied(access) && !creating_now {
+                    section { class: "fin-card", aria_label: "Supplier payment batches",
+                        h2 { class: "fin-h2", "Supplier payment batches" }
+                        p { class: "fin-muted", "{supplier_batch_summary(&batches)}" }
+                        if can_prepare_supplier_batch(access) {
+                            div { class: "fin-void-actions",
+                                button {
+                                    class: "fin-btn",
+                                    onclick: move |_| creating.set(true),
+                                    "New supplier batch"
+                                }
+                            }
+                        }
+                        if let Some(note) = supplier_batch_prepare_note(access) {
+                            p { class: "fin-muted", "{note}" }
+                        }
+                        if rows.is_empty() {
+                            div { class: "fin-empty",
+                                p { class: "fin-empty-title", "No supplier payment batches yet" }
+                                p { class: "fin-muted", "No supplier payment batches in this Company." }
+                            }
+                        }
+                        div { class: "fin-rows",
+                            for row in rows.clone() {
+                                button {
+                                    key: "{row.id}",
+                                    class: if want.as_ref() == Some(&row.id) { "fin-row fin-row-active" } else { "fin-row" },
+                                    aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                    onclick: move |_| picked.set(Some(row.id.clone())),
+                                    span {
+                                        span { class: "fin-row-title", "{row.title}" }
+                                        span { class: "fin-row-sub", "{row.sub}" }
+                                    }
+                                    span { class: "fin-row-amount", "{row.amount}" }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(batch) = &picked_batch {
+                        section { class: "fin-card", aria_label: "Supplier payment batch",
+                            h2 { class: "fin-h2", "Supplier payment batch" }
+                            div { { supplier_batch_detail(batch) } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod supplier_batch_tests {
+    use super::*;
+
+    fn access(read: bool, write: bool) -> Access {
+        Access {
+            read,
+            write,
+            approve: false,
+            pay: false,
+            role: None,
+        }
+    }
+
+    fn batch(id: &str, pending: i64, failed: i64, unknown: i64) -> SupplierBatch {
+        SupplierBatch {
+            id: id.to_owned(),
+            planned_date: "2026-09-03".to_owned(),
+            currency: "THB".to_owned(),
+            status: "draft".to_owned(),
+            pending_count: Some(pending),
+            failed_count: Some(failed),
+            unknown_count: Some(unknown),
+        }
+    }
+
+    #[test]
+    fn supplier_batch_row_and_pending_line() {
+        let row = supplier_batch_row(&batch("b1", 2, 1, 1));
+        assert_eq!(row.id, "b1");
+        assert_eq!(row.title, "2026-09-03");
+        assert_eq!(row.sub, "THB · draft");
+        assert_eq!(
+            row.amount,
+            "2 pending · 1 failed with unpaid invoices · Bank result uncertain"
+        );
+        assert_eq!(
+            supplier_batch_pending_line(&batch("b2", 3, 0, 0)),
+            "3 pending"
+        );
+    }
+
+    #[test]
+    fn supplier_batch_blank_date_falls_back_to_id() {
+        let mut blank = batch("b1", 1, 0, 0);
+        blank.planned_date = String::new();
+        assert_eq!(supplier_batch_row(&blank).title, "b1");
+    }
+
+    #[test]
+    fn supplier_batch_summary_counts() {
+        assert_eq!(
+            supplier_batch_summary(&[batch("b1", 2, 1, 0), batch("b2", 3, 0, 2)]),
+            "2 supplier payment batches · 5 pending · 1 failed · 2 uncertain"
+        );
+        assert_eq!(
+            supplier_batch_summary(&[]),
+            "0 supplier payment batches · 0 pending · 0 failed · 0 uncertain"
+        );
+        assert_eq!(supplier_batch_rows(&[batch("b1", 1, 0, 0)]).len(), 1);
+    }
+
+    #[test]
+    fn supplier_batch_gate_requires_read_and_write() {
+        assert!(can_prepare_supplier_batch(&access(true, true)));
+        assert!(!can_prepare_supplier_batch(&access(true, false)));
+        assert!(!can_prepare_supplier_batch(&access(false, true)));
+        assert!(supplier_batches_denied(&access(false, true)));
+        assert!(!supplier_batches_denied(&access(true, false)));
+        assert!(supplier_batch_prepare_note(&access(true, false)).is_some());
+        assert!(supplier_batch_prepare_note(&access(true, true)).is_none());
+        assert!(supplier_batch_denied_note(&access(false, false)).is_some());
+        assert!(supplier_batch_denied_note(&access(true, true)).is_none());
+        assert_eq!(
+            supplier_batch_create_blocked_line(),
+            "Batch preparation is not available on this connection yet."
+        );
+    }
+
+    #[test]
+    fn local_supplier_batches_maps_port_page_fields() {
+        let page = crate::port::SupplierBatchPage {
+            items: vec![
+                crate::port::SupplierBatch {
+                    id: "b1".to_owned(),
+                    company_id: "co-1".to_owned(),
+                    currency: "THB".to_owned(),
+                    bank_account_id: "bank-1".to_owned(),
+                    planned_date: "2026-09-03".to_owned(),
+                    status: "draft".to_owned(),
+                    version: 2,
+                    pending_count: 4,
+                    failed_count: 1,
+                    unknown_count: 2,
+                },
+                crate::port::SupplierBatch {
+                    id: "b2".to_owned(),
+                    company_id: "co-1".to_owned(),
+                    currency: "USD".to_owned(),
+                    bank_account_id: "bank-2".to_owned(),
+                    planned_date: "2026-09-04".to_owned(),
+                    status: "posted".to_owned(),
+                    version: 3,
+                    pending_count: 0,
+                    failed_count: 0,
+                    unknown_count: 0,
+                },
+            ],
+            access: access(true, false),
+        };
+        let local = local_supplier_batches(&page);
+        assert_eq!(local.len(), 2);
+        assert_eq!(local[0].id, "b1");
+        assert_eq!(local[0].planned_date, "2026-09-03");
+        assert_eq!(local[0].currency, "THB");
+        assert_eq!(local[0].status, "draft");
+        assert_eq!(local[0].pending_count, Some(4));
+        assert_eq!(local[0].failed_count, Some(1));
+        assert_eq!(local[0].unknown_count, Some(2));
+        assert_eq!(local[1].id, "b2");
+        assert_eq!(local[1].currency, "USD");
+        assert!(local_supplier_batches(&crate::port::SupplierBatchPage {
+            items: Vec::new(),
+            access: access(false, false),
+        })
+        .is_empty());
+    }
+}
+
+#[cfg(test)]
+mod expense_new_tests {
+    use super::*;
+
+    fn access(write: bool) -> Access {
+        Access {
+            read: true,
+            write,
+            approve: false,
+            pay: false,
+            role: None,
+        }
+    }
+
+    fn expense_draft_args() -> (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str) {
+        (
+            "expense",
+            "  person-1  ",
+            "party-9",
+            "2026-01-05",
+            "  Cafe  ",
+            "RCPT-1",
+            "  Team lunch  ",
+            "acct-6100",
+            "thb",
+            "250.00",
+            "12.50",
+        )
+    }
+
+    #[test]
+    fn expense_new_builds_valid_draft() {
+        let draft = build_expense_new(
+            "expense",
+            "  person-1  ",
+            "party-9",
+            "2026-01-05",
+            "  Cafe  ",
+            "RCPT-1",
+            "  Team lunch  ",
+            "acct-6100",
+            "thb",
+            "250.00",
+            "12.50",
+        )
+        .expect("valid expense draft");
+        assert_eq!(draft.request_kind, "expense");
+        assert_eq!(draft.person_id.as_deref(), Some("person-1"));
+        assert_eq!(draft.payee_party_id, None);
+        assert_eq!(draft.merchant, "Cafe");
+        assert_eq!(draft.receipt_reference, "RCPT-1");
+        assert_eq!(draft.amount_minor, 25000);
+        assert_eq!(draft.tax_minor, Some(1250));
+        assert_eq!(draft.expense_date, "2026-01-05");
+        assert_eq!(draft.business_purpose, "Team lunch");
+        assert_eq!(draft.category_account_id.as_deref(), Some("acct-6100"));
+        assert_eq!(draft.currency, "THB");
+        let input = expense_new_input(&draft);
+        assert!(validate_expense_create(&input).is_ok());
+        assert_eq!(input.amount, "250.00");
+        assert_eq!(input.tax.as_deref(), Some("12.50"));
+        assert_eq!(input.person_id.as_deref(), Some("person-1"));
+        assert_eq!(input.payee_party_id, None);
+        let minimal = build_expense_new(
+            "payment", "", "party-9", "2026-01-05", "Cafe", "INV-1", "Team lunch", "acct-6100",
+            "THB", "10", "",
+        )
+        .expect("minimal payment draft");
+        assert_eq!(minimal.amount_minor, 1000);
+        assert_eq!(minimal.tax_minor, None);
+        assert_eq!(minimal.person_id, None);
+        assert_eq!(minimal.payee_party_id.as_deref(), Some("party-9"));
+        assert!(expense_new_key("0123456789abcdef0123456789abcdef").is_some());
+        assert_eq!(expense_new_key("short"), None);
+    }
+
+    #[test]
+    fn expense_new_rejects_blank_merchant_bad_amount_and_bad_date() {
+        let base = expense_draft_args();
+        let reject = |kind: &str, date: &str, merchant: &str, receipt: &str, purpose: &str, category: &str, currency: &str, amount: &str, tax: &str| {
+            build_expense_new(
+                kind, base.1, base.2, date, merchant, receipt, purpose, category, currency, amount,
+                tax,
+            )
+            .is_err()
+        };
+        assert!(reject(base.0, base.3, "  ", base.5, base.6, base.7, base.8, base.9, base.10));
+        assert!(reject(base.0, base.3, base.4, base.5, base.6, base.7, base.8, "", base.10));
+        assert!(reject(base.0, base.3, base.4, base.5, base.6, base.7, base.8, "0", base.10));
+        assert!(reject(base.0, base.3, base.4, base.5, base.6, base.7, base.8, "abc", base.10));
+        assert!(reject(base.0, "05/01/2026", base.4, base.5, base.6, base.7, base.8, base.9, base.10));
+        assert!(reject(base.0, "", base.4, base.5, base.6, base.7, base.8, base.9, base.10));
+        assert!(reject("refund", base.3, base.4, base.5, base.6, base.7, base.8, base.9, base.10));
+        assert!(reject(base.0, base.3, base.4, "", base.6, base.7, base.8, base.9, base.10));
+        assert!(reject(base.0, base.3, base.4, base.5, "Tea", base.7, base.8, base.9, base.10));
+        assert!(reject(base.0, base.3, base.4, base.5, base.6, "", base.8, base.9, base.10));
+        assert!(reject(base.0, base.3, base.4, base.5, base.6, base.7, "TH", base.9, base.10));
+        assert!(reject(base.0, base.3, base.4, base.5, base.6, base.7, base.8, base.9, "abc"));
+        assert!(reject(base.0, base.3, base.4, base.5, base.6, base.7, base.8, base.9, "-1"));
+    }
+
+    #[test]
+    fn expense_new_permission_gate_matches_write_access() {
+        assert!(can_create_expense(&access(true)));
+        assert_eq!(expense_new_denied_note(&access(true)), None);
+        assert!(!can_create_expense(&access(false)));
+        assert_eq!(
+            expense_new_denied_note(&access(false)).as_deref(),
+            Some("Your role cannot create expenses.")
+        );
+        assert!(EXPENSE_NEW_UNAVAILABLE.contains("Nothing was submitted"));
+    }
+
+    struct ExpenseAccessFake {
+        result: Result<Access, FinanceError>,
+        seen: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+        create_result: Result<CreatedExpense, FinanceError>,
+        created_input: std::sync::Arc<std::sync::Mutex<Option<ExpenseCreateInput>>>,
+        created_key: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    }
+
+    impl ExpenseAccessFake {
+        fn record(&self, call: &'static str) {
+            self.seen.lock().expect("seen lock").push(call);
+        }
+
+        fn seen_calls(&self) -> Vec<&'static str> {
+            self.seen.lock().expect("seen lock").clone()
+        }
+    }
+
+    impl FinancePort for ExpenseAccessFake {
+        fn list_invoices<'a>(
+            &'a self,
+            _cursor: Option<&'a str>,
+        ) -> crate::port::Fut<'a, crate::port::InvoicePage> {
+            Box::pin(async move {
+                Ok(crate::port::InvoicePage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_invoice<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> crate::port::Fut<'a, Option<crate::port::Invoice>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_journals<'a>(
+            &'a self,
+            _cursor: Option<&'a str>,
+        ) -> crate::port::Fut<'a, crate::port::JournalPage> {
+            Box::pin(async move {
+                Ok(crate::port::JournalPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_journal<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> crate::port::Fut<'a, Option<crate::port::Journal>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn access<'a>(&'a self) -> crate::port::Fut<'a, Access> {
+            self.record("access");
+            Box::pin(async move { Ok(access(true)) })
+        }
+
+        fn list_charts<'a>(&'a self) -> crate::port::Fut<'a, Vec<crate::port::ChartRef>> {
+            self.record("list_charts");
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+
+        fn expense_access<'a>(&'a self) -> crate::port::Fut<'a, Access> {
+            self.record("expense_access");
+            let result = self.result.clone();
+            Box::pin(async move { result })
+        }
+
+        fn create_expense<'a>(
+            &'a self,
+            input: &'a ExpenseCreateInput,
+            key: &'a str,
+        ) -> crate::port::Fut<'a, CreatedExpense> {
+            self.record("create_expense");
+            *self.created_input.lock().expect("input lock") = Some(input.clone());
+            *self.created_key.lock().expect("key lock") = Some(key.to_owned());
+            let result = self.create_result.clone();
+            Box::pin(async move { result })
+        }
+    }
+
+    fn expense_fake(result: Result<Access, FinanceError>) -> ExpenseAccessFake {
+        ExpenseAccessFake {
+            result,
+            seen: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            create_result: Ok(CreatedExpense {
+                id: "expense-1".to_owned(),
+                status: "draft".to_owned(),
+                stage: Some("draft".to_owned()),
+                version: 1,
+            }),
+            created_input: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            created_key: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    fn run<T>(future: impl std::future::Future<Output = T>) -> T {
+        use std::task::{Context as TaskContext, Poll, Waker};
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[test]
+    fn expense_new_loads_access_only_via_expense_access() {
+        let fake = expense_fake(Ok(access(true)));
+        let loaded = run(load_expense_access(&fake)).expect("expense access");
+        assert_eq!(loaded, access(true));
+        assert!(can_create_expense(&loaded));
+        assert_eq!(fake.seen_calls(), vec!["expense_access"]);
+        let pending: Option<&Result<Access, FinanceError>> = None;
+        assert!(matches!(view(pending), View::Wait));
+    }
+
+    #[test]
+    fn expense_new_surfaces_authorization_errors() {
+        let denied = expense_fake(Err(FinanceError::Forbidden(
+            "No expense access.".to_owned(),
+        )));
+        assert_eq!(
+            run(load_expense_access(&denied)),
+            Err(FinanceError::Forbidden("No expense access.".to_owned()))
+        );
+        assert_eq!(denied.seen_calls(), vec!["expense_access"]);
+        let signed_out = expense_fake(Err(FinanceError::Unauthorized));
+        assert_eq!(
+            run(load_expense_access(&signed_out)),
+            Err(FinanceError::Unauthorized)
+        );
+        assert_eq!(signed_out.seen_calls(), vec!["expense_access"]);
+    }
+
+    #[test]
+    fn expense_new_unavailable_is_fail_closed_not_granted() {
+        let fake = expense_fake(Err(FinanceError::Unavailable(
+            "not available on this connection".to_owned(),
+        )));
+        let loaded = run(load_expense_access(&fake)).expect("unavailable tolerated");
+        assert_eq!(loaded, Access::none());
+        assert!(!can_create_expense(&loaded));
+        assert_eq!(
+            expense_new_denied_note(&loaded).as_deref(),
+            Some("Your role cannot create expenses.")
+        );
+        assert_eq!(fake.seen_calls(), vec!["expense_access"]);
+    }
+
+    #[test]
+    fn expense_new_dispatches_typed_input_once_with_key() {
+        let fake = expense_fake(Ok(access(true)));
+        let draft = build_expense_new(
+            "expense", "person-1", "", "2026-01-05", "Cafe", "RCPT-1", "Team lunch", "acct-6100",
+            "THB", "250.00", "12.50",
+        )
+        .expect("valid expense draft");
+        let key = expense_new_key("0123456789abcdef0123456789abcdef").expect("expense key");
+        let created = run(create_expense_new(&fake, &draft, &key)).expect("created expense");
+        assert_eq!(created.id, "expense-1");
+        assert_eq!(created.status, "draft");
+        assert_eq!(fake.seen_calls(), vec!["create_expense"]);
+        assert_eq!(
+            *fake.created_input.lock().expect("input lock"),
+            Some(expense_new_input(&draft))
+        );
+        assert_eq!(*fake.created_key.lock().expect("key lock"), Some(key));
+    }
+
+    #[test]
+    fn expense_new_dispatch_surfaces_unavailable_without_success() {
+        let mut fake = expense_fake(Ok(access(true)));
+        fake.create_result = Err(FinanceError::Unavailable(
+            "expense create is not available on this connection".to_owned(),
+        ));
+        let draft = build_expense_new(
+            "expense", "", "", "2026-01-05", "Cafe", "RCPT-1", "Team lunch", "acct-6100", "THB",
+            "10.00", "",
+        )
+        .expect("valid expense draft");
+        let key = expense_new_key("0123456789abcdef0123456789abcdef").expect("expense key");
+        assert_eq!(
+            run(create_expense_new(&fake, &draft, &key)),
+            Err(FinanceError::Unavailable(
+                "expense create is not available on this connection".to_owned()
+            ))
+        );
+        assert_eq!(fake.seen_calls(), vec!["create_expense"]);
+    }
+
+    #[test]
+    fn expense_new_not_submitted_matches_only_preflight_default() {
+        assert!(expense_new_not_submitted(
+            "expense create is not available on this connection"
+        ));
+        assert!(!expense_new_not_submitted(
+            "expense create is not available on this connection; outcome unknown"
+        ));
+        assert!(!expense_new_not_submitted(
+            "transport failed; expense create outcome unknown; retry with the same idempotency key"
+        ));
+        assert!(!expense_new_not_submitted("malformed created expense"));
+        assert!(!expense_new_not_submitted("work context changed (WORK_CONTEXT_CHANGED): reload before reading or writing"));
+    }
+
+    #[test]
+    fn expense_new_held_uncertain_excludes_preflight_and_stale_keys() {
+        let draft = build_expense_new(
+            "expense", "", "", "2026-01-05", "Cafe", "RCPT-1", "Team lunch", "acct-6100", "THB",
+            "10.00", "",
+        )
+        .expect("valid expense draft");
+        let held = PreparedExpenseNew {
+            draft,
+            key: "finance-expense-create-key".to_owned(),
+        };
+        let preflight = (
+            held.key.clone(),
+            FinanceError::Unavailable(
+                "expense create is not available on this connection".to_owned(),
+            ),
+        );
+        assert!(!held_expense_new_uncertain(Some(&held), Some(&preflight)));
+        let transport = (
+            held.key.clone(),
+            FinanceError::Unavailable(
+                "transport failed; expense create outcome unknown; retry with the same idempotency key"
+                    .to_owned(),
+            ),
+        );
+        assert!(held_expense_new_uncertain(Some(&held), Some(&transport)));
+        let other_key = (
+            "another-key".to_owned(),
+            FinanceError::Unavailable("transport failed".to_owned()),
+        );
+        assert!(!held_expense_new_uncertain(Some(&held), Some(&other_key)));
+        let definite = (
+            held.key.clone(),
+            FinanceError::Invalid("amount is required".to_owned()),
+        );
+        assert!(!held_expense_new_uncertain(Some(&held), Some(&definite)));
+        assert!(uncertain_expense_new_line(&held).contains("same reference"));
+    }
+
+    #[test]
+    fn expense_new_definite_resend_clears_uncertain_latch() {
+        let draft = build_expense_new(
+            "expense", "", "", "2026-01-05", "Cafe", "RCPT-1", "Team lunch", "acct-6100", "THB",
+            "10.00", "",
+        )
+        .expect("valid expense draft");
+        let held = PreparedExpenseNew {
+            draft,
+            key: "finance-expense-create-key".to_owned(),
+        };
+        let transport = FinanceError::Unavailable(
+            "transport failed; expense create outcome unknown; retry with the same idempotency key"
+                .to_owned(),
+        );
+        let mut latched = expense_new_latched_after_error(&transport);
+        let mut failed = Some((held.key.clone(), transport));
+        assert!(latched);
+        assert!(latched || held_expense_new_uncertain(Some(&held), failed.as_ref()));
+        assert!(!(failed.is_some()
+            && !(latched || held_expense_new_uncertain(Some(&held), failed.as_ref()))));
+        for definite in [
+            FinanceError::Invalid("amount is required".to_owned()),
+            FinanceError::Forbidden("cannot create expenses".to_owned()),
+            FinanceError::Unavailable(
+                "expense create is not available on this connection".to_owned(),
+            ),
+        ] {
+            latched = expense_new_latched_after_error(&definite);
+            failed = Some((held.key.clone(), definite));
+            let uncertain = latched || held_expense_new_uncertain(Some(&held), failed.as_ref());
+            assert!(!latched);
+            assert!(!uncertain);
+            assert!(failed.is_some() && !uncertain);
+        }
+        let transport_again = FinanceError::Unavailable("transport failed".to_owned());
+        assert!(expense_new_latched_after_error(&transport_again));
+    }
+
+    #[test]
+    fn expense_new_receipt_requires_draft_status() {
+        let created = CreatedExpense {
+            id: "expense-1".to_owned(),
+            status: "draft".to_owned(),
+            stage: Some("draft".to_owned()),
+            version: 1,
+        };
+        assert_eq!(expense_new_receipt(created.clone()), Some(created.clone()));
+        let posted = CreatedExpense {
+            status: "posted".to_owned(),
+            ..created
+        };
+        assert_eq!(expense_new_receipt(posted), None);
+    }
+
+    #[test]
+    fn aging_bucket_denial_matches_read_access_and_section_guard() {
+        let mut denied = Access::none();
+        denied.read = false;
+        assert_eq!(
+            aging_bucket_denied_note(&denied).as_deref(),
+            Some("Your role cannot view aging buckets.")
+        );
+        denied.read = true;
+        assert_eq!(aging_bucket_denied_note(&denied), None);
+        assert!(AGING_BUCKET_UNAVAILABLE.contains("Nothing was loaded"));
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("history")), None);
+    }
+
+    #[test]
+    fn group_source_denial_matches_read_access_and_section_guard() {
+        let mut denied = Access::none();
+        denied.read = false;
+        assert_eq!(
+            group_source_denied_note(&denied).as_deref(),
+            Some("Your role cannot view retained group journals.")
+        );
+        denied.read = true;
+        assert_eq!(group_source_denied_note(&denied), None);
+        assert!(GROUP_SOURCE_UNAVAILABLE.contains("Nothing was loaded"));
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("history")), None);
+    }
+
+    #[test]
+    fn statement_source_denial_matches_read_access_package_and_section_guard() {
+        let mut denied = Access::none();
+        denied.read = false;
+        assert_eq!(
+            statement_source_denied_note(&denied).as_deref(),
+            Some("Your role cannot view statement source accounts.")
+        );
+        denied.read = true;
+        assert_eq!(statement_source_denied_note(&denied), None);
+        assert!(STATEMENT_SOURCE_UNAVAILABLE.contains("Nothing was loaded"));
+        assert_eq!(record_section(None), Some("overview"));
+        assert_eq!(record_section(Some("overview")), Some("overview"));
+        assert_eq!(record_section(Some("history")), None);
+        let package = StatementPackage {
+            id: "package-1".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-03-31".to_owned(),
+            comparative_start_date: "2025-01-01".to_owned(),
+            comparative_end_date: "2025-03-31".to_owned(),
+            edition: 2,
+            previous_package_id: None,
+            status: "approved".to_owned(),
+            version: 1,
+            prepared_by: "user-1".to_owned(),
+        };
+        let packages = std::slice::from_ref(&package);
+        assert_eq!(
+            statement_source_package(packages, " package-1 ").map(|found| found.id.as_str()),
+            Some("package-1")
+        );
+        assert_eq!(statement_source_package(packages, "package-2"), None);
+        assert_eq!(statement_source_package(packages, "  "), None);
+    }
 }

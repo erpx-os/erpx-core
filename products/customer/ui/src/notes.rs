@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::port::{CustomerError, CustomerPort, stale_org_error};
 use crate::screens::{
-    View, error_line, fail_block, mint_key, org_changed, retryable, view,
+    View, error_line, fail_block, mint_key, org_changed, retryable, scoped_stamp, view,
 };
 use crate::tickets::format_day;
 
@@ -909,19 +909,20 @@ fn local_change_view(
 
 #[allow(non_snake_case)]
 pub fn CustomerNotes(port: Arc<dyn CustomerPort>, customer_id: String) -> Element {
+    let scope = use_signal(|| (port.clone(), scoped_stamp(&port)));
     let want = customer_id.clone();
-    let load_port = port.clone();
     let load = use_resource(move || {
-        let p = load_port.clone();
         let want = want.clone();
         async move {
+            let (p, stamp) = scope.read().clone();
             let org = p.active_organization();
             let outcome = p.list_notes(&want).await;
-            if org_changed(&org, &p.active_organization()) {
+            let outcome = if org_changed(&org, &p.active_organization()) {
                 Err(stale_org_error())
             } else {
                 outcome
-            }
+            };
+            (stamp, outcome)
         }
     });
     let mut create_intent = use_signal(|| None::<NoteCreateIntent>);
@@ -975,6 +976,30 @@ pub fn CustomerNotes(port: Arc<dyn CustomerPort>, customer_id: String) -> Elemen
     let got = load.read();
     let got_create = create_submit.read();
     let got_change = change_submit.read();
+    {
+        let current_stamp = scoped_stamp(&port);
+        let seen_scope = scope.read().clone();
+        if !Arc::ptr_eq(&seen_scope.0, &port) || seen_scope.1 != current_stamp {
+            let mut next_scope = scope;
+            *next_scope.write() = (port.clone(), current_stamp);
+            let mut next_create_intent = create_intent;
+            next_create_intent.set(None);
+            let mut next_create_local = create_local;
+            next_create_local.set(None);
+            let mut next_change_intent = change_intent;
+            next_change_intent.set(None);
+            let mut next_change_local = change_local;
+            next_change_local.set(None);
+            let mut next_open_note = open_note;
+            next_open_note.set(None);
+            let mut next_open_history = open_history;
+            next_open_history.set(None);
+        }
+    }
+    let fresh_load = match (*got).as_ref() {
+        Some((seen_stamp, outcome)) if *seen_stamp == scoped_stamp(&port) => Some(outcome),
+        _ => None,
+    };
     let retry_load = Callback::new(move |_: ()| {
         let mut r = load;
         r.restart();
@@ -1000,7 +1025,7 @@ pub fn CustomerNotes(port: Arc<dyn CustomerPort>, customer_id: String) -> Elemen
         let mut h = change_submit;
         h.restart();
     });
-    match view((*got).as_ref()) {
+    match view(fresh_load) {
         View::Wait => rsx! {
             div { class: "cus-notes",
                 p { class: "cus-muted", "Loading contact notes…" }

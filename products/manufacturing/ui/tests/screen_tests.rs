@@ -28,12 +28,15 @@ use erpx_manufacturing_product_ui::screens::{
     draft_material_allocations, draft_output_allocations, draft_posting, draft_prep_account,
     draft_prep_chart, draft_prep_decision, draft_prep_period, draft_prep_profile, draft_prep_rate,
     draft_prepare, draft_report, draft_resource, draft_spec, error_line, existing_account_name,
-    existing_note, existing_receipt_ok, find_order, find_resource, find_scenario, find_spec,
+    existing_note, existing_receipt_ok, find_order, find_recommendation, find_resource,
+    find_scenario, find_spec,
     initial_action_label, initial_actions, initial_decide_receipt_ok, initial_expected_status,
     initial_flow_receipt_ok, initial_master_receipt_ok, initial_note, initial_prepare_note,
     initial_prepare_receipt_ok, open_order_count, order_access_ok, order_action_label,
     order_actions, order_actions_for, order_current, order_event_rows, order_expected_status,
-    order_note, order_rows, pick_order, pick_resource, pick_scenario, pick_spec,
+    order_note, order_record_denied, order_record_matches, order_rows, pick_order,
+    pick_recommendation, pick_resource, pick_scenario,
+    pick_spec,
     posting_account_name, posting_config_value, posting_note, posting_options, posting_receipt_ok,
     prep_note, prep_receipt_ok, profile_decision_actions, profile_options, profiles_note,
     proposed_count, qty, qty_text_ok, reason_ok, rec_review_actions, rec_review_note,
@@ -1183,6 +1186,40 @@ fn mock_scenario_recommendations_scope_to_scenario() {
 }
 
 #[test]
+fn mock_recommendation_selection_denies_foreign_and_empty_identity() {
+    let mock = Mock::sample();
+    let page = run(mock.list_scenario_recommendations("scn1")).expect("recommendation page");
+    assert_eq!(
+        pick_recommendation(&page, "rec1"),
+        Pick::Show("rec1".to_owned())
+    );
+    assert_eq!(
+        pick_recommendation(&page, "rec2"),
+        Pick::Missing("rec2".to_owned())
+    );
+    assert_eq!(
+        pick_recommendation(&page, ""),
+        Pick::Missing(String::new())
+    );
+    let found = find_recommendation(&page, "rec1").expect("scoped recommendation");
+    assert_eq!(found.scenario_id, "scn1");
+    assert!(find_recommendation(&page, "rec2").is_none());
+    let restored = run(mock.get_recommendation("rec1")).expect("recommendation read");
+    assert_eq!(
+        restored.map(|rec| (rec.id, rec.scenario_id)),
+        Some(("rec1".to_owned(), "scn1".to_owned()))
+    );
+    let empty = RecommendationPage {
+        items: Vec::new(),
+        access: Access::none(),
+    };
+    assert_eq!(
+        pick_recommendation(&empty, "rec1"),
+        Pick::Missing("rec1".to_owned())
+    );
+}
+
+#[test]
 fn empty_pages_have_no_rows() {
     let specs = SpecPage {
         items: Vec::new(),
@@ -1898,14 +1935,14 @@ fn http_record_reads_reject_mismatched_or_wrong_count_records() {
 fn http_list_order_events_rejects_foreign_order_rows() {
     let port = http(Rec::new(
         200,
-        r#"{"data":[{"id":"e1","order_id":"ord1","version":1,"action":"create","actor_id":"u1","reason":"planned","status":"planned","created_at":10}],"context":{}}"#,
+        r#"{"data":[{"id":"e1","order_id":"ord1","version":1,"action":"release","actor_id":"u1","reason":"planned","status":"planned","created_at":10}],"context":{}}"#,
     ));
     let page = run(port.list_order_events("ord1")).expect("matching order events");
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].order_id, "ord1");
     let port = http(Rec::new(
         200,
-        r#"{"data":[{"id":"e1","order_id":"ord2","version":1,"action":"create","actor_id":"u1","reason":"planned","status":"planned","created_at":10}],"context":{}}"#,
+        r#"{"data":[{"id":"e1","order_id":"ord2","version":1,"action":"release","actor_id":"u1","reason":"planned","status":"planned","created_at":10}],"context":{}}"#,
     ));
     let err = run(port.list_order_events("ord1")).expect_err("foreign order event must fail");
     assert_eq!(
@@ -2177,7 +2214,7 @@ fn totals_and_order_event_helpers_use_loaded_rows() {
 fn http_create_and_calculate_post_real_commands() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"id":"spec9","status":"draft","version":1},"context":{}}"#,
+        r#"{"data":{"id":"mfg-spec-key-create-0001","status":"draft","version":1},"context":{}}"#,
     );
     let port = http(rec.clone());
     let draft = CreateSpec {
@@ -2199,7 +2236,7 @@ fn http_create_and_calculate_post_real_commands() {
         }],
     };
     let done = run(port.create_spec(&draft, "key-create-0001")).expect("create spec");
-    assert_eq!(done.id, "spec9");
+    assert_eq!(done.id, "mfg-spec-key-create-0001");
     assert_eq!(done.status, "draft");
     assert_eq!(done.version, 1);
     let calls = rec.calls();
@@ -2219,7 +2256,7 @@ fn http_create_and_calculate_post_real_commands() {
     assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
     let rec = Rec::new(
         200,
-        r#"{"data":{"id":"scn9","recommendationId":"rec9","status":"calculated","version":1,"feasibleDate":"2026-08-20","requiredMinutes":300,"shortages":[{"id":"x1"}]},"context":{}}"#,
+        r#"{"data":{"id":"plan-key-calc-00001","recommendationId":"plan-recommendation-key-calc-00001","status":"calculated","version":1,"feasibleDate":"2026-08-20","requiredMinutes":300,"shortages":[{"id":"x1"}]},"context":{}}"#,
     );
     let port = http(rec.clone());
     let calc = CalculateScenario {
@@ -2232,8 +2269,8 @@ fn http_create_and_calculate_post_real_commands() {
         capacity_minutes: 480,
     };
     let done = run(port.calculate_scenario(&calc, "key-calc-00001")).expect("calculate");
-    assert_eq!(done.id, "scn9");
-    assert_eq!(done.recommendation_id, "rec9");
+    assert_eq!(done.id, "plan-key-calc-00001");
+    assert_eq!(done.recommendation_id, "plan-recommendation-key-calc-00001");
     assert_eq!(done.shortage_count, 1);
     assert_eq!(done.required_minutes, 300);
     let calls = rec.calls();
@@ -2460,6 +2497,164 @@ fn http_contexts_do_not_leak_between_ports() {
 }
 
 #[test]
+fn http_window_switch_rebinds_context_and_invalid_window_sends_nothing() {
+    let rec = Rec::new(200, r#"{"data":{"specifications":[]},"context":{}}"#);
+    let stale = || {
+        vec![
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+            ("x-erpx-workspace-branch".to_owned(), "stale-b".to_owned()),
+            ("x-erpx-workspace-department".to_owned(), "stale-d".to_owned()),
+            ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+        ]
+    };
+    let win_a = HttpManufacturingPort::new("http://127.0.0.1:4100", "acme", stale(), rec.clone())
+        .with_context(
+            Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), Some("ops".to_owned()))
+                .expect("window a context"),
+        )
+        .with_context_user("u-win-a");
+    let win_b =
+        HttpManufacturingPort::new("http://127.0.0.1:4100", "northstar", stale(), rec.clone())
+            .with_context(
+                Context::new("co2", "asg2", 8, 4, None, Some("fin".to_owned()))
+                    .expect("window b context"),
+            )
+            .with_context_user("u-win-b");
+    let invalid = HttpManufacturingPort::new("http://127.0.0.1:4100", "", stale(), rec.clone())
+        .with_context(
+            Context::new("co3", "asg3", 9, 5, Some("sin".to_owned()), Some("fin".to_owned()))
+                .expect("invalid window context"),
+        );
+    assert!(run(win_a.list_specs()).expect("window a page").items.is_empty());
+    assert!(run(win_b.list_specs()).expect("window b page").items.is_empty());
+    let err = run(invalid.list_specs()).expect_err("empty holding slug must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Invalid("holding slug is required".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 2);
+    assert!(run(win_a.list_specs()).expect("window a revisit").items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 3);
+    for (call, company, assignment, revision, version, branch, dept, user, slug) in [
+        (
+            &calls[0],
+            "co1",
+            "asg1",
+            "7",
+            "3",
+            Some("bkk"),
+            Some("ops"),
+            "u-win-a",
+            "acme",
+        ),
+        (
+            &calls[1],
+            "co2",
+            "asg2",
+            "8",
+            "4",
+            None,
+            Some("fin"),
+            "u-win-b",
+            "northstar",
+        ),
+        (
+            &calls[2],
+            "co1",
+            "asg1",
+            "7",
+            "3",
+            Some("bkk"),
+            Some("ops"),
+            "u-win-a",
+            "acme",
+        ),
+    ] {
+        assert_eq!(
+            call.1,
+            format!(
+                "http://127.0.0.1:4100/api/v1/holdings/{slug}/manufacturing/specifications"
+            )
+        );
+        assert_eq!(header(&call.2, "x-erpx-context-company"), Some(company));
+        assert_eq!(header(&call.2, "x-erpx-context-assignment"), Some(assignment));
+        assert_eq!(header(&call.2, "x-erpx-context-revision"), Some(revision));
+        assert_eq!(
+            header(&call.2, "x-erpx-context-assignment-version"),
+            Some(version)
+        );
+        assert_eq!(header(&call.2, "x-erpx-workspace-branch"), branch);
+        assert_eq!(header(&call.2, "x-erpx-workspace-department"), dept);
+        assert_eq!(
+            call.2
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                .count(),
+            1
+        );
+        assert_eq!(header(&call.2, "x-erpx-context-user"), Some(user));
+    }
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ord1","status":"reserved","version":2,"journalId":null},"context":{}}"#,
+    );
+    let win_b = HttpManufacturingPort::new("http://127.0.0.1:4100", "northstar", stale(), rec.clone())
+        .with_context(
+            Context::new("co2", "asg2", 8, 4, None, Some("fin".to_owned()))
+                .expect("window b write context"),
+        )
+        .with_context_user("u-win-b");
+    let done = run(win_b.reserve_order(
+        "ord1",
+        1,
+        1_900_000_000_000,
+        "hold materials",
+        None,
+        "key-reserve-001",
+    ))
+    .expect("window b reserve");
+    assert_eq!(done.status, "reserved");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/production"
+    );
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""entity":"order""#));
+    assert!(calls[0].0.contains(r#""action":"reserve""#));
+    assert!(calls[0].0.contains(r#""expiresAt":1900000000000"#));
+    for (name, value) in [
+        ("x-erpx-context-company", Some("co2")),
+        ("x-erpx-context-assignment", Some("asg2")),
+        ("x-erpx-context-revision", Some("8")),
+        ("x-erpx-context-assignment-version", Some("4")),
+        ("x-erpx-workspace-branch", None),
+        ("x-erpx-workspace-department", Some("fin")),
+        ("x-erpx-context-user", Some("u-win-b")),
+    ] {
+        assert_eq!(
+            calls[0]
+                .2
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .count(),
+            usize::from(value.is_some()),
+            "{name} must appear exactly once or not at all"
+        );
+        assert_eq!(header(&calls[0].2, name), value, "{name} scope value");
+    }
+    assert!(
+        !calls[0]
+            .2
+            .iter()
+            .any(|(_, value)| matches!(value.as_str(), "stale" | "stale-b" | "stale-d" | "stale-user")),
+        "no stale window header may leak into the reserve post"
+    );
+}
+
+#[test]
 fn http_context_user_stamp_reaches_specs_get_and_reserve_post_once() {
     let rec = Rec::new(200, r#"{"data":{"specifications":[]},"context":{}}"#);
     let port = HttpManufacturingPort::new(
@@ -2524,6 +2719,41 @@ fn http_context_user_stamp_reaches_specs_get_and_reserve_post_once() {
     );
     assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u-1"));
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production"
+    );
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""entity":"order""#));
+    assert!(calls[0].0.contains(r#""action":"reserve""#));
+    assert!(calls[0].0.contains(r#""expiresAt":1900000000000"#));
+    for (name, value) in [
+        ("x-erpx-context-company", Some("co1")),
+        ("x-erpx-context-assignment", Some("asg1")),
+        ("x-erpx-context-revision", Some("7")),
+        ("x-erpx-context-assignment-version", Some("3")),
+        ("x-erpx-workspace-branch", Some("bkk")),
+        ("x-erpx-workspace-department", None),
+        ("x-erpx-context-user", Some("u-1")),
+    ] {
+        assert_eq!(
+            calls[0]
+                .2
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .count(),
+            usize::from(value.is_some()),
+            "{name} must appear exactly once or not at all"
+        );
+        assert_eq!(header(&calls[0].2, name), value, "{name} scope value");
+    }
+    assert!(
+        !calls[0]
+            .2
+            .iter()
+            .any(|(_, value)| value == "stale-user"),
+        "no stale user header may leak into the reserve post"
+    );
     let rec = Rec::new(200, r#"{"data":{"specifications":[]},"context":{}}"#);
     let port = HttpManufacturingPort::new(
         "http://127.0.0.1:4100",
@@ -2537,9 +2767,158 @@ fn http_context_user_stamp_reaches_specs_get_and_reserve_post_once() {
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(
-        header(&calls[0].2, "x-erpx-context-user"),
-        Some("stale-user")
+        calls[0]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .count(),
+        0
     );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), None);
+    assert!(
+        !calls[0]
+            .2
+            .iter()
+            .any(|(_, value)| value == "stale-user"),
+        "stale user must be removed when no valid replacement is stamped"
+    );
+}
+
+#[test]
+fn http_mixed_case_stale_context_user_absent_without_valid_replacement() {
+    let empty = r#"{"data":{"specifications":[]},"context":{}}"#;
+    let replacements: [Option<String>; 5] = [
+        None,
+        Some(String::new()),
+        Some("bad\tuser".to_owned()),
+        Some("usér".to_owned()),
+        Some("a".repeat(257)),
+    ];
+    for replacement in replacements {
+        let rec = Rec::new(200, empty);
+        let mut port = HttpManufacturingPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("X-ErpX-ConText-User".to_owned(), "stale-user".to_owned())],
+            rec.clone(),
+        )
+        .with_context(ctx());
+        if let Some(user) = replacement {
+            port = port.with_context_user(user);
+        }
+        assert!(run(port.list_specs()).expect("page").items.is_empty());
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0]
+                .2
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                .count(),
+            0
+        );
+        assert_eq!(header(&calls[0].2, "x-erpx-context-user"), None);
+    }
+    let rec = Rec::new(200, empty);
+    let port = HttpManufacturingPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("X-ErpX-ConText-User".to_owned(), "stale-user".to_owned())],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u-fresh");
+    assert!(run(port.list_specs()).expect("page").items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .count(),
+        1
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u-fresh"));
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ord1","status":"reserved","version":2,"journalId":null},"context":{}}"#,
+    );
+    let port = HttpManufacturingPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("X-ErpX-ConText-User".to_owned(), "stale-user".to_owned())],
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("u-fresh");
+    let done = run(port.reserve_order(
+        "ord1",
+        1,
+        1_900_000_000_000,
+        "hold materials",
+        None,
+        "key-reserve-001",
+    ))
+    .expect("reserve order");
+    assert_eq!(done.status, "reserved");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .count(),
+        1
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), Some("u-fresh"));
+}
+
+#[test]
+fn http_sequential_user_switch_invalid_clears_then_valid_c_once() {
+    let rec = Rec::new(200, r#"{"data":{"specifications":[]},"context":{}}"#);
+    let port = HttpManufacturingPort::new("http://127.0.0.1:4100", "acme", vec![], rec.clone())
+        .with_context(ctx())
+        .with_context_user("actor-a")
+        .with_context_user("bad\tuser");
+    assert!(
+        run(port.list_specs())
+            .expect("page after invalid switch")
+            .items
+            .is_empty()
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .count(),
+        0
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-user"), None);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let port = port.with_context_user("actor-c");
+    assert!(
+        run(port.list_specs())
+            .expect("page after valid switch")
+            .items
+            .is_empty()
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[1]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .count(),
+        1
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-context-user"), Some("actor-c"));
+    assert_eq!(header(&calls[1].2, "x-erpx-context-company"), Some("co1"));
 }
 
 #[test]
@@ -2745,6 +3124,31 @@ fn http_order_execution_receipts_bind_status_version_and_id() {
     let err = run(port.pass_qc_order("ord1", 4, "qc passed", None, &[], "key-passqc-0002"))
         .expect_err("denied pass must fail");
     assert_eq!(err, ManufacturingError::Forbidden);
+}
+
+#[test]
+fn http_reserve_order_rejects_stale_version_response() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ord1","status":"reserved","version":1,"journalId":null},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.reserve_order(
+        "ord1",
+        1,
+        1_900_000_000_000,
+        "hold materials",
+        None,
+        "key-reserve-9001",
+    ))
+    .expect_err("stale version must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable(
+            "work order command result does not match the submitted change".to_owned()
+        )
+    );
+    assert_eq!(rec.calls().len(), 1);
 }
 
 #[test]
@@ -3253,9 +3657,9 @@ fn out_allocs() -> Vec<OutputAllocation> {
 #[test]
 fn http_create_spec_write_paths() {
     let draft = spec_draft();
-    let (port, rec) = ok_port(r#"{"data":{"id":"spec9","status":"draft","version":1},"context":{}}"#);
+    let (port, rec) = ok_port(r#"{"data":{"id":"mfg-spec-key-create-1001","status":"draft","version":1},"context":{}}"#);
     let done = run(port.create_spec(&draft, "key-create-1001")).expect("create spec");
-    assert_eq!(done.id, "spec9");
+    assert_eq!(done.id, "mfg-spec-key-create-1001");
     assert_eq!(done.status, "draft");
     assert_eq!(done.version, 1);
     let calls = rec.calls();
@@ -3393,11 +3797,11 @@ fn http_review_spec_write_paths() {
 fn http_calculate_scenario_write_paths() {
     let calc = calc_draft();
     let (port, rec) = ok_port(
-        r#"{"data":{"id":"scn9","recommendationId":"rec9","status":"calculated","version":1,"feasibleDate":"2026-08-20","requiredMinutes":300,"shortages":[{"id":"x1"},{"id":"x2"}]},"context":{}}"#,
+        r#"{"data":{"id":"plan-key-calc-1001","recommendationId":"plan-recommendation-key-calc-1001","status":"calculated","version":1,"feasibleDate":"2026-08-20","requiredMinutes":300,"shortages":[{"id":"x1"},{"id":"x2"}]},"context":{}}"#,
     );
     let done = run(port.calculate_scenario(&calc, "key-calc-1001")).expect("calculate scenario");
-    assert_eq!(done.id, "scn9");
-    assert_eq!(done.recommendation_id, "rec9");
+    assert_eq!(done.id, "plan-key-calc-1001");
+    assert_eq!(done.recommendation_id, "plan-recommendation-key-calc-1001");
     assert_eq!(done.status, "calculated");
     assert_eq!(done.version, 1);
     assert_eq!(done.feasible_date, "2026-08-20");
@@ -3578,6 +3982,30 @@ fn http_review_recommendation_write_paths() {
         ManufacturingError::Invalid("choose approve or reject".to_owned())
     );
     assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_review_recommendation_denies_foreign_scoped_reply() {
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"rec2","status":"approved","version":2,"orderId":"ord9"},"context":{}}"#,
+    );
+    let err = run(port.review_recommendation("rec1", "approve", 1, "checked plan", "key-rec-2001"))
+        .expect_err("foreign recommendation reply must be denied");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable(
+            "recommendation command result does not match the submitted change".to_owned()
+        )
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.starts_with("POST "));
+    assert!(calls[0].0.contains(r#""expectedVersion":1"#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/planning/recommendations/rec1"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-rec-2001"));
 }
 
 #[test]
@@ -4649,6 +5077,40 @@ fn http_order_reads_validation_stays_local() {
         ManufacturingError::Invalid("holding slug is required".to_owned())
     );
     assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn order_record_view_exposes_only_the_routed_order_in_scope() {
+    let mock = Mock::sample();
+    let loaded = run(mock.get_order("ord1"))
+        .expect("order read")
+        .expect("routed order present");
+    assert!(order_record_matches(Some(loaded.id.as_str()), "ord1"));
+    let stale = run(mock.get_order("ord2"))
+        .expect("previous order read")
+        .expect("previous order present");
+    assert!(!order_record_matches(Some(stale.id.as_str()), "ord1"));
+    assert!(!order_record_matches(Some(loaded.id.as_str()), ""));
+    let missing = run(mock.get_order("gone")).expect("missing read");
+    assert!(!order_record_matches(
+        missing.as_ref().map(|order| order.id.as_str()),
+        "ord1"
+    ));
+    let denied_port = http(Rec::new(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+    ));
+    let denied = run(denied_port.get_order("ord1")).expect_err("403 order read must fail");
+    assert!(order_record_denied(&denied));
+    let expired_port = http(Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
+    ));
+    let expired = run(expired_port.get_order("ord1")).expect_err("401 order read must fail");
+    assert!(!order_record_denied(&expired));
+    let down_port = http(Rec::down("connection refused"));
+    let down = run(down_port.get_order("ord1")).expect_err("down order read must fail");
+    assert!(!order_record_denied(&down));
 }
 
 fn posting_data(key: &str) -> String {

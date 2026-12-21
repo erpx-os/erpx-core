@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use erpx_client::wire::{error_fields, escape, valid_command_key};
-use erpx_client::{Context, Transport};
+use erpx_client::wire::{data_envelope, error_fields, escape, text_of, valid_command_key};
+use erpx_client::{Context, ContextIdentity, Transport, slug};
 use serde_json::{Value, json};
 
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
@@ -117,12 +117,8 @@ fn scalars(value: &str) -> usize {
     value.chars().count()
 }
 
-pub fn valid_slug(slug: &str) -> bool {
-    !slug.is_empty()
-        && scalars(slug) <= 128
-        && slug.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
-        })
+pub fn valid_slug(value: &str) -> bool {
+    slug(value)
 }
 
 pub fn valid_id(value: &str) -> bool {
@@ -571,6 +567,10 @@ impl ReleaseInput {
 }
 
 pub trait QualityPort: Send + Sync {
+    fn scope_stamp(&self) -> String {
+        String::new()
+    }
+
     fn workspace(&self, config: &Config) -> Result<Workspace, QualityError>;
     fn detail(&self, config: &Config, hold_id: &str) -> Result<Detail, QualityError>;
     fn inspect(
@@ -589,13 +589,22 @@ pub trait QualityPort: Send + Sync {
     ) -> Result<ReleaseReceipt, QualityError>;
 }
 
-const CTX_HEADERS: [&str; 6] = [
-    "x-erpx-context-company",
-    "x-erpx-context-assignment",
-    "x-erpx-context-revision",
-    "x-erpx-context-assignment-version",
-    "x-erpx-workspace-branch",
-    "x-erpx-workspace-department",
+const STALE_HEADERS: [&str; 15] = [
+    "x-erpx-context-branch",
+    "x-erpx-context-department",
+    "x-erpx-context-branch-id",
+    "x-erpx-context-department-id",
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
+    "x-erpx-context-role",
+    "x-erpx-context-roles",
+    "x-erpx-context-permissions",
+    "x-erpx-context-actor",
+    "x-erpx-requested-company",
+    "x-erpx-context-holding",
+    "x-erpx-context-session",
+    "x-erpx-context-expires-at",
 ];
 
 pub struct HttpQualityPort<T: Transport> {
@@ -627,12 +636,10 @@ impl<T: Transport> HttpQualityPort<T> {
 
     pub fn with_context_user(mut self, user_id: impl Into<String>) -> Self {
         let user_id = user_id.into();
-        if !user_id.is_empty()
+        self.context_user = (!user_id.is_empty()
             && user_id.len() <= 256
-            && user_id.chars().all(|ch| (' '..='~').contains(&ch))
-        {
-            self.context_user = Some(user_id);
-        }
+            && user_id.chars().all(|ch| (' '..='~').contains(&ch)))
+            .then_some(user_id);
         self
     }
 
@@ -645,12 +652,11 @@ impl<T: Transport> HttpQualityPort<T> {
         )
     }
 
-    fn send_headers(
-        &self,
-        config: &Config,
-        for_write: bool,
-        key: Option<&str>,
-    ) -> Vec<(String, String)> {
+    fn company_id(&self) -> Option<&str> {
+        self.context.as_ref().map(|context| context.company())
+    }
+
+    fn effective_headers(&self) -> Vec<(String, String)> {
         let reserved = [
             "accept",
             "cache-control",
@@ -659,43 +665,33 @@ impl<T: Transport> HttpQualityPort<T> {
             "content-type",
             "idempotency-key",
         ];
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !reserved.iter().any(|seen| seen.eq_ignore_ascii_case(name))
-                    && !CTX_HEADERS
-                        .iter()
-                        .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
+        let mut out = erpx_client::legal_wire::scoped_headers(
+            &self.headers,
+            self.context.as_ref(),
+            self.context_user.as_deref(),
+        );
+        out.retain(|(name, _)| {
+            !reserved
+                .iter()
+                .any(|seen| seen.eq_ignore_ascii_case(name))
+                && !STALE_HEADERS
+                    .iter()
+                    .any(|seen| seen.eq_ignore_ascii_case(name))
+        });
+        out
+    }
+
+    fn send_headers(
+        &self,
+        config: &Config,
+        for_write: bool,
+        key: Option<&str>,
+    ) -> Vec<(String, String)> {
+        let mut out = self.effective_headers();
         out.push(("accept".to_owned(), "application/json".to_owned()));
         out.push(("cache-control".to_owned(), "no-cache".to_owned()));
         if let Some(host) = config.host_header() {
             out.push(("host".to_owned(), host));
-        }
-        if let Some(context) = &self.context {
-            out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
-            out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((
-                CTX_HEADERS[2].to_owned(),
-                context.revision().to_string(),
-            ));
-            out.push((
-                CTX_HEADERS[3].to_owned(),
-                context.assignment_version().to_string(),
-            ));
-            if let Some(branch) = context.branch() {
-                out.push((CTX_HEADERS[4].to_owned(), branch.to_owned()));
-            }
-            if let Some(department) = context.department() {
-                out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
-            }
-        }
-        if let Some(user_id) = &self.context_user {
-            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
-            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
         }
         if for_write {
             if let Some(origin) = &config.origin {
@@ -728,11 +724,7 @@ fn map_status(status: u16, body: &str) -> QualityError {
 }
 
 fn data_of(body: &str) -> Result<Value, QualityError> {
-    let root: Value =
-        serde_json::from_str(body).map_err(|_| unavailable("invalid quality response"))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| unavailable("invalid quality response"))
+    data_envelope(body).map_err(|_| unavailable("invalid quality response"))
 }
 
 fn bad() -> QualityError {
@@ -740,10 +732,7 @@ fn bad() -> QualityError {
 }
 
 fn req_text(row: &Value, key: &str, max: usize) -> Result<String, QualityError> {
-    let text = row
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(bad)?;
+    let text = text_of(row, key).ok_or_else(bad)?;
     if scalars(text) > MAX_TEXT || scalars(text) > max {
         return Err(bad());
     }
@@ -830,7 +819,11 @@ fn parse_decision(row: &Value) -> Result<Decision, QualityError> {
     })
 }
 
-fn parse_hold(row: &Value) -> Result<Hold, QualityError> {
+fn parse_hold(row: &Value, company: Option<&str>) -> Result<Hold, QualityError> {
+    let company_id = req_id(row, "companyId")?;
+    if company.is_some_and(|wanted| wanted != company_id) {
+        return Err(bad());
+    }
     let status = req_text(row, "status", 40)?;
     if !hold_status(&status) {
         return Err(bad());
@@ -975,12 +968,12 @@ fn parse_measurement(row: &Value) -> Result<Measurement, QualityError> {
     })
 }
 
-fn parse_workspace(body: &str) -> Result<Workspace, QualityError> {
+fn parse_workspace(body: &str, company: Option<&str>) -> Result<Workspace, QualityError> {
     let data = data_of(body)?;
     Ok(Workspace {
         holds: rows(&data, "holds")?
             .iter()
-            .map(parse_hold)
+            .map(|row| parse_hold(row, company))
             .collect::<Result<Vec<_>, _>>()?,
         stock: rows(&data, "stock")?
             .iter()
@@ -1007,11 +1000,11 @@ fn parse_workspace(body: &str) -> Result<Workspace, QualityError> {
     })
 }
 
-fn parse_detail(body: &str) -> Result<Detail, QualityError> {
+fn parse_detail(body: &str, company: Option<&str>) -> Result<Detail, QualityError> {
     let data = data_of(body)?;
     let hold_row = data.get("hold").ok_or_else(bad)?;
     Ok(Detail {
-        hold: parse_hold(hold_row)?,
+        hold: parse_hold(hold_row, company)?,
         inspections: rows(&data, "inspections")?
             .iter()
             .map(parse_inspection)
@@ -1027,35 +1020,67 @@ fn parse_detail(body: &str) -> Result<Detail, QualityError> {
     })
 }
 
-fn parse_inspection_receipt(body: &str) -> Result<InspectionReceipt, QualityError> {
+fn parse_inspection_receipt(
+    body: &str,
+    hold_id: &str,
+    expected_version: i64,
+    want_result: Option<&str>,
+) -> Result<InspectionReceipt, QualityError> {
     let data = data_of(body)?;
+    let id = req_id(&data, "id")?;
     let status = req_text(&data, "status", 40)?;
     let result = req_text(&data, "result", 10)?;
-    if !hold_status(&status) || (result != "pass" && result != "fail") {
+    let version = req_num(&data, "version", 1)?;
+    let want_status = match result.as_str() {
+        "pass" => "awaiting_release",
+        "fail" => "held",
+        _ => return Err(bad()),
+    };
+    if id != hold_id
+        || status != want_status
+        || want_result.is_some_and(|want| want != result)
+        || expected_version.checked_add(1) != Some(version)
+    {
         return Err(bad());
     }
     Ok(InspectionReceipt {
-        id: req_id(&data, "id")?,
+        id,
         status,
         result,
-        version: req_num(&data, "version", 1)?,
+        version,
     })
 }
 
-fn parse_release_receipt(body: &str) -> Result<ReleaseReceipt, QualityError> {
+fn parse_release_receipt(
+    body: &str,
+    hold_id: &str,
+    expected_version: i64,
+) -> Result<ReleaseReceipt, QualityError> {
     let data = data_of(body)?;
+    let id = req_id(&data, "id")?;
     let status = req_text(&data, "status", 40)?;
-    if !hold_status(&status) {
+    let version = req_num(&data, "version", 1)?;
+    if id != hold_id
+        || status != "released"
+        || expected_version.checked_add(1) != Some(version)
+    {
         return Err(bad());
     }
     Ok(ReleaseReceipt {
-        id: req_id(&data, "id")?,
+        id,
         status,
-        version: req_num(&data, "version", 1)?,
+        version,
     })
 }
 
 impl<T: Transport + Send + Sync> QualityPort for HttpQualityPort<T> {
+    fn scope_stamp(&self) -> String {
+        ContextIdentity::stamp_with_selector(
+            &ContextIdentity::stamp_with_user(&self.context, self.context_user.as_deref()),
+            &self.effective_headers(),
+        )
+    }
+
     fn workspace(&self, config: &Config) -> Result<Workspace, QualityError> {
         config.checked(false)?;
         let reply = self
@@ -1065,7 +1090,7 @@ impl<T: Transport + Send + Sync> QualityPort for HttpQualityPort<T> {
         if !(200..300).contains(&reply.status) {
             return Err(map_status(reply.status, &reply.body));
         }
-        parse_workspace(&reply.body)
+        parse_workspace(&reply.body, self.company_id())
     }
 
     fn detail(&self, config: &Config, hold_id: &str) -> Result<Detail, QualityError> {
@@ -1085,7 +1110,7 @@ impl<T: Transport + Send + Sync> QualityPort for HttpQualityPort<T> {
         if !(200..300).contains(&reply.status) {
             return Err(map_status(reply.status, &reply.body));
         }
-        let detail = parse_detail(&reply.body)?;
+        let detail = parse_detail(&reply.body, self.company_id())?;
         if detail.hold.id != hold_id {
             return Err(bad());
         }
@@ -1137,7 +1162,12 @@ impl<T: Transport + Send + Sync> QualityPort for HttpQualityPort<T> {
         if !(200..300).contains(&reply.status) {
             return Err(map_status(reply.status, &reply.body));
         }
-        parse_inspection_receipt(&reply.body)
+        parse_inspection_receipt(
+            &reply.body,
+            hold_id,
+            input.expected_version,
+            input.result.as_deref(),
+        )
     }
 
     fn release(
@@ -1174,7 +1204,7 @@ impl<T: Transport + Send + Sync> QualityPort for HttpQualityPort<T> {
         if !(200..300).contains(&reply.status) {
             return Err(map_status(reply.status, &reply.body));
         }
-        parse_release_receipt(&reply.body)
+        parse_release_receipt(&reply.body, hold_id, input.expected_version)
     }
 }
 
@@ -1547,6 +1577,42 @@ mod tests {
     }
 
     #[test]
+    fn hold_from_other_company_is_rejected_after_switch() {
+        fn context(company: &str) -> erpx_client::Context {
+            erpx_client::Context::new(company, "asg-1", 7, 3, Some("bkk".to_owned()), None)
+                .expect("context")
+        }
+        let rec = Rec::new(vec![Ok((200, workspace_body()))]);
+        let error = HttpQualityPort::new(rec.clone())
+            .with_context(context("co-2"))
+            .workspace(&config())
+            .unwrap_err();
+        assert!(matches!(error, QualityError::Unavailable(_)), "{error:?}");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(header(&calls[0], "x-erpx-context-company"), Some("co-2"));
+        let rec = Rec::new(vec![Ok((200, detail_body()))]);
+        let error = HttpQualityPort::new(rec)
+            .with_context(context("co-2"))
+            .detail(&config(), "hold-1")
+            .unwrap_err();
+        assert!(matches!(error, QualityError::Unavailable(_)), "{error:?}");
+        let rec = Rec::new(vec![Ok((200, detail_body()))]);
+        let detail = HttpQualityPort::new(rec)
+            .with_context(context("co-1"))
+            .detail(&config(), "hold-1")
+            .expect("detail");
+        assert_eq!(detail.hold.id, "hold-1");
+        let mut body: Value = serde_json::from_str(&workspace_body()).unwrap();
+        body["data"]["holds"][0].as_object_mut().unwrap().remove("companyId");
+        let rec = Rec::new(vec![Ok((200, body.to_string()))]);
+        let error = HttpQualityPort::new(rec)
+            .workspace(&config())
+            .unwrap_err();
+        assert!(matches!(error, QualityError::Unavailable(_)), "{error:?}");
+    }
+
+    #[test]
     fn inspect_posts_measurements_without_result_and_with_key() {
         let rec = Rec::new(vec![Ok((
             200,
@@ -1724,6 +1790,80 @@ mod tests {
     }
 
     #[test]
+    fn inspect_receipt_mismatch_is_unavailable_not_recorded() {
+        let explicit = InspectionInput {
+            expected_version: 3,
+            evidence: "Visual inspection evidence".into(),
+            result: Some("fail".into()),
+            measurements: vec![],
+        };
+        let cases: Vec<(Value, InspectionInput)> = vec![
+            (
+                json!({"data": {"id": "hold-2", "status": "awaiting_release", "result": "pass", "version": 4}}),
+                inspection_input(),
+            ),
+            (
+                json!({"data": {"id": "hold-1", "status": "awaiting_release", "result": "pass", "version": 3}}),
+                inspection_input(),
+            ),
+            (
+                json!({"data": {"id": "hold-1", "status": "awaiting_release", "result": "pass", "version": 5}}),
+                inspection_input(),
+            ),
+            (
+                json!({"data": {"id": "hold-1", "status": "held", "result": "pass", "version": 4}}),
+                inspection_input(),
+            ),
+            (
+                json!({"data": {"id": "hold-1", "status": "awaiting_release", "result": "pass", "version": 4}}),
+                explicit,
+            ),
+        ];
+        for (body, input) in cases {
+            let rec = Rec::new(vec![Ok((200, body.to_string()))]);
+            let error = HttpQualityPort::new(rec.clone())
+                .inspect(&config(), "hold-1", &input, "quality-inspect-key-1")
+                .unwrap_err();
+            assert!(matches!(error, QualityError::Unavailable(_)), "{error:?}");
+            assert!(error.retryable(), "{error:?}");
+            let calls = rec.calls();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(
+                header(&calls[0], "idempotency-key"),
+                Some("quality-inspect-key-1")
+            );
+        }
+    }
+
+    #[test]
+    fn release_receipt_mismatch_is_unavailable_not_recorded() {
+        let input = ReleaseInput {
+            expected_version: 4,
+            reason: "Passed inspection, release approved".into(),
+        };
+        let cases = [
+            json!({"data": {"id": "hold-2", "status": "released", "version": 5}}),
+            json!({"data": {"id": "hold-1", "status": "held", "version": 5}}),
+            json!({"data": {"id": "hold-1", "status": "released", "version": 4}}),
+            json!({"data": {"id": "hold-1", "status": "released", "version": 6}}),
+        ];
+        for body in cases {
+            let rec = Rec::new(vec![Ok((200, body.to_string()))]);
+            let error = HttpQualityPort::new(rec.clone())
+                .release(&config(), "hold-1", &input, "quality-release-key-1")
+                .unwrap_err();
+            assert!(matches!(error, QualityError::Unavailable(_)), "{error:?}");
+            assert!(error.retryable(), "{error:?}");
+            let calls = rec.calls();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(
+                header(&calls[0], "idempotency-key"),
+                Some("quality-release-key-1")
+            );
+        }
+    }
+
+    #[test]
     fn derived_result_covers_pass_fail_incomplete_and_bad_bound() {
         use super::Metric;
         let metric = Metric {
@@ -1850,6 +1990,411 @@ mod tests {
             .with_context_user("");
         port.workspace(&config()).expect("workspace");
         let calls = rec.calls();
-        assert_eq!(header(&calls[0], "x-erpx-context-user"), Some("stale-user"));
+        assert_eq!(count(&calls[0], "x-erpx-context-user"), 0);
+        assert_eq!(header(&calls[0], "x-erpx-context-user"), None);
+    }
+
+    #[test]
+    fn http_context_user_rejected_replacement_clears_prior_stamp() {
+        fn count(call: &Call, name: &str) -> usize {
+            call.headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .count()
+        }
+        let context = || {
+            erpx_client::Context::new("co-1", "asg-1", 7, 3, Some("bkk".to_owned()), None)
+                .expect("context")
+        };
+        for rejected in ["".to_owned(), "u\u{1}".to_owned(), "ü".to_owned(), "u".repeat(257)] {
+            let rec = Rec::new(vec![Ok((200, workspace_body()))]);
+            let port = HttpQualityPort::new(rec.clone())
+                .with_headers(vec![
+                    ("authorization".to_owned(), "Bearer test".to_owned()),
+                    (
+                        "x-erpx-context-user".to_owned(),
+                        "captured-user".to_owned(),
+                    ),
+                ])
+                .with_context(context())
+                .with_context_user("u-1")
+                .with_context_user(rejected.as_str());
+            port.workspace(&config()).expect("workspace");
+            let calls = rec.calls();
+            assert_eq!(count(&calls[0], "x-erpx-context-user"), 0, "{rejected:?}");
+            assert_eq!(header(&calls[0], "x-erpx-context-user"), None);
+            assert_eq!(header(&calls[0], "authorization"), Some("Bearer test"));
+            assert_eq!(header(&calls[0], "x-erpx-context-company"), Some("co-1"));
+        }
+        let rec = Rec::new(vec![Ok((200, workspace_body()))]);
+        let port = HttpQualityPort::new(rec.clone())
+            .with_headers(vec![(
+                "x-erpx-context-user".to_owned(),
+                "captured-user".to_owned(),
+            )])
+            .with_context(context())
+            .with_context_user("")
+            .with_context_user("u-2");
+        port.workspace(&config()).expect("workspace");
+        let calls = rec.calls();
+        assert_eq!(count(&calls[0], "x-erpx-context-user"), 1);
+        assert_eq!(header(&calls[0], "x-erpx-context-user"), Some("u-2"));
+        let rec = Rec::new(vec![Ok((200, workspace_body()))]);
+        let port = HttpQualityPort::new(rec.clone())
+            .with_context_user("u-1")
+            .with_context(context())
+            .with_headers(vec![("authorization".to_owned(), "Bearer test".to_owned())]);
+        port.workspace(&config()).expect("workspace");
+        let calls = rec.calls();
+        assert_eq!(count(&calls[0], "x-erpx-context-user"), 1);
+        assert_eq!(header(&calls[0], "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(header(&calls[0], "x-erpx-context-company"), Some("co-1"));
+    }
+
+    #[test]
+    fn http_stale_identity_headers_never_override_current_scope() {
+        fn count(call: &Call, name: &str) -> usize {
+            call.headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .count()
+        }
+        let stale = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let priors = || {
+            vec![
+                stale("authorization", "Bearer test"),
+                stale("x-custom", "keep"),
+                stale("x-erpx-context-company", "stale-co"),
+                stale("X-ERPX-CONTEXT-COMPANY", "stale-co-2"),
+                stale("x-erpx-context-assignment", "stale-asg"),
+                stale("x-erpx-context-revision", "99"),
+                stale("x-erpx-context-assignment-version", "99"),
+                stale("x-erpx-workspace-branch", "stale-branch"),
+                stale("x-erpx-workspace-department", "stale-dept"),
+                stale("x-erpx-context-branch", "stale-branch-2"),
+                stale("x-erpx-context-department", "stale-dept-2"),
+                stale("x-erpx-context-branch-id", "stale-branch-id"),
+                stale("x-erpx-context-department-id", "stale-dept-id"),
+                stale("x-erpx-context-module", "stale-module"),
+                stale("x-erpx-context-destination", "stale-dest"),
+                stale("x-erpx-context-proof", "stale-proof"),
+                stale("x-erpx-context-role", "stale-role"),
+                stale("x-erpx-context-roles", "stale-roles"),
+                stale("x-erpx-context-permissions", "stale-perms"),
+                stale("x-erpx-context-actor", "stale-actor"),
+                stale("x-erpx-context-record", "stale-record"),
+                stale("x-erpx-requested-company", "stale-req-co"),
+                stale("x-erpx-context-holding", "stale-holding"),
+                stale("x-erpx-context-session", "stale-session"),
+                stale("x-erpx-context-expires-at", "99"),
+                stale("x-erpx-context-user", "stale-user"),
+                stale("host", "stale.example.test"),
+                stale("cache-control", "stale-cache"),
+                stale("content-type", "text/plain"),
+                stale("idempotency-key", "stale-key"),
+            ]
+        };
+        let context = erpx_client::Context::new(
+            "co-1",
+            "asg-1",
+            7,
+            3,
+            Some("bkk".to_owned()),
+            Some("fin".to_owned()),
+        )
+        .expect("context");
+        let rec = Rec::new(vec![Ok((200, workspace_body()))]);
+        let port = HttpQualityPort::new(rec.clone())
+            .with_headers(priors())
+            .with_context(context)
+            .with_context_user("u-1");
+        port.workspace(&config()).expect("workspace");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        let call = &calls[0];
+        assert_eq!(count(call, "authorization"), 1);
+        assert_eq!(header(call, "authorization"), Some("Bearer test"));
+        assert_eq!(count(call, "x-custom"), 1);
+        assert_eq!(header(call, "x-custom"), Some("keep"));
+        assert_eq!(count(call, "x-erpx-context-company"), 1);
+        assert_eq!(header(call, "x-erpx-context-company"), Some("co-1"));
+        assert_eq!(count(call, "x-erpx-context-assignment"), 1);
+        assert_eq!(header(call, "x-erpx-context-assignment"), Some("asg-1"));
+        assert_eq!(count(call, "x-erpx-context-revision"), 1);
+        assert_eq!(header(call, "x-erpx-context-revision"), Some("7"));
+        assert_eq!(count(call, "x-erpx-context-assignment-version"), 1);
+        assert_eq!(header(call, "x-erpx-context-assignment-version"), Some("3"));
+        assert_eq!(count(call, "x-erpx-workspace-branch"), 1);
+        assert_eq!(header(call, "x-erpx-workspace-branch"), Some("bkk"));
+        assert_eq!(count(call, "x-erpx-workspace-department"), 1);
+        assert_eq!(header(call, "x-erpx-workspace-department"), Some("fin"));
+        assert_eq!(count(call, "x-erpx-context-user"), 1);
+        assert_eq!(header(call, "x-erpx-context-user"), Some("u-1"));
+        for name in [
+            "x-erpx-context-branch",
+            "x-erpx-context-department",
+            "x-erpx-context-branch-id",
+            "x-erpx-context-department-id",
+            "x-erpx-context-module",
+            "x-erpx-context-destination",
+            "x-erpx-context-proof",
+            "x-erpx-context-role",
+            "x-erpx-context-roles",
+            "x-erpx-context-permissions",
+            "x-erpx-context-actor",
+            "x-erpx-context-record",
+            "x-erpx-requested-company",
+            "x-erpx-context-holding",
+            "x-erpx-context-session",
+            "x-erpx-context-expires-at",
+            "content-type",
+            "idempotency-key",
+        ] {
+            assert_eq!(count(call, name), 0, "{name}");
+        }
+        assert_eq!(count(call, "host"), 1);
+        assert_eq!(header(call, "host"), Some("acme.example.test"));
+        assert_eq!(count(call, "cache-control"), 1);
+        assert_eq!(header(call, "cache-control"), Some("no-cache"));
+        assert_eq!(count(call, "accept"), 1);
+        assert_eq!(header(call, "accept"), Some("application/json"));
+
+        let rec = Rec::new(vec![Ok((200, workspace_body()))]);
+        let port = HttpQualityPort::new(rec.clone()).with_headers(priors());
+        port.workspace(&config()).expect("workspace");
+        let calls = rec.calls();
+        let call = &calls[0];
+        assert_eq!(header(call, "authorization"), Some("Bearer test"));
+        assert_eq!(header(call, "x-custom"), Some("keep"));
+        for name in [
+            "x-erpx-context-company",
+            "x-erpx-context-assignment",
+            "x-erpx-context-revision",
+            "x-erpx-context-assignment-version",
+            "x-erpx-workspace-branch",
+            "x-erpx-workspace-department",
+            "x-erpx-context-user",
+            "x-erpx-context-role",
+            "x-erpx-context-roles",
+        ] {
+            assert_eq!(count(call, name), 0, "{name}");
+        }
+    }
+
+    #[test]
+    fn http_stale_context_record_never_leaks_on_get_or_post() {
+        fn count(call: &Call, name: &str) -> usize {
+            call.headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .count()
+        }
+        fn priors() -> Vec<(String, String)> {
+            vec![
+                ("authorization".to_owned(), "Bearer test".to_owned()),
+                ("x-custom".to_owned(), "keep".to_owned()),
+                ("x-erpx-context-record".to_owned(), "stale-1".to_owned()),
+                ("X-ERPX-CONTEXT-RECORD".to_owned(), "stale-2".to_owned()),
+                ("X-ErPx-CoNtExT-ReCoRd".to_owned(), "stale-3".to_owned()),
+                ("x-erpx-context-company".to_owned(), "stale-co".to_owned()),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ]
+        }
+        fn context() -> erpx_client::Context {
+            erpx_client::Context::new("co-1", "asg-1", 7, 3, Some("bkk".to_owned()), None)
+                .expect("context")
+        }
+        fn assert_no_record(call: &Call) {
+            assert_eq!(count(call, "x-erpx-context-record"), 0);
+            assert_eq!(header(call, "authorization"), Some("Bearer test"));
+            assert_eq!(header(call, "x-custom"), Some("keep"));
+        }
+        let rec = Rec::new(vec![Ok((200, workspace_body()))]);
+        let port = HttpQualityPort::new(rec.clone())
+            .with_headers(priors())
+            .with_context(context())
+            .with_context_user("u-1");
+        port.workspace(&config()).expect("workspace");
+        let calls = rec.calls();
+        assert_eq!(calls[0].method, "GET");
+        assert_no_record(&calls[0]);
+        assert_eq!(count(&calls[0], "x-erpx-context-company"), 1);
+        assert_eq!(header(&calls[0], "x-erpx-context-company"), Some("co-1"));
+        assert_eq!(count(&calls[0], "x-erpx-context-user"), 1);
+        assert_eq!(header(&calls[0], "x-erpx-context-user"), Some("u-1"));
+        let rec = Rec::new(vec![Ok((200, detail_body()))]);
+        let port = HttpQualityPort::new(rec.clone()).with_headers(priors());
+        port.detail(&config(), "hold-1").expect("detail");
+        let calls = rec.calls();
+        assert_eq!(calls[0].method, "GET");
+        assert_no_record(&calls[0]);
+        assert_eq!(count(&calls[0], "x-erpx-context-company"), 0);
+        assert_eq!(count(&calls[0], "x-erpx-context-user"), 0);
+        let rec = Rec::new(vec![Ok((
+            200,
+            json!({"data": {"id": "hold-1", "status": "awaiting_release", "result": "pass", "version": 4}})
+                .to_string(),
+        ))]);
+        let port = HttpQualityPort::new(rec.clone())
+            .with_headers(priors())
+            .with_context(context())
+            .with_context_user("u-1");
+        port.inspect(
+            &config(),
+            "hold-1",
+            &inspection_input(),
+            "quality-inspect-key-1",
+        )
+        .expect("inspect");
+        let calls = rec.calls();
+        assert_eq!(calls[0].method, "POST");
+        assert_no_record(&calls[0]);
+        assert_eq!(count(&calls[0], "x-erpx-context-company"), 1);
+        assert_eq!(header(&calls[0], "x-erpx-context-company"), Some("co-1"));
+        assert_eq!(count(&calls[0], "x-erpx-context-user"), 1);
+        assert_eq!(header(&calls[0], "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(
+            header(&calls[0], "idempotency-key"),
+            Some("quality-inspect-key-1")
+        );
+        let rec = Rec::new(vec![Ok((
+            200,
+            json!({"data": {"id": "hold-1", "status": "released", "version": 5}}).to_string(),
+        ))]);
+        let port = HttpQualityPort::new(rec.clone()).with_headers(priors());
+        port.release(
+            &config(),
+            "hold-1",
+            &ReleaseInput {
+                expected_version: 4,
+                reason: "Passed inspection, release approved".into(),
+            },
+            "quality-release-key-1",
+        )
+        .expect("release");
+        let calls = rec.calls();
+        assert_eq!(calls[0].method, "POST");
+        assert_no_record(&calls[0]);
+        assert_eq!(count(&calls[0], "x-erpx-context-company"), 0);
+        assert_eq!(count(&calls[0], "x-erpx-context-user"), 0);
+    }
+
+    #[test]
+    fn scope_stamp_tracks_actor_company_assignment_branch_and_revisions() {
+        fn ctx(
+            company: &str,
+            assignment: &str,
+            revision: u64,
+            version: u64,
+            branch: Option<&str>,
+        ) -> erpx_client::Context {
+            erpx_client::Context::new(
+                company.to_owned(),
+                assignment.to_owned(),
+                revision,
+                version,
+                branch.map(str::to_owned),
+                None,
+            )
+            .expect("context")
+        }
+        fn build(
+            context: Option<erpx_client::Context>,
+            user: Option<&str>,
+        ) -> HttpQualityPort<Rec> {
+            let rec = Rec::new(Vec::new());
+            let mut port = HttpQualityPort::new(rec);
+            if let Some(context) = context {
+                port = port.with_context(context);
+            }
+            if let Some(user) = user {
+                port = port.with_context_user(user);
+            }
+            port
+        }
+        let base = build(
+            Some(ctx("co-1", "asg-1", 7, 3, Some("bkk"))),
+            Some("user-1"),
+        );
+        let same = build(
+            Some(ctx("co-1", "asg-1", 7, 3, Some("bkk"))),
+            Some("user-1"),
+        );
+        assert_eq!(base.scope_stamp(), same.scope_stamp());
+        assert_eq!(
+            base.scope_stamp(),
+            "43:4:co-1;5:asg-1;1:7;1:3;3:bkk;-;-;-;0|user-1|0|"
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build(Some(ctx("co-2", "asg-1", 7, 3, Some("bkk"))), Some("user-1")).scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build(Some(ctx("co-1", "asg-2", 7, 3, Some("bkk"))), Some("user-1")).scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build(Some(ctx("co-1", "asg-1", 8, 3, Some("bkk"))), Some("user-1")).scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build(Some(ctx("co-1", "asg-1", 7, 4, Some("bkk"))), Some("user-1")).scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build(Some(ctx("co-1", "asg-1", 7, 3, Some("other"))), Some("user-1")).scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build(Some(ctx("co-1", "asg-1", 7, 3, Some("bkk"))), Some("user-2")).scope_stamp()
+        );
+        assert_ne!(
+            base.scope_stamp(),
+            build(Some(ctx("co-1", "asg-1", 7, 3, Some("bkk"))), None).scope_stamp()
+        );
+        assert_ne!(base.scope_stamp(), build(None, Some("user-1")).scope_stamp());
+        assert_ne!(base.scope_stamp(), build(None, None).scope_stamp());
+    }
+
+    #[test]
+    fn scope_stamp_frames_absent_and_colliding_selectors() {
+        fn build(
+            headers: Vec<(String, String)>,
+            user: Option<&str>,
+        ) -> HttpQualityPort<Rec> {
+            let mut port = HttpQualityPort::new(Rec::new(Vec::new())).with_headers(headers);
+            if let Some(user) = user {
+                port = port.with_context_user(user);
+            }
+            port
+        }
+        assert_eq!(build(Vec::new(), None).scope_stamp(), "1:||0|");
+        assert_eq!(
+            build(Vec::new(), Some("user-1")).scope_stamp(),
+            "7:|user-1|0|"
+        );
+        for selector in ["co-a", "", "a|1:b;", "1:a;", "ab", "a"] {
+            let port = build(
+                vec![(
+                    "x-erpx-requested-company".to_owned(),
+                    selector.to_owned(),
+                )],
+                None,
+            );
+            assert_eq!(port.scope_stamp(), "1:||0|", "{selector:?}");
+        }
+        assert_eq!(
+            build(Vec::new(), Some("x|1|1:a;")).scope_stamp(),
+            "9:|x|1|1:a;|0|"
+        );
+        assert_ne!(
+            build(Vec::new(), Some("x|1|1:a;")).scope_stamp(),
+            build(Vec::new(), Some("x")).scope_stamp()
+        );
+        assert_ne!(
+            build(Vec::new(), Some("x|1|1:a;")).scope_stamp(),
+            build(Vec::new(), None).scope_stamp()
+        );
     }
 }

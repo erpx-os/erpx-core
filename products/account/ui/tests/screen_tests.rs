@@ -6,7 +6,8 @@ use erpx_account_product_ui::port::{
     AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, DeviceAccount,
     DeviceAccounts, DeviceInitializeInput, DeviceSelection, EmergencyAccessRow, EmergencyActivated,
     EmergencyInput, EmergencyRevoked, EmergencyStatus, FirstAdminInput, HttpAccountPort, Invitation,
-    ListedSession, MfaEnrollInput, MfaEnrollment, MfaVerified, MfaVerifyInput, Profile, ProfileSave,
+    InvitationListScope, ListedSession, MfaEnrollInput, MfaEnrollment, MfaVerified, MfaVerifyInput,
+    Profile, ProfileSave,
     ProviderChoice, ProviderContext, QuickAccess,
     QuickArea, QuickSave, RevokeInput, RevokeScope, Revoked, RoleSelected, RoleSelection,
     RoleVersion, SessionReceipt, SessionRevoke, SwitcherContext, SwitcherRole, SwitcherUser,
@@ -17,7 +18,8 @@ use erpx_account_product_ui::screens::{
     can_revoke_others, can_select_device, code_issue, decision_line, device_row, device_rows,
     device_selected_line, device_selection, emergency_activated_line, emergency_issue,
     emergency_revoked_line, emergency_row, emergency_unavailable_line, enrolled_line, error_line,
-    family_row, first_admin_created_line, first_admin_issue, mint_key, others_signed_out_line,
+    family_row, first_admin_created_line, first_admin_issue, live_view, mint_key,
+    others_signed_out_line,
     password_issue, profile_issue, profile_saved_line, provider_row, provider_selection,
     quick_dirty, quick_issue, quick_items, quick_pins, quick_row, quick_saved_line, reason_issue,
     retryable, revoked_line, role_row, role_selected_line, security_rows, session_row,
@@ -615,6 +617,34 @@ fn screen_helpers_keep_loaded_assignment_decisions_display_only() {
 }
 
 #[test]
+fn my_access_hides_assignments_from_a_previous_holding_port() {
+    let current: Arc<dyn AccountPort> = Arc::new(holding_port(Rec::new(200, ASSIGNMENTS_BODY)));
+    let previous: Arc<dyn AccountPort> =
+        Arc::new(holding_port(Rec::new(200, ASSIGNMENTS_BODY)));
+    let stale: Option<(Arc<dyn AccountPort>, Result<Vec<Assignment>, AccountError>)> =
+        Some((previous, Ok(vec![sample_read_assignment()])));
+    assert!(matches!(
+        live_view(&stale, &current),
+        erpx_account_product_ui::screens::View::Wait
+    ));
+    let live: Option<(Arc<dyn AccountPort>, Result<Vec<Assignment>, AccountError>)> = Some((
+        current.clone(),
+        Ok(vec![sample_read_assignment()]),
+    ));
+    let assignments = match live_view(&live, &current) {
+        erpx_account_product_ui::screens::View::Ready(assignments) => assignments,
+        erpx_account_product_ui::screens::View::Wait
+        | erpx_account_product_ui::screens::View::Fail(_) => {
+            panic!("current port assignments must render")
+        }
+    };
+    let rows = assignment_rows(assignments);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, "Finance");
+    assert_eq!(rows[0].sub, "Acme · Acme HQ · Company · Active · local");
+}
+
+#[test]
 fn screen_helpers_map_security_families_and_errors() {
     let rec = Rec::new(200, &security_body());
     let security = run(port(rec).get_security()).expect("security");
@@ -1006,6 +1036,13 @@ fn workspace_json() -> String {
     r#"{"key":"https://acme.example.test/launch","label":"Acme · Operations","kind":"work","holding":"Acme","company":"Operations Co","workspace":"Operations","branch":null,"scope":{"kind":"holding","holdingSlug":"acme"},"purchasePurpose":null,"sourceRecord":false,"management":false,"productId":"operations","companyId":"co-1","target":"/launch"}"#.to_owned()
 }
 
+fn workspace_json_with_key(key: &str) -> String {
+    workspace_json().replace(
+        "\"https://acme.example.test/launch\"",
+        &format!("\"{key}\""),
+    )
+}
+
 fn switcher_body() -> String {
     format!(
         r#"{{"data":{{"user":{{"id":"user-1","name":"Ada","email":"ada@example.test"}},"workspaces":[{}],"workspace":null,"roles":[],"revision":0,"provider":{{"accountKey":"user-1","contextKey":"ctx-1","selectedId":"choice-1","revision":4,"choices":[{{"id":"choice-1","label":"Platform","version":"{}"}}]}}}}}}"#,
@@ -1017,8 +1054,8 @@ fn switcher_body() -> String {
 fn switcher_roles_body() -> String {
     format!(
         r#"{{"data":{{"user":{{"id":"user-1","name":"Ada","email":"ada@example.test"}},"workspaces":[{}],"workspace":{},"roles":[{{"id":"as-1","label":"Finance","version":3,"selected":true}},{{"id":"as-2","label":"Platform","version":"{}","selected":false}}],"revision":7,"provider":null}}}}"#,
-        workspace_json(),
-        workspace_json(),
+        workspace_json_with_key("https://x.test/launch?a=1&b=2"),
+        workspace_json_with_key("https://x.test/launch?a=1&b=2"),
         "e".repeat(64)
     )
 }
@@ -1072,8 +1109,9 @@ fn switcher_context_with_workspace_escapes_key_and_parses_roles() {
         .expect("switcher roles");
     assert_eq!(
         got.workspace.as_ref().map(|w| w.key.as_str()),
-        Some("https://acme.example.test/launch")
+        Some("https://x.test/launch?a=1&b=2")
     );
+    assert_eq!(got.workspaces[0].key, "https://x.test/launch?a=1&b=2");
     assert_eq!(
         got.roles,
         vec![
@@ -1167,6 +1205,50 @@ fn switcher_context_rejects_unusable_workspace_keys_without_transport() {
         );
         assert_eq!(rec.calls().len(), 0, "{key:?}");
     }
+}
+
+#[test]
+fn switcher_context_pins_reply_identity_through_transport() {
+    let key_a = "https://acme.example.test/launch";
+    let row_a = workspace_json();
+    let row_b = workspace_json_with_key("https://x.test/launch?a=1&b=2");
+    let role = r#"{"id":"as-1","label":"Finance","version":3,"selected":true}"#;
+    let body = |workspaces: &str, selected: &str, roles: &str, revision: u64| {
+        format!(
+            r#"{{"data":{{"user":{{"id":"user-1","name":"Ada","email":"ada@example.test"}},"workspaces":[{workspaces}],"workspace":{selected},"roles":[{roles}],"revision":{revision},"provider":null}}}}"#
+        )
+    };
+    let malformed = || {
+        AccountError::Unavailable("malformed role context in Account response".to_owned())
+    };
+    let rec = Rec::new(200, &body(&format!("{row_a},{row_b}"), &row_b, role, 7));
+    assert_eq!(
+        run(port(rec.clone()).get_switcher_context(Some(key_a))),
+        Err(malformed())
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/account/switcher-context?workspace=https%3A%2F%2Facme.example.test%2Flaunch"
+    );
+    let rec = Rec::new(200, &body(&row_a, &row_b, "", 7));
+    assert_eq!(
+        run(port(rec.clone()).get_switcher_context(None)),
+        Err(malformed())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(200, &body(&row_a, "null", role, 7));
+    assert_eq!(
+        run(port(rec.clone()).get_switcher_context(Some(key_a))),
+        Err(malformed())
+    );
+    assert_eq!(rec.calls().len(), 1);
+    let rec = Rec::new(200, &body(&row_a, "null", "", 0));
+    let got = run(port(rec).get_switcher_context(Some("https://gone.example.test/launch")))
+        .expect("stale selection clears");
+    assert_eq!(got.workspace, None);
+    assert!(got.roles.is_empty());
 }
 
 fn role_selection() -> RoleSelection {
@@ -4113,4 +4195,118 @@ fn session_screen_helpers_follow_server_rules() {
         all_signed_out_line(&SessionReceipt { status: true }),
         "All sign-ins signed out. Sign in again to continue."
     );
+}
+
+#[test]
+fn invitation_list_window_switch_derives_scope_and_fails_closed() {
+    let window_headers = vec![
+        ("cookie".to_owned(), "session=abc".to_owned()),
+        ("x-custom".to_owned(), "keep".to_owned()),
+        ("x-erpx-context-holding".to_owned(), "holding-stale".to_owned()),
+        ("x-erpx-context-company".to_owned(), "co-stale".to_owned()),
+        ("x-erpx-context-branch".to_owned(), "branch-stale".to_owned()),
+        ("x-erpx-context-assignment".to_owned(), "as-stale".to_owned()),
+        ("x-erpx-context-revision".to_owned(), "7".to_owned()),
+        (
+            "x-erpx-context-assignment-version".to_owned(),
+            "3".to_owned(),
+        ),
+        ("x-erpx-workspace-branch".to_owned(), "ws-branch-stale".to_owned()),
+        (
+            "x-erpx-workspace-department".to_owned(),
+            "ws-department-stale".to_owned(),
+        ),
+        ("x-erpx-context-user".to_owned(), "user-stale".to_owned()),
+    ];
+    let scope = InvitationListScope {
+        holding_id: "holding-2".to_owned(),
+        company_id: "company-2".to_owned(),
+        branch_id: Some("branch-2".to_owned()),
+    };
+    let body = r#"{"invitations":[{"id":"inv-9","person_id":"person-9","email":"nadia@example.test","status":"pending","expires_at":1800000000000,"delivery_state":"sent","attempts":1,"error":null,"sent_at":1790000000000}]}"#;
+    let rec = Rec::new(200, body);
+    let http = HttpAccountPort::with_holding(
+        "https://account.example.test",
+        window_headers,
+        rec.clone(),
+        "northstar",
+    );
+    let got = run(http.list_invitations(&scope)).expect("invitations");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].id, "inv-9");
+    assert_eq!(got[0].email, "nadia@example.test");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "https://account.example.test/api/v1/holdings/northstar/account/invitations"
+    );
+    assert_eq!(header(&calls[0].2, "cookie"), Some("session=abc"));
+    assert_eq!(header(&calls[0].2, "x-custom"), Some("keep"));
+    assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+    for (name, value) in [
+        ("x-erpx-context-holding", "holding-2"),
+        ("x-erpx-context-company", "company-2"),
+        ("x-erpx-context-branch", "branch-2"),
+    ] {
+        let seen: Vec<&str> = calls[0]
+            .2
+            .iter()
+            .filter(|(seen_name, _)| seen_name.eq_ignore_ascii_case(name))
+            .map(|(_, seen_value)| seen_value.as_str())
+            .collect();
+        assert_eq!(seen, vec![value], "{name}");
+    }
+    for name in [
+        "x-erpx-context-assignment",
+        "x-erpx-context-revision",
+        "x-erpx-context-assignment-version",
+        "x-erpx-workspace-branch",
+        "x-erpx-workspace-department",
+        "x-erpx-context-user",
+    ] {
+        assert_eq!(header(&calls[0].2, name), None, "{name}");
+    }
+    let invalid = AccountError::Invalid(
+        "Open a workspace to view activation invitations.".to_owned(),
+    );
+    let rec = Rec::new(200, body);
+    let unscoped = HttpAccountPort::with_holding(
+        "https://account.example.test",
+        stale_headers(),
+        rec.clone(),
+        "Northstar",
+    );
+    assert_eq!(
+        run(unscoped.list_invitations(&scope)),
+        Err(invalid.clone())
+    );
+    assert_eq!(rec.calls().len(), 0);
+    let rec = Rec::new(200, body);
+    assert_eq!(
+        run(port(rec.clone()).list_invitations(&scope)),
+        Err(invalid.clone())
+    );
+    assert_eq!(rec.calls().len(), 0);
+    for company_id in ["", "company 2", "company/2"] {
+        let rec = Rec::new(200, body);
+        let http = HttpAccountPort::with_holding(
+            "https://account.example.test",
+            stale_headers(),
+            rec.clone(),
+            "northstar",
+        );
+        let bad_scope = InvitationListScope {
+            holding_id: "holding-2".to_owned(),
+            company_id: company_id.to_owned(),
+            branch_id: Some("branch-2".to_owned()),
+        };
+        assert_eq!(
+            run(http.list_invitations(&bad_scope)),
+            Err(invalid.clone()),
+            "{company_id:?}"
+        );
+        assert_eq!(rec.calls().len(), 0, "{company_id:?}");
+    }
 }

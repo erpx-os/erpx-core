@@ -5,9 +5,9 @@ use dioxus::prelude::*;
 use serde_json::Value as JsonValue;
 
 use crate::port::{
-    BankTxn, CashMovement, CatalogEdit, CatalogItem, CustomerHit, DayClose, DayClosePage, DayReport, FlowPerson,
+    BankTxn, BootstrapSetup, CashMovement, CatalogEdit, CatalogItem, CustomerHit, DayClose, DayClosePage, DayReport, FlowPerson,
     FlowView, InitialPage, InitialRecord, KitchenItem, KitchenPage, Line, OpsPage, PackageNotice,
-    PairCommandStatus, PairReceiptOutcome, PairStatus, PairStatusReceipt, Pay, PendingPage,
+    PairCommandStatus, PairReceiptOutcome, PairStatus, PairStatusReceipt, Pay, PendingPage, PendingTransfer,
     PosError, PosPort,
     ProviderConnectionPage, ProviderJob, ReceiptPay, Refund, RoomChargeReview, RoomChargeSubmit,
     RoomChargeSubmitReply, Sale, SalePage, SeatTable, ServicePolicy, SettlementPage, SettlementRow,
@@ -39,6 +39,32 @@ pub fn view<'a, T>(value: Option<&'a Result<T, PosError>>) -> View<'a, T> {
         Some(Ok(page)) => View::Ready(page),
         Some(Err(error)) => View::Fail(error),
     }
+}
+
+pub fn scoped_view<'a, T>(
+    value: Option<&'a (String, Result<T, PosError>)>,
+    scope: &str,
+) -> View<'a, T> {
+    match value {
+        Some((tag, result)) if tag == scope => view(Some(result)),
+        _ => View::Wait,
+    }
+}
+
+pub fn ctx_scope(holding_slug: &str, port: usize, id: &str) -> String {
+    format!("{holding_slug}\u{1f}{port:x}\u{1f}{id}")
+}
+
+fn scoped_key(holding_slug: &str, stamp: &str, id: &str) -> String {
+    format!("{holding_slug}\u{1f}{stamp}\u{1f}{id}")
+}
+
+pub fn port_scope(holding_slug: &str, port: &Arc<dyn PosPort>, id: &str) -> String {
+    let stamp = port.scope_stamp();
+    if stamp.is_empty() {
+        return ctx_scope(holding_slug, Arc::as_ptr(port) as *const () as usize, id);
+    }
+    scoped_key(holding_slug, &stamp, id)
 }
 
 pub fn money(minor: i64, currency: &str) -> String {
@@ -129,6 +155,14 @@ pub fn shift_rows(page: &ShiftPage) -> Vec<Row> {
 pub fn lookup_ready(query: &str) -> bool {
     let query = query.trim();
     !query.is_empty() && query.chars().count() <= 100
+}
+
+pub fn lookup_pending(acted: Option<&str>, waiting: bool) -> bool {
+    acted.is_some() && waiting
+}
+
+pub fn lookup_current(text: &str, acted: Option<&str>) -> bool {
+    acted.is_some_and(|held| held == text.trim())
 }
 
 pub fn lookup_sale_id(page: &SalePage, query: &str) -> Option<String> {
@@ -270,6 +304,13 @@ pub fn add_line_ready(ticket: &Ticket, product: &str, quantity_milli: i64, dirty
         && add_product_ok(product)
         && (1..=999_999_999).contains(&quantity_milli)
         && !dirty
+}
+
+pub fn add_discount_minor(text: &str) -> Option<i64> {
+    if text.trim().is_empty() {
+        return Some(0);
+    }
+    minor_from_text(text).filter(|value| discount_amount_ok(Some(*value)))
 }
 
 pub type AddAct = (String, i64, i64, i64, String, Vec<String>);
@@ -584,6 +625,18 @@ pub fn conflict(error: &PosError) -> bool {
     matches!(error, PosError::Conflict(_))
 }
 
+pub fn revoked(error: &PosError) -> bool {
+    matches!(error, PosError::Forbidden | PosError::Unauthorized)
+}
+
+pub fn refresh_only(error: &PosError) -> bool {
+    revoked(error) || conflict(error)
+}
+
+pub fn ticket_shown(shift_error: Option<&PosError>) -> bool {
+    !shift_error.is_some_and(revoked)
+}
+
 pub type QtyAct = (String, i64, i64, i64);
 pub type PayAct = (i64, i64, i64);
 
@@ -600,6 +653,27 @@ pub fn pay_landed(ticket: &Ticket, held: &PayAct) -> bool {
     };
     ticket.version > held.0
         && paid_minor(ticket).is_some_and(|paid| paid >= target)
+}
+
+pub fn pay_success_current(done: bool, held: Option<&PayAct>, ticket: Option<&Ticket>) -> bool {
+    if !done {
+        return false;
+    }
+    let Some(held) = held else {
+        return false;
+    };
+    match ticket {
+        Some(ticket) if ticket.version > held.0 => pay_landed(ticket, held),
+        _ => true,
+    }
+}
+
+pub fn payment_outcome_unknown(cash_uncertain: bool, tender_uncertain: bool) -> bool {
+    cash_uncertain || tender_uncertain
+}
+
+pub fn payment_reconcile_text() -> &'static str {
+    "The connection broke before an answer arrived. Refresh this ticket and check the Receipt timeline manually: if this payment landed, do not take it again; if it did not, retry this same payment once. Do not record a second payment or start a new sale until the outcome is known."
 }
 
 pub fn tender_method_ok(method: &str) -> bool {
@@ -636,6 +710,132 @@ pub fn tender_ready(
             "stripe_promptpay" => tender_email_ok(payer_email),
             _ => true,
         }
+}
+
+pub type PayRetryAct = (String, i64, Option<String>, String, i64, String, i64);
+pub type PayCancelAct = (String, i64, String, i64, String, i64);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayIdentity {
+    pub payment_id: String,
+    pub payment_version: i64,
+    pub provider_id: String,
+    pub payer_email: String,
+}
+
+pub fn pay_identity(pay: &Pay) -> Option<PayIdentity> {
+    let _ = pay;
+    None
+}
+
+pub fn pay_action_eligible(pay: &Pay) -> bool {
+    matches!(pay.method.as_str(), "stripe_card" | "stripe_promptpay")
+        && matches!(pay.state.as_str(), "requested" | "pending" | "exception")
+}
+
+pub fn pay_cancel_ready(
+    ticket: &Ticket,
+    pay: &Pay,
+    payment_id: &str,
+    payment_version: i64,
+) -> bool {
+    ticket.can_sell
+        && pay_action_eligible(pay)
+        && !payment_id.is_empty()
+        && payment_version >= 1
+        && matches!(
+            ticket.sale.state.as_str(),
+            "open" | "held" | "payment_pending"
+        )
+}
+
+pub fn pay_retry_ready(
+    ticket: &Ticket,
+    pay: &Pay,
+    payment_id: &str,
+    payment_version: i64,
+    provider_id: &str,
+    stored_email: &str,
+    new_email: &str,
+) -> bool {
+    ticket.can_sell
+        && pay.method == "stripe_promptpay"
+        && matches!(pay.state.as_str(), "requested" | "exception")
+        && !payment_id.is_empty()
+        && payment_version >= 1
+        && provider_id.trim().is_empty()
+        && matches!(
+            ticket.sale.state.as_str(),
+            "open" | "held" | "payment_pending"
+        )
+        && (!stored_email.trim().is_empty() || provider_email_ok(new_email))
+}
+
+pub fn pay_retry_done_text() -> &'static str {
+    "Payment retry queued."
+}
+
+pub fn pay_cancel_done_text() -> &'static str {
+    "Payment cancelled."
+}
+
+pub fn pay_retry_landed(ticket: &Ticket, held: &PayRetryAct) -> bool {
+    ticket.version > held.6
+        && ticket.payments.iter().any(|pay| {
+            pay.method == held.3 && pay.amount_minor == held.4 && pay.state != held.5
+        })
+}
+
+pub fn pay_cancel_landed(ticket: &Ticket, held: &PayCancelAct) -> bool {
+    ticket.version > held.5
+        && !ticket.payments.iter().any(|pay| {
+            pay.method == held.2 && pay.amount_minor == held.3 && pay.state == held.4
+        })
+}
+
+pub type TransferCancelAct = (String, i64, i64, i64);
+
+pub fn transfer_cancel_target<'a>(
+    page: &'a PendingPage,
+    ticket: &Ticket,
+    pay: &Pay,
+) -> Option<&'a PendingTransfer> {
+    if pay.method != "transfer" || pay.state != "pending" {
+        return None;
+    }
+    let mut found = page.items.iter().filter(|item| {
+        item.sale_id == ticket.sale.id && item.amount_minor == pay.amount_minor
+    });
+    let first = found.next()?;
+    if found.next().is_some() || first.id.is_empty() || first.version < 1 {
+        return None;
+    }
+    Some(first)
+}
+
+pub fn transfer_cancel_ready(ticket: &Ticket, target: Option<&PendingTransfer>) -> bool {
+    ticket.can_sell
+        && target.is_some_and(|item| !item.id.is_empty() && item.version >= 1)
+        && matches!(
+            ticket.sale.state.as_str(),
+            "open" | "held" | "payment_pending"
+        )
+}
+
+pub fn transfer_cancel_done_text() -> &'static str {
+    "Transfer cancelled."
+}
+
+pub fn transfer_cancel_landed(
+    ticket: &Ticket,
+    page: &PendingPage,
+    held: &TransferCancelAct,
+) -> bool {
+    ticket.version > held.3
+        && !page.items.iter().any(|item| item.id == held.0)
+        && !ticket.payments.iter().any(|pay| {
+            pay.method == "transfer" && pay.state == "pending" && pay.amount_minor == held.2
+        })
 }
 
 pub fn done_landed(ticket: &Ticket, held_version: i64) -> bool {
@@ -1790,7 +1990,7 @@ fn retry_or_refresh(
     retry: Callback<()>,
     refresh: Callback<()>,
 ) -> Callback<()> {
-    if conflict(error) {
+    if refresh_only(error) {
         refresh
     } else {
         retry
@@ -1935,8 +2135,50 @@ fn day_close_detail(close: &DayClose) -> Element {
     }
 }
 
+pub fn home_pages(
+    sales: Option<&SalePage>,
+    shifts: Option<&ShiftPage>,
+    kitchen: Option<&KitchenPage>,
+) -> Vec<(&'static str, &'static str)> {
+    let mut out = Vec::new();
+    if shifts.is_some_and(|page| page.can_sell) {
+        out.push(("sale", "Sale"));
+    }
+    if kitchen.is_some_and(|page| page.can_kitchen) {
+        out.push(("kitchen", "Kitchen"));
+    }
+    if shifts.is_some_and(|page| page.can_sell) {
+        out.push(("shifts", "Cash shifts"));
+    }
+    if sales.is_some() {
+        out.push(("history", "History"));
+    }
+    out
+}
+
+pub fn home_first_page(
+    sales: Option<&SalePage>,
+    shifts: Option<&ShiftPage>,
+    kitchen: Option<&KitchenPage>,
+) -> Option<&'static str> {
+    home_pages(sales, shifts, kitchen)
+        .first()
+        .map(|(_, title)| *title)
+}
+
 #[allow(non_snake_case)]
 pub fn PosHome(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    let scope = port_scope(&holding_slug, &port, "");
+    rsx! { PosHomeBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug } }
+}
+
+#[component]
+fn PosHomeBodyView(port: TicketPort, holding_slug: String) -> Element {
+    PosHomeBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn PosHomeBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let sales = use_resource(move || {
         let p = first.clone();
@@ -1947,6 +2189,11 @@ pub fn PosHome(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         let p = second.clone();
         async move { p.list_shifts().await }
     });
+    let third = port.clone();
+    let kitchen = use_resource(move || {
+        let p = third.clone();
+        async move { p.list_kitchen().await }
+    });
     let got_sales = sales.read();
     let (sal_value, sal_caption) = tile(view((*got_sales).as_ref()), |page: &SalePage| {
         (page.items.len(), page.next_cursor.is_some())
@@ -1956,6 +2203,32 @@ pub fn PosHome(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         tile(view((*got_shifts).as_ref()), |page: &ShiftPage| {
             (page.items.len(), page.next_cursor.is_some())
         });
+    let got_kitchen = kitchen.read();
+    let sales_page = match view((*got_sales).as_ref()) {
+        View::Ready(page) => Some(page.clone()),
+        _ => None,
+    };
+    let shifts_page = match view((*got_shifts).as_ref()) {
+        View::Ready(page) => Some(page.clone()),
+        _ => None,
+    };
+    let kitchen_page = match view((*got_kitchen).as_ref()) {
+        View::Ready(page) => Some(page.clone()),
+        _ => None,
+    };
+    let pages = home_pages(
+        sales_page.as_ref(),
+        shifts_page.as_ref(),
+        kitchen_page.as_ref(),
+    );
+    let first_page = home_first_page(
+        sales_page.as_ref(),
+        shifts_page.as_ref(),
+        kitchen_page.as_ref(),
+    )
+    .unwrap_or_default();
+    let waiting = (*got_sales).is_none() || (*got_shifts).is_none() || (*got_kitchen).is_none();
+    let all_ready = sales_page.is_some() && shifts_page.is_some() && kitchen_page.is_some();
     rsx! {
         div { class: "pos-root",
             style { "{CSS}" }
@@ -1970,6 +2243,26 @@ pub fn PosHome(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                     span { class: "pos-tile-label", "Shifts" }
                     span { class: "pos-tile-value", "{shi_value}" }
                     span { class: "pos-tile-caption", "{shi_caption}" }
+                }
+            }
+            section { class: "pos-card", aria_label: "Work pages",
+                h2 { class: "pos-h2", "Work pages" }
+                p { class: "pos-muted", "Choose work available to your current role." }
+                if waiting {
+                    p { class: "pos-muted", role: "status", "Loading…" }
+                }
+                if !pages.is_empty() {
+                    nav { aria_label: "Front pages", class: "pos-rows",
+                        for (id, title) in pages.clone() {
+                            div { key: "{id}",
+                                span { class: "pos-row-title", "{title}" }
+                            }
+                        }
+                    }
+                    p { class: "pos-muted", "Starts on {first_page}." }
+                }
+                if all_ready && pages.is_empty() {
+                    p { class: "pos-muted", role: "status", "No daily pages are available in your current role." }
                 }
             }
         }
@@ -1996,11 +2289,17 @@ impl PartialEq for TicketPort {
 
 #[component]
 fn CashTicketView(port: TicketPort, id: String) -> Element {
-    CashTicket(port.0, id)
+    CashTicketBody(port.0, id)
 }
 
 #[allow(non_snake_case)]
 pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
+    let scope = port_scope("", &port, &id);
+    rsx! { CashTicketView { key: "{scope}", port: TicketPort(port), id: id } }
+}
+
+#[allow(non_snake_case)]
+fn CashTicketBody(port: Arc<dyn PosPort>, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let ticket = use_resource(move || {
@@ -2234,6 +2533,26 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         let p = thirteenth.clone();
         async move { p.list_tables().await }
     });
+    let pendings_port = port.clone();
+    let pendings = use_resource(move || {
+        let p = pendings_port.clone();
+        async move { p.list_pending_transfers().await }
+    });
+    let mut transfer_act = use_signal(|| None::<TransferCancelAct>);
+    let transfer_port = port.clone();
+    let transfer_done = use_resource(move || {
+        let p = transfer_port.clone();
+        async move {
+            match transfer_act.read().clone() {
+                Some((payment, version, _, _)) => {
+                    p.cancel_transfer(&payment, version).await?;
+                    Ok(Some(()))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut transfer_ask = use_signal(|| None::<String>);
     let mut discount_act = use_signal(|| None::<(i64, i64)>);
     let mut discount_text = use_signal(|| String::new());
     let fourteenth = port.clone();
@@ -2356,11 +2675,42 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
             }
         }
     });
+    let mut pay_retry_act = use_signal(|| None::<PayRetryAct>);
+    let pay_retry_port = port.clone();
+    let pay_retry = use_resource(move || {
+        let p = pay_retry_port.clone();
+        async move {
+            match pay_retry_act.read().clone() {
+                Some((payment, version, email, _, _, _, _)) => {
+                    p.retry_payment(&payment, version, email.as_deref()).await?;
+                    Ok(Some(()))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut pay_cancel_act = use_signal(|| None::<PayCancelAct>);
+    let pay_cancel_port = port.clone();
+    let pay_cancel = use_resource(move || {
+        let p = pay_cancel_port.clone();
+        async move {
+            match pay_cancel_act.read().clone() {
+                Some((payment, version, _, _, _, _)) => {
+                    p.cancel_payment(&payment, version).await?;
+                    Ok(Some(()))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut pay_retry_email = use_signal(String::new);
+    let mut pay_cancel_ask = use_signal(|| None::<String>);
     let mut split_pick = use_signal(|| None::<String>);
     let mut split_qty = use_signal(|| 1000_i64);
     let mut add_product = use_signal(|| String::new());
     let mut add_note = use_signal(|| String::new());
     let mut add_qty = use_signal(|| 1000_i64);
+    let mut add_discount = use_signal(|| String::new());
     let mut add_msg = use_signal(|| None::<String>);
     let mut ret_sel = use_signal(|| Vec::<(String, i64, bool)>::new());
     let mut ret_reason = use_signal(|| String::new());
@@ -2394,13 +2744,24 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         _ => None,
     };
     let got_pay = pay.read();
-    let paid_now = matches!(view((*got_pay).as_ref()), View::Ready(Some(())));
+    let pay_held_now = pay_act.read().clone();
+    let paid_now = pay_success_current(
+        matches!(view((*got_pay).as_ref()), View::Ready(Some(()))),
+        pay_held_now.as_ref(),
+        ready.as_ref(),
+    );
     let pay_error = match view((*got_pay).as_ref()) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
     let got_tender_pay = tender_pay.read();
-    let tender_paid_now = matches!(view((*got_tender_pay).as_ref()), View::Ready(Some(())));
+    let tender_held_now = tender_act.read().clone();
+    let tender_held_pay = tender_held_now.as_ref().map(|held| (held.0, held.2, held.3));
+    let tender_paid_now = pay_success_current(
+        matches!(view((*got_tender_pay).as_ref()), View::Ready(Some(()))),
+        tender_held_pay.as_ref(),
+        ready.as_ref(),
+    );
     let tender_error = match view((*got_tender_pay).as_ref()) {
         View::Fail(error) => Some(error.clone()),
         _ => None,
@@ -2485,6 +2846,19 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         View::Ready(rows) => rows.clone(),
         _ => Vec::new(),
     };
+    let got_pendings = pendings.read();
+    let pendings_page: Option<PendingPage> = match view((*got_pendings).as_ref()) {
+        View::Ready(page) => Some(page.clone()),
+        _ => None,
+    };
+    let got_transfer = transfer_done.read();
+    let transfer_now = matches!(view((*got_transfer).as_ref()), View::Ready(Some(())));
+    let transfer_error = match view((*got_transfer).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let transfer_uncertain_now =
+        transfer_act.read().is_some() && transfer_error.as_ref().is_some_and(uncertain);
     let got_guests = guests_done.read();
     let guests_now = matches!(view((*got_guests).as_ref()), View::Ready(Some(())));
     let guests_error = match view((*got_guests).as_ref()) {
@@ -2557,6 +2931,23 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
     let cust_search_searched =
         cust_search_act.read().is_some() && matches!(view((*got_cust_search).as_ref()), View::Ready(Some(_)));
     let cust_search_busy = cust_search_act.read().is_some() && (*got_cust_search).is_none();
+    let got_pay_retry = pay_retry.read();
+    let pay_retry_now = matches!(view((*got_pay_retry).as_ref()), View::Ready(Some(())));
+    let pay_retry_error = match view((*got_pay_retry).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let pay_retry_uncertain_now =
+        pay_retry_act.read().is_some() && pay_retry_error.as_ref().is_some_and(uncertain);
+    let got_pay_cancel = pay_cancel.read();
+    let pay_cancel_now = matches!(view((*got_pay_cancel).as_ref()), View::Ready(Some(())));
+    let pay_cancel_error = match view((*got_pay_cancel).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let pay_cancel_uncertain_now =
+        pay_cancel_act.read().is_some() && pay_cancel_error.as_ref().is_some_and(uncertain);
+    let pay_retry_draft = pay_retry_email.read().clone();
     let cust_query_value = cust_query.read().clone();
     let got_bills = bills.read();
     let bills_known = matches!(view((*got_bills).as_ref()), View::Ready(_));
@@ -2564,7 +2955,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         View::Ready(rows) => rows.clone(),
         _ => Vec::new(),
     };
-    let checkout_locked = pay_uncertain_now
+    let checkout_locked = payment_outcome_unknown(pay_uncertain_now, tender_uncertain_now)
         || done_uncertain_now
         || hold_uncertain_now
         || add_uncertain_now
@@ -2575,7 +2966,10 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         || approve_uncertain_now
         || split_uncertain_now
         || merge_uncertain_now
-        || cust_uncertain_now;
+        || cust_uncertain_now
+        || pay_retry_uncertain_now
+        || pay_cancel_uncertain_now
+        || transfer_uncertain_now;
     let qty_locked = qty_uncertain_now || rm_uncertain_now || checkout_locked;
     let rows: Vec<(Line, i64, bool, String, String, String, String, String)> = ready
         .as_ref()
@@ -2754,6 +3148,8 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
     let add_product_value = add_product.read().clone();
     let add_note_value = add_note.read().clone();
     let add_qty_value = *add_qty.read();
+    let add_discount_value = add_discount.read().clone();
+    let add_discount_amount = add_discount_minor(&add_discount_value);
     let add_note_ok = add_note_value.chars().count() <= 500;
     let add_before: Vec<String> = ready
         .as_ref()
@@ -2764,6 +3160,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         .map(|found| {
             add_line_ready(found, &add_product_value, add_qty_value, dirty)
                 && add_note_ok
+                && add_discount_amount.is_some()
                 && !add_uncertain_now
         })
         .unwrap_or(false);
@@ -2909,6 +3306,20 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                 .collect()
         })
         .unwrap_or_default();
+    let pay_rows: Vec<(Pay, Option<PayIdentity>)> = ready
+        .as_ref()
+        .map(|found| {
+            found
+                .payments
+                .iter()
+                .filter(|pay| {
+                    pay_action_eligible(pay)
+                        || (pay.method == "transfer" && pay.state == "pending")
+                })
+                .map(|pay| (pay.clone(), pay_identity(pay)))
+                .collect()
+        })
+        .unwrap_or_default();
     let done_text = if completed_now {
         "Sale completed."
     } else if held_now {
@@ -2919,6 +3330,12 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         cancel_done_text()
     } else if paid_now {
         "Payment recorded."
+    } else if pay_retry_now {
+        pay_retry_done_text()
+    } else if pay_cancel_now {
+        pay_cancel_done_text()
+    } else if transfer_now {
+        transfer_cancel_done_text()
     } else if reviewed_now {
         refund_review_done_text(rev_approve_now)
     } else if ret_confirmed_now {
@@ -2962,6 +3379,9 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         || (split_act.read().is_some() && (*got_split).is_none())
         || (merge_act.read().is_some() && (*got_merge).is_none())
         || (cust_act.read().is_some() && (*got_cust).is_none())
+        || (pay_retry_act.read().is_some() && (*got_pay_retry).is_none())
+        || (pay_cancel_act.read().is_some() && (*got_pay_cancel).is_none())
+        || (transfer_act.read().is_some() && (*got_transfer).is_none())
         || (ret_act.read().is_some() && (*got_ret).is_none());
     let retry_ticket = Callback::new(move |_: ()| {
         let mut r = ticket;
@@ -3043,6 +3463,24 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         let mut r = cust_search;
         r.restart();
     });
+    let retry_pay_retry = Callback::new(move |_: ()| {
+        let mut r = pay_retry;
+        r.restart();
+    });
+    let retry_pay_cancel = Callback::new(move |_: ()| {
+        let mut r = pay_cancel;
+        r.restart();
+    });
+    let retry_transfer = Callback::new(move |_: ()| {
+        let mut r = transfer_done;
+        r.restart();
+    });
+    let refresh_payments = Callback::new(move |_: ()| {
+        let mut r = ticket;
+        r.restart();
+        let mut r = pendings;
+        r.restart();
+    });
     let reload_line = saved_line.clone();
     let rm_line = removed_line.clone();
     let ret_keep = ret_locked;
@@ -3062,6 +3500,9 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
     let split_keep = split_uncertain_now;
     let merge_keep = merge_uncertain_now;
     let cust_keep = cust_uncertain_now;
+    let pay_retry_keep = pay_retry_uncertain_now;
+    let pay_cancel_keep = pay_cancel_uncertain_now;
+    let transfer_keep = transfer_uncertain_now;
     let reload = Callback::new(move |_: ()| {
         if let Some(line) = reload_line.clone() {
             pending.write().retain(|(line_id, _)| line_id != &line);
@@ -3095,6 +3536,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
             add_product.set(String::new());
             add_note.set(String::new());
             add_qty.set(1000);
+            add_discount.set(String::new());
             add_msg.set(None);
         }
         if !cancel_keep {
@@ -3132,6 +3574,18 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
             cust_search_act.set(None);
             cust_query.set(String::new());
         }
+        if !pay_retry_keep {
+            pay_retry_act.set(None);
+            pay_retry_email.set(String::new());
+        }
+        if !pay_cancel_keep {
+            pay_cancel_act.set(None);
+        }
+        if !transfer_keep {
+            transfer_act.set(None);
+        }
+        transfer_ask.set(None);
+        pay_cancel_ask.set(None);
         cancel_ask.set(false);
         rev_ask.set(None);
         rev_target.set(None);
@@ -3150,6 +3604,8 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
         let mut r = seats;
         r.restart();
         let mut r = bills;
+        r.restart();
+        let mut r = pendings;
         r.restart();
     });
     use_effect(move || {
@@ -3240,6 +3696,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                 add_product.set(String::new());
                 add_note.set(String::new());
                 add_qty.set(1000);
+                add_discount.set(String::new());
                 add_msg.set(None);
                 recovered.set(Some("Line added."));
             }
@@ -3314,6 +3771,32 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                 cust_search_act.set(None);
                 cust_query.set(String::new());
                 recovered.set(Some(customer_done_text()));
+            }
+        }
+        let held = pay_retry_act.read().clone();
+        if let Some(held) = held {
+            if pay_retry_landed(&fresh, &held) {
+                pay_retry_act.set(None);
+                pay_retry_email.set(String::new());
+                recovered.set(Some(pay_retry_done_text()));
+            }
+        }
+        let held = pay_cancel_act.read().clone();
+        if let Some(held) = held {
+            if pay_cancel_landed(&fresh, &held) {
+                pay_cancel_act.set(None);
+                pay_cancel_ask.set(None);
+                recovered.set(Some(pay_cancel_done_text()));
+            }
+        }
+        let held = transfer_act.read().clone();
+        if let Some(held) = held {
+            if let Some(Ok(page)) = (*pendings.read()).as_ref() {
+                if transfer_cancel_landed(&fresh, page, &held) {
+                    transfer_act.set(None);
+                    transfer_ask.set(None);
+                    recovered.set(Some(transfer_cancel_done_text()));
+                }
             }
         }
     });
@@ -3493,6 +3976,24 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                         }
                     }
                     div { class: "pos-field",
+                        span { "Line discount" }
+                        input {
+                            class: "pos-input",
+                            type: "text",
+                            value: "{add_discount_value}",
+                            placeholder: "0.00",
+                            aria_label: "Line discount",
+                            disabled: !found.can_sell || busy || add_uncertain_now,
+                            oninput: move |evt| {
+                                add_discount.set(evt.value());
+                                add_msg.set(None);
+                            },
+                        }
+                    }
+                    if !add_discount_value.trim().is_empty() && add_discount_amount.is_none() {
+                        p { class: "pos-muted", "Enter an amount with at most two decimal places." }
+                    }
+                    div { class: "pos-field",
                         span { "Note" }
                         input {
                             class: "pos-input",
@@ -3534,7 +4035,10 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                             add_msg.set(None);
                             let product = add_product.read().trim().to_owned();
                             let note = add_note.read().clone();
-                            add_act.set(Some((product, add_qty_value, 0, version, note, add_before.clone())));
+                            let Some(discount) = add_discount_minor(&add_discount.read()) else {
+                                return;
+                            };
+                            add_act.set(Some((product, add_qty_value, discount, version, note, add_before.clone())));
                         },
                         "Add line"
                     }
@@ -3794,7 +4298,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                             onkeydown: move |event| {
                                 if event.key() == Key::Named(NamedKey::Enter) {
                                     let query = cust_query.read().trim().to_owned();
-                                    if customer_query_ready(&query) {
+                                    if !cust_search_busy && customer_query_ready(&query) {
                                         cust_search_act.set(Some(query));
                                     }
                                 }
@@ -4096,6 +4600,30 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                             "Refresh status"
                         }
                     }
+                    if let Some(error) = &pay_retry_error {
+                        {fail_block(error, retry_or_refresh(error, retry_pay_retry, refresh_ticket.clone()))}
+                    }
+                    if pay_retry_uncertain_now {
+                        p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same payment retry once — it will not queue it twice. Refresh the status to check whether it landed; payment actions stay locked until the outcome is known." }
+                        button {
+                            class: "pos-btn pos-btn-ghost",
+                            type: "button",
+                            onclick: move |_| refresh_ticket.call(()),
+                            "Refresh status"
+                        }
+                    }
+                    if let Some(error) = &pay_cancel_error {
+                        {fail_block(error, retry_or_refresh(error, retry_pay_cancel, refresh_ticket.clone()))}
+                    }
+                    if pay_cancel_uncertain_now {
+                        p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same payment cancellation once — it will not cancel it twice. Refresh the status to check whether it landed; payment actions stay locked until the outcome is known." }
+                        button {
+                            class: "pos-btn pos-btn-ghost",
+                            type: "button",
+                            onclick: move |_| refresh_ticket.call(()),
+                            "Refresh status"
+                        }
+                    }
                     if let Some(error) = &rm_error {
                         {fail_block(error, retry_or_refresh(error, retry_rm, refresh_ticket.clone()))}
                     }
@@ -4123,7 +4651,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                             "Refresh status"
                         }
                     }
-                    if saved_line.is_some() || completed_now || paid_now || tender_paid_now || ret_confirmed_now || reviewed_now || removed_now || added_now || guests_now || move_now || discount_now || approved_now || split_now || merge_now || cust_now || held_now || resumed_now || cancel_now || recovered.read().is_some() {
+                    if saved_line.is_some() || completed_now || paid_now || tender_paid_now || ret_confirmed_now || reviewed_now || removed_now || added_now || guests_now || move_now || discount_now || approved_now || split_now || merge_now || cust_now || held_now || resumed_now || cancel_now || pay_retry_now || pay_cancel_now || transfer_now || recovered.read().is_some() {
                         div { class: "pos-done", role: "status",
                             p { class: "pos-muted", "{done_text}" }
                             button {
@@ -4134,7 +4662,7 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                             }
                         }
                     }
-                    if can_pay && !paid_now && !pay_uncertain_now && !done_uncertain_now {
+                    if can_pay && !paid_now && !done_uncertain_now && !payment_outcome_unknown(pay_uncertain_now, tender_uncertain_now) {
                         button {
                             class: "pos-btn pos-btn-ghost",
                             type: "button",
@@ -4143,14 +4671,27 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                             "Record cash payment {money(due, &found.sale.currency)}"
                         }
                     }
+                    if tender_uncertain_now {
+                        if let Some(error) = &tender_error {
+                            {fail_block(error, retry_or_refresh(error, retry_tender.clone(), refresh_ticket.clone()))}
+                        }
+                        p { class: "pos-muted", "{payment_reconcile_text()}" }
+                        button {
+                            class: "pos-btn pos-btn-ghost",
+                            type: "button",
+                            onclick: move |_| refresh_ticket.call(()),
+                            "Refresh status"
+                        }
+                    }
                     if can_pay && !paid_now && !tender_paid_now && !pay_uncertain_now && !tender_uncertain_now && !done_uncertain_now {
                         p { class: "pos-muted", "Other payment methods. The server enables only configured tenders for this bill." }
                         div { class: "pos-fields",
                             for method in ["transfer", "edc", "stripe_card", "stripe_promptpay"] {
                                 button {
-                                    class: "pos-btn",
+                                    class: if tender_method.read().clone() == method { "pos-btn" } else { "pos-btn pos-btn-ghost" },
                                     type: "button",
-                                    disabled: busy || tender_method.read().clone() == method,
+                                    aria_pressed: if tender_method.read().clone() == method { "true" } else { "false" },
+                                    disabled: busy,
                                     onclick: move |_| tender_method.set(method.to_owned()),
                                     "{receipt_method_label(method)}"
                                 }
@@ -4184,9 +4725,6 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                         }
                         if let Some(error) = &tender_error {
                             {fail_block(error, retry_or_refresh(error, retry_tender, refresh_ticket.clone()))}
-                        }
-                        if tender_uncertain_now {
-                            p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same payment once — it will not take the money twice. Refresh the status to check whether it landed; checkout stays locked until the outcome is known." }
                         }
                         {
                             let tender_now = tender_method.read().clone();
@@ -4229,9 +4767,181 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                     button {
                         class: "pos-btn",
                         type: "button",
-                        disabled: busy || done_uncertain_now || !issues.is_empty(),
+                        disabled: busy || done_uncertain_now || payment_outcome_unknown(pay_uncertain_now, tender_uncertain_now) || !issues.is_empty(),
                         onclick: move |_| { recovered.set(None); done_act.set(Some(version)) },
                         if found.sale.state == "completed" { "Completed" } else { "Complete sale" }
+                    }
+                }
+                if !pay_rows.is_empty() {
+                    section { class: "pos-ready", aria_label: "Existing payments",
+                        h3 { class: "pos-h3", "Existing payments" }
+                        if !found.can_sell {
+                            p { class: "pos-muted", "Your role cannot retry or cancel an existing payment." }
+                        }
+                        if dirty {
+                            p { class: "pos-muted", "Save the quantity change first." }
+                        }
+                        if let Some(error) = &transfer_error {
+                            {fail_block(error, retry_or_refresh(error, retry_transfer, refresh_payments.clone()))}
+                        }
+                        if transfer_uncertain_now {
+                            p { class: "pos-muted", "The connection broke before an answer arrived. Try again sends this same transfer cancellation once — it will not cancel it twice. Refresh the status to check whether it landed; payment actions stay locked until the outcome is known." }
+                            button {
+                                class: "pos-btn pos-btn-ghost",
+                                type: "button",
+                                onclick: move |_| refresh_payments.call(()),
+                                "Refresh status"
+                            }
+                        }
+                        for (index, (pay, identity)) in pay_rows.clone().into_iter().enumerate() {
+                            div { class: "pos-line", key: "{index}-{pay.method}-{pay.amount_minor}-{pay.state}",
+                                div { class: "pos-line-main",
+                                    span { class: "pos-row-title", "{receipt_method_label(&pay.method)}" }
+                                    span { class: "pos-row-sub", "{money(pay.amount_minor, &found.sale.currency)} · {pay.state}" }
+                                }
+                                if let Some(identity) = &identity {
+                                    if pay.method == "stripe_promptpay" && matches!(pay.state.as_str(), "requested" | "exception") {
+                                        if identity.payer_email.trim().is_empty() {
+                                            div { class: "pos-field",
+                                                span { "Payer email for PromptPay" }
+                                                input {
+                                                    class: "pos-input",
+                                                    type: "text",
+                                                    aria_label: "Payer email for PromptPay",
+                                                    value: "{pay_retry_draft}",
+                                                    disabled: busy || pay_retry_uncertain_now,
+                                                    oninput: move |evt| pay_retry_email.set(evt.value()),
+                                                }
+                                            }
+                                            p { class: "pos-muted", "QR not created: enter the payer email and retry this payment." }
+                                        }
+                                        {
+                                            let payment_id = identity.payment_id.clone();
+                                            let payment_version = identity.payment_version;
+                                            let stored_email = identity.payer_email.clone();
+                                            let provider_id = identity.provider_id.clone();
+                                            let method_now = pay.method.clone();
+                                            let state_now = pay.state.clone();
+                                            let amount_now = pay.amount_minor;
+                                            let draft_now = pay_retry_draft.clone();
+                                            let ready_retry = pay_retry_ready(found, &pay, &payment_id, payment_version, &provider_id, &stored_email, &draft_now);
+                                            rsx! {
+                                                button {
+                                                    class: "pos-btn pos-btn-ghost",
+                                                    type: "button",
+                                                    disabled: busy || dirty || pay_retry_uncertain_now || !ready_retry,
+                                                    onclick: move |_| {
+                                                        recovered.set(None);
+                                                        let email = if stored_email.trim().is_empty() {
+                                                            Some(draft_now.trim().to_owned())
+                                                        } else {
+                                                            None
+                                                        };
+                                                        pay_retry_act.set(Some((payment_id.clone(), payment_version, email, method_now.clone(), amount_now, state_now.clone(), version)));
+                                                    },
+                                                    "Retry existing PromptPay QR"
+                                                }
+                                            }
+                                        }
+                                    }
+                                    {
+                                        let payment_id = identity.payment_id.clone();
+                                        let payment_version = identity.payment_version;
+                                        let method_now = pay.method.clone();
+                                        let state_now = pay.state.clone();
+                                        let amount_now = pay.amount_minor;
+                                        let ready_cancel = pay_cancel_ready(found, &pay, &payment_id, payment_version);
+                                        let asking = pay_cancel_ask.read().as_ref() == Some(&payment_id);
+                                        let confirm_id = payment_id.clone();
+                                        let ask_id = payment_id.clone();
+                                        rsx! {
+                                            if asking {
+                                                p { class: "pos-muted", "Cancel this payment wait? This cannot be undone." }
+                                                button {
+                                                    class: "pos-btn",
+                                                    type: "button",
+                                                    disabled: busy || dirty || pay_cancel_uncertain_now || !ready_cancel,
+                                                    aria_label: "Confirm cancelling this payment",
+                                                    onclick: move |_| {
+                                                        recovered.set(None);
+                                                        pay_cancel_act.set(Some((confirm_id.clone(), payment_version, method_now.clone(), amount_now, state_now.clone(), version)));
+                                                    },
+                                                    "Confirm cancel payment"
+                                                }
+                                                button {
+                                                    class: "pos-btn pos-btn-ghost",
+                                                    type: "button",
+                                                    disabled: busy,
+                                                    onclick: move |_| pay_cancel_ask.set(None),
+                                                    "Keep payment"
+                                                }
+                                            } else {
+                                                button {
+                                                    class: "pos-btn pos-btn-ghost",
+                                                    type: "button",
+                                                    disabled: busy || dirty || pay_cancel_uncertain_now || !ready_cancel,
+                                                    aria_label: "Check result or cancel this payment",
+                                                    onclick: move |_| pay_cancel_ask.set(Some(ask_id.clone())),
+                                                    "Check result / cancel wait"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if identity.is_none() && pay_action_eligible(&pay) {
+                                    span { class: "pos-row-sub", "This payment cannot be retried or cancelled here yet." }
+                                }
+                                if pay.method == "transfer" && pay.state == "pending" {
+                                    {
+                                        let target = pendings_page.as_ref().and_then(|page| transfer_cancel_target(page, found, &pay));
+                                        let ready_transfer = transfer_cancel_ready(found, target);
+                                        let payment_id = target.map(|item| item.id.clone()).unwrap_or_default();
+                                        let payment_version = target.map(|item| item.version).unwrap_or(0);
+                                        let amount_now = pay.amount_minor;
+                                        let asking = !payment_id.is_empty() && transfer_ask.read().as_ref() == Some(&payment_id);
+                                        let show_hint = pendings_page.is_some() && target.is_none();
+                                        let confirm_id = payment_id.clone();
+                                        let ask_id = payment_id.clone();
+                                        rsx! {
+                                            if asking {
+                                                p { class: "pos-muted", "Cancel this unverified transfer reference? This cannot be undone." }
+                                                button {
+                                                    class: "pos-btn",
+                                                    type: "button",
+                                                    disabled: busy || dirty || transfer_uncertain_now || !ready_transfer,
+                                                    aria_label: "Confirm cancelling this transfer",
+                                                    onclick: move |_| {
+                                                        recovered.set(None);
+                                                        transfer_act.set(Some((confirm_id.clone(), payment_version, amount_now, version)));
+                                                    },
+                                                    "Confirm cancel transfer"
+                                                }
+                                                button {
+                                                    class: "pos-btn pos-btn-ghost",
+                                                    type: "button",
+                                                    disabled: busy,
+                                                    onclick: move |_| transfer_ask.set(None),
+                                                    "Keep transfer"
+                                                }
+                                            }
+                                            if !asking && !payment_id.is_empty() {
+                                                button {
+                                                    class: "pos-btn pos-btn-ghost",
+                                                    type: "button",
+                                                    disabled: busy || dirty || transfer_uncertain_now || !ready_transfer,
+                                                    aria_label: "Cancel unverified transfer reference",
+                                                    onclick: move |_| transfer_ask.set(Some(ask_id.clone())),
+                                                    "Cancel unverified reference"
+                                                }
+                                            }
+                                            if show_hint {
+                                                span { class: "pos-row-sub", "This transfer reference cannot be matched yet." }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 section { class: "pos-ready", aria_label: "Cancel sale",
@@ -4290,6 +5000,9 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                             }
                         }
                     }
+                }
+                if room_charge_ticket_ready(found) {
+                    {RoomChargeSubmitPanelWithSummary(port.clone(), String::new(), Some(found.clone()))}
                 }
                 if completed_sale {
                     section { class: "pos-ready", aria_label: "Returns",
@@ -4539,7 +5252,6 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
                                                 &payout_shifted,
                                             )
                                         {
-                                            ret_act.set(Some(held));
                                             return;
                                         }
                                     }
@@ -4573,19 +5285,33 @@ pub fn CashTicket(port: Arc<dyn PosPort>, id: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
-    let first = port.clone();
+    let scope = port_scope(&holding_slug, &port, "");
+    rsx! { SaleListBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug } }
+}
+
+#[component]
+fn SaleListBodyView(port: TicketPort, holding_slug: String) -> Element {
+    SaleListBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn SaleListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    let scope_now = port_scope(&holding_slug, &port, "");
+    let mut held = use_signal(|| (port.clone(), scope_now.clone()));
     let list = use_resource(move || {
-        let p = first.clone();
-        async move { p.list_sales(None).await }
+        async move {
+            let p = held.read().clone().0;
+            p.list_sales(None).await
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let mut lookup_text = use_signal(|| String::new());
     let mut lookup_act = use_signal(|| None::<String>);
-    let second = port.clone();
     let lookup = use_resource(move || {
-        let p = second.clone();
         async move {
-            match lookup_act.read().clone() {
+            let query_now = lookup_act.read().clone();
+            let p = held.read().clone().0;
+            match query_now {
                 Some(query) => {
                     let by_id = match p.get_sale(&query).await {
                         Ok(Some(sale)) => Some(sale.id),
@@ -4603,18 +5329,19 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
             }
         }
     });
-    let third = port.clone();
     let shifts = use_resource(move || {
-        let p = third.clone();
-        async move { p.list_shifts().await }
+        async move {
+            let p = held.read().clone().0;
+            p.list_shifts().await
+        }
     });
     let mut create_act =
         use_signal(|| None::<(String, i64, String, Option<String>, String, Option<String>)>);
-    let fourth = port.clone();
     let created = use_resource(move || {
-        let p = fourth.clone();
         async move {
-            match create_act.read().clone() {
+            let act_now = create_act.read().clone();
+            let p = held.read().clone().0;
+            match act_now {
                 Some((shift, guests, mode, currency, nonce, table)) => {
                     let id = match &table {
                         Some(seat) => {
@@ -4632,10 +5359,11 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
             }
         }
     });
-    let fifth = port.clone();
     let seats = use_resource(move || {
-        let p = fifth.clone();
-        async move { p.list_tables().await }
+        async move {
+            let p = held.read().clone().0;
+            p.list_tables().await
+        }
     });
     let mut create_shift = use_signal(|| None::<String>);
     let mut create_guests = use_signal(|| "1".to_owned());
@@ -4643,6 +5371,18 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let mut create_currency = use_signal(|| String::new());
     let mut create_table = use_signal(|| None::<String>);
     let mut create_msg = use_signal(|| None::<String>);
+    let mut create_notice = use_signal(|| false);
+    let held_now = held.read().clone();
+    if held_now.1 != scope_now || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((port.clone(), scope_now.clone()));
+        picked.set(None);
+        lookup_act.set(None);
+        create_act.set(None);
+        create_msg.set(None);
+        create_table.set(None);
+        create_shift.set(None);
+        create_notice.set(false);
+    }
     let got = list.read();
     let (rows, list_error) = match view((*got).as_ref()) {
         View::Ready(page) => (sale_rows(page), None),
@@ -4655,13 +5395,16 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
+    let lookup_value = lookup_text.read().clone();
+    let lookup_act_value = lookup_act.read().clone();
+    let lookup_busy = lookup_pending(lookup_act_value.as_deref(), lookup.pending());
+    let lookup_live = lookup_current(&lookup_value, lookup_act_value.as_deref());
     let lookup_found = match view((*got_lookup).as_ref()) {
-        View::Ready(Some(id)) => Some(id.clone()),
+        View::Ready(Some(id)) if lookup_live => Some(id.clone()),
         _ => None,
     };
     let lookup_missing =
-        matches!(view((*got_lookup).as_ref()), View::Ready(None)) && lookup_act.read().is_some();
-    let lookup_value = lookup_text.read().clone();
+        lookup_live && matches!(view((*got_lookup).as_ref()), View::Ready(None));
     let got_shifts = shifts.read();
     let shifts_page = match view((*got_shifts).as_ref()) {
         View::Ready(page) => Some(page.clone()),
@@ -4672,6 +5415,7 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         _ => None,
     };
     let shifts_waiting = (*got_shifts).is_none();
+    let ticket_shown_now = ticket_shown(shifts_error.as_ref());
     let open = shifts_page.as_ref().map(open_shifts).unwrap_or_default();
     let create_shift_value = create_shift.read().clone();
     let create_guests_value = create_guests.read().clone();
@@ -4731,9 +5475,11 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let create_held = create_act.read().is_some();
     let create_uncertain_now =
         create_held && create_error.as_ref().is_some_and(uncertain);
-    let create_busy = create_held && (*got_created).is_none();
+    let create_busy = create_held && created.pending();
     let create_locked = create_locked(create_held, create_error.as_ref(), created_now);
+    let create_notice_now = *create_notice.read();
     let want = picked.read().clone().or(lookup_found).or(created_id);
+    let ticket_scope = port_scope("", &port, want.as_deref().unwrap_or(""));
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -4755,12 +5501,22 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
             create_act.set(None);
             create_msg.set(None);
             create_table.set(None);
+            create_notice.set(false);
         }
         let mut r = list;
         r.restart();
         let mut r = shifts;
         r.restart();
     });
+    let retry_shifts_safe = if shifts_error.as_ref().is_some_and(revoked) {
+        reload_sales.clone()
+    } else {
+        retry_shifts
+    };
+    let retry_created_safe = match &create_error {
+        Some(error) => retry_or_refresh(error, retry_created, reload_sales.clone()),
+        None => retry_created,
+    };
     use_effect(move || {
         let rows = match (*seats.read()).as_ref() {
             Some(Ok(rows)) => rows.clone(),
@@ -4780,6 +5536,7 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         if matches!((*created.read()).as_ref(), Some(Ok(Some(_))))
             && create_act.read().is_some()
         {
+            create_notice.set(true);
             create_act.set(None);
             let mut r = list;
             r.restart();
@@ -4795,7 +5552,7 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                     p { class: "pos-muted", "Loading…" }
                 }
                 if let Some(error) = &shifts_error {
-                    {fail_block(error, retry_shifts)}
+                    {fail_block(error, retry_shifts_safe)}
                 }
                 if let Some(page) = &shifts_page {
                     if !page.can_sell {
@@ -4941,7 +5698,7 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                     p { class: "pos-error", role: "alert", "{msg}" }
                 }
                 if let Some(error) = &create_error {
-                    {fail_block(error, retry_created)}
+                    {fail_block(error, retry_created_safe)}
                 }
                 if create_uncertain_now {
                     p { class: "pos-muted", "The connection broke before an answer arrived. Try again creates this sale once — it will not create it twice. Reload the sales to check; creating stays locked until the outcome is known." }
@@ -4952,7 +5709,7 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                         "Reload sales"
                     }
                 }
-                if created_now {
+                if created_now || create_notice_now {
                     div { class: "pos-done", role: "status",
                         p { class: "pos-muted", "Sale created." }
                         button {
@@ -4989,13 +5746,13 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                         let held_act = create_act.read().clone();
                         if let Some(held) = held_act {
                             if create_uncertain_now
+                                || created.pending()
                                 || (held.0 == shift_id
                                     && held.1 == guests
                                     && held.2 == mode
                                     && held.3 == currency
                                     && held.5 == table)
                             {
-                                create_act.set(Some(held));
                                 return;
                             }
                         }
@@ -5011,6 +5768,7 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                         picked.set(None);
                         lookup_act.set(None);
                         create_msg.set(None);
+                        create_notice.set(false);
                         create_act.set(Some((shift_id, guests, mode, currency, nonce, table)));
                     },
                     "Create sale"
@@ -5025,11 +5783,12 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                         value: "{lookup_value}",
                         placeholder: "Receipt number",
                         aria_label: "Receipt number",
+                        disabled: lookup_busy,
                         oninput: move |evt| lookup_text.set(evt.value()),
                         onkeydown: move |event| {
                             if event.key() == Key::Named(NamedKey::Enter) {
                                 let query = lookup_text.read().trim().to_owned();
-                                if lookup_ready(&query) {
+                                if !lookup_busy && lookup_ready(&query) {
                                     picked.set(None);
                                     lookup_act.set(Some(query));
                                 }
@@ -5039,10 +5798,10 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                     button {
                         class: "pos-btn pos-btn-ghost",
                         type: "button",
-                        disabled: !lookup_ready(&lookup_value),
+                        disabled: lookup_busy || !lookup_ready(&lookup_value),
                         onclick: move |_| {
                             let query = lookup_text.read().trim().to_owned();
-                            if lookup_ready(&query) {
+                            if !lookup_busy && lookup_ready(&query) {
                                 picked.set(None);
                                 lookup_act.set(Some(query));
                             }
@@ -5087,9 +5846,11 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                     }
                 }
             }
-            if let Some(id) = &want {
-                div { key: "{id}",
-                    CashTicketView { port: TicketPort(port.clone()), id: id.clone() }
+            if ticket_shown_now {
+                if let Some(id) = &want {
+                    div { key: "{ticket_scope}",
+                        CashTicketView { port: TicketPort(port.clone()), id: id.clone() }
+                    }
                 }
             }
         }
@@ -5098,11 +5859,12 @@ pub fn SaleList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn SaleRecord(port: Arc<dyn PosPort>, holding_slug: String, id: String) -> Element {
+    let scope = port_scope(&holding_slug, &port, &id);
     rsx! {
         div { class: "pos-root",
             style { "{CSS}" }
             {head("Sale", &holding_slug)}
-            div { key: "{id}",
+            div { key: "{scope}",
                 CashTicketView { port: TicketPort(port), id: id.clone() }
             }
         }
@@ -5111,6 +5873,17 @@ pub fn SaleRecord(port: Arc<dyn PosPort>, holding_slug: String, id: String) -> E
 
 #[allow(non_snake_case)]
 pub fn ShiftList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    let scope = port_scope(&holding_slug, &port, "");
+    rsx! { ShiftListBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug } }
+}
+
+#[component]
+fn ShiftListBodyView(port: TicketPort, holding_slug: String) -> Element {
+    ShiftListBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn ShiftListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -5741,6 +6514,17 @@ pub fn ShiftList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn ShiftRecord(port: Arc<dyn PosPort>, holding_slug: String, id: String) -> Element {
+    let scope = port_scope(&holding_slug, &port, &id);
+    rsx! { ShiftRecordBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug, id: id } }
+}
+
+#[component]
+fn ShiftRecordBodyView(port: TicketPort, holding_slug: String, id: String) -> Element {
+    ShiftRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn ShiftRecordBody(port: Arc<dyn PosPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
@@ -5771,6 +6555,17 @@ pub fn ShiftRecord(port: Arc<dyn PosPort>, holding_slug: String, id: String) -> 
 
 #[allow(non_snake_case)]
 pub fn KitchenList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    let scope = port_scope(&holding_slug, &port, "");
+    rsx! { KitchenListBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug } }
+}
+
+#[component]
+fn KitchenListBodyView(port: TicketPort, holding_slug: String) -> Element {
+    KitchenListBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn KitchenListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -6137,6 +6932,17 @@ pub fn KitchenList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn HistoryList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    let scope = port_scope(&holding_slug, &port, "");
+    rsx! { HistoryListBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug } }
+}
+
+#[component]
+fn HistoryListBodyView(port: TicketPort, holding_slug: String) -> Element {
+    HistoryListBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn HistoryListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -6149,7 +6955,8 @@ pub fn HistoryList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let lookup = use_resource(move || {
         let p = second.clone();
         async move {
-            match lookup_act.read().clone() {
+            let query_now = lookup_act.read().clone();
+            match query_now {
                 Some(query) => {
                     let by_id = match p.get_sale(&query).await {
                         Ok(Some(sale)) if sale.state == "completed" => Some(sale.id),
@@ -6179,14 +6986,18 @@ pub fn HistoryList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
+    let lookup_value = lookup_text.read().clone();
+    let lookup_act_value = lookup_act.read().clone();
+    let lookup_busy = lookup_pending(lookup_act_value.as_deref(), lookup.pending());
+    let lookup_live = lookup_current(&lookup_value, lookup_act_value.as_deref());
     let lookup_found = match view((*got_lookup).as_ref()) {
-        View::Ready(Some(id)) => Some(id.clone()),
+        View::Ready(Some(id)) if lookup_live => Some(id.clone()),
         _ => None,
     };
     let lookup_missing =
-        matches!(view((*got_lookup).as_ref()), View::Ready(None)) && lookup_act.read().is_some();
-    let lookup_value = lookup_text.read().clone();
+        lookup_live && matches!(view((*got_lookup).as_ref()), View::Ready(None));
     let want = picked.read().clone().or(lookup_found);
+    let ticket_scope = port_scope("", &port, want.as_deref().unwrap_or(""));
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -6208,11 +7019,12 @@ pub fn HistoryList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                         value: "{lookup_value}",
                         placeholder: "Receipt number",
                         aria_label: "Receipt number",
+                        disabled: lookup_busy,
                         oninput: move |evt| lookup_text.set(evt.value()),
                         onkeydown: move |event| {
                             if event.key() == Key::Named(NamedKey::Enter) {
                                 let query = lookup_text.read().trim().to_owned();
-                                if lookup_ready(&query) {
+                                if !lookup_busy && lookup_ready(&query) {
                                     picked.set(None);
                                     lookup_act.set(Some(query));
                                 }
@@ -6222,10 +7034,10 @@ pub fn HistoryList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                     button {
                         class: "pos-btn pos-btn-ghost",
                         type: "button",
-                        disabled: !lookup_ready(&lookup_value),
+                        disabled: lookup_busy || !lookup_ready(&lookup_value),
                         onclick: move |_| {
                             let query = lookup_text.read().trim().to_owned();
-                            if lookup_ready(&query) {
+                            if !lookup_busy && lookup_ready(&query) {
                                 picked.set(None);
                                 lookup_act.set(Some(query));
                             }
@@ -6271,7 +7083,7 @@ pub fn HistoryList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                 }
             }
             if let Some(id) = &want {
-                div { key: "{id}",
+                div { key: "{ticket_scope}",
                     CashTicketView { port: TicketPort(port.clone()), id: id.clone() }
                 }
             }
@@ -6281,6 +7093,17 @@ pub fn HistoryList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn DayCloseList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    let scope = port_scope(&holding_slug, &port, "");
+    rsx! { DayCloseListBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug } }
+}
+
+#[component]
+fn DayCloseListBodyView(port: TicketPort, holding_slug: String) -> Element {
+    DayCloseListBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn DayCloseListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let closes = use_resource(move || {
         let p = first.clone();
@@ -6684,6 +7507,17 @@ pub fn DayCloseList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn SettingsList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    let scope = port_scope(&holding_slug, &port, "");
+    rsx! { SettingsListBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug } }
+}
+
+#[component]
+fn SettingsListBodyView(port: TicketPort, holding_slug: String) -> Element {
+    SettingsListBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn SettingsListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let settings = use_resource(move || {
         let p = first.clone();
@@ -8321,7 +9155,150 @@ pub fn startup_text_fields(kind: &str) -> Vec<(&'static str, &'static str)> {
     }
 }
 
+pub fn bootstrap_setup(
+    page: &StartupPage,
+    register_id: Option<&str>,
+    warehouse_id: Option<&str>,
+    bank_account_id: Option<&str>,
+    mode: &str,
+    register_name: Option<&str>,
+) -> Result<BootstrapSetup, String> {
+    let work = &page.workspace;
+    if !work.available || !work.can_bootstrap {
+        return Err("POS setup is not available for this account yet.".to_owned());
+    }
+    if !matches!(mode, "retail" | "restaurant") {
+        return Err("Review the retail setup choices.".to_owned());
+    }
+    let active_registers: Vec<&(String, String, bool, String)> =
+        work.registers.iter().filter(|row| row.2 && row.3 == mode).collect();
+    let effective_register = match register_id {
+        Some(chosen) => {
+            if !active_registers.iter().any(|row| row.0 == chosen) {
+                return Err("Choose an active retail register in this Company".to_owned());
+            }
+            Some(chosen.to_owned())
+        }
+        None if active_registers.len() == 1 => Some(active_registers[0].0.clone()),
+        None => None,
+    };
+    let chosen_warehouse = if effective_register.is_some() {
+        None
+    } else {
+        if active_registers.len() > 1 {
+            return Err("Choose which active retail register will use the new POS settings".to_owned());
+        }
+        let active_warehouses: Vec<_> =
+            work.warehouses.iter().filter(|row| row.status == "active").collect();
+        if active_warehouses.is_empty() {
+            return Err("Add an active warehouse in Commerce before setting up POS".to_owned());
+        }
+        match warehouse_id {
+            Some(chosen) => {
+                if !active_warehouses.iter().any(|row| row.id == chosen) {
+                    return Err("Choose an active warehouse in this Company".to_owned());
+                }
+                Some(chosen.to_owned())
+            }
+            None if active_warehouses.len() == 1 => Some(active_warehouses[0].id.clone()),
+            None => {
+                return Err("Choose the warehouse this retail register will use".to_owned());
+            }
+        }
+    };
+    let chosen_bank = match bank_account_id {
+        Some(chosen) => {
+            if !work.bank_accounts.iter().any(|(id, _)| id == chosen) {
+                return Err("Choose an active bank account in the Commerce chart and currency".to_owned());
+            }
+            Some(chosen.to_owned())
+        }
+        None if work.bank_accounts.len() == 1 => Some(work.bank_accounts[0].0.clone()),
+        None if work.bank_accounts.is_empty() => None,
+        None => {
+            return Err("Choose which bank account POS transfers will use".to_owned());
+        }
+    };
+    let chosen_name = match register_name {
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() || trimmed.chars().count() > 200 {
+                return Err("Review the retail setup choices.".to_owned());
+            }
+            Some(trimmed.to_owned())
+        }
+        None => None,
+    };
+    Ok(BootstrapSetup {
+        register_id: effective_register,
+        warehouse_id: chosen_warehouse,
+        bank_account_id: chosen_bank,
+        mode: mode.to_owned(),
+        register_name: chosen_name,
+    })
+}
+
+pub fn bootstrap_ready(
+    page: &StartupPage,
+    register_id: Option<&str>,
+    warehouse_id: Option<&str>,
+    bank_account_id: Option<&str>,
+    mode: &str,
+    register_name: Option<&str>,
+) -> bool {
+    bootstrap_setup(page, register_id, warehouse_id, bank_account_id, mode, register_name).is_ok()
+}
+
+pub fn bootstrap_summary(page: &StartupPage, setup: &BootstrapSetup) -> Vec<String> {
+    let work = &page.workspace;
+    let register = match &setup.register_id {
+        Some(id) => {
+            let name = work
+                .registers
+                .iter()
+                .find(|row| row.0 == *id)
+                .map_or_else(|| id.clone(), |row| row.1.clone());
+            format!("Register: {name} (existing)")
+        }
+        None => match &setup.register_name {
+            Some(name) => format!("Register: new {name}"),
+            None => "Register: new register".to_owned(),
+        },
+    };
+    let warehouse = match &setup.warehouse_id {
+        Some(id) => match work.warehouses.iter().find(|row| row.id == *id) {
+            Some(row) => format!("Warehouse: {} · {}", row.name, row.code),
+            None => format!("Warehouse: {id}"),
+        },
+        None => "Warehouse: none (existing register)".to_owned(),
+    };
+    let bank = match &setup.bank_account_id {
+        Some(id) => {
+            let label = work
+                .bank_accounts
+                .iter()
+                .find(|(seen, _)| seen == id)
+                .map_or_else(|| id.clone(), |(_, label)| label.clone());
+            format!("Bank account: {label}")
+        }
+        None => "Bank account: none".to_owned(),
+    };
+    vec![format!("Mode: {}", setup.mode), register, warehouse, bank]
+}
+
+#[allow(non_snake_case)]
 pub fn PosStartup(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    let scope = port_scope(&holding_slug, &port, "");
+    rsx! { PosStartupBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug } }
+}
+
+#[component]
+fn PosStartupBodyView(port: TicketPort, holding_slug: String) -> Element {
+    PosStartupBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn PosStartupBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let startup = use_resource(move || {
         let p = first.clone();
@@ -8341,6 +9318,23 @@ pub fn PosStartup(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
             }
         }
     });
+    let mut boot_act = use_signal(|| None::<BootstrapSetup>);
+    let mut boot_register = use_signal(|| None::<String>);
+    let mut boot_warehouse = use_signal(|| None::<String>);
+    let mut boot_bank = use_signal(|| None::<String>);
+    let mut boot_mode = use_signal(|| "retail".to_owned());
+    let mut boot_name = use_signal(String::new);
+    let mut boot_local_error = use_signal(|| None::<String>);
+    let boot_port = port.clone();
+    let booted = use_resource(move || {
+        let p = boot_port.clone();
+        async move {
+            match boot_act.read().clone() {
+                Some(setup) => p.bootstrap_settings(&setup).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
     let got = startup.read();
     let (page_ready, page_error, page_waiting) = match view((*got).as_ref()) {
         View::Ready(page) => (Some(page.clone()), None, false),
@@ -8356,7 +9350,18 @@ pub fn PosStartup(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         View::Ready(found) => (*found).clone(),
         _ => None,
     };
-    let busy = act.read().is_some() && (*got_created).is_none();
+    let got_boot = booted.read();
+    let boot_error = match view((*got_boot).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let boot_id = match view((*got_boot).as_ref()) {
+        View::Ready(found) => (*found).clone(),
+        _ => None,
+    };
+    let boot_uncertain_now = boot_act.read().is_some() && boot_error.as_ref().is_some_and(uncertain);
+    let busy = (act.read().is_some() && created.pending())
+        || (boot_act.read().is_some() && booted.pending());
     let uncertain_now = act.read().is_some() && created_error.as_ref().is_some_and(uncertain);
     let kind_now = kind_pick.read().clone().unwrap_or_default();
     let submit_kind = kind_now.clone();
@@ -8370,15 +9375,78 @@ pub fn PosStartup(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         let mut r = created;
         r.restart();
     });
+    let retry_boot = Callback::new(move |_: ()| {
+        let mut r = booted;
+        r.restart();
+    });
+    let boot_register_now = boot_register.read().clone();
+    let boot_warehouse_now = boot_warehouse.read().clone();
+    let boot_bank_now = boot_bank.read().clone();
+    let boot_mode_now = boot_mode.read().clone();
+    let boot_name_now = boot_name.read().clone();
+    let boot_local_now = boot_local_error.read().clone();
+    let boot_setup_now = page_ready.as_ref().and_then(|page| {
+        let name = boot_name_now.trim();
+        bootstrap_setup(
+            page,
+            boot_register_now.as_deref(),
+            boot_warehouse_now.as_deref(),
+            boot_bank_now.as_deref(),
+            &boot_mode_now,
+            (!name.is_empty()).then_some(name),
+        )
+        .ok()
+    });
+    let boot_active_registers = page_ready
+        .as_ref()
+        .map(|page| {
+            page.workspace
+                .registers
+                .iter()
+                .filter(|row| row.2 && row.3 == boot_mode_now)
+                .count()
+        })
+        .unwrap_or(0);
+    let boot_show_warehouse = boot_register_now.is_none() && boot_active_registers != 1;
+    let boot_register_rows: Vec<(String, String)> = page_ready
+        .as_ref()
+        .map(|page| {
+            page.workspace
+                .registers
+                .iter()
+                .filter(|row| row.2 && row.3 == boot_mode_now)
+                .map(|row| (row.0.clone(), row.1.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let boot_warehouse_rows: Vec<crate::port::StartupWarehouse> = page_ready
+        .as_ref()
+        .map(|page| {
+            page.workspace
+                .warehouses
+                .iter()
+                .filter(|row| row.status == "active")
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
     let reload = Callback::new(move |_: ()| {
         if !uncertain_now {
             act.set(None);
             fields.set(Vec::new());
             local_error.set(None);
         }
+        if !boot_uncertain_now {
+            boot_act.set(None);
+            boot_local_error.set(None);
+        }
         let mut r = startup;
         r.restart();
     });
+    let retry_boot_safe = match &boot_error {
+        Some(error) => retry_or_refresh(error, retry_boot, reload.clone()),
+        None => retry_boot,
+    };
     rsx! {
         div { class: "pos-root",
             style { "{CSS}" }
@@ -8437,7 +9505,9 @@ pub fn PosStartup(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                 }
                 section { class: "pos-card", aria_label: "Warehouses and products",
                     h3 { class: "pos-h3", "Continue original POS workflow" }
-                    p { class: "pos-muted", "After accounts and a warehouse exist, prepare POS in Settings and have a different approver review accounting before a shift opens." }
+                    p { class: "pos-muted",
+                        if page.workspace.can_bootstrap { "After accounts and a warehouse exist, set up POS below and have a different approver review accounting before a shift opens." } else { "After accounts and a warehouse exist, prepare POS in Settings and have a different approver review accounting before a shift opens." }
+                    }
                     p { class: "pos-muted",
                         if page.workspace.accounting_approved { "POS accounting approved" } else if page.workspace.accounting_prepared { "Awaiting a different POS accounting approver" } else { "POS accounting not prepared yet" }
                     }
@@ -8446,6 +9516,181 @@ pub fn PosStartup(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                     }
                     for product in page.workspace.products.clone() {
                         p { class: "pos-line", "{product.name} · {product.sku} · {product.item_type}" }
+                    }
+                }
+                if page.workspace.can_bootstrap || boot_uncertain_now {
+                    section { class: "pos-card", aria_label: "POS setup",
+                        h3 { class: "pos-h3", "Set up POS" }
+                        p { class: "pos-muted", "Prepare POS from the actual Commerce accounts, warehouse and bank. A different approver must review accounting before a shift opens." }
+                        p { class: "pos-muted", "Business mode" }
+                        div { class: "pos-fields",
+                            for mode in ["retail", "restaurant"] {
+                                button {
+                                    class: "pos-btn",
+                                    type: "button",
+                                    disabled: busy || boot_uncertain_now,
+                                    aria_pressed: if boot_mode_now.as_str() == mode { "true" } else { "false" },
+                                    onclick: move |_| {
+                                        boot_mode.set(mode.to_owned());
+                                        boot_register.set(None);
+                                        boot_warehouse.set(None);
+                                        boot_bank.set(None);
+                                        boot_name.set(String::new());
+                                        boot_local_error.set(None);
+                                        if !boot_uncertain_now {
+                                            boot_act.set(None);
+                                        }
+                                    },
+                                    "{mode}"
+                                    if boot_mode_now.as_str() == mode {
+                                        " ✓"
+                                    }
+                                }
+                            }
+                        }
+                        if boot_active_registers > 1 {
+                            p { class: "pos-muted", "Sales point" }
+                            div { class: "pos-fields",
+                                for register in boot_register_rows.clone() {
+                                    button {
+                                        class: "pos-btn",
+                                        type: "button",
+                                        disabled: busy || boot_uncertain_now,
+                                        aria_pressed: if boot_register_now.as_deref() == Some(register.0.as_str()) { "true" } else { "false" },
+                                        onclick: move |_| {
+                                            boot_register.set(Some(register.0.clone()));
+                                            boot_local_error.set(None);
+                                            if !boot_uncertain_now {
+                                                boot_act.set(None);
+                                            }
+                                        },
+                                        "{register.1}"
+                                        if boot_register_now.as_deref() == Some(register.0.as_str()) {
+                                            " ✓"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if boot_show_warehouse {
+                            p { class: "pos-muted", "Warehouse" }
+                            div { class: "pos-fields",
+                                for warehouse in boot_warehouse_rows.clone() {
+                                    button {
+                                        class: "pos-btn",
+                                        type: "button",
+                                        disabled: busy || boot_uncertain_now,
+                                        aria_pressed: if boot_warehouse_now.as_deref() == Some(warehouse.id.as_str()) { "true" } else { "false" },
+                                        onclick: move |_| {
+                                            boot_warehouse.set(Some(warehouse.id.clone()));
+                                            boot_local_error.set(None);
+                                            if !boot_uncertain_now {
+                                                boot_act.set(None);
+                                            }
+                                        },
+                                        "{warehouse.name} · {warehouse.code}"
+                                        if boot_warehouse_now.as_deref() == Some(warehouse.id.as_str()) {
+                                            " ✓"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if page.workspace.bank_accounts.len() > 1 {
+                            p { class: "pos-muted", "Bank account" }
+                            div { class: "pos-fields",
+                                for bank in page.workspace.bank_accounts.clone() {
+                                    button {
+                                        class: "pos-btn",
+                                        type: "button",
+                                        disabled: busy || boot_uncertain_now,
+                                        aria_pressed: if boot_bank_now.as_deref() == Some(bank.0.as_str()) { "true" } else { "false" },
+                                        onclick: move |_| {
+                                            boot_bank.set(Some(bank.0.clone()));
+                                            boot_local_error.set(None);
+                                            if !boot_uncertain_now {
+                                                boot_act.set(None);
+                                            }
+                                        },
+                                        "{bank.1}"
+                                        if boot_bank_now.as_deref() == Some(bank.0.as_str()) {
+                                            " ✓"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "pos-field",
+                            span { "New register name" }
+                            input {
+                                class: "pos-input",
+                                type: "text",
+                                aria_label: "New register name",
+                                value: "{boot_name_now}",
+                                disabled: busy || boot_uncertain_now,
+                                oninput: move |evt| {
+                                    boot_name.set(evt.value());
+                                    boot_local_error.set(None);
+                                    if !boot_uncertain_now {
+                                        boot_act.set(None);
+                                    }
+                                },
+                            }
+                        }
+                        if let Some(message) = &boot_local_now {
+                            p { class: "pos-error", role: "alert", "{message}" }
+                        }
+                        if let Some(error) = &boot_error {
+                            {fail_block(error, retry_boot_safe)}
+                        }
+                        if boot_uncertain_now {
+                            p { class: "pos-muted", "The connection broke before an answer arrived. Retry sends this same POS setup request once." }
+                        }
+                        if let Some(setup) = &boot_setup_now {
+                            section { class: "pos-card", aria_label: "POS setup choices",
+                                h3 { class: "pos-h3", "POS setup choices" }
+                                for line in bootstrap_summary(page, setup) {
+                                    p { class: "pos-line", "{line}" }
+                                }
+                                p { class: "pos-muted", "Check these choices before setting up POS. Set up POS creates the settings, accounts and register." }
+                            }
+                        }
+                        {
+                            let submit_page = page.clone();
+                            let submit_register = boot_register_now.clone();
+                            let submit_warehouse = boot_warehouse_now.clone();
+                            let submit_bank = boot_bank_now.clone();
+                            let submit_mode = boot_mode_now.clone();
+                            let submit_name = boot_name_now.clone();
+                            rsx! {
+                                button {
+                                    class: "pos-btn",
+                                    type: "button",
+                                    disabled: busy || boot_uncertain_now || boot_setup_now.is_none() || boot_id.is_some(),
+                                    onclick: move |_| {
+                                        let name = submit_name.trim();
+                                        match bootstrap_setup(
+                                            &submit_page,
+                                            submit_register.as_deref(),
+                                            submit_warehouse.as_deref(),
+                                            submit_bank.as_deref(),
+                                            &submit_mode,
+                                            (!name.is_empty()).then_some(name),
+                                        ) {
+                                            Ok(setup) => {
+                                                boot_local_error.set(None);
+                                                boot_act.set(Some(setup));
+                                            }
+                                            Err(message) => boot_local_error.set(Some(message)),
+                                        }
+                                    },
+                                    "Set up POS"
+                                }
+                            }
+                        }
+                        if let Some(id) = &boot_id {
+                            p { class: "pos-done", role: "status", "POS is set up with register {id}. Reload status, then have a different approver review accounting before opening a shift." }
+                        }
                     }
                 }
                 if !kind_now.is_empty() {
@@ -8639,7 +9884,7 @@ pub fn PosStartup(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                 button {
                     class: "pos-btn pos-btn-ghost",
                     type: "button",
-                    disabled: busy || uncertain_now,
+                    disabled: busy || uncertain_now || boot_uncertain_now,
                     onclick: move |_| reload.call(()),
                     "Reload status"
                 }
@@ -8813,7 +10058,19 @@ fn lot_code_or_serial(lot: &crate::port::InitialLot) -> String {
     }
 }
 
+#[allow(non_snake_case)]
 pub fn InitialStockList(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    let scope = port_scope(&holding_slug, &port, "");
+    rsx! { InitialStockListBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug } }
+}
+
+#[component]
+fn InitialStockListBodyView(port: TicketPort, holding_slug: String) -> Element {
+    InitialStockListBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn InitialStockListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let mut review_act = use_signal(|| None::<(String, String, String)>);
     let page_resource = use_resource(move || {
@@ -8864,8 +10121,8 @@ pub fn InitialStockList(port: Arc<dyn PosPort>, holding_slug: String) -> Element
         View::Ready(found) => (*found).clone(),
         _ => None,
     };
-    let busy = review_act.read().is_some() && (*got).is_none()
-        || act.read().is_some() && (*got_created).is_none();
+    let busy = review_act.read().is_some() && page_resource.pending()
+        || act.read().is_some() && created.pending();
     let uncertain_now = act.read().is_some() && created_error.as_ref().is_some_and(uncertain);
     let warehouse_now = pick_warehouse.read().clone();
     let product_now = pick_product.read().clone();
@@ -9119,7 +10376,19 @@ pub fn flow_done_text() -> &'static str {
     "Responsibility assigned for this count only. Reload the count to review the current workflow."
 }
 
+#[allow(non_snake_case)]
 pub fn InitialStockRecord(port: Arc<dyn PosPort>, holding_slug: String, id: String) -> Element {
+    let scope = port_scope(&holding_slug, &port, &id);
+    rsx! { InitialStockRecordBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug, id: id } }
+}
+
+#[component]
+fn InitialStockRecordBodyView(port: TicketPort, holding_slug: String, id: String) -> Element {
+    InitialStockRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn InitialStockRecordBody(port: Arc<dyn PosPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let page_resource = use_resource(move || {
@@ -9432,7 +10701,19 @@ pub fn room_done_text(operation: &str) -> &'static str {
     }
 }
 
+#[allow(non_snake_case)]
 pub fn RoomChargeReviews(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    let scope = port_scope(&holding_slug, &port, "");
+    rsx! { RoomChargeReviewsBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug } }
+}
+
+#[component]
+fn RoomChargeReviewsBodyView(port: TicketPort, holding_slug: String) -> Element {
+    RoomChargeReviewsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn RoomChargeReviewsBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let rows_resource = use_resource(move || {
         let p = first.clone();
@@ -9611,8 +10892,71 @@ pub fn room_submit_request(
     })
 }
 
+pub fn room_status_matches_cmd(status: &PairStatus, pair_id: &str, command_id: &str) -> bool {
+    status.pair_id == pair_id && status.command_id == command_id
+}
+
 pub fn room_status_matches(status: &PairStatus, request: &RoomChargeSubmit) -> bool {
-    status.pair_id == request.pair_id && status.command_id == request.command_id
+    room_status_matches_cmd(status, &request.pair_id, &request.command_id)
+}
+
+pub fn room_charge_operation_id(sale_id: &str, request: &RoomChargeSubmit) -> String {
+    let amount = request.amount_minor.to_string();
+    let parts = [
+        sale_id,
+        request.command_id.as_str(),
+        request.pair_id.as_str(),
+        amount.as_str(),
+        request.property_id.as_str(),
+        request.stay_id.as_str(),
+        request.account_id.as_str(),
+    ];
+    let joined = parts.join("\u{1f}");
+    let mut hash = 0xcbf29ce4_84222325u64;
+    for byte in joined.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("pos-room-charge-op-{hash:016x}")
+}
+
+pub fn room_charge_sale_id(summary: Option<&Ticket>) -> Option<String> {
+    summary.and_then(|ticket| {
+        if room_submit_text_ok(&ticket.sale.id) {
+            Some(ticket.sale.id.clone())
+        } else {
+            None
+        }
+    })
+}
+
+pub fn room_charge_pinned_operation(
+    pinned: Option<&(RoomChargeSubmit, String)>,
+    sale_id: Option<&str>,
+    request: &RoomChargeSubmit,
+) -> Option<String> {
+    match pinned {
+        Some((sent, operation)) if sent == request => {
+            if room_submit_text_ok(operation) {
+                Some(operation.clone())
+            } else {
+                None
+            }
+        }
+        _ => sale_id
+            .filter(|sale_id| room_submit_text_ok(sale_id))
+            .map(|sale_id| room_charge_operation_id(sale_id, request)),
+    }
+}
+
+pub fn room_status_command(
+    request: &RoomChargeSubmit,
+    reply: Option<&RoomChargeSubmitReply>,
+) -> String {
+    match reply {
+        Some(found) if !found.command_id.is_empty() => found.command_id.clone(),
+        _ => request.command_id.clone(),
+    }
 }
 
 pub fn room_status_consistent(status: &PairStatus) -> bool {
@@ -9713,6 +11057,18 @@ pub fn room_charge_sync_pending(
 
 pub fn room_submit_can_start_new(busy: bool, unknown: bool, unresolved: bool) -> bool {
     !busy && !unknown && !unresolved
+}
+
+pub fn room_charge_allowed(summary: Option<&Ticket>) -> bool {
+    summary.is_some_and(|ticket| ticket.room_charge_enabled)
+}
+
+pub fn room_charge_ticket_ready(ticket: &Ticket) -> bool {
+    ticket.room_charge_enabled
+        && ticket.can_sell
+        && ticket.version >= 1
+        && matches!(ticket.sale.state.as_str(), "open" | "held")
+        && !ticket.lines.is_empty()
 }
 
 pub fn room_receipt_outcome(outcome: PairReceiptOutcome) -> &'static str {
@@ -9867,7 +11223,40 @@ pub fn room_charge_sync_text(
     reply.and_then(room_reply_sync_text)
 }
 
+#[allow(non_snake_case)]
 pub fn RoomChargeSubmitPanel(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    RoomChargeSubmitPanelWithSummary(port, holding_slug, None)
+}
+
+#[allow(non_snake_case)]
+pub fn RoomChargeSubmitPanelWithSummary(
+    port: Arc<dyn PosPort>,
+    holding_slug: String,
+    summary: Option<Ticket>,
+) -> Element {
+    let scope_id = summary
+        .as_ref()
+        .map(|ticket| ticket.sale.id.clone())
+        .unwrap_or_default();
+    let scope = port_scope(&holding_slug, &port, &scope_id);
+    rsx! { RoomChargeSubmitPanelBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug, summary: summary } }
+}
+
+#[component]
+fn RoomChargeSubmitPanelBodyView(
+    port: TicketPort,
+    holding_slug: String,
+    summary: Option<Ticket>,
+) -> Element {
+    RoomChargeSubmitPanelBody(port.0, holding_slug, summary)
+}
+
+#[allow(non_snake_case)]
+fn RoomChargeSubmitPanelBody(
+    port: Arc<dyn PosPort>,
+    holding_slug: String,
+    summary: Option<Ticket>,
+) -> Element {
     let mut command_text = use_signal(String::new);
     let mut pair_text = use_signal(String::new);
     let mut amount_text = use_signal(String::new);
@@ -9875,14 +11264,18 @@ pub fn RoomChargeSubmitPanel(port: Arc<dyn PosPort>, holding_slug: String) -> El
     let mut stay_text = use_signal(String::new);
     let mut account_text = use_signal(String::new);
     let mut sent = use_signal(|| None::<RoomChargeSubmit>);
-    let mut send_act = use_signal(|| None::<RoomChargeSubmit>);
+    let mut send_act = use_signal(|| None::<(RoomChargeSubmit, String)>);
     let mut check_act = use_signal(|| None::<(String, String)>);
     let first = port.clone();
     let submitted = use_resource(move || {
         let p = first.clone();
         async move {
             match send_act.read().clone() {
-                Some(request) => p.submit_room_charge(&request).await.map(Some),
+                Some((request, operation)) => {
+                    p.submit_room_charge_with_operation(&request, Some(&operation))
+                        .await
+                        .map(Some)
+                }
                 None => Ok(None),
             }
         }
@@ -9897,6 +11290,16 @@ pub fn RoomChargeSubmitPanel(port: Arc<dyn PosPort>, holding_slug: String) -> El
             }
         }
     });
+    let allowed_now = room_charge_allowed(summary.as_ref());
+    if !allowed_now {
+        return rsx! {
+            div { class: "pos-root",
+                style { "{CSS}" }
+                {head("Charge a room", &holding_slug)}
+                p { class: "pos-muted", "Room charges are not available for this workspace." }
+            }
+        };
+    }
     let sent_now = sent.read().clone();
     let got_sent = submitted.read();
     let (reply_ready, send_error) = match view((*got_sent).as_ref()) {
@@ -9913,18 +11316,15 @@ pub fn RoomChargeSubmitPanel(port: Arc<dyn PosPort>, holding_slug: String) -> El
     let reply = reply_ready;
     let status = status_ready;
     let (check_pair, check_command) = match &sent_now {
-        Some(request) => (request.pair_id.clone(), request.command_id.clone()),
-        None => (pair_text.read().clone(), command_text.read().clone()),
+        Some(request) => (
+            request.pair_id.clone(),
+            room_status_command(request, reply.as_ref()),
+        ),
+        None => (String::new(), String::new()),
     };
     let followed_status = match (&sent_now, &status) {
         (Some(request), Some(found))
-            if room_status_matches(found, request) && room_status_consistent(found) =>
-        {
-            status.clone()
-        }
-        (None, Some(found))
-            if found.pair_id == check_pair
-                && found.command_id == check_command
+            if room_status_matches_cmd(found, &request.pair_id, &check_command)
                 && room_status_consistent(found) =>
         {
             status.clone()
@@ -9955,22 +11355,48 @@ pub fn RoomChargeSubmitPanel(port: Arc<dyn PosPort>, holding_slug: String) -> El
         &stay_text.read().clone(),
         &account_text.read().clone(),
     );
-    let can_send_now =
-        room_submit_can_send(busy, unknown_now, waiting_now, halted_now, form_request.is_some());
-    let can_check_now = room_submit_can_check(busy, settled_now, &check_pair, &check_command);
-    let can_start_new_now = room_submit_can_start_new(busy, unknown_now, unresolved_now);
+    let can_send_now = allowed_now
+        && room_submit_can_send(busy, unknown_now, waiting_now, halted_now, form_request.is_some());
+    let pending_now = sent_now.is_some();
+    let can_check_now = allowed_now
+        && pending_now
+        && room_submit_can_check(busy, settled_now, &check_pair, &check_command);
+    let can_start_new_now =
+        allowed_now && room_submit_can_start_new(busy, unknown_now, unresolved_now);
     let retry_check = Callback::new(move |_: ()| {
+        if !allowed_now {
+            return;
+        }
+        let reply_now = match view((*submitted.read()).as_ref()) {
+            View::Ready(Some(found)) => Some(found.clone()),
+            _ => None,
+        };
+        let pending_ok = match (sent.read().clone(), check_act.read().clone()) {
+            (Some(request), Some((pair_id, command_id))) => {
+                request.pair_id == pair_id
+                    && room_status_command(&request, reply_now.as_ref()) == command_id
+            }
+            _ => false,
+        };
+        if !pending_ok {
+            return;
+        }
         let mut r = checked;
         r.restart();
     });
+    let sale_op_id = room_charge_sale_id(summary.as_ref());
     let send_charge = Callback::new(move |_: ()| {
-        if busy || unknown_now || halted_now {
+        if !allowed_now || busy || unknown_now || halted_now {
             return;
         }
         let already_sent = (*sent.read()).clone();
         match already_sent {
-            Some(_) => {
-                if (*submitted.read()).is_some() {
+            Some(sent_request) => {
+                let pinned = send_act.read().clone();
+                let pin_matches = pinned
+                    .as_ref()
+                    .is_some_and(|(pinned_request, _)| pinned_request == &sent_request);
+                if pin_matches && (*submitted.read()).is_some() {
                     let mut r = submitted;
                     r.restart();
                 }
@@ -9985,20 +11411,33 @@ pub fn RoomChargeSubmitPanel(port: Arc<dyn PosPort>, holding_slug: String) -> El
                     &account_text.read().clone(),
                 );
                 if let Some(request) = request {
-                    sent.set(Some(request.clone()));
-                    send_act.set(Some(request));
+                    let pinned = send_act.read().clone();
+                    let operation = room_charge_pinned_operation(
+                        pinned.as_ref(),
+                        sale_op_id.as_deref(),
+                        &request,
+                    );
+                    if let Some(operation) = operation {
+                        sent.set(Some(request.clone()));
+                        send_act.set(Some((request, operation)));
+                    }
                 }
             }
         }
     });
     let check_status = Callback::new(move |_: ()| {
-        if busy || settled_now {
+        if !allowed_now || busy || settled_now {
             return;
         }
-        let (pair_id, command_id) = match sent.read().clone() {
-            Some(request) => (request.pair_id, request.command_id),
-            None => (pair_text.read().clone(), command_text.read().clone()),
+        let Some(request) = sent.read().clone() else {
+            return;
         };
+        let reply_now = match view((*submitted.read()).as_ref()) {
+            View::Ready(Some(found)) => Some(found.clone()),
+            _ => None,
+        };
+        let command_id = room_status_command(&request, reply_now.as_ref());
+        let pair_id = request.pair_id;
         if !room_submit_text_ok(&pair_id) || !room_submit_text_ok(&command_id) {
             return;
         }
@@ -10010,7 +11449,7 @@ pub fn RoomChargeSubmitPanel(port: Arc<dyn PosPort>, holding_slug: String) -> El
         }
     });
     let start_new = Callback::new(move |_: ()| {
-        if busy || unknown_now || unresolved_now {
+        if !allowed_now || busy || unknown_now || unresolved_now {
             return;
         }
         send_act.set(None);
@@ -10362,7 +11801,19 @@ pub fn provider_done_text(operation: &str) -> &'static str {
     }
 }
 
+#[allow(non_snake_case)]
 pub fn ProviderPayments(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    let scope = port_scope(&holding_slug, &port, "");
+    rsx! { ProviderPaymentsBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug } }
+}
+
+#[component]
+fn ProviderPaymentsBodyView(port: TicketPort, holding_slug: String) -> Element {
+    ProviderPaymentsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn ProviderPaymentsBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let conn_resource = use_resource(move || {
         let p = first.clone();
@@ -10899,7 +12350,19 @@ pub fn receipt_change(pay: &ReceiptPay) -> Option<i64> {
     pay.tendered_minor.and_then(|tendered| tendered.checked_sub(pay.amount_minor))
 }
 
+#[allow(non_snake_case)]
 pub fn ReceiptRecord(port: Arc<dyn PosPort>, holding_slug: String, sale_id: String) -> Element {
+    let scope = port_scope(&holding_slug, &port, &sale_id);
+    rsx! { ReceiptRecordBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug, sale_id: sale_id } }
+}
+
+#[component]
+fn ReceiptRecordBodyView(port: TicketPort, holding_slug: String, sale_id: String) -> Element {
+    ReceiptRecordBody(port.0, holding_slug, sale_id)
+}
+
+#[allow(non_snake_case)]
+fn ReceiptRecordBody(port: Arc<dyn PosPort>, holding_slug: String, sale_id: String) -> Element {
     let first = port.clone();
     let want = sale_id.clone();
     let receipt = use_resource(move || {
@@ -10984,7 +12447,19 @@ pub fn pending_verify_ready(page: &PendingPage, evidence_id: &str) -> bool {
     page.can_verify && page.evidence.iter().any(|row| row.id == evidence_id)
 }
 
+#[allow(non_snake_case)]
 pub fn PendingTransfers(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    let scope = port_scope(&holding_slug, &port, "");
+    rsx! { PendingTransfersBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug } }
+}
+
+#[component]
+fn PendingTransfersBodyView(port: TicketPort, holding_slug: String) -> Element {
+    PendingTransfersBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn PendingTransfersBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let pending = use_resource(move || {
         let p = first.clone();
@@ -11196,7 +12671,19 @@ pub fn readiness_mark(item: &ReadinessItem) -> &'static str {
     if item.ready { "✓" } else { "○" }
 }
 
+#[allow(non_snake_case)]
 pub fn PosReadiness(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    let scope = port_scope(&holding_slug, &port, "");
+    rsx! { PosReadinessBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug } }
+}
+
+#[component]
+fn PosReadinessBodyView(port: TicketPort, holding_slug: String) -> Element {
+    PosReadinessBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn PosReadinessBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let ops = use_resource(move || {
         let p = first.clone();
@@ -11300,7 +12787,19 @@ pub fn package_notice_text(notice: Option<&PackageNotice>) -> Option<&'static st
     }
 }
 
+#[allow(non_snake_case)]
 pub fn PosPackageNotice(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
+    let scope = port_scope(&holding_slug, &port, "");
+    rsx! { PosPackageNoticeBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug } }
+}
+
+#[component]
+fn PosPackageNoticeBodyView(port: TicketPort, holding_slug: String) -> Element {
+    PosPackageNoticeBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn PosPackageNoticeBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let package = use_resource(move || {
         let p = first.clone();
@@ -11329,26 +12828,88 @@ pub fn pos_report_section_ok(section: &str) -> bool {
     section.is_empty() || section == "overview"
 }
 
-pub fn DayReportRecord(port: Arc<dyn PosPort>, holding_slug: String, id: String, section: String) -> Element {
-    let first = port.clone();
-    let want = id.clone();
-    let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move {
-            let closes = p.list_day_closes().await?;
-            let close = closes.items.into_iter().find(|row| row.id == want);
-            match close {
-                Some(close) => {
-                    let report = p.get_day_report(&close.branch_id, &close.business_date).await?;
-                    Ok(Some((close, report)))
+pub fn pos_report_close(page: &DayClosePage, id: &str) -> Option<DayClose> {
+    if id.is_empty() {
+        return None;
+    }
+    page.items.iter().find(|row| row.id == id).cloned()
+}
+
+pub fn pos_report_matches(close: &DayClose, report: &DayReport) -> bool {
+    close.company_id == report.company_id
+        && close.branch_id == report.branch_id
+        && close.business_date == report.business_date
+}
+
+pub fn pos_report_denied(error: &PosError) -> bool {
+    revoked(error)
+}
+
+async fn load_pos_report(
+    port: &dyn PosPort,
+    id: &str,
+    section: &str,
+) -> Result<Option<(DayClose, Option<DayReport>)>, PosError> {
+    if !pos_report_section_ok(section) {
+        return Ok(None);
+    }
+    let closes = port.list_day_closes().await?;
+    match pos_report_close(&closes, id) {
+        Some(close) => {
+            let report = port.get_day_report(&close.branch_id, &close.business_date).await?;
+            match report {
+                Some(report) if pos_report_matches(&close, &report) => {
+                    Ok(Some((close, Some(report))))
                 }
-                None => Ok(None),
+                _ => Ok(None),
             }
+        }
+        None => Ok(None),
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn DayReportRecord(port: Arc<dyn PosPort>, holding_slug: String, id: String, section: String) -> Element {
+    let scope_id = format!("{id}\u{1f}{section}");
+    let scope = port_scope(&holding_slug, &port, &scope_id);
+    rsx! { DayReportRecordBodyView { key: "{scope}", port: TicketPort(port), holding_slug: holding_slug, id: id, section: section } }
+}
+
+#[component]
+fn DayReportRecordBodyView(port: TicketPort, holding_slug: String, id: String, section: String) -> Element {
+    DayReportRecordBody(port.0, holding_slug, id, section)
+}
+
+#[allow(non_snake_case)]
+fn DayReportRecordBody(port: Arc<dyn PosPort>, holding_slug: String, id: String, section: String) -> Element {
+    if !pos_report_section_ok(&section) {
+        return rsx! {
+            div { class: "pos-root",
+                style { "{CSS}" }
+                {head("POS report", &holding_slug)}
+                {not_found("POS report section")}
+            }
+        };
+    }
+    let scope_now = port_scope(&holding_slug, &port, &format!("{id}\u{1f}{section}"));
+    let mut held = use_signal(|| (port.clone(), scope_now.clone()));
+    let held_now = held.read().clone();
+    if held_now.1 != scope_now || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((port.clone(), scope_now.clone()));
+    }
+    let want = id.clone();
+    let sec = section.clone();
+    let record = use_resource(move || {
+        let want = want.clone();
+        let sec = sec.clone();
+        async move {
+            let (p, tag) = held.read().clone();
+            let out = load_pos_report(&*p, &want, &sec).await;
+            (tag, out)
         }
     });
     let got = record.read();
-    let (ready, error, waiting) = match view((*got).as_ref()) {
+    let (ready, error, waiting) = match scoped_view((*got).as_ref(), &scope_now) {
         View::Ready(found) => ((*found).clone(), None, false),
         View::Fail(error) => (None, Some(error.clone()), false),
         View::Wait => (None, None, true),
@@ -11357,16 +12918,18 @@ pub fn DayReportRecord(port: Arc<dyn PosPort>, holding_slug: String, id: String,
         let mut r = record;
         r.restart();
     });
+    let refresh = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
     rsx! {
         div { class: "pos-root",
             style { "{CSS}" }
             {head("POS report", &holding_slug)}
-            if !pos_report_section_ok(&section) {
-                {not_found("POS report section")}
-            } else if waiting {
+            if waiting {
                 p { class: "pos-muted", "Loading POS report…" }
             } else if let Some(error) = &error {
-                {fail_block(error, retry)}
+                {fail_block(error, retry_or_refresh(error, retry, refresh))}
             } else if ready.is_none() {
                 {not_found("POS report")}
             } else if let Some((close, report)) = &ready {
@@ -11379,9 +12942,72 @@ pub fn DayReportRecord(port: Arc<dyn PosPort>, holding_slug: String, id: String,
     }
 }
 
+pub fn front_desk_kind_ok(kind: &str) -> bool {
+    matches!(
+        kind,
+        "pos_sale" | "pos_shift" | "pos_receipt" | "pos_day_report" | "pos_initial_stock"
+    )
+}
+
+pub fn front_desk_section_ok(section: &str) -> bool {
+    pos_report_section_ok(section)
+}
+
+pub fn front_desk_record_ok(kind: &str, section: &str) -> bool {
+    front_desk_kind_ok(kind) && front_desk_section_ok(section)
+}
+
+#[allow(non_snake_case)]
+pub fn FrontDeskRecord(
+    port: Arc<dyn PosPort>,
+    holding_slug: String,
+    record_kind: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    if !front_desk_record_ok(&record_kind, &record_section) {
+        return rsx! {
+            div { class: "pos-root",
+                style { "{CSS}" }
+                {head("Front-desk record", &holding_slug)}
+                section { class: "pos-card", aria_label: "Front-desk record",
+                    {not_found("Front-desk record")}
+                }
+            }
+        };
+    }
+    match record_kind.as_str() {
+        "pos_sale" => SaleRecord(port, holding_slug, id),
+        "pos_shift" => ShiftRecord(port, holding_slug, id),
+        "pos_receipt" => ReceiptRecord(port, holding_slug, id),
+        "pos_day_report" => DayReportRecord(port, holding_slug, id, record_section),
+        _ => InitialStockRecord(port, holding_slug, id),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctx_scope_changes_on_switch() {
+        let base = ctx_scope("acme", 0x1000, "sale-1");
+        assert_eq!(base, ctx_scope("acme", 0x1000, "sale-1"));
+        assert_ne!(base, ctx_scope("northstar", 0x1000, "sale-1"));
+        assert_ne!(base, ctx_scope("acme", 0x2000, "sale-1"));
+        assert_ne!(base, ctx_scope("acme", 0x1000, "sale-2"));
+    }
+
+    #[test]
+    fn port_scope_keeps_same_actor_and_rejects_prior_actor() {
+        let stamp = "acme\u{1f}co1\u{1f}asg1\u{1f}u1";
+        let base = scoped_key("acme", stamp, "sale-1");
+        assert_eq!(base, scoped_key("acme", stamp, "sale-1"));
+        assert_ne!(base, scoped_key("acme", "acme\u{1f}co2\u{1f}asg1\u{1f}u1", "sale-1"));
+        assert_ne!(base, scoped_key("acme", "acme\u{1f}co1\u{1f}asg1\u{1f}u2", "sale-1"));
+        assert_ne!(base, scoped_key("acme", stamp, "sale-2"));
+        assert_ne!(base, scoped_key("northstar", stamp, "sale-1"));
+    }
 
     fn sale(total_minor: i64) -> Sale {
         Sale {
@@ -11419,6 +13045,7 @@ mod tests {
             can_approve: true,
             refunds,
             refunds_known,
+            room_charge_enabled: false,
         }
     }
 
@@ -11447,6 +13074,39 @@ mod tests {
         assert!(uncertain(&lost));
         assert!(retryable(&lost));
         assert!(!conflict(&lost));
+    }
+
+    #[test]
+    fn revoked_terminal_hides_sale_and_refreshes_without_retry() {
+        assert!(revoked(&PosError::Forbidden));
+        assert!(revoked(&PosError::Unauthorized));
+        assert!(!revoked(&PosError::Unavailable("connection lost".to_owned())));
+        assert!(!revoked(&PosError::Conflict("Reload this ticket.".to_owned())));
+        assert!(!revoked(&PosError::Invalid("bad request".to_owned())));
+        assert!(!revoked(&PosError::NotFound));
+        assert!(refresh_only(&PosError::Forbidden));
+        assert!(refresh_only(&PosError::Unauthorized));
+        assert!(refresh_only(&PosError::Conflict("Reload this ticket.".to_owned())));
+        assert!(!refresh_only(&PosError::Unavailable("connection lost".to_owned())));
+        assert!(!refresh_only(&PosError::Invalid("bad request".to_owned())));
+        assert!(!ticket_shown(Some(&PosError::Forbidden)));
+        assert!(!ticket_shown(Some(&PosError::Unauthorized)));
+        assert!(ticket_shown(Some(&PosError::Unavailable("connection lost".to_owned()))));
+        assert!(ticket_shown(Some(&PosError::Conflict("Reload this ticket.".to_owned()))));
+        assert!(ticket_shown(None));
+    }
+
+    #[test]
+    fn lookup_pending_and_current_block_duplicate_and_stale() {
+        assert!(lookup_pending(Some("R-1"), true));
+        assert!(!lookup_pending(Some("R-1"), false));
+        assert!(!lookup_pending(None, true));
+        assert!(!lookup_pending(None, false));
+        assert!(lookup_current("R-1", Some("R-1")));
+        assert!(lookup_current("  R-1  ", Some("R-1")));
+        assert!(!lookup_current("R-2", Some("R-1")));
+        assert!(!lookup_current("R-1", None));
+        assert!(!lookup_current("", Some("R-1")));
     }
 
     #[test]
@@ -11527,6 +13187,35 @@ mod tests {
     }
 
     #[test]
+    fn pay_success_current_rejects_stale_in_flight_completion() {
+        let held = (3, 10000, 0);
+        let mut settled = ticket(10000, vec![pay(10000, 0)], Vec::new(), true);
+        assert!(pay_success_current(true, Some(&held), Some(&settled)));
+        settled.version = 3;
+        settled.payments = Vec::new();
+        assert!(pay_success_current(true, Some(&held), Some(&settled)));
+        settled.version = 5;
+        assert!(!pay_success_current(true, Some(&held), Some(&settled)));
+        assert!(!pay_success_current(true, None, Some(&settled)));
+        assert!(!pay_success_current(false, Some(&held), Some(&settled)));
+        assert!(!pay_success_current(true, Some(&(3, i64::MAX, 1)), Some(&settled)));
+    }
+
+    #[test]
+    fn tender_timeout_stays_locked_until_manual_reconciliation() {
+        assert!(payment_outcome_unknown(true, false));
+        assert!(payment_outcome_unknown(false, true));
+        assert!(payment_outcome_unknown(true, true));
+        assert!(!payment_outcome_unknown(false, false));
+        let text = payment_reconcile_text();
+        assert!(text.contains("Refresh this ticket"));
+        assert!(text.contains("Receipt timeline"));
+        assert!(!text.contains("Existing payments"));
+        assert!(text.contains("second payment"));
+        assert!(text.contains("new sale"));
+    }
+
+    #[test]
     fn tender_ready_matches_server_rules() {
         let open = ticket(10000, Vec::new(), Vec::new(), true);
         assert!(tender_ready(&open, "transfer", 10000, "REF-1", ""));
@@ -11555,6 +13244,170 @@ mod tests {
     }
 
     #[test]
+    fn pay_retry_and_cancel_gates_and_landed() {
+        fn stripe(method: &str, state: &str) -> Pay {
+            Pay {
+                state: state.to_owned(),
+                method: method.to_owned(),
+                amount_minor: 10000,
+                refunded_minor: 0,
+            }
+        }
+        let open = ticket(10000, Vec::new(), Vec::new(), true);
+        let card_pending = stripe("stripe_card", "pending");
+        assert!(pay_action_eligible(&card_pending));
+        assert!(pay_cancel_ready(&open, &card_pending, "pay-1", 2));
+        assert!(!pay_cancel_ready(&open, &card_pending, "", 2));
+        assert!(!pay_cancel_ready(&open, &card_pending, "pay-1", 0));
+        assert!(!pay_cancel_ready(&open, &stripe("cash", "pending"), "pay-1", 2));
+        assert!(!pay_cancel_ready(&open, &stripe("transfer", "pending"), "pay-1", 2));
+        assert!(!pay_cancel_ready(&open, &stripe("stripe_card", "succeeded"), "pay-1", 2));
+        assert!(!pay_cancel_ready(&open, &stripe("stripe_card", "cancelled"), "pay-1", 2));
+        let mut denied = ticket(10000, Vec::new(), Vec::new(), true);
+        denied.can_sell = false;
+        assert!(!pay_cancel_ready(&denied, &card_pending, "pay-1", 2));
+        assert!(!pay_retry_ready(&denied, &stripe("stripe_promptpay", "requested"), "pay-1", 2, "", "", "payer@example.com"));
+        let mut completed = ticket(10000, Vec::new(), Vec::new(), true);
+        completed.sale.state = "completed".to_owned();
+        assert!(!pay_cancel_ready(&completed, &card_pending, "pay-1", 2));
+        let promptpay_requested = stripe("stripe_promptpay", "requested");
+        assert!(pay_retry_ready(&open, &promptpay_requested, "pay-1", 2, "", "", "payer@example.com"));
+        assert!(!pay_retry_ready(&open, &promptpay_requested, "pay-1", 2, "", "", "payer@shop"));
+        assert!(!pay_retry_ready(&open, &promptpay_requested, "pay-1", 2, "", "", ""));
+        assert!(pay_retry_ready(&open, &promptpay_requested, "pay-1", 2, "", "stored@example.com", ""));
+        assert!(pay_retry_ready(&open, &promptpay_requested, "pay-1", 2, "", "stored@example.com", "ignored"));
+        assert!(!pay_retry_ready(&open, &promptpay_requested, "pay-1", 2, "cs_1", "", "payer@example.com"));
+        assert!(!pay_retry_ready(&open, &stripe("stripe_card", "requested"), "pay-1", 2, "", "", "payer@example.com"));
+        assert!(!pay_retry_ready(&open, &stripe("stripe_promptpay", "pending"), "pay-1", 2, "", "", "payer@example.com"));
+        assert!(pay_retry_ready(&open, &stripe("stripe_promptpay", "exception"), "pay-1", 2, "", "", "payer@example.com"));
+        let cancel_held: PayCancelAct = ("pay-1".to_owned(), 2, "stripe_card".to_owned(), 10000, "pending".to_owned(), 5);
+        let same_version = ticket(10000, vec![stripe("stripe_card", "cancelled")], Vec::new(), true);
+        assert!(!pay_cancel_landed(&same_version, &cancel_held));
+        let mut cancelled = ticket(10000, vec![stripe("stripe_card", "cancelled")], Vec::new(), true);
+        cancelled.version = 6;
+        assert!(pay_cancel_landed(&cancelled, &cancel_held));
+        let mut still_pending = ticket(10000, vec![stripe("stripe_card", "pending")], Vec::new(), true);
+        still_pending.version = 6;
+        assert!(!pay_cancel_landed(&still_pending, &cancel_held));
+        let mut gone = ticket(10000, Vec::new(), Vec::new(), true);
+        gone.version = 6;
+        assert!(pay_cancel_landed(&gone, &cancel_held));
+        let retry_held: PayRetryAct = ("pay-1".to_owned(), 2, None, "stripe_promptpay".to_owned(), 10000, "requested".to_owned(), 5);
+        let mut queued = ticket(10000, vec![stripe("stripe_promptpay", "pending")], Vec::new(), true);
+        queued.version = 6;
+        assert!(pay_retry_landed(&queued, &retry_held));
+        let mut unmoved = ticket(10000, vec![stripe("stripe_promptpay", "requested")], Vec::new(), true);
+        unmoved.version = 6;
+        assert!(!pay_retry_landed(&unmoved, &retry_held));
+        assert!(!pay_retry_landed(&ticket(10000, vec![stripe("stripe_promptpay", "pending")], Vec::new(), true), &retry_held));
+        assert!(conflict(&PosError::Conflict("stale".to_owned())));
+        assert!(refresh_only(&PosError::Conflict("stale".to_owned())));
+        assert!(refresh_only(&PosError::Forbidden));
+        assert!(!refresh_only(&PosError::Unavailable("lost".to_owned())));
+    }
+
+    #[test]
+    fn pay_identity_gates_retry_cancel_until_port_supplies_identity() {
+        fn stripe(method: &str, state: &str) -> Pay {
+            Pay {
+                state: state.to_owned(),
+                method: method.to_owned(),
+                amount_minor: 10000,
+                refunded_minor: 0,
+            }
+        }
+        let open = ticket(10000, Vec::new(), Vec::new(), true);
+        let card = stripe("stripe_card", "pending");
+        let promptpay = stripe("stripe_promptpay", "requested");
+        assert!(pay_action_eligible(&card));
+        assert!(pay_identity(&card).is_none());
+        assert!(pay_identity(&promptpay).is_none());
+        let identity = PayIdentity {
+            payment_id: "pay-1".to_owned(),
+            payment_version: 2,
+            provider_id: String::new(),
+            payer_email: String::new(),
+        };
+        assert!(pay_cancel_ready(&open, &card, &identity.payment_id, identity.payment_version));
+        assert!(pay_retry_ready(&open, &promptpay, &identity.payment_id, identity.payment_version, &identity.provider_id, &identity.payer_email, "payer@example.com"));
+        let mut blank = identity.clone();
+        blank.payment_id = String::new();
+        assert!(!pay_cancel_ready(&open, &card, &blank.payment_id, blank.payment_version));
+        let mut unversioned = identity.clone();
+        unversioned.payment_version = 0;
+        assert!(!pay_cancel_ready(&open, &card, &unversioned.payment_id, unversioned.payment_version));
+        let mut provided = identity;
+        provided.provider_id = "cs_1".to_owned();
+        assert!(!pay_retry_ready(&open, &promptpay, &provided.payment_id, provided.payment_version, &provided.provider_id, &provided.payer_email, "payer@example.com"));
+    }
+
+    #[test]
+    fn transfer_cancel_target_and_landed() {
+        fn transfer_pay(state: &str, amount_minor: i64) -> Pay {
+            Pay {
+                state: state.to_owned(),
+                method: "transfer".to_owned(),
+                amount_minor,
+                refunded_minor: 0,
+            }
+        }
+        fn item(id: &str, sale_id: &str, amount_minor: i64, version: i64) -> PendingTransfer {
+            PendingTransfer {
+                id: id.to_owned(),
+                reference: "REF-1".to_owned(),
+                amount_minor,
+                sale_id: sale_id.to_owned(),
+                version,
+            }
+        }
+        fn page(items: Vec<PendingTransfer>) -> PendingPage {
+            PendingPage {
+                items,
+                evidence: Vec::new(),
+                can_verify: false,
+                can_cancel: true,
+            }
+        }
+        let open = ticket(10000, Vec::new(), Vec::new(), true);
+        let pay = transfer_pay("pending", 10000);
+        let one = page(vec![item("pay-9", "sale-1", 10000, 3)]);
+        let target = transfer_cancel_target(&one, &open, &pay);
+        assert_eq!(target.map(|found| found.id.as_str()), Some("pay-9"));
+        assert_eq!(target.map(|found| found.version), Some(3));
+        assert!(transfer_cancel_ready(&open, target));
+        let ambiguous = page(vec![
+            item("pay-9", "sale-1", 10000, 3),
+            item("pay-10", "sale-1", 10000, 1),
+        ]);
+        assert!(transfer_cancel_target(&ambiguous, &open, &pay).is_none());
+        assert!(!transfer_cancel_ready(&open, transfer_cancel_target(&ambiguous, &open, &pay)));
+        assert!(transfer_cancel_target(&page(vec![item("pay-9", "sale-2", 10000, 3)]), &open, &pay).is_none());
+        assert!(transfer_cancel_target(&page(vec![item("pay-9", "sale-1", 9000, 3)]), &open, &pay).is_none());
+        assert!(transfer_cancel_target(&one, &open, &transfer_pay("succeeded", 10000)).is_none());
+        let mut cash_pay = transfer_pay("pending", 10000);
+        cash_pay.method = "cash".to_owned();
+        assert!(transfer_cancel_target(&one, &open, &cash_pay).is_none());
+        assert!(transfer_cancel_target(&page(vec![item("", "sale-1", 10000, 3)]), &open, &pay).is_none());
+        assert!(transfer_cancel_target(&page(vec![item("pay-9", "sale-1", 10000, 0)]), &open, &pay).is_none());
+        let mut denied = ticket(10000, Vec::new(), Vec::new(), true);
+        denied.can_sell = false;
+        assert!(!transfer_cancel_ready(&denied, target));
+        let mut completed = ticket(10000, Vec::new(), Vec::new(), true);
+        completed.sale.state = "completed".to_owned();
+        assert!(!transfer_cancel_ready(&completed, target));
+        let held: TransferCancelAct = ("pay-9".to_owned(), 3, 10000, 5);
+        let mut landed_ticket = ticket(10000, vec![transfer_pay("cancelled", 10000)], Vec::new(), true);
+        landed_ticket.version = 6;
+        assert!(transfer_cancel_landed(&landed_ticket, &page(Vec::new()), &held));
+        assert!(!transfer_cancel_landed(&landed_ticket, &one, &held));
+        let mut still_pending = ticket(10000, vec![transfer_pay("pending", 10000)], Vec::new(), true);
+        still_pending.version = 6;
+        assert!(!transfer_cancel_landed(&still_pending, &page(Vec::new()), &held));
+        let same_version = ticket(10000, vec![transfer_pay("cancelled", 10000)], Vec::new(), true);
+        assert!(!transfer_cancel_landed(&same_version, &page(Vec::new()), &held));
+    }
+
+    #[test]
     fn blockers_flag_malformed_payment_money() {
         let mut found = ticket(10000, vec![pay(10000, 15000)], Vec::new(), true);
         found.lines = vec![Line {
@@ -11566,6 +13419,8 @@ mod tests {
             price_minor: 10000,
             discount_minor: 0,
             subtotal_minor: 10000,
+            note: String::new(),
+            modifiers: Vec::new(),
         }];
         assert!(blockers(&found, false).contains(&"Payment is incomplete."));
     }
@@ -11732,6 +13587,36 @@ mod tests {
     }
 
     #[test]
+    fn add_line_discount_defaults_to_zero_and_gates() {
+        assert_eq!(add_discount_minor(""), Some(0));
+        assert_eq!(add_discount_minor("  "), Some(0));
+        assert_eq!(add_discount_minor("0"), Some(0));
+        assert_eq!(add_discount_minor("0.00"), Some(0));
+        assert_eq!(add_discount_minor("12.5"), Some(1250));
+        assert_eq!(add_discount_minor("12.50"), Some(1250));
+        assert_eq!(add_discount_minor("999999999.99"), Some(99_999_999_999));
+        assert_eq!(add_discount_minor("-1"), None);
+        assert_eq!(add_discount_minor("12.345"), None);
+        assert_eq!(add_discount_minor("1000000000.00"), None);
+        assert_eq!(add_discount_minor("abc"), None);
+        let open = ticket(10000, Vec::new(), Vec::new(), true);
+        assert!(add_line_ready(&open, "prod-1", 1000, false));
+        assert!(add_discount_minor("5.00").is_some());
+        let mut denied = ticket(10000, Vec::new(), Vec::new(), true);
+        denied.can_sell = false;
+        assert!(!add_line_ready(&denied, "prod-1", 1000, false));
+        let mut completed = ticket(10000, Vec::new(), Vec::new(), true);
+        completed.sale.state = "completed".to_owned();
+        assert!(!add_line_ready(&completed, "prod-1", 1000, false));
+        let mut stale = ticket(10000, Vec::new(), Vec::new(), true);
+        stale.version = 0;
+        assert!(!add_line_ready(&stale, "prod-1", 1000, false));
+        assert!(!add_line_ready(&open, "", 1000, false));
+        assert!(!add_line_ready(&open, "prod-1", 0, false));
+        assert!(!add_line_ready(&open, "prod-1", 1000, true));
+    }
+
+    #[test]
     fn discount_approve_gates_and_landed() {
         let open = ticket(10000, Vec::new(), Vec::new(), true);
         assert!(discount_approve_ready(&open, "Manager reviewed"));
@@ -11784,6 +13669,8 @@ mod tests {
             price_minor: 10000,
             discount_minor: 0,
             subtotal_minor: 10000,
+            note: String::new(),
+            modifiers: Vec::new(),
         }
     }
 
@@ -12078,6 +13965,97 @@ mod tests {
     }
 
     #[test]
+    fn bootstrap_setup_requires_authorized_actor_and_actual_choices() {
+        let warehouse = |id: &str| crate::port::StartupWarehouse {
+            id: id.to_owned(),
+            branch_id: "br-1".to_owned(),
+            code: id.to_owned(),
+            name: id.to_owned(),
+            status: "active".to_owned(),
+        };
+        let mut page = startup_page();
+        page.workspace.warehouses = vec![warehouse("wh-1")];
+        assert!(!bootstrap_ready(&page, None, None, None, "retail", None));
+        assert!(bootstrap_setup(&page, None, None, None, "retail", None).is_err());
+        page.workspace.can_bootstrap = true;
+        let setup = bootstrap_setup(&page, None, None, None, "retail", None).expect("fresh setup");
+        assert_eq!(setup.register_id, None);
+        assert_eq!(setup.warehouse_id.as_deref(), Some("wh-1"));
+        assert_eq!(setup.bank_account_id, None);
+        assert_eq!(setup.mode, "retail");
+        page.workspace.warehouses.push(warehouse("wh-2"));
+        assert!(bootstrap_setup(&page, None, None, None, "retail", None).is_err());
+        let setup = bootstrap_setup(&page, None, Some("wh-2"), None, "restaurant", Some("  Corner store ")).expect("picked warehouse");
+        assert_eq!(setup.warehouse_id.as_deref(), Some("wh-2"));
+        assert_eq!(setup.register_name.as_deref(), Some("Corner store"));
+        assert!(bootstrap_setup(&page, None, Some("wh-9"), None, "retail", None).is_err());
+        page.workspace.bank_accounts = vec![
+            ("bank-1".to_owned(), "Main bank".to_owned()),
+            ("bank-2".to_owned(), "Second bank".to_owned()),
+        ];
+        assert!(bootstrap_setup(&page, None, Some("wh-2"), None, "retail", None).is_err());
+        let setup = bootstrap_setup(&page, None, Some("wh-2"), Some("bank-2"), "retail", None).expect("picked bank");
+        assert_eq!(setup.bank_account_id.as_deref(), Some("bank-2"));
+        page.workspace.registers =
+            vec![("reg-1".to_owned(), "Front".to_owned(), true, "retail".to_owned())];
+        let setup = bootstrap_setup(&page, None, None, Some("bank-2"), "retail", None).expect("sole register reused");
+        assert_eq!(setup.register_id.as_deref(), Some("reg-1"));
+        assert_eq!(setup.warehouse_id, None);
+        assert!(bootstrap_setup(&page, Some("reg-1"), None, Some("bank-2"), "restaurant", None).is_err());
+        let setup = bootstrap_setup(&page, None, Some("wh-2"), Some("bank-2"), "restaurant", None).expect("other mode creates register");
+        assert_eq!(setup.register_id, None);
+        assert_eq!(setup.mode, "restaurant");
+        page.workspace.registers.push((
+            "reg-2".to_owned(),
+            "Back".to_owned(),
+            true,
+            "retail".to_owned(),
+        ));
+        assert!(bootstrap_setup(&page, None, None, Some("bank-2"), "retail", None).is_err());
+        let setup = bootstrap_setup(&page, Some("reg-2"), None, Some("bank-2"), "retail", None).expect("picked register");
+        assert_eq!(setup.register_id.as_deref(), Some("reg-2"));
+        assert_eq!(setup.warehouse_id, None);
+        assert!(bootstrap_setup(&page, Some("reg-9"), None, Some("bank-2"), "retail", None).is_err());
+        assert!(bootstrap_setup(&page, Some("reg-2"), None, Some("bank-2"), "kiosk", None).is_err());
+        assert!(bootstrap_setup(&page, Some("reg-2"), None, Some("bank-2"), "retail", Some("   ")).is_err());
+        page.workspace.available = false;
+        assert!(!bootstrap_ready(&page, Some("reg-2"), None, Some("bank-2"), "retail", None));
+    }
+
+    #[test]
+    fn bootstrap_summary_shows_resolved_choices() {
+        let warehouse = |id: &str, name: &str| crate::port::StartupWarehouse {
+            id: id.to_owned(),
+            branch_id: "br-1".to_owned(),
+            code: id.to_owned(),
+            name: name.to_owned(),
+            status: "active".to_owned(),
+        };
+        let mut page = startup_page();
+        page.workspace.can_bootstrap = true;
+        page.workspace.warehouses = vec![warehouse("wh-1", "Store")];
+        page.workspace.bank_accounts = vec![("bank-1".to_owned(), "Main bank".to_owned())];
+        let setup = bootstrap_setup(&page, None, None, None, "retail", None).expect("sole setup");
+        let lines = bootstrap_summary(&page, &setup);
+        assert!(lines.iter().any(|line| line == "Mode: retail"));
+        assert!(lines.iter().any(|line| line == "Register: new register"));
+        assert!(lines.iter().any(|line| line == "Warehouse: Store · wh-1"));
+        assert!(lines.iter().any(|line| line == "Bank account: Main bank"));
+        let setup = bootstrap_setup(&page, None, None, None, "restaurant", Some("  Corner store ")).expect("named setup");
+        let lines = bootstrap_summary(&page, &setup);
+        assert!(lines.iter().any(|line| line == "Mode: restaurant"));
+        assert!(lines.iter().any(|line| line == "Register: new Corner store"));
+        assert!(lines.iter().any(|line| line == "Warehouse: Store · wh-1"));
+        page.workspace.registers =
+            vec![("reg-1".to_owned(), "Front".to_owned(), true, "retail".to_owned())];
+        let setup = bootstrap_setup(&page, None, None, None, "retail", None).expect("reuse setup");
+        let lines = bootstrap_summary(&page, &setup);
+        assert!(lines.iter().any(|line| line == "Register: Front (existing)"));
+        assert!(lines.iter().any(|line| line == "Warehouse: none (existing register)"));
+        assert!(lines.iter().any(|line| line == "Bank account: Main bank"));
+    }
+
+    #[test]
     fn initial_create_and_decision_helpers() {
         let mut page = InitialPage {
             company_id: "co-1".to_owned(),
@@ -12188,6 +14166,157 @@ mod tests {
         let _ = crate::port::PendingTransfer { id: "pay-1".to_owned(), reference: "REF-1".to_owned(), amount_minor: 7000, sale_id: "sale-1".to_owned(), version: 2 };
         assert!(pending_verify_ready(&pending, "bank-1"));
         assert!(!pending_verify_ready(&pending, "bank-9"));
+    }
+
+    fn run<T>(future: impl std::future::Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(&waker);
+        loop {
+            match std::future::Future::poll(future.as_mut(), &mut cx) {
+                std::task::Poll::Ready(value) => return value,
+                std::task::Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    struct ReportFake {
+        calls: std::sync::Arc<std::sync::Mutex<i64>>,
+        closes: Vec<DayClose>,
+    }
+
+    impl PosPort for ReportFake {
+        fn list_sales<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, SalePage> {
+            Box::pin(async move {
+                Ok(SalePage { items: Vec::new(), next_cursor: None })
+            })
+        }
+        fn get_sale<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Sale>> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn list_shifts<'a>(&'a self) -> crate::port::Fut<'a, ShiftPage> {
+            Box::pin(async move {
+                Ok(ShiftPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    registers: Vec::new(),
+                    movements: Vec::new(),
+                    can_sell: false,
+                    can_approve: false,
+                })
+            })
+        }
+        fn get_shift<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Shift>> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn list_day_closes<'a>(&'a self) -> crate::port::Fut<'a, DayClosePage> {
+            *self.calls.lock().expect("calls lock") += 1;
+            let items = self.closes.clone();
+            Box::pin(async move {
+                Ok(DayClosePage { items, next_cursor: None })
+            })
+        }
+        fn get_day_report<'a>(
+            &'a self,
+            _branch: &'a str,
+            _date: &'a str,
+        ) -> crate::port::Fut<'a, Option<DayReport>> {
+            *self.calls.lock().expect("calls lock") += 1;
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    #[test]
+    fn pos_report_selection_scope_and_denial() {
+        let close = |id: &str, company_id: &str, branch_id: &str, business_date: &str| DayClose {
+            id: id.to_owned(),
+            company_id: company_id.to_owned(),
+            branch_id: branch_id.to_owned(),
+            business_date: business_date.to_owned(),
+            currency: "THB".to_owned(),
+            state: "prepared".to_owned(),
+            prepared_by: "preparer".to_owned(),
+            confirmed_by: None,
+            version: 1,
+        };
+        let page = DayClosePage {
+            items: vec![
+                close("", "co1", "bkk", "2026-12-17"),
+                close("dc1", "co1", "bkk", "2026-12-17"),
+                close("dc2", "co2", "bkk", "2026-12-17"),
+            ],
+            next_cursor: None,
+        };
+        assert_eq!(pos_report_close(&page, "dc1").map(|row| row.id), Some("dc1".to_owned()));
+        assert_eq!(pos_report_close(&page, "dc2").map(|row| row.company_id), Some("co2".to_owned()));
+        assert!(pos_report_close(&page, "").is_none());
+        assert!(pos_report_close(&page, "DC1").is_none());
+        assert!(pos_report_close(&page, "dc9").is_none());
+        let report = DayReport {
+            company_id: "co1".to_owned(),
+            branch_id: "bkk".to_owned(),
+            business_date: "2026-12-17".to_owned(),
+            currency: "THB".to_owned(),
+            totals: crate::port::DayTotals {
+                bills: 1,
+                gross_minor: 100,
+                discount_minor: 0,
+                sales_minor: 100,
+                tax_minor: 0,
+                refund_minor: 0,
+                refund_tax_minor: 0,
+                net_minor: 100,
+                net_tax_minor: 0,
+                cost_minor: 0,
+                waste_minor: 0,
+                cash_variance_minor: 0,
+                room_charge_minor: 0,
+                received: Vec::new(),
+                returned: Vec::new(),
+            },
+            blockers: Vec::new(),
+            digest: "digest".to_owned(),
+            can_prepare: false,
+            can_confirm: false,
+        };
+        let picked = close("dc1", "co1", "bkk", "2026-12-17");
+        assert!(pos_report_matches(&picked, &report));
+        let other_company = DayReport { company_id: "co2".to_owned(), ..report.clone() };
+        let other_branch = DayReport { branch_id: "cnx".to_owned(), ..report.clone() };
+        let other_date = DayReport { business_date: "2026-12-18".to_owned(), ..report };
+        assert!(!pos_report_matches(&picked, &other_company));
+        assert!(!pos_report_matches(&picked, &other_branch));
+        assert!(!pos_report_matches(&picked, &other_date));
+        assert!(pos_report_denied(&PosError::Forbidden));
+        assert!(pos_report_denied(&PosError::Unauthorized));
+        assert!(!pos_report_denied(&PosError::NotFound));
+        assert!(!pos_report_denied(&PosError::Unavailable("connection lost".to_owned())));
+        assert!(!pos_report_denied(&PosError::Conflict("Reload this report.".to_owned())));
+        assert!(!pos_report_denied(&PosError::Invalid("bad request".to_owned())));
+    }
+
+    #[test]
+    fn pos_report_invalid_section_makes_zero_port_calls() {
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(0i64));
+        let port = ReportFake {
+            calls: calls.clone(),
+            closes: vec![DayClose {
+                id: "dc1".to_owned(),
+                company_id: "co1".to_owned(),
+                branch_id: "bkk".to_owned(),
+                business_date: "2026-12-17".to_owned(),
+                currency: "THB".to_owned(),
+                state: "prepared".to_owned(),
+                prepared_by: "preparer".to_owned(),
+                confirmed_by: None,
+                version: 1,
+            }],
+        };
+        let bad = run(load_pos_report(&port, "dc1", "details")).expect("invalid section load");
+        assert!(bad.is_none());
+        assert_eq!(*calls.lock().expect("calls lock"), 0);
+        let _ = run(load_pos_report(&port, "dc1", "overview")).expect("overview load");
+        assert_eq!(*calls.lock().expect("calls lock"), 2);
     }
 
     #[test]
@@ -12474,6 +14603,216 @@ mod tests {
     }
 
     #[test]
+    fn room_charge_operation_id_stable_per_charge_and_reply_drives_status() {
+        let request =
+            room_submit_request("cmd-1", "pair-1", "12.50", "prop-1", "stay-1", "acct-1").expect("request");
+        let operation = room_charge_operation_id("sale-1", &request);
+        assert!(room_submit_text_ok(&operation));
+        assert_eq!(operation, room_charge_operation_id("sale-1", &request));
+        let other_amount =
+            room_submit_request("cmd-1", "pair-1", "7.50", "prop-1", "stay-1", "acct-1").expect("request");
+        assert_ne!(operation, room_charge_operation_id("sale-1", &other_amount));
+        let other_account =
+            room_submit_request("cmd-1", "pair-1", "12.50", "prop-1", "stay-1", "acct-2").expect("request");
+        assert_ne!(operation, room_charge_operation_id("sale-1", &other_account));
+        let other_command =
+            room_submit_request("cmd-2", "pair-1", "12.50", "prop-1", "stay-1", "acct-1").expect("request");
+        assert_ne!(operation, room_charge_operation_id("sale-1", &other_command));
+        assert_ne!(operation, room_charge_operation_id("sale-2", &request));
+        let canonical = format!("pos-room-charge-{}", "a".repeat(64));
+        let reply = RoomChargeSubmitReply {
+            command_id: canonical.clone(),
+            status: PairCommandStatus::AwaitingOutcome,
+            payload_hash: "hash-1".to_owned(),
+            held: None,
+            inbox_sync: crate::port::PairInboxSync::not_attempted(&canonical),
+            receipt: None,
+        };
+        assert_eq!(room_status_command(&request, Some(&reply)), canonical);
+        assert_eq!(room_status_command(&request, None), "cmd-1");
+        let status = PairStatus {
+            command_id: canonical.clone(),
+            pair_id: "pair-1".to_owned(),
+            company_id: "co-1".to_owned(),
+            branch_id: None,
+            holding_id: "hold-1".to_owned(),
+            user_id: "user-1".to_owned(),
+            status: PairCommandStatus::AwaitingOutcome,
+            payload_hash: "hash-1".to_owned(),
+            checked_at: 7,
+            held: None,
+            inbox_sync: crate::port::PairInboxSync::not_attempted(&canonical),
+            receipt: None,
+        };
+        assert!(room_status_matches_cmd(&status, "pair-1", &canonical));
+        assert!(!room_status_matches(&status, &request));
+        assert!(room_charge_waiting(Some(&reply), Some(&status)));
+    }
+
+    #[test]
+    fn room_charge_operation_pinned_across_async_transitions() {
+        let mut enabled = ticket(1000, Vec::new(), Vec::new(), true);
+        enabled.room_charge_enabled = true;
+        assert_eq!(
+            room_charge_sale_id(Some(&enabled)).as_deref(),
+            Some("sale-1")
+        );
+        assert_eq!(room_charge_sale_id(None), None);
+        let mut blank = enabled.clone();
+        blank.sale.id = String::new();
+        assert_eq!(room_charge_sale_id(Some(&blank)), None);
+        let request =
+            room_submit_request("cmd-1", "pair-1", "12.50", "prop-1", "stay-1", "acct-1").expect("request");
+        let pinned = (request.clone(), room_charge_operation_id("sale-1", &request));
+        assert_eq!(
+            room_charge_pinned_operation(Some(&pinned), Some("sale-2"), &request),
+            Some(pinned.1.clone())
+        );
+        assert_eq!(
+            room_charge_pinned_operation(Some(&pinned), None, &request),
+            Some(pinned.1.clone())
+        );
+        let other =
+            room_submit_request("cmd-2", "pair-1", "12.50", "prop-1", "stay-1", "acct-1").expect("request");
+        assert_eq!(
+            room_charge_pinned_operation(Some(&pinned), Some("sale-2"), &other),
+            Some(room_charge_operation_id("sale-2", &other))
+        );
+        assert_eq!(
+            room_charge_pinned_operation(Some(&pinned), None, &other),
+            None
+        );
+        assert_eq!(room_charge_pinned_operation(None, None, &request), None);
+        assert_eq!(
+            room_charge_pinned_operation(None, Some("sale-1"), &request),
+            Some(pinned.1.clone())
+        );
+        let corrupt = (request.clone(), String::new());
+        assert_eq!(
+            room_charge_pinned_operation(Some(&corrupt), Some("sale-1"), &request),
+            None
+        );
+    }
+
+    #[test]
+    fn room_charge_sale_and_pin_reject_malformed_ids() {
+        let request =
+            room_submit_request("cmd-1", "pair-1", "12.50", "prop-1", "stay-1", "acct-1").expect("request");
+        let base = ticket(1000, Vec::new(), Vec::new(), true);
+        for bad in [" sale-1", "sale-1 ", "sa le-1", "sale-\u{1}", "sale-\n1", " \t "] {
+            let mut t = base.clone();
+            t.sale.id = bad.to_owned();
+            assert_eq!(room_charge_sale_id(Some(&t)), None);
+            assert_eq!(room_charge_pinned_operation(None, Some(bad), &request), None);
+        }
+        let mut t = base.clone();
+        t.sale.id = "a".repeat(201);
+        assert_eq!(room_charge_sale_id(Some(&t)), None);
+        assert_eq!(
+            room_charge_pinned_operation(None, Some(&"a".repeat(201)), &request),
+            None
+        );
+        let mut t = base.clone();
+        t.sale.id = "a".repeat(200);
+        assert_eq!(room_charge_sale_id(Some(&t)).as_deref(), Some(t.sale.id.as_str()));
+        let pin = (request.clone(), room_charge_operation_id("sale-1", &request));
+        assert!(room_submit_text_ok(&pin.1));
+        assert_eq!(
+            room_charge_pinned_operation(Some(&pin), Some("sa le-1"), &request),
+            Some(pin.1.clone())
+        );
+        assert_eq!(
+            room_charge_pinned_operation(Some(&pin), None, &request),
+            Some(pin.1.clone())
+        );
+        for bad_pin in [" op-1", "op 1", "op-\u{1}", "op-\n1"] {
+            let corrupt = (request.clone(), bad_pin.to_owned());
+            assert_eq!(
+                room_charge_pinned_operation(Some(&corrupt), Some("sale-1"), &request),
+                None
+            );
+        }
+        let corrupt = (request.clone(), "a".repeat(201));
+        assert_eq!(
+            room_charge_pinned_operation(Some(&corrupt), Some("sale-1"), &request),
+            None
+        );
+    }
+
+    #[test]
+    fn room_charge_allowed_requires_trusted_enabled_summary() {
+        let mut enabled = ticket(1000, Vec::new(), Vec::new(), true);
+        enabled.room_charge_enabled = true;
+        assert!(room_charge_allowed(Some(&enabled)));
+        let disabled = ticket(1000, Vec::new(), Vec::new(), true);
+        assert!(!disabled.room_charge_enabled);
+        assert!(!room_charge_allowed(Some(&disabled)));
+        assert!(!room_charge_allowed(None));
+        let pending = RoomChargeSubmit {
+            command_id: "cmd-1".to_owned(),
+            pair_id: "pair-1".to_owned(),
+            amount_minor: 1250,
+            property_id: "prop-1".to_owned(),
+            stay_id: "stay-1".to_owned(),
+            account_id: "acct-1".to_owned(),
+        };
+        for allowed in [room_charge_allowed(Some(&disabled)), room_charge_allowed(None)] {
+            assert!(!allowed);
+            assert!(!(allowed && room_submit_can_send(false, false, false, false, true)));
+            assert!(!(allowed
+                && Some(&pending)
+                    .is_some_and(|request| request.pair_id == "pair-1" && request.command_id == "cmd-1")
+                && room_submit_can_check(false, false, "pair-1", "cmd-1")));
+            assert!(!(allowed && room_submit_can_start_new(false, false, false)));
+        }
+        let allowed = room_charge_allowed(Some(&enabled));
+        assert!(allowed && room_submit_can_send(false, false, false, false, true));
+        assert!(allowed
+            && Some(&pending)
+                .is_some_and(|request| request.pair_id == "pair-1" && request.command_id == "cmd-1")
+            && room_submit_can_check(false, false, "pair-1", "cmd-1"));
+        assert!(!(allowed
+            && None::<&RoomChargeSubmit>
+                .is_some_and(|request| request.pair_id == "pair-1" && request.command_id == "cmd-1")
+            && room_submit_can_check(false, false, "pair-1", "cmd-1")));
+        assert!(allowed && room_submit_can_start_new(false, false, false));
+    }
+
+    #[test]
+    fn room_charge_ticket_ready_requires_enabled_editable_ticket_with_lines() {
+        let mut ready = ticket(1000, Vec::new(), Vec::new(), true);
+        ready.room_charge_enabled = true;
+        ready.lines = vec![Line {
+            id: "line-1".to_owned(),
+            fulfillment_state: "draft".to_owned(),
+            name: "Rice".to_owned(),
+            quantity_milli: 1000,
+            returned_milli: 0,
+            price_minor: 1000,
+            discount_minor: 0,
+            subtotal_minor: 1000,
+            note: String::new(),
+            modifiers: Vec::new(),
+        }];
+        assert!(room_charge_ticket_ready(&ready));
+        let mut no_lines = ready.clone();
+        no_lines.lines.clear();
+        assert!(!room_charge_ticket_ready(&no_lines));
+        let mut disabled = ready.clone();
+        disabled.room_charge_enabled = false;
+        assert!(!room_charge_ticket_ready(&disabled));
+        let mut cannot_sell = ready.clone();
+        cannot_sell.can_sell = false;
+        assert!(!room_charge_ticket_ready(&cannot_sell));
+        let mut completed = ready.clone();
+        completed.sale.state = "completed".to_owned();
+        assert!(!room_charge_ticket_ready(&completed));
+        let mut unversioned = ready.clone();
+        unversioned.version = 0;
+        assert!(!room_charge_ticket_ready(&unversioned));
+    }
+
+    #[test]
     fn flow_assign_helpers_gate_steps_candidates_and_reason() {
         let flow = FlowView {
             record_id: "cnt-1".to_owned(),
@@ -12620,5 +14959,74 @@ mod tests {
         assert!(!settlement_match_ready(&denied, &payout, &bank, "Payout reached bank"));
         let branch_page = SettlementPage { branch_id: Some("bkk".to_owned()), ..page.clone() };
         assert!(!settlement_refresh_ready(&branch_page, "2026-12-18", "Refresh verified fees"));
+    }
+
+    #[test]
+    fn front_desk_record_gate_matches_legacy_not_found() {
+        for kind in ["pos_sale", "pos_shift", "pos_receipt", "pos_day_report", "pos_initial_stock"] {
+            assert!(front_desk_kind_ok(kind));
+            assert!(front_desk_record_ok(kind, "overview"));
+            assert!(front_desk_record_ok(kind, ""));
+        }
+        for kind in ["", "sale", "pms_record", "pms_entry", "pos_sales", "POS_SALE"] {
+            assert!(!front_desk_kind_ok(kind));
+            assert!(!front_desk_record_ok(kind, "overview"));
+        }
+        assert!(front_desk_section_ok("overview"));
+        assert!(front_desk_section_ok(""));
+        assert!(!front_desk_section_ok("details"));
+        assert!(!front_desk_record_ok("pos_sale", "details"));
+        assert!(!front_desk_record_ok("pos_sale", "Overview"));
+    }
+
+    #[test]
+    fn home_pages_match_legacy_front_actions_and_role_gates() {
+        let sales = SalePage { items: Vec::new(), next_cursor: None };
+        let shifts = |can_sell: bool| ShiftPage {
+            items: Vec::new(),
+            next_cursor: None,
+            registers: Vec::new(),
+            movements: Vec::new(),
+            can_sell,
+            can_approve: false,
+        };
+        let kitchen = |can_kitchen: bool| KitchenPage {
+            items: Vec::new(),
+            can_sell: false,
+            can_kitchen,
+            can_approve: false,
+        };
+        let sell = shifts(true);
+        let kitchen_only = kitchen(true);
+        let denied = shifts(false);
+        let no_kitchen = kitchen(false);
+        assert_eq!(
+            home_pages(Some(&sales), Some(&sell), Some(&kitchen_only)),
+            [
+                ("sale", "Sale"),
+                ("kitchen", "Kitchen"),
+                ("shifts", "Cash shifts"),
+                ("history", "History")
+            ]
+        );
+        assert_eq!(
+            home_first_page(Some(&sales), Some(&sell), Some(&kitchen_only)),
+            Some("Sale")
+        );
+        assert_eq!(
+            home_pages(Some(&sales), Some(&sell), Some(&no_kitchen)),
+            [("sale", "Sale"), ("shifts", "Cash shifts"), ("history", "History")]
+        );
+        assert_eq!(
+            home_pages(None, Some(&denied), Some(&kitchen_only)),
+            [("kitchen", "Kitchen")]
+        );
+        assert_eq!(
+            home_first_page(None, Some(&denied), Some(&kitchen_only)),
+            Some("Kitchen")
+        );
+        assert!(home_pages(None, Some(&denied), Some(&no_kitchen)).is_empty());
+        assert_eq!(home_first_page(None, Some(&denied), Some(&no_kitchen)), None);
+        assert!(home_pages(None, None, None).is_empty());
     }
 }

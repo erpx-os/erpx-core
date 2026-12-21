@@ -1,4 +1,6 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use dioxus::prelude::*;
 
@@ -7,8 +9,8 @@ use erpx_client::wire::escape;
 use erpx_client::new_intent_nonce;
 
 use crate::port::{
-    BookingError, BookingPort, ChangeKind, ChangeQuote, ChangeReceipt, DocumentEntry,
-    DocumentRow, EditRoom, Guest, GuestDocument, HistoryRow, Hotel, HotelImage,
+    BookingError, BookingPort, ChangeKind, ChangeQuote, ChangeReceipt, DirectoryEntry,
+    DocumentEntry, DocumentRow, EditRoom, Guest, GuestDocument, HistoryRow, Hotel, HotelImage,
     HotelRecord, ManageRate, ManagedBooking, ManagedRoom, Night, PaymentStatus, Purchases, Quote,
     QuoteGrant, QuoteLine, Receipt, ReserveIn, RoomChoice, RoomContent, SearchInput, check_room,
     default_search, plus_days, uuid_key, valid_link, validate_guest, validate_recover,
@@ -37,6 +39,58 @@ pub fn view<'a, T>(value: Option<&'a Result<T, BookingError>>) -> View<'a, T> {
         None => View::Wait,
         Some(Ok(page)) => View::Ready(page),
         Some(Err(error)) => View::Fail(error),
+    }
+}
+
+static PORT_SCOPES: OnceLock<Mutex<HashMap<usize, (usize, Weak<dyn BookingPort>)>>> =
+    OnceLock::new();
+static NEXT_PORT_SCOPE: AtomicUsize = AtomicUsize::new(1);
+
+pub fn port_scope(port: &Arc<dyn BookingPort>) -> usize {
+    let key = Arc::as_ptr(port).cast::<()>() as usize;
+    let mut scopes = PORT_SCOPES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    scopes.retain(|_, (_, weak)| weak.upgrade().is_some());
+    if let Some((id, weak)) = scopes.get(&key) {
+        if let Some(live) = weak.upgrade() {
+            if Arc::ptr_eq(&live, port) {
+                return *id;
+            }
+        }
+    }
+    let id = NEXT_PORT_SCOPE.fetch_add(1, Ordering::Relaxed);
+    scopes.insert(key, (id, Arc::downgrade(port)));
+    id
+}
+
+pub fn booking_scope(port: &Arc<dyn BookingPort>, first: &str, second: &str) -> String {
+    format!(
+        "{}\u{1f}{}\u{1f}{}",
+        port_scope(port),
+        first.trim(),
+        second.trim()
+    )
+}
+
+pub fn scoped_view<'a, T>(
+    value: Option<&'a (String, Result<T, BookingError>)>,
+    scope: &str,
+) -> View<'a, T> {
+    match value {
+        Some((tag, result)) if tag == scope => view(Some(result)),
+        _ => View::Wait,
+    }
+}
+
+pub fn scoped_state<'a, T>(
+    value: Option<&'a (String, Option<Result<T, BookingError>>)>,
+    scope: &str,
+) -> Option<&'a Result<T, BookingError>> {
+    match value {
+        Some((tag, inner)) if tag == scope => inner.as_ref(),
+        _ => None,
     }
 }
 
@@ -73,6 +127,16 @@ pub fn error_line(error: &BookingError) -> String {
         BookingError::Conflict(message) => message.clone(),
         BookingError::QuoteRejected(message) => message.clone(),
         BookingError::ProposalStale(message) => message.clone(),
+    }
+}
+
+pub fn recover_line(error: &BookingError) -> String {
+    match error {
+        BookingError::Unauthorized => {
+            "We could not send the access link. Check the confirmation number and email, then try again."
+                .to_owned()
+        }
+        other => error_line(other),
     }
 }
 
@@ -178,6 +242,10 @@ pub fn hotel_rows(hotels: &[Hotel]) -> Vec<Row> {
 
 pub fn find_hotel<'a>(hotels: &'a [Hotel], id: &str) -> Option<&'a Hotel> {
     hotels.iter().find(|hotel| hotel.id == id)
+}
+
+pub fn record_for<'a>(record: &'a HotelRecord, property_id: &str) -> Option<&'a HotelRecord> {
+    (record.hotel.id == property_id).then_some(record)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -297,6 +365,20 @@ pub fn pin_ok(first: &PaymentStatus, next: &PaymentStatus) -> bool {
         && first.attempt_token == next.attempt_token
 }
 
+pub fn shown_for<'a>(
+    status: &'a PaymentStatus,
+    attempt: &str,
+    hotel_id: Option<&str>,
+) -> Option<&'a PaymentStatus> {
+    if status.attempt_token != attempt {
+        return None;
+    }
+    match hotel_id {
+        Some(hotel) if status.hotel_id != hotel => None,
+        _ => Some(status),
+    }
+}
+
 pub fn auto_poll(error: &BookingError) -> bool {
     *error != BookingError::Unauthorized
 }
@@ -378,6 +460,20 @@ pub fn pending_key(booking: &ManagedBooking, status: &PaymentStatus) -> Option<S
         "{}:{}:{}:{}:{}",
         status.attempt_token, status.number, status.hotel_id, status.state, status.payment_state
     ))
+}
+
+pub fn proposal_for<'a>(
+    quoted: &'a ChangeQuote,
+    booking: &ManagedBooking,
+) -> Option<&'a ChangeQuote> {
+    (quoted.reservation_id == booking.id && quoted.version == booking.version).then_some(quoted)
+}
+
+pub fn change_for<'a>(
+    receipt: &'a ChangeReceipt,
+    booking: &ManagedBooking,
+) -> Option<&'a ChangeReceipt> {
+    (receipt.id == booking.id && receipt.number == booking.number).then_some(receipt)
 }
 
 pub fn receipt_key(receipt: &ChangeReceipt) -> String {
@@ -491,6 +587,31 @@ pub fn manage_token(prop: &str, hash: Option<&str>, stored: Option<&str>) -> Opt
         return Some(token);
     }
     stored.filter(|token| valid_link(token)).map(str::to_owned)
+}
+
+pub fn clear_on_reject(error: &BookingError, token: Option<&str>) -> Option<String> {
+    if *error == BookingError::Unauthorized {
+        token.map(str::to_owned)
+    } else {
+        None
+    }
+}
+
+pub fn manage_effective(prop: &str, current: Option<&str>, switched: bool) -> Option<String> {
+    if switched {
+        manage_token(prop, None, None)
+    } else {
+        current.map(str::to_owned)
+    }
+}
+
+pub fn resolve_live(
+    start_scope: &str,
+    live_scope: &str,
+    start_token: Option<&str>,
+    live_token: Option<&str>,
+) -> bool {
+    start_scope == live_scope && start_token == live_token
 }
 
 pub fn query_attempt(search: &str) -> Option<String> {
@@ -874,6 +995,39 @@ pub fn quote_fits(intent: &[RoomChoice], cart: &[Sel]) -> bool {
     sel_rooms(cart) == intent
 }
 
+pub fn line_pins(line: &QuoteLine, room: &RoomChoice) -> bool {
+    line.type_id == room.type_id
+        && line.rate_id == room.rate_id
+        && line.arrival == room.arrival
+        && line.departure == room.departure
+        && line.adults == room.adults
+        && line.child_ages == room.child_ages
+        && line.quantity == room.quantity
+}
+
+pub fn grant_pins(grant: &QuoteGrant, rooms: &[RoomChoice]) -> bool {
+    grant.quote.lines.len() == rooms.len()
+        && grant
+            .quote
+            .lines
+            .iter()
+            .zip(rooms)
+            .all(|(line, room)| line_pins(line, room))
+}
+
+pub fn grant_for<'a>(
+    grant: &'a QuoteGrant,
+    property_id: &str,
+    room: &RoomChoice,
+) -> Option<&'a QuoteGrant> {
+    (grant.quote.property_id == property_id && grant_pins(grant, std::slice::from_ref(room)))
+        .then_some(grant)
+}
+
+pub fn booked_for<'a>(receipt: &'a Receipt, property_id: &str) -> Option<&'a Receipt> {
+    (receipt.hotel_id == property_id).then_some(receipt)
+}
+
 pub fn add_sel(cart: &[Sel], item: Sel) -> Result<Vec<Sel>, BookingError> {
     check_room(&item.room)?;
     if cart.len() >= 10 {
@@ -914,6 +1068,14 @@ pub fn search_block(pending: bool) -> Option<&'static str> {
 
 pub fn pick_ok(pending: bool) -> bool {
     !pending
+}
+
+pub fn drop_ok(pending: bool, intent: bool, failed: bool) -> bool {
+    !pending && (!intent || failed)
+}
+
+pub fn submit_ok(waiting: bool) -> bool {
+    !waiting
 }
 
 pub fn drop_sel(cart: &[Sel], index: usize) -> Vec<Sel> {
@@ -1057,6 +1219,29 @@ pub fn directory_hotel_href(slug: &str, id: &str) -> String {
 
 pub fn directory_manage_href(slug: &str) -> String {
     format!("/book/{}/manage", escape(slug))
+}
+
+pub fn directory_links(entry: &DirectoryEntry) -> (String, String) {
+    (
+        directory_hotel_href(&entry.slug, &entry.id),
+        directory_manage_href(&entry.slug),
+    )
+}
+
+pub fn directory_supported(entry: &DirectoryEntry) -> bool {
+    guest_slug(&entry.slug).is_some() && !entry.id.trim().is_empty()
+}
+
+pub fn guest_slug(slug: &str) -> Option<String> {
+    (!slug.is_empty() && slug != "." && slug != "..").then(|| slug.to_owned())
+}
+
+pub fn guest_brand_href(slug: &str) -> String {
+    brand_href(guest_slug(slug).as_deref())
+}
+
+pub fn guest_manage_href(slug: &str) -> Option<String> {
+    guest_slug(slug).as_deref().map(directory_manage_href)
 }
 
 pub fn attempt_ok(attempt: &str) -> bool {
@@ -1220,8 +1405,8 @@ fn shell_sync(mut language: Signal<String>, mut theme: Signal<String>) -> Elemen
 fn shell_head(slug: Option<String>, mut language: Signal<String>, mut theme: Signal<String>) -> Element {
     let lang = language.read().clone();
     let current_theme = theme.read().clone();
-    let brand = brand_href(slug.as_deref());
-    let manage = slug.as_deref().map(directory_manage_href);
+    let brand = guest_brand_href(slug.as_deref().unwrap_or_default());
+    let manage = guest_manage_href(slug.as_deref().unwrap_or_default());
     let manage_label = manage_text(&lang);
     let nav = nav_label(&lang);
     let theme_label = theme_text(&lang, "label");
@@ -1268,8 +1453,27 @@ fn shell_foot(language: &str) -> Element {
     }
 }
 
+pub fn guest_layout(
+    slug: Option<String>,
+    language: Signal<String>,
+    theme: Signal<String>,
+    body: Element,
+) -> Element {
+    let slug = slug.filter(|value| !value.is_empty());
+    let lang = language.read().clone();
+    rsx! {
+        div { class: "bk-root",
+            style { "{CSS}" }
+            {shell_sync(language, theme)}
+            {shell_head(slug, language, theme)}
+            {body}
+            {shell_foot(&lang)}
+        }
+    }
+}
+
 #[component]
-fn Gallery(slug: String, images: Vec<HotelImage>, compact: bool) -> Element {
+fn Gallery(slug: String, images: Vec<HotelImage>, compact: bool, interactive: bool) -> Element {
     let mut shown = use_signal(|| 0usize);
     let valid: Vec<(String, HotelImage)> = images
         .iter()
@@ -1280,12 +1484,13 @@ fn Gallery(slug: String, images: Vec<HotelImage>, compact: bool) -> Element {
         if let Some((href, image)) = valid.get(index) {
             figure { class: if compact { "bk-gallery bk-gallery-compact" } else { "bk-gallery" },
                 img { src: "{href}", alt: "{image.alt}", loading: "lazy" }
-                if valid.len() > 1 {
+                if interactive && valid.len() > 1 {
                     figcaption { class: "bk-gallery-thumbs",
                         for (seen, (_, thumb)) in valid.iter().enumerate() {
                             button {
                                 class: "bk-gallery-thumb",
-                                aria_label: "{thumb.alt}",
+                                r#type: "button",
+                                aria_label: format!("View photo {} of {}: {}", seen + 1, valid.len(), thumb.alt),
                                 aria_pressed: if seen == index { "true" } else { "false" },
                                 onclick: move |_| shown.set(seen),
                                 "{seen + 1}"
@@ -1312,7 +1517,7 @@ fn hotel_view(record: &HotelRecord, slug: &str) -> Element {
     };
     rsx! {
         div {
-            Gallery { slug: slug.to_owned(), images: hotel.images.clone(), compact: false }
+            Gallery { slug: slug.to_owned(), images: hotel.images.clone(), compact: false, interactive: true }
             h2 { class: "bk-h2", "{hotel.name}" }
             p { class: "bk-muted", "{hotel.description}" }
             dl { class: "bk-fields",
@@ -1325,7 +1530,7 @@ fn hotel_view(record: &HotelRecord, slug: &str) -> Element {
                 for room in &hotel.rooms {
                     div { class: "bk-row-static",
                         div {
-                            Gallery { slug: slug.to_owned(), images: room.images.clone(), compact: true }
+                            Gallery { slug: slug.to_owned(), images: room.images.clone(), compact: true, interactive: true }
                             div { class: "bk-row-title", "{room.type_id}" }
                             div { class: "bk-row-sub", "{room.description}" }
                             if !content_line(room).is_empty() {
@@ -1577,15 +1782,22 @@ fn ManageDetail(
     let mut discard_armed = use_signal(|| false);
     let mut local_error = use_signal(|| None::<String>);
     let mut quote_intent = use_signal(|| None::<(ChangeKind, Vec<EditRoom>)>);
-    let quote_port = port.clone();
+    let mut live_ctx = use_signal(|| (port.clone(), booking_scope(&port, &token, &booking.id)));
+    let scope_now = booking_scope(&port, &token, &booking.id);
+    if !Arc::ptr_eq(&live_ctx.peek().0, &port) || live_ctx.peek().1 != scope_now {
+        live_ctx.set((port.clone(), scope_now.clone()));
+    }
     let quote_token = token.clone();
     let quote_res = use_resource(move || {
-        let p = quote_port.clone();
         let quote_token = quote_token.clone();
         async move {
-            match quote_intent.read().clone() {
-                Some((kind, items)) => Some(p.change_quote(&quote_token, kind, &items).await),
-                None => None,
+            let (p, scope) = live_ctx.read().clone();
+            let want = quote_intent.read().clone();
+            match want {
+                Some((kind, items)) => {
+                    (scope, Some(p.change_quote(&quote_token, kind, &items).await))
+                }
+                None => (scope, None),
             }
         }
     });
@@ -1602,92 +1814,100 @@ fn ManageDetail(
             wait_ms(5_000).await;
         }
     });
-    let confirm_port = port.clone();
     let confirm_token = token.clone();
     let confirm_res = use_resource(move || {
-        let p = confirm_port.clone();
         let confirm_token = confirm_token.clone();
         async move {
-            match confirm_intent.read().clone() {
-                Some(call) => Some(
-                    p.change_confirm(
-                        &confirm_token,
-                        call.kind,
-                        &call.proposal_token,
-                        call.version,
-                        &call.key,
-                        &call.booking_id,
-                        &call.booking_number,
-                    )
-                    .await,
+            let (p, scope) = live_ctx.read().clone();
+            let want = confirm_intent.read().clone();
+            match want {
+                Some(call) => (
+                    scope,
+                    Some(
+                        p.change_confirm(
+                            &confirm_token,
+                            call.kind,
+                            &call.proposal_token,
+                            call.version,
+                            &call.key,
+                            &call.booking_id,
+                            &call.booking_number,
+                        )
+                        .await,
+                    ),
                 ),
-                None => None,
+                None => (scope, None),
             }
         }
     });
     let mut pending_intent = use_signal(|| None::<String>);
-    let pending_port = port.clone();
     let pending_hotel = booking.hotel_id.clone();
     let pending_res = use_resource(move || {
-        let p = pending_port.clone();
         let pending_hotel = pending_hotel.clone();
         async move {
-            match pending_intent.read().clone() {
-                Some(attempt) => Some(p.payment_status(&attempt, Some(&pending_hotel)).await),
-                None => None,
+            let (p, scope) = live_ctx.read().clone();
+            let want = pending_intent.read().clone();
+            match want {
+                Some(attempt) => (
+                    scope,
+                    Some(p.payment_status(&attempt, Some(&pending_hotel)).await),
+                ),
+                None => (scope, None),
             }
         }
     });
     let mut cancel_intent = use_signal(|| None::<CancelCall>);
     let mut cancel_pending = use_signal(|| None::<CancelCall>);
     let mut cancel_armed = use_signal(|| false);
-    let cancel_port = port.clone();
     let cancel_token = token.clone();
     let cancel_res = use_resource(move || {
-        let p = cancel_port.clone();
         let cancel_token = cancel_token.clone();
         async move {
-            match cancel_intent.read().clone() {
-                Some(call) => Some(
-                    p.cancel_booking(
-                        &cancel_token,
-                        &call.key,
-                        call.version,
-                        &call.booking_id,
-                        &call.booking_number,
-                    )
-                    .await,
+            let (p, scope) = live_ctx.read().clone();
+            let want = cancel_intent.read().clone();
+            match want {
+                Some(call) => (
+                    scope,
+                    Some(
+                        p.cancel_booking(
+                            &cancel_token,
+                            &call.key,
+                            call.version,
+                            &call.booking_id,
+                            &call.booking_number,
+                        )
+                        .await,
+                    ),
                 ),
-                None => None,
+                None => (scope, None),
             }
         }
     });
     let quote_got = quote_res.read();
-    let quote_state: Option<Option<Result<ChangeQuote, BookingError>>> = (*quote_got).clone();
+    let quote_state = scoped_state((*quote_got).as_ref(), &scope_now);
     let confirm_got = confirm_res.read();
-    let confirm_state: Option<Option<Result<ChangeReceipt, BookingError>>> = (*confirm_got).clone();
-    let proposal: Option<ChangeQuote> = match &quote_state {
-        Some(Some(Ok(quoted))) => Some(quoted.clone()),
+    let confirm_state = scoped_state((*confirm_got).as_ref(), &scope_now);
+    let proposal: Option<ChangeQuote> = match quote_state {
+        Some(Ok(quoted)) => proposal_for(quoted, &booking).cloned(),
         _ => None,
     };
-    let receipt: Option<ChangeReceipt> = match &confirm_state {
-        Some(Some(Ok(done))) => Some(done.clone()),
+    let receipt: Option<ChangeReceipt> = match confirm_state {
+        Some(Ok(done)) => change_for(done, &booking).cloned(),
         _ => None,
     };
-    let quote_error: Option<BookingError> = match &quote_state {
-        Some(Some(Err(error))) => Some(error.clone()),
+    let quote_error: Option<BookingError> = match quote_state {
+        Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
-    let confirm_error: Option<BookingError> = match &confirm_state {
-        Some(Some(Err(error))) => Some(error.clone()),
+    let confirm_error: Option<BookingError> = match confirm_state {
+        Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
     let pending_call = confirm_pending.read().clone();
     let pending_got = pending_res.read();
-    let pending_state: Option<Option<Result<Option<PaymentStatus>, BookingError>>> =
-        (*pending_got).clone();
-    let pending_raw: Option<PaymentStatus> = match &pending_state {
-        Some(Some(Ok(Some(status)))) => Some(status.clone()),
+    let pending_state = scoped_state((*pending_got).as_ref(), &scope_now);
+    let pending_raw: Option<PaymentStatus> = match pending_state {
+        Some(Ok(Some(status))) => Some(status.clone()),
         _ => None,
     };
     let pending_pinned: Option<PaymentStatus> = pending_raw
@@ -1695,29 +1915,30 @@ fn ManageDetail(
         .and_then(|status| pending_status(&booking, status))
         .cloned();
     let pending_mismatch = pending_raw.is_some() && pending_pinned.is_none();
-    let pending_missing = matches!(&pending_state, Some(Some(Ok(None))));
-    let pending_error: Option<BookingError> = match &pending_state {
-        Some(Some(Err(error))) => Some(error.clone()),
+    let pending_missing = matches!(pending_state, Some(Ok(None)));
+    let pending_error: Option<BookingError> = match pending_state {
+        Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
-    let pending_waiting = pending_intent.read().is_some() && pending_state.is_none();
-    let quote_waiting = quote_intent.read().is_some() && quote_state.is_none();
-    let confirm_waiting = confirm_intent.read().is_some() && confirm_state.is_none();
+    let pending_waiting = pending_intent.read().is_some() && pending_res.pending();
+    let quote_waiting = quote_intent.read().is_some() && quote_res.pending();
+    let confirm_waiting = confirm_intent.read().is_some() && confirm_res.pending();
     let cancel_got = cancel_res.read();
-    let cancel_state: Option<Option<Result<ChangeReceipt, BookingError>>> = (*cancel_got).clone();
-    let cancel_receipt: Option<ChangeReceipt> = match &cancel_state {
-        Some(Some(Ok(done))) => Some(done.clone()),
+    let cancel_state = scoped_state((*cancel_got).as_ref(), &scope_now);
+    let cancel_receipt: Option<ChangeReceipt> = match cancel_state {
+        Some(Ok(done)) => change_for(done, &booking).cloned(),
         _ => None,
     };
-    let cancel_error: Option<BookingError> = match &cancel_state {
-        Some(Some(Err(error))) => Some(error.clone()),
+    let cancel_error: Option<BookingError> = match cancel_state {
+        Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
-    let cancel_waiting = cancel_intent.read().is_some() && cancel_state.is_none();
+    let cancel_waiting = cancel_intent.read().is_some() && cancel_res.pending();
     let cancel_armed_now = cancel_armed.read().clone();
+    let confirm_scope = scope_now.clone();
     use_effect(move || {
         let got = confirm_res.read();
-        let Some(Some(Ok(done))) = (*got).as_ref() else {
+        let Some(Ok(done)) = scoped_state((*got).as_ref(), &confirm_scope) else {
             return;
         };
         let key = receipt_key(done);
@@ -1727,9 +1948,10 @@ fn ManageDetail(
         history_for.set(Some(key));
         refresh.call(());
     });
+    let cancel_scope = scope_now.clone();
     use_effect(move || {
         let got = cancel_res.read();
-        let Some(Some(Ok(done))) = (*got).as_ref() else {
+        let Some(Ok(done)) = scoped_state((*got).as_ref(), &cancel_scope) else {
             return;
         };
         let key = receipt_key(done);
@@ -1740,9 +1962,10 @@ fn ManageDetail(
         refresh.call(());
     });
     let booking_for_pending_key = booking.clone();
+    let pending_scope = scope_now.clone();
     use_effect(move || {
         let got = pending_res.read();
-        let Some(Some(Ok(Some(status)))) = (*got).as_ref() else {
+        let Some(Ok(Some(status))) = scoped_state((*got).as_ref(), &pending_scope) else {
             return;
         };
         let Some(key) = pending_key(&booking_for_pending_key, status) else {
@@ -1868,6 +2091,10 @@ fn ManageDetail(
     let booking_for_confirm = booking.clone();
     let clock_for_confirm = clock;
     let on_confirm = Callback::new(move |_: ()| {
+        let waiting_now = confirm_intent.read().is_some() && confirm_res.pending();
+        if !submit_ok(waiting_now) {
+            return;
+        }
         let Some(quoted) = proposal_for_confirm.clone() else {
             local_error.set(Some("Review a new proposal.".to_owned()));
             return;
@@ -1922,6 +2149,10 @@ fn ManageDetail(
         r.restart();
     });
     let on_recover_confirm = Callback::new(move |_: ()| {
+        let waiting_now = confirm_intent.read().is_some() && confirm_res.pending();
+        if !submit_ok(waiting_now) {
+            return;
+        }
         let Some(mut call) = confirm_pending.read().clone() else {
             return;
         };
@@ -2023,6 +2254,10 @@ fn ManageDetail(
     });
     let booking_for_cancel_all = booking.clone();
     let on_cancel_all = Callback::new(move |_: ()| {
+        let waiting_now = cancel_intent.read().is_some() && cancel_res.pending();
+        if !submit_ok(waiting_now) {
+            return;
+        }
         let call = match cancel_pending.read().clone() {
             Some(existing) => {
                 if existing.booking_id != booking_for_cancel_all.id
@@ -2061,6 +2296,10 @@ fn ManageDetail(
         r.restart();
     });
     let on_recover_cancel = Callback::new(move |_: ()| {
+        let waiting_now = cancel_intent.read().is_some() && cancel_res.pending();
+        if !submit_ok(waiting_now) {
+            return;
+        }
         let Some(call) = cancel_pending.read().clone() else {
             return;
         };
@@ -2669,28 +2908,45 @@ fn RecoverForm(port: Arc<dyn BookingPort>) -> Element {
     let mut email = use_signal(String::new);
     let mut local_error = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<(String, String)>);
-    let recover_port = port.clone();
+    let mut live_ctx = use_signal(|| (port.clone(), booking_scope(&port, "", "")));
+    let scope_now = booking_scope(&port, "", "");
+    if !Arc::ptr_eq(&live_ctx.peek().0, &port) || live_ctx.peek().1 != scope_now {
+        live_ctx.set((port.clone(), scope_now.clone()));
+        if intent.peek().is_some() {
+            intent.set(None);
+        }
+        if local_error.peek().is_some() {
+            local_error.set(None);
+        }
+    }
     let recover_res = use_resource(move || {
-        let p = recover_port.clone();
         async move {
-            match intent.read().clone() {
-                Some((want_number, want_email)) => Some(p.recover(&want_number, &want_email).await),
-                None => None,
+            let (p, scope) = live_ctx.read().clone();
+            let want = intent.read().clone();
+            match want {
+                Some((want_number, want_email)) => {
+                    (scope, Some(p.recover(&want_number, &want_email).await))
+                }
+                None => (scope, None),
             }
         }
     });
     let got = recover_res.read();
-    let state: Option<Option<Result<String, BookingError>>> = (*got).clone();
-    let sent_message: Option<String> = match &state {
-        Some(Some(Ok(message))) => Some(message.clone()),
+    let state = scoped_state((*got).as_ref(), &scope_now);
+    let sent_message: Option<String> = match state {
+        Some(Ok(message)) => Some(message.clone()),
         _ => None,
     };
-    let send_error: Option<BookingError> = match &state {
-        Some(Some(Err(error))) => Some(error.clone()),
+    let send_error: Option<BookingError> = match state {
+        Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
-    let sending = intent.read().is_some() && state.is_none();
+    let sending = intent.read().is_some() && recover_res.pending();
     let on_send = Callback::new(move |_: ()| {
+        let waiting_now = intent.read().is_some() && recover_res.pending();
+        if !submit_ok(waiting_now) {
+            return;
+        }
         match recover_of(&number.read(), &email.read()) {
             Ok(pair) => {
                 local_error.set(None);
@@ -2753,7 +3009,7 @@ fn RecoverForm(port: Arc<dyn BookingPort>) -> Element {
             }
             if let Some(error) = &send_error {
                 div {
-                    p { class: "bk-error", role: "alert", "{error_line(error)}" }
+                    p { class: "bk-error", role: "alert", "{recover_line(error)}" }
                     if retryable(error) {
                         button {
                             class: "bk-btn bk-btn-ghost",
@@ -2811,68 +3067,75 @@ fn SelForm(
     let mut agreed = use_signal(|| false);
     let mut local_error = use_signal(|| None::<String>);
     let mut quote_intent = use_signal(|| None::<Vec<RoomChoice>>);
-    let quote_port = port.clone();
+    let mut live_ctx = use_signal(|| (port.clone(), booking_scope(&port, &slug, &property_id)));
+    let scope_now = booking_scope(&port, &slug, &property_id);
+    if !Arc::ptr_eq(&live_ctx.peek().0, &port) || live_ctx.peek().1 != scope_now {
+        live_ctx.set((port.clone(), scope_now.clone()));
+    }
     let quote_hotel = cart_hotel;
     let quote_res = use_resource(move || {
-        let p = quote_port.clone();
         let quote_hotel = quote_hotel;
         async move {
-            match quote_intent.read().clone() {
+            let (p, scope) = live_ctx.read().clone();
+            let want = quote_intent.read().clone();
+            match want {
                 Some(rooms) => {
                     let property = quote_hotel.read().clone().unwrap_or_default();
-                    Some(p.quote(&property, &rooms).await)
+                    (scope, Some(p.quote(&property, &rooms).await))
                 }
-                None => None,
+                None => (scope, None),
             }
         }
     });
     let mut reserve_intent = use_signal(|| None::<ReserveCall>);
     let mut reserve_pending = use_signal(|| None::<ReserveCall>);
-    let reserve_port = port.clone();
     let reserve_res = use_resource(move || {
-        let p = reserve_port.clone();
         async move {
-            match reserve_intent.read().clone() {
-                Some(call) => Some(p.reserve(&call.input, &call.key).await),
-                None => None,
+            let (p, scope) = live_ctx.read().clone();
+            let want = reserve_intent.read().clone();
+            match want {
+                Some(call) => (scope, Some(p.reserve(&call.input, &call.key).await)),
+                None => (scope, None),
             }
         }
     });
+    let reserve_scope = scope_now.clone();
     use_effect(move || {
         let got = reserve_res.read();
-        let done = matches!((*got).as_ref(), Some(Some(Ok(_))));
+        let done = matches!(scoped_state((*got).as_ref(), &reserve_scope), Some(Ok(_)));
         pend.set(reserve_pending.read().is_some() && !done);
     });
     let quote_got = quote_res.read();
-    let quote_state: Option<Option<Result<QuoteGrant, BookingError>>> = (*quote_got).clone();
+    let quote_state = scoped_state((*quote_got).as_ref(), &scope_now);
     let reserve_got = reserve_res.read();
-    let reserve_state: Option<Option<Result<Receipt, BookingError>>> = (*reserve_got).clone();
+    let reserve_state = scoped_state((*reserve_got).as_ref(), &scope_now);
     let quote_rooms = quote_intent.read().clone();
-    let quoted: Option<QuoteGrant> = match &quote_state {
-        Some(Some(Ok(grant))) => Some(grant.clone()),
+    let quoted: Option<QuoteGrant> = match quote_state {
+        Some(Ok(grant)) => Some(grant.clone()),
         _ => None,
     }
     .filter(|grant| {
         grant.quote.property_id == property_id
             && quote_rooms
                 .as_ref()
-                .is_some_and(|rooms| quote_fits(rooms, &cart.read()))
+                .is_some_and(|rooms| grant_pins(grant, rooms) && quote_fits(rooms, &cart.read()))
     });
-    let receipt: Option<Receipt> = match &reserve_state {
-        Some(Some(Ok(done))) => Some(done.clone()),
+    let receipt: Option<Receipt> = match reserve_state {
+        Some(Ok(done)) => booked_for(done, &property_id).cloned(),
         _ => None,
     };
-    let quote_error: Option<BookingError> = match &quote_state {
-        Some(Some(Err(error))) => Some(error.clone()),
+    let quote_error: Option<BookingError> = match quote_state {
+        Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
-    let reserve_error: Option<BookingError> = match &reserve_state {
-        Some(Some(Err(error))) => Some(error.clone()),
+    let reserve_error: Option<BookingError> = match reserve_state {
+        Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
+    let quote_failed = quote_error.is_some();
     let pending = reserve_pending.read().clone();
-    let quote_waiting = quote_intent.read().is_some() && quote_state.is_none();
-    let reserve_waiting = reserve_intent.read().is_some() && reserve_state.is_none();
+    let quote_waiting = quote_intent.read().is_some() && quote_res.pending();
+    let reserve_waiting = reserve_intent.read().is_some() && reserve_res.pending();
     let busy = quote_waiting || reserve_waiting;
     let locked = pending.is_some() || busy || *pend.read();
     let on_review = Callback::new(move |_: ()| {
@@ -2896,6 +3159,10 @@ fn SelForm(
     let quoted_for_reserve = quoted.clone();
     let property_for_reserve = property_id.clone();
     let on_reserve = Callback::new(move |_: ()| {
+        let waiting_now = reserve_intent.read().is_some() && reserve_res.pending();
+        if !submit_ok(waiting_now) {
+            return;
+        }
         if !*agreed.read() {
             local_error.set(Some(
                 "Review the dates, full price and cancellation terms first.".to_owned(),
@@ -2966,6 +3233,10 @@ fn SelForm(
         r.restart();
     });
     let on_recover = Callback::new(move |_: ()| {
+        let waiting_now = reserve_intent.read().is_some() && reserve_res.pending();
+        if !submit_ok(waiting_now) {
+            return;
+        }
         let Some(mut call) = reserve_pending.read().clone() else {
             return;
         };
@@ -3049,7 +3320,11 @@ fn SelForm(
                                 disabled: locked,
                                 onclick: {
                                     move |_| {
-                                        if reserve_pending.read().is_some() || quote_intent.read().is_some() {
+                                        if !drop_ok(
+                                            reserve_pending.read().is_some(),
+                                            quote_intent.read().is_some(),
+                                            quote_failed,
+                                        ) {
                                             return;
                                         }
                                         let next = drop_sel(&cart.read(), index);
@@ -3281,33 +3556,39 @@ fn OfferForm(
     let mut agreed = use_signal(|| false);
     let mut local_error = use_signal(|| None::<String>);
     let mut quote_intent = use_signal(|| None::<RoomChoice>);
-    let quote_port = port.clone();
+    let mut live_ctx = use_signal(|| (port.clone(), booking_scope(&port, &slug, &property_id)));
+    let scope_now = booking_scope(&port, &slug, &property_id);
+    if !Arc::ptr_eq(&live_ctx.peek().0, &port) || live_ctx.peek().1 != scope_now {
+        live_ctx.set((port.clone(), scope_now.clone()));
+    }
     let quote_property = property_id.clone();
     let quote_res = use_resource(move || {
-        let p = quote_port.clone();
         let quote_property = quote_property.clone();
         async move {
-            match quote_intent.read().clone() {
-                Some(room) => Some(p.quote(&quote_property, &[room]).await),
-                None => None,
+            let (p, scope) = live_ctx.read().clone();
+            let want = quote_intent.read().clone();
+            match want {
+                Some(room) => (scope, Some(p.quote(&quote_property, &[room]).await)),
+                None => (scope, None),
             }
         }
     });
     let mut reserve_intent = use_signal(|| None::<ReserveCall>);
     let mut reserve_pending = use_signal(|| None::<ReserveCall>);
-    let reserve_port = port.clone();
     let reserve_res = use_resource(move || {
-        let p = reserve_port.clone();
         async move {
-            match reserve_intent.read().clone() {
-                Some(call) => Some(p.reserve(&call.input, &call.key).await),
-                None => None,
+            let (p, scope) = live_ctx.read().clone();
+            let want = reserve_intent.read().clone();
+            match want {
+                Some(call) => (scope, Some(p.reserve(&call.input, &call.key).await)),
+                None => (scope, None),
             }
         }
     });
+    let reserve_scope = scope_now.clone();
     use_effect(move || {
         let got = reserve_res.read();
-        let done = matches!((*got).as_ref(), Some(Some(Ok(_))));
+        let done = matches!(scoped_state((*got).as_ref(), &reserve_scope), Some(Ok(_)));
         if reserve_pending.read().is_some() && !done {
             pend.set(true);
         } else if done {
@@ -3315,28 +3596,32 @@ fn OfferForm(
         }
     });
     let quote_got = quote_res.read();
-    let quote_state: Option<Option<Result<QuoteGrant, BookingError>>> = (*quote_got).clone();
+    let quote_state = scoped_state((*quote_got).as_ref(), &scope_now);
     let reserve_got = reserve_res.read();
-    let reserve_state: Option<Option<Result<Receipt, BookingError>>> = (*reserve_got).clone();
-    let quoted: Option<QuoteGrant> = match &quote_state {
-        Some(Some(Ok(grant))) => Some(grant.clone()),
+    let reserve_state = scoped_state((*reserve_got).as_ref(), &scope_now);
+    let wanted_room = quote_intent.read().clone();
+    let quoted: Option<QuoteGrant> = match quote_state {
+        Some(Ok(grant)) => wanted_room
+            .as_ref()
+            .and_then(|room| grant_for(grant, &property_id, room))
+            .cloned(),
         _ => None,
     };
-    let receipt: Option<Receipt> = match &reserve_state {
-        Some(Some(Ok(receipt))) => Some(receipt.clone()),
+    let receipt: Option<Receipt> = match reserve_state {
+        Some(Ok(done)) => booked_for(done, &property_id).cloned(),
         _ => None,
     };
-    let quote_error: Option<BookingError> = match &quote_state {
-        Some(Some(Err(error))) => Some(error.clone()),
+    let quote_error: Option<BookingError> = match quote_state {
+        Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
-    let reserve_error: Option<BookingError> = match &reserve_state {
-        Some(Some(Err(error))) => Some(error.clone()),
+    let reserve_error: Option<BookingError> = match reserve_state {
+        Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
     let pending = reserve_pending.read().clone();
-    let quote_waiting = quote_intent.read().is_some() && quote_state.is_none();
-    let reserve_waiting = reserve_intent.read().is_some() && reserve_state.is_none();
+    let quote_waiting = quote_intent.read().is_some() && quote_res.pending();
+    let reserve_waiting = reserve_intent.read().is_some() && reserve_res.pending();
     let busy = quote_waiting || reserve_waiting;
     let pend_now = *pend.read();
     let locked = pending.is_some() || busy || pend_now;
@@ -3364,6 +3649,10 @@ fn OfferForm(
     let quoted_for_reserve = quoted.clone();
     let property_for_reserve = property_id.clone();
     let on_reserve = Callback::new(move |_: ()| {
+        let waiting_now = reserve_intent.read().is_some() && reserve_res.pending();
+        if !submit_ok(waiting_now) {
+            return;
+        }
         if !*agreed.read() {
             local_error.set(Some("Review the dates, full price and cancellation terms first.".to_owned()));
             return;
@@ -3414,6 +3703,10 @@ fn OfferForm(
         r.restart();
     });
     let on_recover = Callback::new(move |_: ()| {
+        let waiting_now = reserve_intent.read().is_some() && reserve_res.pending();
+        if !submit_ok(waiting_now) {
+            return;
+        }
         let Some(mut call) = reserve_pending.read().clone() else {
             return;
         };
@@ -3524,7 +3817,7 @@ fn OfferForm(
         div {
             {offer_row_view(&offer)}
             if let Some(room_content) = &content {
-                Gallery { slug: slug.clone(), images: room_content.images.clone(), compact: true }
+                Gallery { slug: slug.clone(), images: room_content.images.clone(), compact: true, interactive: true }
                 if !room_content.description.is_empty() {
                     p { class: "bk-muted", "{room_content.description}" }
                 }
@@ -3819,6 +4112,8 @@ pub fn HotelRecord(
     property_id: String,
     search: SearchInput,
 ) -> Element {
+    let language = use_signal(|| "en".to_owned());
+    let theme = use_signal(|| "system".to_owned());
     let mut payment_attempt = use_signal(|| None::<String>);
     use_future(move || async move {
         #[cfg(target_arch = "wasm32")]
@@ -3864,17 +4159,23 @@ pub fn HotelRecord(
     let mut cart = use_signal(Vec::<Sel>::new);
     let mut cart_hotel = use_signal(|| None::<String>);
     let pend = use_signal(|| false);
-    let first = port.clone();
+    let mut live_ctx =
+        use_signal(|| (port.clone(), booking_scope(&port, &holding_slug, &property_id)));
+    let scope_now = booking_scope(&port, &holding_slug, &property_id);
+    if !Arc::ptr_eq(&live_ctx.peek().0, &port) || live_ctx.peek().1 != scope_now {
+        live_ctx.set((port.clone(), scope_now.clone()));
+    }
     let want = property_id.clone();
     let record = use_resource(move || {
-        let p = first.clone();
         let want = want.clone();
         async move {
+            let (p, scope) = live_ctx.read().clone();
             let wanted = applied.read().clone();
-            match search_ready(&wanted) {
+            let out = match search_ready(&wanted) {
                 true => p.get_hotel(&wanted, &want).await,
                 false => Ok(None),
-            }
+            };
+            (scope, out)
         }
     });
     let got = record.read();
@@ -3917,9 +4218,8 @@ pub fn HotelRecord(
     let ready_now = search_ready(&applied.read());
     let today_now = today_text(now_ms());
     let payment_attempt_now = payment_attempt.read().clone();
-    rsx! {
-        div { class: "bk-root",
-            style { "{CSS}" }
+    let body = rsx! {
+        div {
             {head("Hotel", &holding_slug)}
             {PaymentRecord(port.clone(), holding_slug.clone(), payment_attempt_now.clone().unwrap_or_default(), Some(property_id.clone()))}
             if payment_attempt_now.is_none() {
@@ -4046,20 +4346,24 @@ pub fn HotelRecord(
             }
             if payment_attempt_now.is_none() {
             section { class: "bk-card", aria_label: "Hotel record",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), &scope_now) {
                     View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(record)) => rsx! {
-                        {hotel_view(record, &holding_slug)}
-                        h3 { class: "bk-h3", "Offers" }
-                        if record.offers.is_empty() {
-                            p { class: "bk-muted", "No offers for these dates." }
-                        } else {
-                            for quote in record.offers.iter() {
-                                OfferPanel { key: "{offer_key(quote)}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: property_id.clone(), offer: quote.clone(), content: quote.lines.first().and_then(|line| room_content_of(&record.hotel, &line.type_id).cloned()), cart: cart, cart_hotel: cart_hotel, pend: pend }
+                        if record_for(record, &property_id).is_some() {
+                            {hotel_view(record, &holding_slug)}
+                            h3 { class: "bk-h3", "Offers" }
+                            if record.offers.is_empty() {
+                                p { class: "bk-muted", "No offers for these dates." }
+                            } else {
+                                for quote in record.offers.iter() {
+                                    OfferPanel { key: "{offer_key(quote)}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: property_id.clone(), offer: quote.clone(), content: quote.lines.first().and_then(|line| room_content_of(&record.hotel, &line.type_id).cloned()), cart: cart, cart_hotel: cart_hotel, pend: pend }
+                                }
                             }
+                            SelPanel { key: "sel-{property_id}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: property_id.clone(), cart: cart, cart_hotel: cart_hotel, pend: pend }
+                        } else {
+                            p { class: "bk-muted", role: "status", "Loading…" }
                         }
-                        SelPanel { port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: property_id.clone(), cart: cart, cart_hotel: cart_hotel, pend: pend }
                     },
                     View::Ready(None) => match ready_now {
                         true => not_found("Hotel not found"),
@@ -4069,11 +4373,14 @@ pub fn HotelRecord(
             }
             }
         }
-    }
+    };
+    guest_layout(Some(holding_slug.clone()), language, theme, body)
 }
 
 #[allow(non_snake_case)]
 pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: SearchInput) -> Element {
+    let language = use_signal(|| "en".to_owned());
+    let theme = use_signal(|| "system".to_owned());
     let mut payment_attempt = use_signal(|| None::<String>);
     use_future(move || async move {
         #[cfg(target_arch = "wasm32")]
@@ -4091,10 +4398,17 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
             let _ = &mut payment_attempt;
         }
     });
-    let first = port.clone();
+    let mut live_ctx =
+        use_signal(|| (port.clone(), booking_scope(&port, &holding_slug, "")));
+    let scope_now = booking_scope(&port, &holding_slug, "");
+    if !Arc::ptr_eq(&live_ctx.peek().0, &port) || live_ctx.peek().1 != scope_now {
+        live_ctx.set((port.clone(), scope_now.clone()));
+    }
     let catalog = use_resource(move || {
-        let p = first.clone();
-        async move { p.catalog().await }
+        async move {
+            let (p, scope) = live_ctx.read().clone();
+            (scope, p.catalog().await)
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let mut cart = use_signal(Vec::<Sel>::new);
@@ -4126,29 +4440,30 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
         quantity,
     );
     let mut search_error = use_signal(|| None::<String>);
-    let second = port.clone();
     let record = use_resource(move || {
-        let p = second.clone();
         async move {
+            let (p, scope) = live_ctx.read().clone();
             let wanted = applied.read().clone();
-            match (search_ready(&wanted), picked.read().clone()) {
+            let picked_now = picked.read().clone();
+            let out = match (search_ready(&wanted), picked_now) {
                 (true, Some(id)) => p.get_hotel(&wanted, &id).await,
                 _ => Ok(None),
-            }
+            };
+            (scope, out)
         }
     });
-    let third = port.clone();
     let offers_res = use_resource(move || {
-        let p = third.clone();
         async move {
-            match offers_intent.read().clone() {
-                Some(wanted) => Some(p.offers(&wanted).await),
-                None => None,
+            let (p, scope) = live_ctx.read().clone();
+            let want = offers_intent.read().clone();
+            match want {
+                Some(wanted) => (scope, p.offers(&wanted).await.map(Some)),
+                None => (scope, Ok(None)),
             }
         }
     });
     let got = catalog.read();
-    let (rows, hotels_now, list_error) = match view((*got).as_ref()) {
+    let (rows, hotels_now, list_error) = match scoped_view((*got).as_ref(), &scope_now) {
         View::Ready(hotels) => (hotel_rows(hotels), hotels.clone(), None),
         View::Fail(error) => (Vec::new(), Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), Vec::new(), None),
@@ -4159,6 +4474,7 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
     let got_offers = offers_res.read().clone();
     let offers_searched = offers_intent.read().is_some();
     let cart_hotel_now = cart_hotel.read().clone();
+    let sel_key = cart_hotel_now.clone().unwrap_or_default();
     let pend_now = *pend.read();
     let ready_now = search_ready(&applied.read());
     let retry_list = Callback::new(move |_: ()| {
@@ -4207,9 +4523,8 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
     let error_now = search_error.read().clone();
     let today_now = today_text(now_ms());
     let payment_attempt_now = payment_attempt.read().clone();
-    rsx! {
-        div { class: "bk-root",
-            style { "{CSS}" }
+    let body = rsx! {
+        div {
             {head("Hotels", &holding_slug)}
             {PaymentRecord(port.clone(), holding_slug.clone(), payment_attempt_now.clone().unwrap_or_default(), None)}
             if payment_attempt_now.is_none() {
@@ -4346,6 +4661,7 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                     div { class: "bk-rows",
                         for row in rows.iter().cloned() {
                             button {
+                                r#type: "button",
                                 class: if want.as_deref() == Some(row.id.as_str()) { "bk-row bk-row-active" } else { "bk-row" },
                                 aria_pressed: if want.as_deref() == Some(row.id.as_str()) { "true" } else { "false" },
                                 disabled: !pick_ok(pend_now),
@@ -4362,7 +4678,7 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                                 },
                                 div {
                                     if let Some(hotel) = find_hotel(&hotels_now, &row.id) {
-                                        Gallery { slug: holding_slug.clone(), images: hotel.images.clone(), compact: true }
+                                        Gallery { slug: holding_slug.clone(), images: hotel.images.clone(), compact: true, interactive: false }
                                     }
                                     div { class: "bk-row-title", "{row.title}" }
                                     div { class: "bk-row-sub", "{row.sub}" }
@@ -4375,21 +4691,25 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
             }
             if want.is_some() && payment_attempt_now.is_none() {
                 section { class: "bk-card", aria_label: "Hotel record",
-                    match view((*got_record).as_ref()) {
+                    match scoped_view((*got_record).as_ref(), &scope_now) {
                         View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(record)) => rsx! {
-                            {hotel_view(record, &holding_slug)}
-                            if !offers_searched {
-                                h3 { class: "bk-h3", "Offers" }
-                                if record.offers.is_empty() {
-                                    p { class: "bk-muted", "No offers for these dates." }
-                                } else {
-                                    for quote in record.offers.iter() {
-                                        OfferPanel { key: "{offer_key(quote)}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: record.hotel.id.clone(), offer: quote.clone(), content: quote.lines.first().and_then(|line| room_content_of(&record.hotel, &line.type_id).cloned()), cart: cart, cart_hotel: cart_hotel, pend: pend }
+                            if record_for(record, want.as_deref().unwrap_or_default()).is_some() {
+                                {hotel_view(record, &holding_slug)}
+                                if !offers_searched {
+                                    h3 { class: "bk-h3", "Offers" }
+                                    if record.offers.is_empty() {
+                                        p { class: "bk-muted", "No offers for these dates." }
+                                    } else {
+                                        for quote in record.offers.iter() {
+                                            OfferPanel { key: "{offer_key(quote)}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: record.hotel.id.clone(), offer: quote.clone(), content: quote.lines.first().and_then(|line| room_content_of(&record.hotel, &line.type_id).cloned()), cart: cart, cart_hotel: cart_hotel, pend: pend }
+                                        }
                                     }
+                                    SelPanel { key: "sel-{record.hotel.id}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: record.hotel.id.clone(), cart: cart, cart_hotel: cart_hotel, pend: pend }
                                 }
-                                SelPanel { port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: record.hotel.id.clone(), cart: cart, cart_hotel: cart_hotel, pend: pend }
+                            } else {
+                                p { class: "bk-muted", role: "status", "Loading…" }
                             }
                         },
                         View::Ready(None) => match ready_now {
@@ -4401,10 +4721,11 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
             }
             if offers_searched && payment_attempt_now.is_none() {
                 section { class: "bk-card", aria_label: "Available rooms",
-                    match view(got_offers.as_ref().and_then(|inner| inner.as_ref())) {
+                    match scoped_view(got_offers.as_ref(), &scope_now) {
                         View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_offers),
-                        View::Ready(records) => rsx! {
+                        View::Ready(None) => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
+                        View::Ready(Some(records)) => rsx! {
                             if records.iter().all(|record| record.offers.is_empty()) {
                                 p { class: "bk-muted", "No rooms match these dates and guests. Try different dates or contact the hotel." }
                             } else {
@@ -4418,13 +4739,14 @@ pub fn HotelList(port: Arc<dyn BookingPort>, holding_slug: String, search: Searc
                                     }
                                 }
                             }
-                            SelPanel { port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: cart_hotel_now.clone().unwrap_or_default(), cart: cart, cart_hotel: cart_hotel, pend: pend }
+                            SelPanel { key: "sel-{sel_key}", port: BookPort(port.clone()), slug: holding_slug.clone(), property_id: cart_hotel_now.clone().unwrap_or_default(), cart: cart, cart_hotel: cart_hotel, pend: pend }
                         },
                     }
                 }
             }
         }
-    }
+    };
+    guest_layout(Some(holding_slug.clone()), language, theme, body)
 }
 
 async fn wait_ms(ms: u64) {
@@ -4467,45 +4789,68 @@ pub fn PaymentRecord(
     attempt: String,
     property_id: Option<String>,
 ) -> Element {
-    let first = port.clone();
-    let want = attempt.clone();
-    let prop = property_id.clone();
-    let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        let prop = prop.clone();
-        async move {
-            match attempt_ok(&want) {
-                true => p.payment_status(&want, prop.as_deref()).await,
-                false => Ok(None),
-            }
-        }
-    });
     let mut shown = use_signal(|| None::<PaymentStatus>);
     let mut poll_err = use_signal(|| None::<BookingError>);
     let mut step = use_signal(|| 0u64);
     let mut done = use_signal(|| 0u64);
-    let poll_port = port.clone();
+    let mut live_ctx = use_signal(|| {
+        (
+            port.clone(),
+            booking_scope(&port, &attempt, property_id.as_deref().unwrap_or_default()),
+        )
+    });
+    let scope_now = booking_scope(&port, &attempt, property_id.as_deref().unwrap_or_default());
+    if !Arc::ptr_eq(&live_ctx.peek().0, &port) || live_ctx.peek().1 != scope_now {
+        live_ctx.set((port.clone(), scope_now.clone()));
+        shown.set(None);
+        poll_err.set(None);
+        step.set(0);
+        done.set(0);
+    }
+    let want = attempt.clone();
+    let prop = property_id.clone();
+    let record = use_resource(move || {
+        let want = want.clone();
+        let prop = prop.clone();
+        async move {
+            let (p, scope) = live_ctx.read().clone();
+            let out = match attempt_ok(&want) {
+                true => p.payment_status(&want, prop.as_deref()).await,
+                false => Ok(None),
+            };
+            (scope, out)
+        }
+    });
     let poll_attempt = attempt.clone();
     let poll_prop = property_id.clone();
     let poll = use_resource(move || {
-        let p = poll_port.clone();
         let poll_attempt = poll_attempt.clone();
         let poll_prop = poll_prop.clone();
         async move {
+            let (p, scope) = live_ctx.read().clone();
             if step.read().clone() == 0 {
-                None
+                (scope, None)
             } else {
                 wait_ms(5000).await;
-                Some(p.payment_status(&poll_attempt, poll_prop.as_deref()).await)
+                (
+                    scope,
+                    Some(p.payment_status(&poll_attempt, poll_prop.as_deref()).await),
+                )
             }
         }
     });
+    let effect_scope = scope_now.clone();
+    let effect_attempt = attempt.clone();
+    let effect_prop = property_id.clone();
     use_effect(move || {
         let got_record = record.read();
         if shown.read().is_none() {
-            if let Some(Ok(Some(found))) = (*got_record).as_ref() {
-                shown.set(Some(found.clone()));
+            if let View::Ready(Some(found)) =
+                scoped_view((*got_record).as_ref(), &effect_scope)
+            {
+                if shown_for(found, &effect_attempt, effect_prop.as_deref()).is_some() {
+                    shown.set(Some(found.clone()));
+                }
             }
         }
         let Some(cur) = shown.read().clone() else {
@@ -4513,8 +4858,8 @@ pub fn PaymentRecord(
         };
         let now = step.read().clone();
         let got_poll = poll.read();
-        match (*got_poll).as_ref() {
-            Some(Some(Ok(Some(next)))) if now != 0 && done.read().clone() != now => {
+        match scoped_state((*got_poll).as_ref(), &effect_scope) {
+            Some(Ok(Some(next))) if now != 0 && done.read().clone() != now => {
                 done.set(now);
                 if pin_ok(&cur, next) {
                     shown.set(Some(next.clone()));
@@ -4531,7 +4876,7 @@ pub fn PaymentRecord(
                     r.restart();
                 }
             }
-            Some(Some(Ok(None))) if now != 0 && done.read().clone() != now => {
+            Some(Ok(None)) if now != 0 && done.read().clone() != now => {
                 done.set(now);
                 let error =
                     BookingError::Unavailable("Payment status unavailable".to_owned());
@@ -4542,7 +4887,7 @@ pub fn PaymentRecord(
                     r.restart();
                 }
             }
-            Some(Some(Err(error))) if now != 0 && done.read().clone() != now => {
+            Some(Err(error)) if now != 0 && done.read().clone() != now => {
                 done.set(now);
                 let error = error.clone();
                 poll_err.set(Some(error.clone()));
@@ -4573,7 +4918,10 @@ pub fn PaymentRecord(
         let mut r = poll;
         r.restart();
     });
-    let shown_now = shown.read().clone();
+    let shown_now = shown
+        .read()
+        .clone()
+        .and_then(|status| shown_for(&status, &attempt, property_id.as_deref()).cloned());
     let poll_err_now = poll_err.read().clone();
     if !attempt_ok(&attempt) {
         return rsx! {};
@@ -4583,7 +4931,7 @@ pub fn PaymentRecord(
             style { "{CSS}" }
             {head("Booking payment", &holding_slug)}
             section { class: "bk-card", aria_label: "Booking payment",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), &scope_now) {
                     View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(_)) => rsx! {
@@ -4615,12 +4963,31 @@ pub fn PaymentRecord(
 
 #[allow(non_snake_case)]
 pub fn ManageRecord(port: Arc<dyn BookingPort>, holding_slug: String, token: String) -> Element {
+    let language = use_signal(|| "en".to_owned());
+    let theme = use_signal(|| "system".to_owned());
     let mut effective = use_signal(|| manage_token(&token, None, None));
+    let mut opened = use_signal(|| None::<String>);
+    let mut live_ctx =
+        use_signal(|| (port.clone(), booking_scope(&port, &holding_slug, &token)));
+    let scope_now = booking_scope(&port, &holding_slug, &token);
+    let switched = !Arc::ptr_eq(&live_ctx.peek().0, &port) || live_ctx.peek().1 != scope_now;
+    if switched {
+        live_ctx.set((port.clone(), scope_now.clone()));
+        opened.set(None);
+    }
+    let seeded = manage_effective(&token, effective.peek().as_deref(), switched);
+    if effective.peek().as_deref() != seeded.as_deref() {
+        effective.set(seeded);
+    }
     let slug_for_resolve = holding_slug.clone();
     let prop_for_resolve = token.clone();
+    let scope_for_resolve = live_ctx.peek().1.clone();
+    let token_for_resolve = effective.peek().clone();
     use_future(move || {
         let slug = slug_for_resolve.clone();
         let prop = prop_for_resolve.clone();
+        let start_scope = scope_for_resolve.clone();
+        let start_token = token_for_resolve.clone();
         async move {
             #[cfg(target_arch = "wasm32")]
             {
@@ -4638,6 +5005,14 @@ pub fn ManageRecord(port: Arc<dyn BookingPort>, holding_slug: String, token: Str
                 .ok()
                 .and_then(|value| value.as_str().map(str::to_owned));
                 let resolved = manage_token(&prop, Some(&hash), stored.as_deref());
+                if !resolve_live(
+                    &start_scope,
+                    &live_ctx.peek().1,
+                    start_token.as_deref(),
+                    effective.peek().as_deref(),
+                ) {
+                    return;
+                }
                 if let Some(found) = hash_token(&hash) {
                     if let Ok(token_js) = serde_json::to_string(&found) {
                         let _ = document::eval(&format!(
@@ -4646,6 +5021,14 @@ pub fn ManageRecord(port: Arc<dyn BookingPort>, holding_slug: String, token: Str
                         .join::<serde_json::Value>()
                         .await;
                     }
+                }
+                if !resolve_live(
+                    &start_scope,
+                    &live_ctx.peek().1,
+                    start_token.as_deref(),
+                    effective.peek().as_deref(),
+                ) {
+                    return;
                 }
                 if hash_params(&hash)
                     .iter()
@@ -4664,40 +5047,85 @@ pub fn ManageRecord(port: Arc<dyn BookingPort>, holding_slug: String, token: Str
                         .await;
                     }
                 }
-                if resolved.is_some() {
-                    effective.set(resolved);
+                if !resolve_live(
+                    &start_scope,
+                    &live_ctx.peek().1,
+                    start_token.as_deref(),
+                    effective.peek().as_deref(),
+                ) {
+                    return;
                 }
+                effective.set(resolved);
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let _ = (&slug, &prop, &mut effective);
+                let _ = (&slug, &prop, &mut effective, &start_scope, &start_token);
             }
         }
     });
-    let first = port.clone();
     let record = use_resource(move || {
-        let p = first.clone();
         async move {
-            match effective.read().clone() {
+            let (p, scope) = live_ctx.read().clone();
+            let eff = effective.read().clone();
+            let out = match eff {
                 Some(want) => p.manage(&want).await,
                 None => Err(BookingError::Unauthorized),
-            }
+            };
+            (scope, out)
         }
     });
-    let mut opened = use_signal(|| None::<String>);
-    let second = port.clone();
     let document = use_resource(move || {
-        let p = second.clone();
         async move {
-            match (opened.read().clone(), effective.read().clone()) {
+            let (p, scope) = live_ctx.read().clone();
+            let opened_now = opened.read().clone();
+            let eff = effective.read().clone();
+            let out = match (opened_now, eff) {
                 (Some(id), Some(doc_token)) => p.document(&doc_token, &id).await,
                 (Some(_), None) => Err(BookingError::Unauthorized),
                 (None, _) => Ok(None),
-            }
+            };
+            (scope, out)
         }
     });
     let got = record.read();
     let got_document = document.read();
+    let record_revoked = matches!(
+        scoped_view((*got).as_ref(), &scope_now),
+        View::Fail(error) if *error == BookingError::Unauthorized
+    );
+    let reject_scope = scope_now.clone();
+    let reject_key = access_key(&holding_slug);
+    use_effect(move || {
+        let got = record.read();
+        let View::Fail(error) = scoped_view((*got).as_ref(), &reject_scope) else {
+            return;
+        };
+        let Some(bad) = clear_on_reject(error, effective.peek().as_deref()) else {
+            return;
+        };
+        effective.set(None);
+        opened.set(None);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let key_now = reject_key.clone();
+            spawn(async move {
+                if let (Ok(key_js), Ok(token_js)) = (
+                    serde_json::to_string(&key_now),
+                    serde_json::to_string(&bad),
+                ) {
+                    let _ = document::eval(&format!(
+                        "(()=>{{try{{if(sessionStorage.getItem({key_js})==={token_js}){{sessionStorage.removeItem({key_js})}}}}catch{{}}}})()"
+                    ))
+                    .join::<serde_json::Value>()
+                    .await;
+                }
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (&reject_key, &bad);
+        }
+    });
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -4714,26 +5142,26 @@ pub fn ManageRecord(port: Arc<dyn BookingPort>, holding_slug: String, token: Str
         r.restart();
     });
     let want_document = opened.read().clone();
-    rsx! {
-        div { class: "bk-root",
-            style { "{CSS}" }
+    let panel_token = effective.read().clone().unwrap_or_default();
+    let body = rsx! {
+        div {
             {head("Your stay", &holding_slug)}
             section { class: "bk-card", aria_label: "Your booking",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), &scope_now) {
                     View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
                     View::Fail(error) => rsx! {
                         {fail_block(error, retry)}
                         RecoverPanel { port: BookPort(port.clone()) }
                     },
                     View::Ready(booking) => rsx! {
-                        ManagePanel { port: BookPort(port.clone()), token: effective.read().clone().unwrap_or_default(), booking: booking.clone(), refresh: refresh, open_doc: open_doc }
+                        ManagePanel { key: "{panel_token}-{booking.id}-{booking.number}", port: BookPort(port.clone()), token: effective.read().clone().unwrap_or_default(), booking: booking.clone(), refresh: refresh, open_doc: open_doc }
                         RecoverPanel { port: BookPort(port.clone()) }
                     },
                 }
             }
-            if want_document.is_some() {
+            if want_document.is_some() && !record_revoked {
                 section { class: "bk-card", aria_label: "Booking document",
-                    match view((*got_document).as_ref()) {
+                    match scoped_view((*got_document).as_ref(), &scope_now) {
                         View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_document),
                         View::Ready(Some(document)) => document_view(document),
@@ -4742,7 +5170,8 @@ pub fn ManageRecord(port: Arc<dyn BookingPort>, holding_slug: String, token: Str
                 }
             }
         }
-    }
+    };
+    guest_layout(Some(holding_slug.clone()), language, theme, body)
 }
 
 #[allow(non_snake_case)]
@@ -4752,26 +5181,34 @@ pub fn DocumentRecord(
     token: String,
     document_id: String,
 ) -> Element {
-    let first = port.clone();
+    let language = use_signal(|| "en".to_owned());
+    let theme = use_signal(|| "system".to_owned());
+    let mut live_ctx =
+        use_signal(|| (port.clone(), booking_scope(&port, &token, &document_id)));
+    let scope_now = booking_scope(&port, &token, &document_id);
+    if !Arc::ptr_eq(&live_ctx.peek().0, &port) || live_ctx.peek().1 != scope_now {
+        live_ctx.set((port.clone(), scope_now.clone()));
+    }
     let want_token = token.clone();
     let want_doc = document_id.clone();
     let record = use_resource(move || {
-        let p = first.clone();
         let want_token = want_token.clone();
         let want_doc = want_doc.clone();
-        async move { p.document(&want_token, &want_doc).await }
+        async move {
+            let (p, scope) = live_ctx.read().clone();
+            (scope, p.document(&want_token, &want_doc).await)
+        }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
     });
-    rsx! {
-        div { class: "bk-root",
-            style { "{CSS}" }
+    let body = rsx! {
+        div {
             {head("Booking document", &holding_slug)}
             section { class: "bk-card", aria_label: "Booking document",
-                match view((*got).as_ref()) {
+                match scoped_view((*got).as_ref(), &scope_now) {
                     View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(document)) => document_view(document),
@@ -4779,18 +5216,134 @@ pub fn DocumentRecord(
                 }
             }
         }
-    }
+    };
+    guest_layout(Some(holding_slug.clone()), language, theme, body)
 }
 
 #[allow(non_snake_case)]
 pub fn RecoverRecord(port: Arc<dyn BookingPort>, holding_slug: String) -> Element {
-    rsx! {
-        div { class: "bk-root",
-            style { "{CSS}" }
+    let language = use_signal(|| "en".to_owned());
+    let theme = use_signal(|| "system".to_owned());
+    let body = rsx! {
+        div {
             {head("Find your booking", &holding_slug)}
             section { class: "bk-card", aria_label: "Find your booking",
                 RecoverPanel { port: BookPort(port) }
             }
+        }
+    };
+    guest_layout(Some(holding_slug.clone()), language, theme, body)
+}
+
+fn directory_row_view(entry: &DirectoryEntry, view_label: &str, manage_label: &str) -> Element {
+    let (hotel_href, manage_href) = directory_links(entry);
+    let supported = directory_supported(entry);
+    rsx! {
+        div { class: "bk-row-static",
+            div {
+                if supported {
+                    Gallery { slug: entry.slug.clone(), images: entry.images.clone(), compact: true, interactive: true }
+                }
+                if supported {
+                    div { class: "bk-row-title",
+                        a { href: "{hotel_href}", "{entry.name}" }
+                    }
+                } else {
+                    div { class: "bk-row-title", "{entry.name}" }
+                }
+                div { class: "bk-row-sub", "{entry.description}" }
+                div { class: "bk-row-sub", "{entry.address}" }
+                if supported {
+                    div { class: "bk-actions",
+                        a { class: "bk-btn bk-btn-ghost", href: "{manage_href}", "{manage_label}" }
+                        a { class: "bk-btn", href: "{hotel_href}", "{view_label}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn DirectoryRecord(port: Arc<dyn BookingPort>, product: Option<String>) -> Element {
+    let language = use_signal(|| "en".to_owned());
+    let theme = use_signal(|| "system".to_owned());
+    shell_sync(language, theme);
+    let mut live_product = use_signal(|| product.clone());
+    if live_product.peek().as_deref() != product.as_deref() {
+        live_product.set(product.clone());
+    }
+    let mut live_ctx = use_signal(|| {
+        (
+            port.clone(),
+            booking_scope(&port, product.as_deref().unwrap_or_default(), ""),
+        )
+    });
+    let scope_now = booking_scope(&port, product.as_deref().unwrap_or_default(), "");
+    if !Arc::ptr_eq(&live_ctx.peek().0, &port) || live_ctx.peek().1 != scope_now {
+        live_ctx.set((port.clone(), scope_now.clone()));
+    }
+    let entries = use_resource(move || {
+        async move {
+            let (p, scope) = live_ctx.read().clone();
+            let prod = live_product.read().clone();
+            let out = match booking_host_allowed(prod.as_deref()) {
+                true => p.directory().await,
+                false => Ok(Vec::new()),
+            };
+            (scope, out)
+        }
+    });
+    let allowed = booking_host_allowed(product.as_deref());
+    let got = entries.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = entries;
+        r.restart();
+    });
+    let lang = language.read().clone();
+    let eyebrow = directory_text(&lang, "eyebrow");
+    let title = directory_text(&lang, "title");
+    let intro = directory_text(&lang, "intro");
+    let hotels_label = directory_text(&lang, "hotels");
+    let view_label = directory_text(&lang, "view");
+    let manage_label = manage_text(&lang);
+    let empty_title = directory_text(&lang, "empty_title");
+    let empty_body = directory_text(&lang, "empty_body");
+    rsx! {
+        div { class: "bk-root",
+            style { "{CSS}" }
+            {shell_head(None, language, theme)}
+            if allowed {
+                div { class: "bk-head",
+                    p { class: "bk-eyebrow", "{eyebrow}" }
+                    h1 { class: "bk-title", "{title}" }
+                    p { class: "bk-muted", "{intro}" }
+                }
+                section { class: "bk-card", aria_label: "{hotels_label}",
+                    h2 { class: "bk-h2", "{hotels_label}" }
+                    match scoped_view((*got).as_ref(), &scope_now) {
+                        View::Wait => rsx! { p { class: "bk-muted", role: "status", "Loading…" } },
+                        View::Fail(error) => fail_block(error, retry),
+                        View::Ready(rows) => rsx! {
+                            if rows.is_empty() {
+                                h3 { class: "bk-h3", "{empty_title}" }
+                                p { class: "bk-muted", "{empty_body}" }
+                            } else {
+                                div { class: "bk-rows",
+                                    for entry in rows.iter() {
+                                        div { key: "{entry.slug}:{entry.id}",
+                                            {directory_row_view(entry, view_label, manage_label)}
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                    }
+                }
+            } else {
+                {not_found("Hotel not found")}
+            }
+            {shell_foot(&lang)}
         }
     }
 }
@@ -5185,6 +5738,27 @@ mod tests {
     }
 
     #[test]
+    fn recover_line_hides_link_text_for_unauthorized() {
+        let denied = recover_line(&BookingError::Unauthorized);
+        assert!(!denied.contains("link is no longer valid"));
+        assert!(denied.contains("confirmation number and email"));
+        assert_eq!(
+            recover_line(&BookingError::NotFound),
+            error_line(&BookingError::NotFound)
+        );
+        assert_eq!(
+            recover_line(&BookingError::Unavailable("down".to_owned())),
+            "down"
+        );
+    }
+
+    #[test]
+    fn submit_ok_only_when_no_mutation_in_flight() {
+        assert!(submit_ok(false));
+        assert!(!submit_ok(true));
+    }
+
+    #[test]
     fn quote_fits_only_for_the_quoted_cart_rooms() {
         let room = |arrival: &str, quantity: i64| RoomChoice {
             type_id: "deluxe".to_owned(),
@@ -5563,6 +6137,132 @@ mod tests {
     }
 
     #[test]
+    fn scope_switch_drops_previous_guest_token() {
+        assert_eq!(
+            manage_token("mgmt-2", None, None),
+            Some("mgmt-2".to_owned())
+        );
+        assert_eq!(manage_token("", None, None), None);
+        assert_eq!(manage_token("has space", None, None), None);
+        let manage = guest_manage_href("acme").expect("tenant manage href");
+        assert_eq!(manage, "/book/acme/manage");
+        assert!(!manage.contains("#token="));
+        assert!(!manage.contains("mgmt-2"));
+    }
+
+    #[test]
+    fn invalid_guest_access_clears_only_rejected_token() {
+        assert_eq!(
+            clear_on_reject(&BookingError::Unauthorized, Some("gone")),
+            Some("gone".to_owned())
+        );
+        assert_eq!(clear_on_reject(&BookingError::Unauthorized, None), None);
+        assert_eq!(
+            clear_on_reject(
+                &BookingError::Unavailable("down".to_owned()),
+                Some("mgmt-1")
+            ),
+            None
+        );
+        assert_eq!(
+            clear_on_reject(&BookingError::Conflict("stale".to_owned()), Some("mgmt-1")),
+            None
+        );
+        assert_eq!(hash_without_token("#token=a&token=b&from=pay"), "from=pay");
+    }
+
+    #[test]
+    fn rejected_manage_token_not_reseeded_on_rerender() {
+        let mut effective = manage_effective("gone", None, true);
+        assert_eq!(effective, Some("gone".to_owned()));
+        assert_eq!(
+            clear_on_reject(&BookingError::Unauthorized, effective.as_deref()),
+            Some("gone".to_owned())
+        );
+        effective = None;
+        assert_eq!(manage_effective("gone", effective.as_deref(), false), None);
+        assert_eq!(manage_effective("gone", effective.as_deref(), false), None);
+        assert_eq!(
+            manage_effective("", Some("hash-1"), false),
+            Some("hash-1".to_owned())
+        );
+        assert_eq!(
+            manage_effective("mgmt-2", effective.as_deref(), true),
+            Some("mgmt-2".to_owned())
+        );
+        assert_eq!(manage_effective("", effective.as_deref(), true), None);
+    }
+
+    #[test]
+    fn manage_resolve_dropped_after_scope_switch_or_reject_clear() {
+        let start_scope = "scope-acme";
+        let mut effective = Some("gone".to_owned());
+        let resolved = Some("gone".to_owned());
+        assert!(resolve_live(
+            start_scope,
+            "scope-acme",
+            effective.as_deref(),
+            effective.as_deref()
+        ));
+        effective = None;
+        assert!(!resolve_live(
+            start_scope,
+            "scope-acme",
+            Some("gone"),
+            effective.as_deref()
+        ));
+        let applied = if resolve_live(
+            start_scope,
+            "scope-acme",
+            Some("gone"),
+            effective.as_deref(),
+        ) {
+            resolved.clone()
+        } else {
+            effective.clone()
+        };
+        assert_eq!(applied, None);
+        assert!(!resolve_live(
+            start_scope,
+            "scope-other",
+            Some("gone"),
+            Some("mgmt-2")
+        ));
+        assert!(!resolve_live(start_scope, "scope-other", None, None));
+        assert!(resolve_live("scope-acme", "scope-acme", None, None));
+        let mut pending = None::<String>;
+        if resolve_live("scope-acme", "scope-acme", pending.as_deref(), pending.as_deref()) {
+            pending = Some("hash-1".to_owned());
+        }
+        assert_eq!(pending, Some("hash-1".to_owned()));
+        let captured_scope = "scope-acme";
+        let captured_prop = "gone";
+        let captured_token = manage_effective(captured_prop, None, true);
+        let resolved_stale =
+            manage_token(captured_prop, Some("#token=hash-1"), Some("stored-1"));
+        let live_token = manage_effective("mgmt-2", captured_token.as_deref(), true);
+        assert_eq!(resolved_stale, Some("gone".to_owned()));
+        assert!(!resolve_live(
+            captured_scope,
+            "scope-other",
+            captured_token.as_deref(),
+            live_token.as_deref()
+        ));
+        let applied_after_switch = if resolve_live(
+            captured_scope,
+            "scope-other",
+            captured_token.as_deref(),
+            live_token.as_deref(),
+        ) {
+            resolved_stale.clone()
+        } else {
+            live_token.clone()
+        };
+        assert_eq!(applied_after_switch, live_token);
+        assert_ne!(applied_after_switch, resolved_stale);
+    }
+
+    #[test]
     fn search_ready_only_for_a_valid_search() {
         let valid = SearchInput {
             arrival: "2026-11-01".to_owned(),
@@ -5808,6 +6508,358 @@ mod tests {
         assert_eq!(filled.adults, 2);
         assert_eq!(filled.quantity, 1);
         assert!(search_ready(&filled));
+    }
+
+    #[test]
+    fn proposal_for_pins_reservation_and_version() {
+        let booking = booking_with_pending(None);
+        let quoted = |reservation_id: &str, version: i64| ChangeQuote {
+            token: "proposal-1".to_owned(),
+            kind: ChangeKind::Change,
+            reservation_id: reservation_id.to_owned(),
+            version,
+            expires_at: 1793500000,
+            due_now: 0,
+            refund: 0,
+            fee: 0,
+            items: Vec::new(),
+        };
+        let held = quoted("res-1", 2);
+        assert_eq!(proposal_for(&held, &booking), Some(&held));
+        assert_eq!(proposal_for(&quoted("res-2", 2), &booking), None);
+        assert_eq!(proposal_for(&quoted("res-1", 3), &booking), None);
+    }
+
+    #[test]
+    fn change_for_pins_booking_identity() {
+        let booking = booking_with_pending(None);
+        let held = receipt(Some("attempt-1"), None);
+        assert_eq!(change_for(&held, &booking), Some(&held));
+        let mut other_id = held.clone();
+        other_id.id = "res-2".to_owned();
+        assert_eq!(change_for(&other_id, &booking), None);
+        let mut other_number = held.clone();
+        other_number.number = "BKG-2".to_owned();
+        assert_eq!(change_for(&other_number, &booking), None);
+    }
+
+    #[test]
+    fn grant_for_pins_property_and_room() {
+        let room = RoomChoice {
+            type_id: "deluxe".to_owned(),
+            rate_id: "flex".to_owned(),
+            arrival: "2026-11-01".to_owned(),
+            departure: "2026-11-03".to_owned(),
+            adults: 2,
+            child_ages: vec![7],
+            quantity: 1,
+        };
+        let grant = QuoteGrant {
+            token: "qt-1.sig".to_owned(),
+            quote: Quote {
+                property_id: "hotel-1".to_owned(),
+                currency: "THB".to_owned(),
+                total: 0,
+                due_now: 0,
+                due_at_hotel: 0,
+                lines: vec![QuoteLine {
+                    type_id: "deluxe".to_owned(),
+                    rate_id: "flex".to_owned(),
+                    arrival: "2026-11-01".to_owned(),
+                    departure: "2026-11-03".to_owned(),
+                    adults: 2,
+                    child_ages: vec![7],
+                    quantity: 1,
+                    room_name: "Deluxe".to_owned(),
+                    rate_name: "Flexible".to_owned(),
+                    inclusions: String::new(),
+                    total: 0,
+                    due_now: 0,
+                    due_at_hotel: 0,
+                    nights: Vec::new(),
+                }],
+                policy_text: None,
+            },
+        };
+        assert_eq!(grant_for(&grant, "hotel-1", &room), Some(&grant));
+        assert_eq!(grant_for(&grant, "hotel-2", &room), None);
+        let mut other_room = room.clone();
+        other_room.quantity = 2;
+        assert_eq!(grant_for(&grant, "hotel-1", &other_room), None);
+        let mut other_line = grant.clone();
+        other_line.quote.lines[0].arrival = "2026-11-02".to_owned();
+        assert_eq!(grant_for(&other_line, "hotel-1", &room), None);
+    }
+
+    #[test]
+    fn grant_pins_every_line_to_the_requested_rooms() {
+        let room = |type_id: &str, rate_id: &str, quantity: i64| RoomChoice {
+            type_id: type_id.to_owned(),
+            rate_id: rate_id.to_owned(),
+            arrival: "2026-11-01".to_owned(),
+            departure: "2026-11-03".to_owned(),
+            adults: 2,
+            child_ages: vec![7],
+            quantity,
+        };
+        let line = |wanted: &RoomChoice| QuoteLine {
+            type_id: wanted.type_id.clone(),
+            rate_id: wanted.rate_id.clone(),
+            arrival: wanted.arrival.clone(),
+            departure: wanted.departure.clone(),
+            adults: wanted.adults,
+            child_ages: wanted.child_ages.clone(),
+            quantity: wanted.quantity,
+            room_name: "Room".to_owned(),
+            rate_name: "Rate".to_owned(),
+            inclusions: String::new(),
+            total: 0,
+            due_now: 0,
+            due_at_hotel: 0,
+            nights: Vec::new(),
+        };
+        let rooms = vec![room("deluxe", "flex", 1), room("suite", "saver", 2)];
+        let grant = QuoteGrant {
+            token: "qt-1.sig".to_owned(),
+            quote: Quote {
+                property_id: "hotel-1".to_owned(),
+                currency: "THB".to_owned(),
+                total: 0,
+                due_now: 0,
+                due_at_hotel: 0,
+                lines: rooms.iter().map(|wanted| line(wanted)).collect(),
+                policy_text: None,
+            },
+        };
+        assert!(grant_pins(&grant, &rooms));
+        assert_eq!(grant_for(&grant, "hotel-1", &rooms[0]), None);
+        let mut extra = grant.clone();
+        extra.quote.lines.push(line(&rooms[1]));
+        assert!(!grant_pins(&extra, &rooms));
+        let mut missing = grant.clone();
+        missing.quote.lines.pop();
+        assert!(!grant_pins(&missing, &rooms));
+        let mut drifted = grant.clone();
+        drifted.quote.lines[1].quantity = 1;
+        assert!(!grant_pins(&drifted, &rooms));
+        let mut aged = grant.clone();
+        aged.quote.lines[0].child_ages = vec![9];
+        assert!(!grant_pins(&aged, &rooms));
+        let single = QuoteGrant {
+            token: "qt-2.sig".to_owned(),
+            quote: Quote {
+                property_id: "hotel-1".to_owned(),
+                currency: "THB".to_owned(),
+                total: 0,
+                due_now: 0,
+                due_at_hotel: 0,
+                lines: vec![line(&rooms[0])],
+                policy_text: None,
+            },
+        };
+        assert_eq!(grant_for(&single, "hotel-1", &rooms[0]), Some(&single));
+    }
+
+    #[test]
+    fn drop_ok_releases_the_cart_after_a_denied_quote() {
+        assert!(drop_ok(false, false, false));
+        assert!(drop_ok(false, true, true));
+        assert!(!drop_ok(false, true, false));
+        assert!(!drop_ok(true, true, true));
+        assert!(!drop_ok(true, false, false));
+    }
+
+    #[test]
+    fn booked_for_pins_hotel() {
+        let held = Receipt {
+            id: "res-1".to_owned(),
+            number: "BKG-1".to_owned(),
+            version: 1,
+            state: "payment_pending".to_owned(),
+            hotel_id: "hotel-1".to_owned(),
+            hotel_name: "Hotel".to_owned(),
+            guest_name: "Ada".to_owned(),
+            guest_email: "ada@example.com".to_owned(),
+            currency: "THB".to_owned(),
+            total: 0,
+            payment_state: "pay_at_hotel".to_owned(),
+            management_token: "mgmt-1".to_owned(),
+            attempt_token: None,
+            checkout_url: None,
+            expires_at: None,
+            refund_state: None,
+        };
+        assert_eq!(booked_for(&held, "hotel-1"), Some(&held));
+        assert_eq!(booked_for(&held, "hotel-2"), None);
+    }
+
+    #[test]
+    fn scoped_view_rejects_stale_data_and_error() {
+        let data = ("scope-1".to_owned(), Ok("hotel-1".to_owned()));
+        assert!(matches!(
+            scoped_view(Some(&data), "scope-1"),
+            View::Ready(value) if value.as_str() == "hotel-1"
+        ));
+        assert!(matches!(scoped_view(Some(&data), "scope-2"), View::Wait));
+        let failure: (String, Result<String, BookingError>) =
+            ("scope-1".to_owned(), Err(BookingError::NotFound));
+        assert!(matches!(
+            scoped_view(Some(&failure), "scope-1"),
+            View::Fail(BookingError::NotFound)
+        ));
+        assert!(matches!(scoped_view(Some(&failure), "scope-2"), View::Wait));
+        let missing = ("scope-1".to_owned(), Ok(None::<String>));
+        assert!(matches!(
+            scoped_view(Some(&missing), "scope-1"),
+            View::Ready(None)
+        ));
+        assert!(matches!(scoped_view(Some(&missing), "scope-2"), View::Wait));
+        let absent: Option<&(String, Result<String, BookingError>)> = None;
+        assert!(matches!(scoped_view(absent, "scope-1"), View::Wait));
+    }
+
+    #[test]
+    fn scoped_state_rejects_stale_error_and_keeps_same_scope_retry() {
+        let failure: (String, Option<Result<String, BookingError>>) = (
+            "scope-1".to_owned(),
+            Some(Err(BookingError::Unavailable("down".to_owned()))),
+        );
+        assert_eq!(scoped_state(Some(&failure), "scope-2"), None);
+        let shown = scoped_state(Some(&failure), "scope-1").expect("same scope error");
+        assert!(matches!(shown, Err(BookingError::Unavailable(message)) if message == "down"));
+        let ready = ("scope-1".to_owned(), Some(Ok("refreshed".to_owned())));
+        assert_eq!(scoped_state(Some(&ready), "scope-2"), None);
+        assert!(matches!(
+            scoped_state(Some(&ready), "scope-1"),
+            Some(Ok(value)) if value.starts_with("refresh")
+        ));
+        let idle = ("scope-1".to_owned(), None::<Result<String, BookingError>>);
+        assert_eq!(scoped_state(Some(&idle), "scope-1"), None);
+    }
+
+    #[test]
+    fn shown_for_pins_attempt_and_hotel() {
+        let held = pay_status("attempt-1", "BKG-1", "hotel-1", "payment_pending");
+        assert_eq!(
+            shown_for(&held, "attempt-1", Some("hotel-1")),
+            Some(&held)
+        );
+        assert_eq!(shown_for(&held, "attempt-1", None), Some(&held));
+        assert_eq!(shown_for(&held, "attempt-2", Some("hotel-1")), None);
+        assert_eq!(shown_for(&held, "attempt-1", Some("hotel-2")), None);
+    }
+
+    #[test]
+    fn record_for_pins_hotel_id() {
+        let held = HotelRecord {
+            hotel: Hotel {
+                id: "hotel-1".to_owned(),
+                name: "Hotel".to_owned(),
+                description: String::new(),
+                address: String::new(),
+                contact_email: String::new(),
+                contact_phone: String::new(),
+                currency: "THB".to_owned(),
+                check_in: String::new(),
+                check_out: String::new(),
+                timezone: String::new(),
+                images: Vec::new(),
+                rooms: Vec::new(),
+            },
+            offers: Vec::new(),
+        };
+        assert_eq!(record_for(&held, "hotel-1"), Some(&held));
+        assert_eq!(record_for(&held, "hotel-2"), None);
+    }
+
+    #[test]
+    fn directory_links_pin_each_entry_slug_and_id() {
+        let entry = |slug: &str, id: &str| DirectoryEntry {
+            slug: slug.to_owned(),
+            id: id.to_owned(),
+            name: "Hotel".to_owned(),
+            description: String::new(),
+            address: String::new(),
+            images: Vec::new(),
+        };
+        assert_eq!(
+            directory_links(&entry("acme", "h-1")),
+            ("/book/acme/h-1".to_owned(), "/book/acme/manage".to_owned())
+        );
+        assert_eq!(
+            directory_links(&entry("globex", "h-1")),
+            (
+                "/book/globex/h-1".to_owned(),
+                "/book/globex/manage".to_owned()
+            )
+        );
+        assert_eq!(
+            directory_links(&entry("acme", "h 1")),
+            ("/book/acme/h%201".to_owned(), "/book/acme/manage".to_owned())
+        );
+        assert!(booking_host_allowed(Some("booking")));
+        assert!(!booking_host_allowed(Some("pms")));
+        assert!(!booking_host_allowed(None));
+    }
+
+    #[test]
+    fn guest_layout_scope_pins_tenant_brand_and_safe_manage() {
+        assert_eq!(guest_slug("acme"), Some("acme".to_owned()));
+        assert_eq!(guest_slug("globex"), Some("globex".to_owned()));
+        assert_eq!(guest_slug(""), None);
+        assert_eq!(guest_brand_href("acme"), "/book/acme");
+        assert_eq!(guest_brand_href("globex"), "/book/globex");
+        assert_eq!(guest_brand_href(""), "/");
+        assert_eq!(guest_brand_href("a b"), "/book/a%20b");
+        assert_eq!(
+            guest_manage_href("acme"),
+            Some("/book/acme/manage".to_owned())
+        );
+        assert_eq!(
+            guest_manage_href("globex"),
+            Some("/book/globex/manage".to_owned())
+        );
+        assert_eq!(guest_manage_href(""), None);
+        let manage = guest_manage_href("acme").expect("tenant manage href");
+        assert!(!manage.contains('#'));
+        assert!(!manage.contains("token"));
+        assert_ne!(manage, manage_href("acme", "mgmt-1"));
+        assert_eq!(parse_language("th"), "th");
+        assert_eq!(language_cookie("th"), language_cookie("th"));
+    }
+
+    #[test]
+    fn directory_home_entry_supported_scoped_and_denied() {
+        let entry = |slug: &str, id: &str| DirectoryEntry {
+            slug: slug.to_owned(),
+            id: id.to_owned(),
+            name: "Hotel".to_owned(),
+            description: String::new(),
+            address: String::new(),
+            images: Vec::new(),
+        };
+        assert!(directory_supported(&entry("acme", "h-1")));
+        assert!(directory_supported(&entry("acme", "h 1")));
+        assert!(!directory_supported(&entry("", "h-1")));
+        assert!(!directory_supported(&entry(".", "h-1")));
+        assert!(!directory_supported(&entry("..", "h-1")));
+        assert!(!directory_supported(&entry("acme", "")));
+        assert!(!directory_supported(&entry("acme", "  ")));
+        assert!(booking_host_allowed(Some("booking")));
+        assert!(!booking_host_allowed(Some("pms")));
+        assert!(!booking_host_allowed(None));
+        let rows = (
+            "scope-booking".to_owned(),
+            Ok(vec![entry("acme", "h-1")]),
+        );
+        assert!(matches!(
+            scoped_view(Some(&rows), "scope-booking"),
+            View::Ready(found) if found.len() == 1
+        ));
+        assert!(matches!(scoped_view(Some(&rows), "scope-pms"), View::Wait));
+        let (hotel_href, manage_href) = directory_links(&entry("acme", "h-1"));
+        assert_eq!(hotel_href, "/book/acme/h-1");
+        assert_eq!(manage_href, "/book/acme/manage");
     }
 
 }

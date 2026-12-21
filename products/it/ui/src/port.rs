@@ -2,8 +2,9 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
+use erpx_client::legal_wire::scoped_headers;
 use erpx_client::wire::{command_key, cursor_suffix, escape, valid_command_key};
-use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::{Context, ContextIdentity, Transport, TransportResponse};
 use serde_json::Value;
 
 use crate::ai_admin::{
@@ -715,6 +716,10 @@ pub trait ItPort: Send + Sync {
         String::new()
     }
 
+    fn readiness_scope_stamp(&self) -> String {
+        String::new()
+    }
+
     fn get_readiness<'a>(&'a self) -> Fut<'a, Readiness> {
         Box::pin(async {
             Err(ItError::Invalid(
@@ -1020,6 +1025,15 @@ const SERVER_ONLY_HEADERS: [&str; 4] = [
     "x-erpx-context-scope-node",
 ];
 
+const IDENTITY_HEADERS: [&str; 4] = [
+    "x-erpx-requested-company",
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
+];
+
+const STALE_RECORD_HEADERS: [&str; 1] = ["x-erpx-context-record"];
+
 pub struct HttpItPort<T: Transport> {
     base: String,
     slug: String,
@@ -1067,8 +1081,11 @@ impl<T: Transport> HttpItPort<T> {
         let headers = headers
             .into_iter()
             .filter(|(name, _)| {
-                !SERVER_ONLY_HEADERS
+                !CTX_HEADERS
                     .iter()
+                    .chain(SERVER_ONLY_HEADERS.iter())
+                    .chain(IDENTITY_HEADERS.iter())
+                    .chain(STALE_RECORD_HEADERS.iter())
                     .any(|seen| seen.eq_ignore_ascii_case(name))
             })
             .collect();
@@ -1093,19 +1110,15 @@ impl<T: Transport> HttpItPort<T> {
     }
 
     pub fn scope_stamp(&self) -> String {
-        match &self.context {
-            Some(context) => [
-                self.slug.clone(),
-                context.company().to_owned(),
-                context.assignment().to_owned(),
-                context.revision().to_string(),
-                context.assignment_version().to_string(),
-                context.branch().unwrap_or_default().to_owned(),
-                context.department().unwrap_or_default().to_owned(),
-            ]
-            .join("\u{1f}"),
+        let base = match &self.context {
+            Some(_) => format!(
+                "{}\u{1f}{}",
+                self.slug,
+                ContextIdentity::stamp_of(&self.context)
+            ),
             None => self.slug.clone(),
-        }
+        };
+        ContextIdentity::stamp_with_selector(&base, &self.send_headers())
     }
 
     fn company(&self) -> Option<String> {
@@ -1236,41 +1249,7 @@ impl<T: Transport> HttpItPort<T> {
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
-                    && !SERVER_ONLY_HEADERS
-                        .iter()
-                        .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
-        if let Some(context) = &self.context {
-            out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
-            out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((CTX_HEADERS[2].to_owned(), context.revision().to_string()));
-            out.push((
-                CTX_HEADERS[3].to_owned(),
-                context.assignment_version().to_string(),
-            ));
-            if let Some(branch) = context.branch() {
-                out.push((CTX_HEADERS[4].to_owned(), branch.to_owned()));
-            }
-            if let Some(department) = context.department() {
-                out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
-            }
-        }
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
-        }
-        out
+        scoped_headers(&self.headers, self.context.as_ref(), None)
     }
 
     fn url(&self, suffix: &str) -> String {
@@ -1314,13 +1293,28 @@ impl<T: Transport> HttpItPort<T> {
             return Err(ItError::Invalid("holding slug is required".into()));
         }
         let mut headers = self.send_headers();
-        headers.extend(extra.iter().cloned());
+        headers.extend(
+            extra
+                .iter()
+                .filter(|(name, _)| {
+                    !STALE_RECORD_HEADERS
+                        .iter()
+                        .any(|seen| seen.eq_ignore_ascii_case(name))
+                })
+                .cloned(),
+        );
         let reply = self
             .transport
             .post(&self.url(suffix), &headers, body)
             .map_err(ItError::Uncertain)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
+        }
+        if reply.status >= 500 {
+            return Err(ItError::Uncertain(
+                "request result could not be read; reload current state before trying again"
+                    .into(),
+            ));
         }
         Err(map_status(reply.status, &reply.body))
     }
@@ -2757,6 +2751,10 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
         })
     }
 
+    fn readiness_scope_stamp(&self) -> String {
+        self.scope_stamp()
+    }
+
     fn get_usage<'a>(&'a self, month: &'a str) -> Fut<'a, UsageReport> {
         Box::pin(async move {
             let port = self.usage_adapter();
@@ -3156,6 +3154,10 @@ impl<T: Transport + Send + Sync> ReadinessPort for HttpItPort<T> {
 
     fn platform_health<'a>(&'a self) -> Fut<'a, PlatformHealth> {
         self.get_platform_health()
+    }
+
+    fn scope_stamp(&self) -> String {
+        self.scope_stamp()
     }
 }
 
@@ -3797,6 +3799,7 @@ mod agent_tests {
     struct Rec {
         log: Arc<Mutex<Vec<(String, String, String)>>>,
         post_headers: Arc<Mutex<Vec<Vec<(String, String)>>>>,
+        get_headers: Arc<Mutex<Vec<Vec<(String, String)>>>>,
         get_body: String,
         post_body: String,
         status: u16,
@@ -3807,6 +3810,7 @@ mod agent_tests {
             Self {
                 log: Arc::new(Mutex::new(Vec::new())),
                 post_headers: Arc::new(Mutex::new(Vec::new())),
+                get_headers: Arc::new(Mutex::new(Vec::new())),
                 get_body: get_body.to_owned(),
                 post_body: post_body.to_owned(),
                 status: 200,
@@ -3821,8 +3825,12 @@ mod agent_tests {
         fn get(
             &self,
             url: &str,
-            _headers: &[(String, String)],
+            headers: &[(String, String)],
         ) -> Result<TransportResponse, String> {
+            self.get_headers
+                .lock()
+                .expect("log lock")
+                .push(headers.to_vec());
             self.log.lock().expect("log lock").push((
                 "GET".to_owned(),
                 url.to_owned(),
@@ -3928,6 +3936,222 @@ mod agent_tests {
     }
 
     #[test]
+    fn stale_identity_headers_never_sent() {
+        let headers = vec![
+            ("x-erpx-context-company".to_owned(), "stale-co".to_owned()),
+            ("x-erpx-requested-company".to_owned(), "stale-req".to_owned()),
+            ("x-erpx-workspace-branch".to_owned(), "stale-branch".to_owned()),
+            (
+                "x-erpx-workspace-department".to_owned(),
+                "stale-dept".to_owned(),
+            ),
+            ("x-erpx-context-module".to_owned(), "stale-mod".to_owned()),
+            (
+                "x-erpx-context-destination".to_owned(),
+                "stale-dest".to_owned(),
+            ),
+            ("x-erpx-context-proof".to_owned(), "stale-proof".to_owned()),
+            ("authorization".to_owned(), "Bearer token".to_owned()),
+        ];
+        fn values<'a>(sent: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            sent.iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>()
+        }
+        let scoped = HttpItPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            headers.clone(),
+            Rec::new(&workspace_body(), ""),
+        )
+        .with_context(
+            Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context"),
+        )
+        .send_headers();
+        assert_eq!(values(&scoped, "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(values(&scoped, "x-erpx-workspace-branch"), vec!["bkk"]);
+        assert_eq!(
+            values(&scoped, "x-erpx-workspace-department"),
+            Vec::<&str>::new()
+        );
+        for name in IDENTITY_HEADERS {
+            assert_eq!(
+                values(&scoped, name),
+                Vec::<&str>::new(),
+                "leaked {name}"
+            );
+        }
+        assert_eq!(values(&scoped, "authorization"), vec!["Bearer token"]);
+        let unscoped = HttpItPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            headers,
+            Rec::new(&workspace_body(), ""),
+        )
+        .send_headers();
+        for name in CTX_HEADERS.iter().chain(IDENTITY_HEADERS.iter()) {
+            assert_eq!(
+                values(&unscoped, name),
+                Vec::<&str>::new(),
+                "leaked {name}"
+            );
+        }
+        assert_eq!(values(&unscoped, "authorization"), vec!["Bearer token"]);
+    }
+
+    #[test]
+    fn scope_stamp_tracks_module_destination_and_proof() {
+        fn scoped(context: Context) -> String {
+            HttpItPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                Vec::new(),
+                Rec::new("", ""),
+            )
+            .with_context(context)
+            .scope_stamp()
+        }
+        let base = || {
+            Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context")
+        };
+        let plain = scoped(base());
+        assert_eq!(plain, scoped(base()));
+        assert_ne!(plain, scoped(base().with_module("it")));
+        assert_ne!(plain, scoped(base().with_destination("desk")));
+        assert_ne!(plain, scoped(base().with_proof("proof-1")));
+        assert_ne!(
+            scoped(base().with_proof("proof-1")),
+            scoped(base().with_module("it").with_proof("proof-1"))
+        );
+    }
+
+    #[test]
+    fn scope_stamp_frames_absent_and_colliding_selectors() {
+        fn plain(slug: &str, selector: Option<&str>) -> HttpItPort<Rec> {
+            let headers = selector
+                .map(|value| {
+                    vec![("x-erpx-requested-company".to_owned(), value.to_owned())]
+                })
+                .unwrap_or_default();
+            HttpItPort::new("http://127.0.0.1:4100", slug, headers, Rec::new("", ""))
+        }
+        fn effective(slug: &str, selector: &str) -> HttpItPort<Rec> {
+            let mut port = plain(slug, None);
+            port.headers.push((
+                "x-erpx-requested-company".to_owned(),
+                selector.to_owned(),
+            ));
+            port
+        }
+        assert_eq!(plain("acme", None).scope_stamp(), "4:acme|0|");
+        assert_eq!(plain("acme", Some("co-a")).scope_stamp(), "4:acme|0|");
+        assert!(plain("acme", Some("co-a"))
+            .send_headers()
+            .iter()
+            .all(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-requested-company")));
+        assert_eq!(effective("acme", "a").scope_stamp(), "4:acme|1|1:a;");
+        assert_eq!(
+            plain("acme|1|1:a;", None).scope_stamp(),
+            "11:acme|1|1:a;|0|"
+        );
+        assert_ne!(
+            effective("acme", "a").scope_stamp(),
+            plain("acme|1|1:a;", None).scope_stamp()
+        );
+        assert_ne!(
+            effective("acme", "co-a").scope_stamp(),
+            effective("acme", "co-b").scope_stamp()
+        );
+        assert_ne!(effective("acme", "").scope_stamp(), "4:acme|0|");
+        let held = HttpItPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            Vec::new(),
+            Rec::new("", ""),
+        )
+        .with_context(
+            Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context"),
+        );
+        assert_eq!(
+            held.scope_stamp(),
+            "39:acme\u{1f}3:co1;4:asg1;1:7;1:3;3:bkk;-;-;-;0|0|"
+        );
+    }
+
+    #[test]
+    fn stale_record_never_sent_direct_or_delegated() {
+        fn values<'a>(sent: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            sent.iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>()
+        }
+        fn record_values(sent: &[(String, String)]) -> Vec<&str> {
+            values(sent, "x-erpx-context-record")
+        }
+        let headers = vec![
+            ("x-erpx-context-record".to_owned(), "stale-1".to_owned()),
+            ("X-ERPX-CONTEXT-RECORD".to_owned(), "stale-2".to_owned()),
+            ("authorization".to_owned(), "Bearer token".to_owned()),
+            ("x-custom".to_owned(), "keep".to_owned()),
+        ];
+        let rec = Rec::new(
+            r#"{"data":{"companyId":"co1","mappings":[],"groups":[],"roles":[],"nodes":[],"permissions":[]}}"#,
+            r#"{"data":{"id":"map-1","status":"pending"}}"#,
+        );
+        let port = HttpItPort::new("http://127.0.0.1:4100", "acme", headers, rec.clone())
+            .with_context(
+                Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None)
+                    .expect("context"),
+            );
+        let sent = port.send_headers();
+        assert_eq!(record_values(&sent), Vec::<&str>::new());
+        assert_eq!(values(&sent, "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(values(&sent, "authorization"), vec!["Bearer token"]);
+        port.post(
+            "/iam/people-access/preview",
+            "{}",
+            &[
+                (
+                    "X-ErPx-Context-Record".to_owned(),
+                    "stale-extra".to_owned(),
+                ),
+                ("content-type".to_owned(), "application/json".to_owned()),
+            ],
+        )
+        .expect("direct post");
+        run(port.list_settings()).expect("delegated get");
+        let proposal = MappingProposal {
+            connection_id: "conn-1".to_owned(),
+            group_id: "group-1".to_owned(),
+            role_id: "role-1".to_owned(),
+            scope_kind: "holding".to_owned(),
+            scope_node_id: None,
+            valid_until: 99,
+            reason: "map group".to_owned(),
+            expected_role_revision: 1,
+        };
+        run(port.propose_mapping(&proposal, "test-key-123")).expect("delegated post");
+        let gets = rec.get_headers.lock().expect("log lock").clone();
+        assert_eq!(gets.len(), 1);
+        assert_eq!(record_values(&gets[0]), Vec::<&str>::new());
+        assert_eq!(values(&gets[0], "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(values(&gets[0], "authorization"), vec!["Bearer token"]);
+        let posts = rec.post_headers.lock().expect("log lock").clone();
+        assert_eq!(posts.len(), 2);
+        for sent in &posts {
+            assert_eq!(record_values(sent), Vec::<&str>::new());
+            assert_eq!(values(sent, "x-erpx-context-company"), vec!["co1"]);
+            assert_eq!(values(sent, "authorization"), vec!["Bearer token"]);
+        }
+        assert_eq!(
+            values(&posts[0], "content-type"),
+            vec!["application/json"]
+        );
+    }
+
+    #[test]
     fn workspace_parse_drops_prompt_and_secrets() {
         let rec = Rec::new(&workspace_body(), "");
         let port = http(rec.clone());
@@ -4018,6 +4242,7 @@ mod agent_tests {
         Rec {
             log: Arc::new(Mutex::new(Vec::new())),
             post_headers: Arc::new(Mutex::new(Vec::new())),
+            get_headers: Arc::new(Mutex::new(Vec::new())),
             get_body: get_body.to_owned(),
             post_body: post_body.to_owned(),
             status,
@@ -4286,5 +4511,75 @@ mod agent_tests {
             ))
         );
         assert_eq!(rec.calls().len(), 0);
+    }
+
+    #[test]
+    fn mutation_server_error_is_uncertain_and_read_stays_unavailable() {
+        let assign = Assignment {
+            id: "as-1".to_owned(),
+            user_id: "u-1".to_owned(),
+            role: "role-admin".to_owned(),
+            scope_kind: "company".to_owned(),
+            source: "manual".to_owned(),
+            version: 3,
+            active: true,
+            company_id: "co-1".to_owned(),
+            branch_id: None,
+            scope_node_id: None,
+            valid_from: 10,
+            valid_until: 20,
+            revoked_at: None,
+            person_id: None,
+            connection_id: None,
+            identity_status: Some("active".to_owned()),
+            login_policy: Some("local".to_owned()),
+            group_name: None,
+            connection_status: None,
+            directory_enabled: None,
+        };
+        let key = revoke_key(&assign, "Left the company");
+        let rec = rec_at(
+            503,
+            "",
+            r#"{"error":{"code":"UPSTREAM","message":"boom"}}"#,
+        );
+        let port = http(rec.clone());
+        assert!(matches!(
+            run(port.revoke_assignment(&assign, "Left the company", &key)),
+            Err(ItError::Uncertain(_))
+        ));
+        assert_eq!(rec.calls().len(), 1);
+        let sent = rec.post_headers.lock().expect("log lock").clone();
+        assert_eq!(
+            sent[0]
+                .iter()
+                .find(|(name, _)| name == "idempotency-key")
+                .map(|(_, value)| value.clone()),
+            Some(key)
+        );
+        let rec = rec_at(500, "", r#"{"error":{"message":"boom"}}"#);
+        let port = http(rec.clone());
+        assert!(matches!(
+            run(port.apply_access_change(
+                "123e4567-e89b-42d3-a456-426614174000",
+                "it-access-apply-key-1"
+            )),
+            Err(ItError::Uncertain(_))
+        ));
+        assert_eq!(rec.calls().len(), 1);
+        let change = serde_json::json!({"operation": "account", "name": "Ada Person", "email": "ada@example.test", "reason": "New starter"});
+        let rec = rec_at(503, "", r#"{"error":{"message":"boom"}}"#);
+        let port = http(rec.clone());
+        assert!(matches!(
+            run(port.preview_access_change(&change)),
+            Err(ItError::Uncertain(_))
+        ));
+        assert_eq!(rec.calls().len(), 1);
+        let rec = rec_at(503, "", r#"{"error":{"message":"boom"}}"#);
+        let port = http(rec);
+        assert!(matches!(
+            run(port.get_agent_record(AgentKind::Invocation, "inv-1")),
+            Err(ItError::Unavailable(_))
+        ));
     }
 }

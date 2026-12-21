@@ -2,8 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Mutex;
 
-use erpx_client::{Context, Transport, TransportResponse, new_intent_nonce};
+use erpx_client::{Context, ContextIdentity, Transport, TransportResponse, new_intent_nonce};
 use erpx_client::wire::{
     command_key, error_code, error_fields, error_message, escape, valid_command_key,
 };
@@ -133,6 +134,23 @@ pub struct TransitionReceipt {
     pub id: String,
     pub version: i64,
     pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleOption {
+    pub assignment_id: String,
+    pub assignment_version: i64,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleChoices {
+    pub company_id: String,
+    pub revision: i64,
+    pub selected_id: Option<String>,
+    pub selected_version: i64,
+    pub valid: bool,
+    pub options: Vec<WorkRoleOption>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1288,6 +1306,62 @@ pub fn feature_field_choices(category: &str, field: &str) -> &'static [&'static 
 
 fn js_trim(value: &str) -> &str {
     value.trim_matches(|c: char| c == '\u{FEFF}' || (c.is_whitespace() && c != '\u{0085}'))
+}
+
+fn work_role_company_ok(company_id: &str) -> bool {
+    !company_id.is_empty()
+        && company_id.len() <= 128
+        && company_id.trim() == company_id
+        && !company_id
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+}
+
+pub fn work_role_option_ok(option: &WorkRoleOption) -> bool {
+    option.assignment_version > 0
+        && !option.assignment_id.trim().is_empty()
+        && option.assignment_id.chars().count() <= 128
+        && !option.label.trim().is_empty()
+        && option.label.chars().count() <= 256
+}
+
+pub fn work_roles_revoked(choices: &WorkRoleChoices, company_id: &str) -> bool {
+    !choices.valid
+        || !work_role_company_ok(&choices.company_id)
+        || !work_role_company_ok(company_id)
+        || choices.company_id != company_id
+        || choices.revision < 0
+}
+
+pub fn visible_work_role_options(
+    choices: &WorkRoleChoices,
+    company_id: &str,
+) -> Vec<WorkRoleOption> {
+    if work_roles_revoked(choices, company_id) {
+        return Vec::new();
+    }
+    choices
+        .options
+        .iter()
+        .filter(|option| work_role_option_ok(option))
+        .cloned()
+        .collect()
+}
+
+pub fn work_role_pick_still_valid(
+    choices: &WorkRoleChoices,
+    company_id: &str,
+    assignment_id: &str,
+    assignment_version: i64,
+    revision: i64,
+) -> bool {
+    revision == choices.revision
+        && visible_work_role_options(choices, company_id)
+            .iter()
+            .any(|option| {
+                option.assignment_id == assignment_id
+                    && option.assignment_version == assignment_version
+            })
 }
 
 pub fn checked_reason(reason: &str) -> Option<String> {
@@ -4204,6 +4278,10 @@ pub fn release_revoke_key(
 pub trait LegalPort: Send + Sync {
     fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage>;
 
+    fn scope_stamp(&self) -> String {
+        String::new()
+    }
+
     fn list_filtered<'a>(
         &'a self,
         kind: &'a str,
@@ -4247,6 +4325,18 @@ pub trait LegalPort: Send + Sync {
         let _ = (query, as_of);
         Box::pin(async move {
             Err(LegalError::Invalid("legal knowledge is unavailable".into()))
+        })
+    }
+
+    fn get_work_role_choices<'a>(
+        &'a self,
+        company_id: &'a str,
+    ) -> Fut<'a, WorkRoleChoices> {
+        let _ = company_id;
+        Box::pin(async move {
+            Err(LegalError::Invalid(
+                "legal work role choices are unavailable".into(),
+            ))
         })
     }
 
@@ -4541,11 +4631,23 @@ pub trait LegalPort: Send + Sync {
             let mut pages = Vec::new();
             for kind in ["rule", "template"] {
                 let mut page = 1i64;
+                let mut seen: BTreeSet<String> = BTreeSet::new();
                 loop {
                     let listed = self.list_kind(kind, page).await?;
                     let more = listed.has_more;
+                    let echoed = listed.page;
+                    let fresh = listed
+                        .items
+                        .iter()
+                        .filter(|item| seen.insert(item.id.clone()))
+                        .count();
                     pages.push(listed);
-                    if thailand_found_count(ids, &pages) >= want || !more || page >= 20 {
+                    if thailand_found_count(ids, &pages) >= want
+                        || !more
+                        || page >= 20
+                        || fresh == 0
+                        || echoed != page
+                    {
                         break;
                     }
                     page += 1;
@@ -6119,15 +6221,6 @@ pub trait LegalPort: Send + Sync {
     }
 }
 
-const CTX_HEADERS: [&str; 6] = [
-    "x-erpx-context-company",
-    "x-erpx-context-assignment",
-    "x-erpx-context-revision",
-    "x-erpx-context-assignment-version",
-    "x-erpx-workspace-branch",
-    "x-erpx-workspace-department",
-];
-
 const PAGE_SIZE: i64 = 30;
 const MAX_PAGE: i64 = 100_000;
 
@@ -6138,6 +6231,7 @@ pub struct HttpLegalPort<T: Transport> {
     context: Option<Context>,
     context_user: Option<String>,
     transport: T,
+    held_key: Mutex<Option<(String, String)>>,
 }
 
 impl<T: Transport> HttpLegalPort<T> {
@@ -6154,11 +6248,13 @@ impl<T: Transport> HttpLegalPort<T> {
             context: None,
             context_user: None,
             transport,
+            held_key: Mutex::new(None),
         }
     }
 
     pub fn with_context(mut self, context: Context) -> Self {
         self.context = Some(context);
+        *self.held_key.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
         self
     }
 
@@ -6169,49 +6265,77 @@ impl<T: Transport> HttpLegalPort<T> {
             && user_id.chars().all(|ch| (' '..='~').contains(&ch))
         {
             self.context_user = Some(user_id);
+        } else {
+            self.context_user = None;
         }
+        *self.held_key.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
         self
     }
 
+    fn intent_key(
+        &self,
+        fingerprint: String,
+        mint: impl FnOnce(&str) -> Option<String>,
+    ) -> Result<(String, bool), LegalError> {
+        let mut retained = self
+            .held_key
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        match retained.as_ref() {
+            Some((saved, key)) if *saved == fingerprint => Ok((key.clone(), true)),
+            Some(_) => Err(LegalError::Invalid(
+                "Check the previous Legal request result before trying a different change."
+                    .into(),
+            )),
+            None => {
+                let nonce = new_intent_nonce()
+                    .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+                let key = mint(&nonce)
+                    .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
+                *retained = Some((fingerprint, key.clone()));
+                Ok((key, false))
+            }
+        }
+    }
+
+    fn finish_intent<R>(&self, key: &str, reused: bool, result: &Result<R, LegalError>) {
+        let drop = match result {
+            Ok(_) => true,
+            Err(LegalError::Invalid(_)) => true,
+            Err(LegalError::Conflict(_)) => !reused,
+            Err(LegalError::NotFound) => !reused,
+            Err(LegalError::Forbidden) => !reused,
+            Err(LegalError::Unauthorized) => !reused,
+            Err(LegalError::Unavailable(_)) => false,
+        };
+        if drop {
+            let mut retained = self
+                .held_key
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if retained.as_ref().is_some_and(|(_, saved)| saved == key) {
+                *retained = None;
+            }
+        }
+    }
+
     fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
+        let mut out = erpx_client::legal_wire::scoped_headers(
+            &self.headers,
+            self.context.as_ref(),
+            self.context_user.as_deref(),
+        );
+        out.retain(|(name, _)| {
+            ![
+                "x-erpx-context-module",
+                "x-erpx-context-destination",
+                "x-erpx-context-proof",
+            ]
             .iter()
-            .filter(|(name, _)| {
-                !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
-        if let Some(context) = &self.context {
-            out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
-            out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((
-                CTX_HEADERS[2].to_owned(),
-                context.revision().to_string(),
-            ));
-            out.push((
-                CTX_HEADERS[3].to_owned(),
-                context.assignment_version().to_string(),
-            ));
-            if let Some(branch) = context.branch() {
-                out.push((CTX_HEADERS[4].to_owned(), branch.to_owned()));
-            }
-            if let Some(department) = context.department() {
-                out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
-            }
-        }
-        if let Some(user_id) = &self.context_user {
-            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
-            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
-        }
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
-        }
+            .any(|seen| seen.eq_ignore_ascii_case(name))
+                && (self.context_user.is_some()
+                    || !name.eq_ignore_ascii_case("x-erpx-context-user"))
+        });
         out
     }
 
@@ -6231,6 +6355,111 @@ impl<T: Transport> HttpLegalPort<T> {
             escape(&self.slug),
             suffix
         )
+    }
+
+    fn work_role_url(&self) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/assignments/active",
+            self.base,
+            escape(&self.slug)
+        )
+    }
+
+    fn get_at(&self, target: &str) -> Result<TransportResponse, LegalError> {
+        if self.slug.is_empty() {
+            return Err(LegalError::Invalid("holding slug is required".into()));
+        }
+        let reply = self
+            .transport
+            .get(target, &self.send_headers())
+            .map_err(|message| LegalError::Unavailable(message))?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        let (code, message) = error_fields(&reply.body);
+        let message = message.unwrap_or_else(|| format!("http {status}"));
+        Err(FetchError::Http {
+            status,
+            code,
+            message,
+        }
+        .into_error())
+    }
+
+    fn fetch_work_role_choices(
+        &self,
+        company_id: &str,
+    ) -> Result<WorkRoleChoices, LegalError> {
+        if !work_role_company_ok(company_id) {
+            return Err(LegalError::Invalid(
+                "choose a current Legal company for the work role".into(),
+            ));
+        }
+        let reply = self.get_at(&self.work_role_url())?;
+        let data = data_of(&reply.body)?;
+        let response_company = text_of(&data, "companyId").unwrap_or_default();
+        if response_company != company_id {
+            return Err(LegalError::Unavailable(
+                "work role response company mismatch in Legal response".into(),
+            ));
+        }
+        let revision = data
+            .get("revision")
+            .and_then(Value::as_i64)
+            .filter(|revision| *revision >= 0)
+            .ok_or_else(|| {
+                LegalError::Unavailable("malformed work roles in Legal response".into())
+            })?;
+        let rows = data
+            .get("options")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                LegalError::Unavailable("malformed work roles in Legal response".into())
+            })?;
+        let mut options = Vec::with_capacity(rows.len());
+        let mut seen = BTreeSet::new();
+        for row in rows {
+            let assignment_id = text_of(row, "id").unwrap_or_default();
+            let assignment_version = row
+                .get("version")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            if assignment_id.trim().is_empty() || !seen.insert((assignment_id.clone(), assignment_version)) {
+                continue;
+            }
+            options.push(WorkRoleOption {
+                assignment_id,
+                assignment_version,
+                label: text_of(row, "label").unwrap_or_default(),
+            });
+        }
+        let valid = data.get("valid").and_then(Value::as_bool).unwrap_or(false);
+        let mut selected_id = text_of(&data, "assignmentId");
+        let mut selected_version = data
+            .get("assignmentVersion")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let kept = valid
+            && selected_id.as_deref().is_some_and(|selected| {
+                options.iter().any(|option| {
+                    option.assignment_id == selected
+                        && option.assignment_version == selected_version
+                        && work_role_option_ok(option)
+                })
+            });
+        if !kept {
+            selected_id = None;
+            selected_version = 0;
+        }
+        Ok(WorkRoleChoices {
+            company_id: response_company,
+            revision,
+            selected_id,
+            selected_version,
+            valid,
+            options,
+        })
     }
 
     fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
@@ -6370,13 +6599,13 @@ impl<T: Transport> HttpLegalPort<T> {
         let record = record_of(item).ok_or_else(|| {
             LegalError::Unavailable("malformed record row in Legal response".into())
         })?;
-        if record.kind != kind {
-            return Ok(None);
-        }
         if record.id != id {
             return Err(LegalError::Unavailable(
                 "record id mismatch in Legal response".into(),
             ));
+        }
+        if record.kind != kind {
+            return Ok(None);
         }
         Ok(Some(LegalDetail {
             doc_count: count_of(&data, "documents")?,
@@ -6405,13 +6634,13 @@ impl<T: Transport> HttpLegalPort<T> {
         let record = record_of(item).ok_or_else(|| {
             LegalError::Unavailable("malformed record row in Legal response".into())
         })?;
-        if record.kind != kind {
-            return Ok(None);
-        }
         if record.id != id {
             return Err(LegalError::Unavailable(
                 "record id mismatch in Legal response".into(),
             ));
+        }
+        if record.kind != kind {
+            return Ok(None);
         }
         let version = item
             .get("version")
@@ -6464,13 +6693,13 @@ impl<T: Transport> HttpLegalPort<T> {
         let record = record_of(item).ok_or_else(|| {
             LegalError::Unavailable("malformed record row in Legal response".into())
         })?;
-        if record.kind != kind {
-            return Ok(None);
-        }
         if record.id != id {
             return Err(LegalError::Unavailable(
                 "record id mismatch in Legal response".into(),
             ));
+        }
+        if record.kind != kind {
+            return Ok(None);
         }
         let version = version_of(item).ok_or_else(|| {
             LegalError::Unavailable("missing version in Legal response".into())
@@ -6626,12 +6855,9 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot register a law source for this rule".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                law_source_key(&rule_id, facts.version, &title, &source_url, &reason, &nonce)
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_law_source_register(
+        let fingerprint = format!("legal-held:law_source_key:{:?}", (&rule_id, facts.version, &title, &source_url, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| law_source_key(&rule_id, facts.version, &title, &source_url, &reason, &nonce))?;
+        let out = self.post_law_source_register(
             &rule_id,
             &title,
             &source_url,
@@ -6639,7 +6865,9 @@ impl<T: Transport> HttpLegalPort<T> {
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_law_source_register_exact(
@@ -6827,16 +7055,17 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot import a law revision for this rule".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| law_revision_import_key(&rule_id, facts.version, &import, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_law_import(
+        let fingerprint = format!("legal-held:law_revision_import_key:{:?}", (&rule_id, facts.version, &import,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| law_revision_import_key(&rule_id, facts.version, &import, &nonce))?;
+        let out = self.post_law_import(
             &rule_id,
             &import,
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_law_import_exact(
@@ -6910,19 +7139,9 @@ impl<T: Transport> HttpLegalPort<T> {
         let (rule_id, revision_id, reason) =
             self.law_decide_inputs(rule_id, revision_id, revision_version, reason, "revision")?;
         let facts = self.fetch_facts("rule", &rule_id)?.ok_or(LegalError::NotFound)?;
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                law_revision_approve_key(
-                    &rule_id,
-                    facts.version,
-                    &revision_id,
-                    revision_version,
-                    &reason,
-                    &nonce,
-                )
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_law_approve(
+        let fingerprint = format!("legal-held:law_revision_approve_key:{:?}", (&rule_id, facts.version, &revision_id, revision_version, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| law_revision_approve_key(&rule_id, facts.version, &revision_id, revision_version, &reason, &nonce))?;
+        let out = self.post_law_approve(
             &rule_id,
             &revision_id,
             revision_version,
@@ -6930,7 +7149,9 @@ impl<T: Transport> HttpLegalPort<T> {
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_law_approve_exact(
@@ -6992,19 +7213,9 @@ impl<T: Transport> HttpLegalPort<T> {
         let (rule_id, revision_id, reason) =
             self.law_decide_inputs(rule_id, revision_id, revision_version, reason, "revision")?;
         let facts = self.fetch_facts("rule", &rule_id)?.ok_or(LegalError::NotFound)?;
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                law_revision_retire_key(
-                    &rule_id,
-                    facts.version,
-                    &revision_id,
-                    revision_version,
-                    &reason,
-                    &nonce,
-                )
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_law_retire(
+        let fingerprint = format!("legal-held:law_revision_retire_key:{:?}", (&rule_id, facts.version, &revision_id, revision_version, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| law_revision_retire_key(&rule_id, facts.version, &revision_id, revision_version, &reason, &nonce))?;
+        let out = self.post_law_retire(
             &rule_id,
             &revision_id,
             revision_version,
@@ -7012,7 +7223,9 @@ impl<T: Transport> HttpLegalPort<T> {
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_law_retire_exact(
@@ -7087,20 +7300,9 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot propose applicability for this rule".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                law_applicability_propose_key(
-                    &rule_id,
-                    facts.version,
-                    &revision_id,
-                    applies,
-                    &basis,
-                    &reason,
-                    &nonce,
-                )
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_law_propose(
+        let fingerprint = format!("legal-held:law_applicability_propose_key:{:?}", (&rule_id, facts.version, &revision_id, applies, &basis, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| law_applicability_propose_key(&rule_id, facts.version, &revision_id, applies, &basis, &reason, &nonce))?;
+        let out = self.post_law_propose(
             &rule_id,
             &revision_id,
             applies,
@@ -7109,7 +7311,9 @@ impl<T: Transport> HttpLegalPort<T> {
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_law_propose_exact(
@@ -7187,19 +7391,9 @@ impl<T: Transport> HttpLegalPort<T> {
             "applicability",
         )?;
         let facts = self.fetch_facts("rule", &rule_id)?.ok_or(LegalError::NotFound)?;
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                law_applicability_approve_key(
-                    &rule_id,
-                    facts.version,
-                    &applicability_id,
-                    applicability_version,
-                    &reason,
-                    &nonce,
-                )
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_law_applicability_approve(
+        let fingerprint = format!("legal-held:law_applicability_approve_key:{:?}", (&rule_id, facts.version, &applicability_id, applicability_version, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| law_applicability_approve_key(&rule_id, facts.version, &applicability_id, applicability_version, &reason, &nonce))?;
+        let out = self.post_law_applicability_approve(
             &rule_id,
             &applicability_id,
             applicability_version,
@@ -7207,7 +7401,9 @@ impl<T: Transport> HttpLegalPort<T> {
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_law_applicability_approve_exact(
@@ -7340,10 +7536,11 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot import document text for this record".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| knowledge_import_key(&id, facts.version, &import, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_knowledge_import(&id, &import, facts.version, &facts.state, &key)
+        let fingerprint = format!("legal-held:knowledge_import_key:{:?}", (&id, facts.version, &import,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| knowledge_import_key(&id, facts.version, &import, &nonce))?;
+        let out = self.post_knowledge_import(&id, &import, facts.version, &facts.state, &key);
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_knowledge_import_exact(
@@ -7416,19 +7613,9 @@ impl<T: Transport> HttpLegalPort<T> {
             "text review",
         )?;
         let facts = self.fetch_facts(kind, &id)?.ok_or(LegalError::NotFound)?;
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                text_review_approve_key(
-                    &id,
-                    facts.version,
-                    &text_review_id,
-                    text_review_version,
-                    &reason,
-                    &nonce,
-                )
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_text_review_approve(
+        let fingerprint = format!("legal-held:text_review_approve_key:{:?}", (&id, facts.version, &text_review_id, text_review_version, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| text_review_approve_key(&id, facts.version, &text_review_id, text_review_version, &reason, &nonce))?;
+        let out = self.post_text_review_approve(
             &id,
             &text_review_id,
             text_review_version,
@@ -7436,7 +7623,9 @@ impl<T: Transport> HttpLegalPort<T> {
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_text_review_approve_exact(
@@ -7565,10 +7754,11 @@ impl<T: Transport> HttpLegalPort<T> {
                 "thailand drafts changed since the preview; preview them again".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| thailand_commit_key(&owner, &digest, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_thailand_commit(&preview.rows, &digest, &key)
+        let fingerprint = format!("legal-held:thailand_commit_key:{:?}", (&owner, &digest,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| thailand_commit_key(&owner, &digest, &nonce))?;
+        let out = self.post_thailand_commit(&preview.rows, &digest, &key);
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_thailand_commit_exact(
@@ -7699,20 +7889,9 @@ impl<T: Transport> HttpLegalPort<T> {
                 "Company setup needs current independent acceptance.".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                release_submit_key(
-                    &status.inputs.scope_version,
-                    &status.inputs.software_version,
-                    status.inputs.configuration_revision,
-                    status.inputs.setup_version,
-                    &reason,
-                    &evidence,
-                    &nonce,
-                )
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_submit_release(
+        let fingerprint = format!("legal-held:release_submit_key:{:?}", (&status.inputs.scope_version, &status.inputs.software_version, status.inputs.configuration_revision, status.inputs.setup_version, &reason, &evidence,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| release_submit_key(&status.inputs.scope_version, &status.inputs.software_version, status.inputs.configuration_revision, status.inputs.setup_version, &reason, &evidence, &nonce))?;
+        let out = self.post_submit_release(
             &status.inputs.scope_version,
             &status.inputs.software_version,
             status.inputs.configuration_revision,
@@ -7720,7 +7899,9 @@ impl<T: Transport> HttpLegalPort<T> {
             &reason,
             &evidence,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_submit_release_exact(
@@ -7857,12 +8038,11 @@ impl<T: Transport> HttpLegalPort<T> {
                 "choose a current acceptance criterion".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                release_review_key(&id, release.version, criterion_id, state, &reason, &nonce)
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_review_release(&id, criterion_id, state, &reason, release.version, &key)
+        let fingerprint = format!("legal-held:release_review_key:{:?}", (&id, release.version, criterion_id, state, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| release_review_key(&id, release.version, criterion_id, state, &reason, &nonce))?;
+        let out = self.post_review_release(&id, criterion_id, state, &reason, release.version, &key);
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_review_release_exact(
@@ -7970,10 +8150,11 @@ impl<T: Transport> HttpLegalPort<T> {
                 "reload the release before revoking it".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| release_revoke_key(&id, release.version, &reason, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_revoke_release(&id, &reason, release.version, &key)
+        let fingerprint = format!("legal-held:release_revoke_key:{:?}", (&id, release.version, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| release_revoke_key(&id, release.version, &reason, &nonce))?;
+        let out = self.post_revoke_release(&id, &reason, release.version, &key);
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_revoke_release_exact(
@@ -8128,10 +8309,9 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot change this record's state".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| transition_key(id, facts.version, state, &reason, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_transition(
+        let fingerprint = format!("legal-held:transition_key:{:?}", (id, facts.version, state, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| transition_key(id, facts.version, state, &reason, &nonce))?;
+        let out = self.post_transition(
             kind,
             id,
             state,
@@ -8139,7 +8319,9 @@ impl<T: Transport> HttpLegalPort<T> {
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn post_transition(
@@ -8259,10 +8441,9 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot change this record's owner".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| assign_key(id, facts.version, &owner, &reason, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_assign(
+        let fingerprint = format!("legal-held:assign_key:{:?}", (id, facts.version, &owner, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| assign_key(id, facts.version, &owner, &reason, &nonce))?;
+        let out = self.post_assign(
             kind,
             id,
             &owner,
@@ -8270,7 +8451,9 @@ impl<T: Transport> HttpLegalPort<T> {
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn post_assign(
@@ -8398,10 +8581,11 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot comment on this record".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| comment_key(id, facts.version, &body, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_comment(kind, id, &body, facts.version, &facts.state, &key)
+        let fingerprint = format!("legal-held:comment_key:{:?}", (id, facts.version, &body,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| comment_key(id, facts.version, &body, &nonce))?;
+        let out = self.post_comment(kind, id, &body, facts.version, &facts.state, &key);
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn post_comment(
@@ -8512,10 +8696,9 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot link this record".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| link_key(id, facts.version, &target, relation, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_link(
+        let fingerprint = format!("legal-held:link_key:{:?}", (id, facts.version, &target, relation,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| link_key(id, facts.version, &target, relation, &nonce))?;
+        let out = self.post_link(
             kind,
             id,
             &target,
@@ -8523,7 +8706,9 @@ impl<T: Transport> HttpLegalPort<T> {
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn post_link(
@@ -8699,19 +8884,18 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot add a reference to this record".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                reference_key(id, facts.version, &target_kind, &target_id, &nonce)
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_reference(
+        let fingerprint = format!("legal-held:reference_key:{:?}", (id, facts.version, &target_kind, &target_id,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| reference_key(id, facts.version, &target_kind, &target_id, &nonce))?;
+        let out = self.post_reference(
             kind,
             id,
             &target_kind,
             &target_id,
             facts.version,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_reference_exact(
@@ -8817,10 +9001,11 @@ impl<T: Transport> HttpLegalPort<T> {
                 "new content requires a draft record".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| doc_key(id, facts.version, &name, &body, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_doc(kind, id, &name, &body, facts.version, &facts.state, &key)
+        let fingerprint = format!("legal-held:doc_key:{:?}", (id, facts.version, &name, &body,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| doc_key(id, facts.version, &name, &body, &nonce))?;
+        let out = self.post_doc(kind, id, &name, &body, facts.version, &facts.state, &key);
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn post_doc(
@@ -8939,10 +9124,11 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot place this record on hold".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| hold_key(id, facts.version, &reason, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_hold(kind, id, &reason, facts.version, &facts.state, &key)
+        let fingerprint = format!("legal-held:hold_key:{:?}", (id, facts.version, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| hold_key(id, facts.version, &reason, &nonce))?;
+        let out = self.post_hold(kind, id, &reason, facts.version, &facts.state, &key);
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn post_hold(
@@ -9129,12 +9315,9 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot request release of this hold".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                hold_request_key(id, activity.version, &hold_id, &reason, &nonce)
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_hold_move(
+        let fingerprint = format!("legal-held:hold_request_key:{:?}", (id, activity.version, &hold_id, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| hold_request_key(id, activity.version, &hold_id, &reason, &nonce))?;
+        let out = self.post_hold_move(
             "hold.request-release",
             id,
             &hold_id,
@@ -9142,7 +9325,9 @@ impl<T: Transport> HttpLegalPort<T> {
             activity.version,
             &activity.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_hold_release(
@@ -9169,12 +9354,9 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot release this Legal hold".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                hold_release_key(id, activity.version, &hold_id, &reason, &nonce)
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_hold_move(
+        let fingerprint = format!("legal-held:hold_release_key:{:?}", (id, activity.version, &hold_id, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| hold_release_key(id, activity.version, &hold_id, &reason, &nonce))?;
+        let out = self.post_hold_move(
             "hold.release",
             id,
             &hold_id,
@@ -9182,7 +9364,9 @@ impl<T: Transport> HttpLegalPort<T> {
             activity.version,
             &activity.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_hold_request_exact(
@@ -9315,10 +9499,9 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot change who can access this record".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| member_key(id, activity.version, &user_id, &access, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_member(
+        let fingerprint = format!("legal-held:member_key:{:?}", (id, activity.version, &user_id, &access,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| member_key(id, activity.version, &user_id, &access, &nonce))?;
+        let out = self.post_member(
             kind,
             id,
             &user_id,
@@ -9326,7 +9509,9 @@ impl<T: Transport> HttpLegalPort<T> {
             activity.version,
             &activity.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_member_exact(
@@ -9465,19 +9650,9 @@ impl<T: Transport> HttpLegalPort<T> {
                 "select a document from this record".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                share_key(
-                    id,
-                    activity.version,
-                    &document_id,
-                    &email,
-                    expires_at,
-                    &nonce,
-                )
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_share(
+        let fingerprint = format!("legal-held:share_key:{:?}", (id, activity.version, &document_id, &email, expires_at,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| share_key(id, activity.version, &document_id, &email, expires_at, &nonce))?;
+        let out = self.post_share(
             kind,
             id,
             &document_id,
@@ -9486,7 +9661,9 @@ impl<T: Transport> HttpLegalPort<T> {
             activity.version,
             &activity.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_share_exact(
@@ -9604,17 +9781,18 @@ impl<T: Transport> HttpLegalPort<T> {
                 "choose a current external share".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| share_revoke_key(id, activity.version, &share_id, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_share_revoke(
+        let fingerprint = format!("legal-held:share_revoke_key:{:?}", (id, activity.version, &share_id,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| share_revoke_key(id, activity.version, &share_id, &nonce))?;
+        let out = self.post_share_revoke(
             kind,
             id,
             &share_id,
             activity.version,
             &activity.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_share_revoke_exact(
@@ -9752,10 +9930,9 @@ impl<T: Transport> HttpLegalPort<T> {
                 "this Legal hold is already acknowledged".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| hold_ack_key(id, activity.version, &hold_id, &note, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_hold_move(
+        let fingerprint = format!("legal-held:hold_ack_key:{:?}", (id, activity.version, &hold_id, &note,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| hold_ack_key(id, activity.version, &hold_id, &note, &nonce))?;
+        let out = self.post_hold_move(
             "hold.acknowledge",
             id,
             &hold_id,
@@ -9763,7 +9940,9 @@ impl<T: Transport> HttpLegalPort<T> {
             activity.version,
             &activity.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_hold_ack_exact(
@@ -10022,20 +10201,9 @@ impl<T: Transport> HttpLegalPort<T> {
                 "executed copy review requires an approved, executed or active contract".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                executed_review_key(
-                    id,
-                    facts.version,
-                    &copy_id,
-                    &decision,
-                    &checks,
-                    &reason,
-                    &nonce,
-                )
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_executed_review(
+        let fingerprint = format!("legal-held:executed_review_key:{:?}", (id, facts.version, &copy_id, &decision, &checks, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| executed_review_key(id, facts.version, &copy_id, &decision, &checks, &reason, &nonce))?;
+        let out = self.post_executed_review(
             kind,
             id,
             &copy_id,
@@ -10045,7 +10213,9 @@ impl<T: Transport> HttpLegalPort<T> {
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_executed_review_exact(
@@ -10185,7 +10355,7 @@ impl<T: Transport> HttpLegalPort<T> {
             return Ok(None);
         };
         let data = data_of(&reply.body)?;
-        approval_state_of(&data)
+        approval_state_of(&data, id)
             .map(Some)
             .ok_or_else(|| {
                 LegalError::Unavailable("malformed approval route in Legal response".into())
@@ -10243,20 +10413,9 @@ impl<T: Transport> HttpLegalPort<T> {
                 "select a document from this contract".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                approval_open_key(
-                    id,
-                    facts.version,
-                    &document_id,
-                    &signers,
-                    &approvers,
-                    &reason,
-                    &nonce,
-                )
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_approval_open(
+        let fingerprint = format!("legal-held:approval_open_key:{:?}", (id, facts.version, &document_id, &signers, &approvers, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| approval_open_key(id, facts.version, &document_id, &signers, &approvers, &reason, &nonce))?;
+        let out = self.post_approval_open(
             kind,
             id,
             &document_id,
@@ -10266,7 +10425,9 @@ impl<T: Transport> HttpLegalPort<T> {
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_approval_open_exact(
@@ -10394,10 +10555,9 @@ impl<T: Transport> HttpLegalPort<T> {
                 "this contract has no pending approval decision".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| approval_decide_key(id, facts.version, &decision, &reason, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_approval_decide(
+        let fingerprint = format!("legal-held:approval_decide_key:{:?}", (id, facts.version, &decision, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| approval_decide_key(id, facts.version, &decision, &reason, &nonce))?;
+        let out = self.post_approval_decide(
             kind,
             id,
             &decision,
@@ -10405,7 +10565,9 @@ impl<T: Transport> HttpLegalPort<T> {
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_approval_decide_exact(
@@ -10501,12 +10663,9 @@ impl<T: Transport> HttpLegalPort<T> {
                 "this contract has no pending approval decision".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                approval_reroute_key(id, facts.version, &approver_id, &reason, &nonce)
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_approval_reroute(
+        let fingerprint = format!("legal-held:approval_reroute_key:{:?}", (id, facts.version, &approver_id, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| approval_reroute_key(id, facts.version, &approver_id, &reason, &nonce))?;
+        let out = self.post_approval_reroute(
             kind,
             id,
             &approver_id,
@@ -10514,7 +10673,9 @@ impl<T: Transport> HttpLegalPort<T> {
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_approval_reroute_exact(
@@ -10584,10 +10745,9 @@ impl<T: Transport> HttpLegalPort<T> {
     ) -> Result<SigningReceipt, LegalError> {
         let envelope_id = self.signing_envelope_inputs(kind, id, envelope_id)?;
         let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
-        let key = new_intent_nonce()
-            .and_then(|nonce| signing_view_key(id, facts.version, &envelope_id, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_signing(
+        let fingerprint = format!("legal-held:signing_view_key:{:?}", (id, facts.version, &envelope_id,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| signing_view_key(id, facts.version, &envelope_id, &nonce))?;
+        let out = self.post_signing(
             "signing.view",
             id,
             &envelope_id,
@@ -10596,7 +10756,9 @@ impl<T: Transport> HttpLegalPort<T> {
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_signing_view_exact(
@@ -10630,10 +10792,9 @@ impl<T: Transport> HttpLegalPort<T> {
     ) -> Result<SigningReceipt, LegalError> {
         let consent = self.signing_send_inputs(kind, id, expires_at, consent)?;
         let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
-        let key = new_intent_nonce()
-            .and_then(|nonce| signing_send_key(id, facts.version, expires_at, &consent, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_signing(
+        let fingerprint = format!("legal-held:signing_send_key:{:?}", (id, facts.version, expires_at, &consent,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| signing_send_key(id, facts.version, expires_at, &consent, &nonce))?;
+        let out = self.post_signing(
             "signing.send",
             id,
             "",
@@ -10642,7 +10803,9 @@ impl<T: Transport> HttpLegalPort<T> {
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_signing_send_exact(
@@ -10677,10 +10840,9 @@ impl<T: Transport> HttpLegalPort<T> {
     ) -> Result<SigningReceipt, LegalError> {
         let envelope_id = self.signing_envelope_inputs(kind, id, envelope_id)?;
         let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
-        let key = new_intent_nonce()
-            .and_then(|nonce| signing_action_key(action, id, facts.version, &envelope_id, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_signing(
+        let fingerprint = format!("legal-held:signing_action_key:{:?}", (action, id, facts.version, &envelope_id,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| signing_action_key(action, id, facts.version, &envelope_id, &nonce))?;
+        let out = self.post_signing(
             action,
             id,
             &envelope_id,
@@ -10689,7 +10851,9 @@ impl<T: Transport> HttpLegalPort<T> {
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_signing_action_exact(
@@ -10796,17 +10960,18 @@ impl<T: Transport> HttpLegalPort<T> {
             ));
         }
         self.approved_policy(id, &policy_id)?;
-        let key = new_intent_nonce()
-            .and_then(|nonce| retention_assign_key(id, activity.version, &policy_id, &reason, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_retention_assign(
+        let fingerprint = format!("legal-held:retention_assign_key:{:?}", (id, activity.version, &policy_id, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| retention_assign_key(id, activity.version, &policy_id, &reason, &nonce))?;
+        let out = self.post_retention_assign(
             id,
             &policy_id,
             &reason,
             activity.version,
             &activity.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_retention_assign_exact(
@@ -10852,16 +11017,17 @@ impl<T: Transport> HttpLegalPort<T> {
         let reason = self.retention_reason(kind, id, reason)?;
         let activity = self.fetch_activity(kind, id)?.ok_or(LegalError::NotFound)?;
         self.request_gate(id, &activity)?;
-        let key = new_intent_nonce()
-            .and_then(|nonce| retention_request_key(id, activity.version, &reason, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_retention_request(
+        let fingerprint = format!("legal-held:retention_request_key:{:?}", (id, activity.version, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| retention_request_key(id, activity.version, &reason, &nonce))?;
+        let out = self.post_retention_request(
             id,
             &reason,
             activity.version,
             &activity.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_retention_request_exact(
@@ -10947,20 +11113,9 @@ impl<T: Transport> HttpLegalPort<T> {
         })?;
         let activity = self.fetch_activity(kind, id)?.ok_or(LegalError::NotFound)?;
         self.decide_target(id, &request_id, action, confirmation)?;
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                retention_decide_key(
-                    id,
-                    activity.version,
-                    &request_id,
-                    action,
-                    confirmation,
-                    &reason,
-                    &nonce,
-                )
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_retention_decide(
+        let fingerprint = format!("legal-held:retention_decide_key:{:?}", (id, activity.version, &request_id, action, confirmation, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| retention_decide_key(id, activity.version, &request_id, action, confirmation, &reason, &nonce))?;
+        let out = self.post_retention_decide(
             id,
             &request_id,
             action,
@@ -10969,7 +11124,9 @@ impl<T: Transport> HttpLegalPort<T> {
             activity.version,
             &activity.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_retention_decide_exact(
@@ -11230,10 +11387,11 @@ impl<T: Transport> HttpLegalPort<T> {
     ) -> Result<GovernanceReceipt, LegalError> {
         let reason = self.form_reason(reason)?;
         let (name, fields) = self.checked_form_create(name, sla_days, fields)?;
-        let key = new_intent_nonce()
-            .and_then(|nonce| form_create_key(&name, sla_days, &fields, &reason, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_form_create(&name, sla_days, &fields, &reason, &key)
+        let fingerprint = format!("legal-held:form_create_key:{:?}", (&name, sla_days, &fields, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| form_create_key(&name, sla_days, &fields, &reason, &nonce))?;
+        let out = self.post_form_create(&name, sla_days, &fields, &reason, &key);
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_form_create_exact(
@@ -11268,10 +11426,11 @@ impl<T: Transport> HttpLegalPort<T> {
             ));
         }
         self.draft_form(&form_id, form_version)?;
-        let key = new_intent_nonce()
-            .and_then(|nonce| form_approve_key(&form_id, form_version, &reason, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_form_approve(&form_id, form_version, &reason, &key)
+        let fingerprint = format!("legal-held:form_approve_key:{:?}", (&form_id, form_version, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| form_approve_key(&form_id, form_version, &reason, &nonce))?;
+        let out = self.post_form_approve(&form_id, form_version, &reason, &key);
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_form_approve_exact(
@@ -11342,20 +11501,9 @@ impl<T: Transport> HttpLegalPort<T> {
                 "complete the required intake fields with valid values".into(),
             )
         })?;
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                intake_apply_key(
-                    id,
-                    activity.version,
-                    &form_id,
-                    &answers,
-                    &escalation_owner,
-                    &reason,
-                    &nonce,
-                )
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_intake_apply(
+        let fingerprint = format!("legal-held:intake_apply_key:{:?}", (id, activity.version, &form_id, &answers, &escalation_owner, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| intake_apply_key(id, activity.version, &form_id, &answers, &escalation_owner, &reason, &nonce))?;
+        let out = self.post_intake_apply(
             id,
             &form_id,
             &answers,
@@ -11364,7 +11512,9 @@ impl<T: Transport> HttpLegalPort<T> {
             activity.version,
             &activity.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_intake_apply_exact(
@@ -11483,23 +11633,9 @@ impl<T: Transport> HttpLegalPort<T> {
                 "attach the authority evidence to this record first".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                authority_create_key(
-                    id,
-                    activity.version,
-                    &user_id,
-                    &document_id,
-                    &currency,
-                    limit_minor,
-                    &valid_from,
-                    &valid_until,
-                    &reason,
-                    &nonce,
-                )
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_authority_create(
+        let fingerprint = format!("legal-held:authority_create_key:{:?}", (id, activity.version, &user_id, &document_id, &currency, limit_minor, &valid_from, &valid_until, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| authority_create_key(id, activity.version, &user_id, &document_id, &currency, limit_minor, &valid_from, &valid_until, &reason, &nonce))?;
+        let out = self.post_authority_create(
             id,
             &user_id,
             &document_id,
@@ -11511,7 +11647,9 @@ impl<T: Transport> HttpLegalPort<T> {
             activity.version,
             &activity.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_authority_create_exact(
@@ -11610,20 +11748,9 @@ impl<T: Transport> HttpLegalPort<T> {
         }
         let activity = self.fetch_activity(kind, id)?.ok_or(LegalError::NotFound)?;
         self.decidable_authority(id, &authority_id, authority_version, action)?;
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                authority_decide_key(
-                    id,
-                    activity.version,
-                    &authority_id,
-                    authority_version,
-                    action,
-                    &reason,
-                    &nonce,
-                )
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_authority_decide(
+        let fingerprint = format!("legal-held:authority_decide_key:{:?}", (id, activity.version, &authority_id, authority_version, action, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| authority_decide_key(id, activity.version, &authority_id, authority_version, action, &reason, &nonce))?;
+        let out = self.post_authority_decide(
             id,
             &authority_id,
             authority_version,
@@ -11632,7 +11759,9 @@ impl<T: Transport> HttpLegalPort<T> {
             activity.version,
             &activity.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_authority_decide_exact(
@@ -11942,7 +12071,7 @@ impl<T: Transport> HttpLegalPort<T> {
         let reply = self.get(&suffix)?;
         let root: Value = serde_json::from_str(&reply.body)
             .map_err(|error| LegalError::Unavailable(error.to_string()))?;
-        feature_groups_of(&root, category)
+        feature_groups_of(&root, category, id)
             .ok_or_else(|| LegalError::Unavailable("malformed workflow items in Legal response".into()))
     }
 
@@ -12020,12 +12149,9 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot add workflow items to this record".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                feature_create_key(id, facts.version, category, &title, &owner_id, due_date, &data, &nonce)
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_feature_create(
+        let fingerprint = format!("legal-held:feature_create_key:{:?}", (id, facts.version, category, &title, &owner_id, due_date, &data,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| feature_create_key(id, facts.version, category, &title, &owner_id, due_date, &data, &nonce))?;
+        let out = self.post_feature_create(
             kind,
             id,
             category,
@@ -12036,7 +12162,9 @@ impl<T: Transport> HttpLegalPort<T> {
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_feature_create_exact(
@@ -12150,12 +12278,9 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot edit workflow items on this record".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                feature_update_key(id, facts.version, category, feature_id, feature_version, &data, &reason, &nonce)
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_feature_update(
+        let fingerprint = format!("legal-held:feature_update_key:{:?}", (id, facts.version, category, feature_id, feature_version, &data, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| feature_update_key(id, facts.version, category, feature_id, feature_version, &data, &reason, &nonce))?;
+        let out = self.post_feature_update(
             kind,
             id,
             category,
@@ -12166,7 +12291,9 @@ impl<T: Transport> HttpLegalPort<T> {
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_feature_update_exact(
@@ -12289,22 +12416,9 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot decide workflow items on this record".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                feature_transition_key(
-                    id,
-                    facts.version,
-                    category,
-                    feature_id,
-                    feature_version,
-                    &state,
-                    &data,
-                    &reason,
-                    &nonce,
-                )
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_feature_transition(
+        let fingerprint = format!("legal-held:feature_transition_key:{:?}", (id, facts.version, category, feature_id, feature_version, &state, &data, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| feature_transition_key(id, facts.version, category, feature_id, feature_version, &state, &data, &reason, &nonce))?;
+        let out = self.post_feature_transition(
             kind,
             id,
             category,
@@ -12316,7 +12430,9 @@ impl<T: Transport> HttpLegalPort<T> {
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_feature_transition_exact(
@@ -12429,10 +12545,9 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot create a revision of this record".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| revision_key(id, facts.version, &title, &reason, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_revision(
+        let fingerprint = format!("legal-held:revision_key:{:?}", (id, facts.version, &title, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| revision_key(id, facts.version, &title, &reason, &nonce))?;
+        let out = self.post_revision(
             kind,
             id,
             &title,
@@ -12440,7 +12555,9 @@ impl<T: Transport> HttpLegalPort<T> {
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_revision_exact(
@@ -12552,13 +12669,13 @@ impl<T: Transport> HttpLegalPort<T> {
         let record = record_of(item).ok_or_else(|| {
             LegalError::Unavailable("malformed record row in Legal response".into())
         })?;
-        if record.kind != "template" {
-            return Ok(None);
-        }
         if record.id != template_id {
             return Err(LegalError::Unavailable(
                 "record id mismatch in Legal response".into(),
             ));
+        }
+        if record.kind != "template" {
+            return Ok(None);
         }
         let version = item
             .get("version")
@@ -12603,19 +12720,18 @@ impl<T: Transport> HttpLegalPort<T> {
         if !matches!(template.state.as_str(), "approved" | "active") {
             return Err(LegalError::Invalid("use an approved template".into()));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| {
-                template_apply_key(&id, facts.version, &template_id, &values, &nonce)
-            })
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_template_apply(
+        let fingerprint = format!("legal-held:template_apply_key:{:?}", (&id, facts.version, &template_id, &values,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| template_apply_key(&id, facts.version, &template_id, &values, &nonce))?;
+        let out = self.post_template_apply(
             &id,
             &template_id,
             &values,
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_template_apply_exact(
@@ -12703,10 +12819,11 @@ impl<T: Transport> HttpLegalPort<T> {
     fn fetch_create(&self, create: &LegalCreate) -> Result<CreateReceipt, LegalError> {
         let item = checked_create_item(create)
             .ok_or_else(|| LegalError::Invalid("complete the required Legal record fields".into()))?;
-        let key = new_intent_nonce()
-            .and_then(|nonce| create_key(&item, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_create(&item, &key)
+        let fingerprint = format!("legal-held:create_key:{:?}", (&item,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| create_key(&item, &nonce))?;
+        let out = self.post_create(&item, &key);
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_create_exact(
@@ -12781,10 +12898,11 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot convert this request".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| convert_key(id, facts.version, &item, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_convert(id, &item, facts.version, &facts.state, &key)
+        let fingerprint = format!("legal-held:convert_key:{:?}", (id, facts.version, &item,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| convert_key(id, facts.version, &item, &nonce))?;
+        let out = self.post_convert(id, &item, facts.version, &facts.state, &key);
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_convert_exact(
@@ -12867,13 +12985,13 @@ impl<T: Transport> HttpLegalPort<T> {
         let record = record_of(item).ok_or_else(|| {
             LegalError::Unavailable("malformed record row in Legal response".into())
         })?;
-        if record.kind != kind {
-            return Ok(None);
-        }
         if record.id != id {
             return Err(LegalError::Unavailable(
                 "record id mismatch in Legal response".into(),
             ));
+        }
+        if record.kind != kind {
+            return Ok(None);
         }
         let version = version_of(item).ok_or_else(|| {
             LegalError::Unavailable("missing version in Legal response".into())
@@ -12955,10 +13073,11 @@ impl<T: Transport> HttpLegalPort<T> {
                 "return this record to draft before changing approved content".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| update_key(id, facts.version, &item, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_update(kind, id, &item, facts.version, &facts.state, &key)
+        let fingerprint = format!("legal-held:update_key:{:?}", (id, facts.version, &item,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| update_key(id, facts.version, &item, &nonce))?;
+        let out = self.post_update(kind, id, &item, facts.version, &facts.state, &key);
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_update_exact(
@@ -13067,17 +13186,18 @@ impl<T: Transport> HttpLegalPort<T> {
                 "your role cannot prepare spending for this record".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| finance_key(id, facts.version, &summary, &estimated_cost, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_finance(
+        let fingerprint = format!("legal-held:finance_key:{:?}", (id, facts.version, &summary, &estimated_cost,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| finance_key(id, facts.version, &summary, &estimated_cost, &nonce))?;
+        let out = self.post_finance(
             id,
             &summary,
             &estimated_cost,
             facts.version,
             &facts.state,
             &key,
-        )
+        );
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_finance_exact(
@@ -13188,10 +13308,11 @@ impl<T: Transport> HttpLegalPort<T> {
                 "return this record to draft before preserving a source attachment".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| source_attach_key(id, facts.version, &attachment_id, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_source_attach(id, &attachment_id, facts.version, &key)
+        let fingerprint = format!("legal-held:source_attach_key:{:?}", (id, facts.version, &attachment_id,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| source_attach_key(id, facts.version, &attachment_id, &nonce))?;
+        let out = self.post_source_attach(id, &attachment_id, facts.version, &key);
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_source_attach_exact(
@@ -13337,10 +13458,11 @@ impl<T: Transport> HttpLegalPort<T> {
             LegalError::Invalid("ask a question between 3 and 2000 characters".into())
         })?;
         let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
-        let key = new_intent_nonce()
-            .and_then(|nonce| ai_queue_key(id, facts.version, &question, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_ai_queue(id, &question, facts.version, &key)
+        let fingerprint = format!("legal-held:ai_queue_key:{:?}", (id, facts.version, &question,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| ai_queue_key(id, facts.version, &question, &nonce))?;
+        let out = self.post_ai_queue(id, &question, facts.version, &key);
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_ai_queue_exact(
@@ -13438,10 +13560,11 @@ impl<T: Transport> HttpLegalPort<T> {
                 "return this record to draft before accepting a proposal".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| ai_apply_key(id, facts.version, &proposal_id, &name, &body, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_ai_apply(id, &proposal_id, &name, &body, facts.version, &key)
+        let fingerprint = format!("legal-held:ai_apply_key:{:?}", (id, facts.version, &proposal_id, &name, &body,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| ai_apply_key(id, facts.version, &proposal_id, &name, &body, &nonce))?;
+        let out = self.post_ai_apply(id, &proposal_id, &name, &body, facts.version, &key);
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_ai_apply_exact(
@@ -13552,10 +13675,11 @@ impl<T: Transport> HttpLegalPort<T> {
         reminder_days: &[i64],
     ) -> Result<SettingsReceipt, LegalError> {
         validate_reminder_days(reminder_days)?;
-        let key = new_intent_nonce()
-            .and_then(|nonce| settings_key(enabled, ai_enabled, reminder_days, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_settings_save(enabled, ai_enabled, reminder_days, &key)
+        let fingerprint = format!("legal-held:settings_key:{:?}", (enabled, ai_enabled, reminder_days,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| settings_key(enabled, ai_enabled, reminder_days, &nonce))?;
+        let out = self.post_settings_save(enabled, ai_enabled, reminder_days, &key);
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_settings_save_exact(
@@ -13625,10 +13749,11 @@ impl<T: Transport> HttpLegalPort<T> {
         state: &str,
     ) -> Result<ViewSaveReceipt, LegalError> {
         let (name, search, state) = view_save_inputs(name, kind, search, state)?;
-        let key = new_intent_nonce()
-            .and_then(|nonce| view_save_key(&name, kind, &search, &state, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_view_save(&name, kind, &search, &state, &key)
+        let fingerprint = format!("legal-held:view_save_key:{:?}", (&name, kind, &search, &state,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| view_save_key(&name, kind, &search, &state, &nonce))?;
+        let out = self.post_view_save(&name, kind, &search, &state, &key);
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_view_save_exact(
@@ -13715,10 +13840,11 @@ impl<T: Transport> HttpLegalPort<T> {
                 "import rows changed since the preview; preview them again".into(),
             ));
         }
-        let key = new_intent_nonce()
-            .and_then(|nonce| import_commit_key(&digest, &preview.rows, &nonce))
-            .ok_or_else(|| LegalError::Unavailable(KEY_UNAVAILABLE.into()))?;
-        self.post_import_commit(&preview.rows, &digest, &key)
+        let fingerprint = format!("legal-held:import_commit_key:{:?}", (&digest, &preview.rows,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| import_commit_key(&digest, &preview.rows, &nonce))?;
+        let out = self.post_import_commit(&preview.rows, &digest, &key);
+        self.finish_intent(&key, reused, &out);
+        out
     }
 
     fn fetch_import_commit_exact(
@@ -14219,7 +14345,7 @@ fn executed_review_of(row: &Value) -> Option<ExecutedReviewRow> {
     })
 }
 
-fn approval_state_of(data: &Value) -> Option<ApprovalState> {
+fn approval_state_of(data: &Value, id: &str) -> Option<ApprovalState> {
     let instance = data.get("instance")?;
     let steps_raw = data.get("steps")?.as_array()?;
     let history_raw = data.get("history")?.as_array()?;
@@ -14233,6 +14359,9 @@ fn approval_state_of(data: &Value) -> Option<ApprovalState> {
         });
     }
     let instance_id = nonempty_text(instance, "id")?;
+    if text_of(instance, "record_type")? != "legal" || text_of(instance, "record_id")? != id {
+        return None;
+    }
     let instance_state = nonempty_text(instance, "state")?;
     let current_step = instance.get("current_step")?.as_i64()?;
     if current_step < 0 {
@@ -15355,7 +15484,10 @@ fn auxiliary_of(body: &str) -> Result<Value, LegalError> {
     Ok(root.get("data").cloned().unwrap_or(root))
 }
 
-fn feature_row_of(row: &Value, spec: &FeatureSpec) -> Option<FeatureRow> {
+fn feature_row_of(row: &Value, spec: &FeatureSpec, item_id: &str) -> Option<FeatureRow> {
+    if nonempty_text(row, "item_id")? != item_id {
+        return None;
+    }
     let id = nonempty_text(row, "id")?;
     let title = nonempty_text(row, "title")?;
     let owner_id = nonempty_text(row, "owner_id")?;
@@ -15409,7 +15541,7 @@ fn feature_row_of(row: &Value, spec: &FeatureSpec) -> Option<FeatureRow> {
     })
 }
 
-fn feature_groups_of(root: &Value, category: &str) -> Option<Vec<FeatureGroup>> {
+fn feature_groups_of(root: &Value, category: &str, item_id: &str) -> Option<Vec<FeatureGroup>> {
     let rows = root.as_array()?;
     if rows.len() > 10 {
         return None;
@@ -15426,7 +15558,7 @@ fn feature_groups_of(root: &Value, category: &str) -> Option<Vec<FeatureGroup>> 
         let page = row.get("page")?.as_i64().filter(|page| *page >= 1)?;
         let mut items = Vec::new();
         for entry in row.get("rows")?.as_array()? {
-            items.push(feature_row_of(entry, group_spec)?);
+            items.push(feature_row_of(entry, group_spec, item_id)?);
         }
         groups.push(FeatureGroup {
             category: group_category,
@@ -15439,6 +15571,19 @@ fn feature_groups_of(root: &Value, category: &str) -> Option<Vec<FeatureGroup>> 
 }
 
 impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
+    fn scope_stamp(&self) -> String {
+        let base = if self.context.is_none() && self.context_user.is_none() {
+            self.slug.clone()
+        } else {
+            format!(
+                "{}\u{1f}{}",
+                self.slug,
+                ContextIdentity::stamp_with_user(&self.context, self.context_user.as_deref())
+            )
+        };
+        ContextIdentity::stamp_with_selector(&base, &self.send_headers())
+    }
+
     fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
         Box::pin(async move { self.fetch_list(kind, page) })
     }
@@ -15470,6 +15615,13 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
         as_of: &'a str,
     ) -> Fut<'a, KnowledgeResult> {
         Box::pin(async move { self.fetch_knowledge(query, as_of) })
+    }
+
+    fn get_work_role_choices<'a>(
+        &'a self,
+        company_id: &'a str,
+    ) -> Fut<'a, WorkRoleChoices> {
+        Box::pin(async move { self.fetch_work_role_choices(company_id) })
     }
 
     fn list_laws<'a>(&'a self, rule_id: &'a str) -> Fut<'a, LawCorpus> {
@@ -17469,6 +17621,124 @@ mod tests {
         HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], rec)
     }
 
+    #[derive(Clone)]
+    enum SeqStep {
+        Fail,
+        Malformed,
+        Echo,
+    }
+
+    #[derive(Clone)]
+    struct Seq {
+        log: Arc<Mutex<Vec<(Vec<(String, String)>, String)>>>,
+        steps: Arc<Mutex<std::collections::VecDeque<SeqStep>>>,
+    }
+
+    impl Seq {
+        fn new(steps: Vec<SeqStep>) -> Self {
+            Self {
+                log: Arc::new(Mutex::new(Vec::new())),
+                steps: Arc::new(Mutex::new(steps.into())),
+            }
+        }
+
+        fn calls(&self) -> Vec<(Vec<(String, String)>, String)> {
+            self.log.lock().expect("seq log lock").clone()
+        }
+    }
+
+    impl Transport for Seq {
+        fn get(&self, _url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            Err("seq does not read".to_owned())
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.log
+                .lock()
+                .expect("seq log lock")
+                .push((headers.to_vec(), body.to_owned()));
+            match self.steps.lock().expect("seq steps lock").pop_front() {
+                Some(SeqStep::Fail) => Err("connection refused".to_owned()),
+                Some(SeqStep::Malformed) => Ok(TransportResponse {
+                    status: 200,
+                    body: "{}".to_owned(),
+                }),
+                Some(SeqStep::Echo) => {
+                    let key = headers
+                        .iter()
+                        .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+                        .map(|(_, value)| value.clone())
+                        .expect("idempotency key header");
+                    Ok(TransportResponse {
+                        status: 200,
+                        body: format!(r#"{{"data":{{"id":"{key}","version":1}}}}"#),
+                    })
+                }
+                None => Err("seq steps exhausted".to_owned()),
+            }
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("seq does not patch".to_owned())
+        }
+    }
+
+    fn key_of(headers: &[(String, String)]) -> Option<String> {
+        headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+            .map(|(_, value)| value.clone())
+    }
+
+    #[test]
+    fn create_kind_uncertain_retry_reuses_held_key_and_blocks_changed_payload() {
+        let seq = Seq::new(vec![SeqStep::Fail, SeqStep::Echo, SeqStep::Echo]);
+        let p = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], seq.clone());
+        let first = run(p.create_kind(&request_create()))
+            .expect_err("lost create response must fail");
+        assert!(matches!(first, LegalError::Unavailable(_)), "{first:?}");
+        let blocked = run(p.create_kind(&matter_create()))
+            .expect_err("changed payload while held must fail");
+        assert!(matches!(blocked, LegalError::Invalid(_)), "{blocked:?}");
+        assert_eq!(seq.calls().len(), 1, "blocked retry must not send");
+        let done = run(p.create_kind(&request_create())).expect("create retry");
+        let calls = seq.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(key_of(&calls[0].0), key_of(&calls[1].0));
+        assert_eq!(calls[0].1, calls[1].1);
+        assert_eq!(done.id, key_of(&calls[0].0).expect("first key"));
+        let next = run(p.create_kind(&matter_create())).expect("create after success");
+        let calls = seq.calls();
+        assert_eq!(calls.len(), 3);
+        assert_ne!(key_of(&calls[2].0), key_of(&calls[0].0));
+        assert_eq!(next.id, key_of(&calls[2].0).expect("next key"));
+    }
+
+    #[test]
+    fn create_kind_malformed_success_retry_reuses_held_key() {
+        let seq = Seq::new(vec![SeqStep::Malformed, SeqStep::Echo]);
+        let p = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], seq.clone());
+        let first = run(p.create_kind(&request_create()))
+            .expect_err("malformed create success must fail");
+        assert!(matches!(first, LegalError::Unavailable(_)), "{first:?}");
+        let done = run(p.create_kind(&request_create())).expect("create retry");
+        let calls = seq.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(key_of(&calls[0].0), key_of(&calls[1].0));
+        assert_eq!(calls[0].1, calls[1].1);
+        assert_eq!(done.id, key_of(&calls[0].0).expect("first key"));
+    }
+
     fn stamp_context() -> Context {
         Context::new("co1", "as-1", 4, 2, None, None).expect("context")
     }
@@ -17532,10 +17802,318 @@ mod tests {
         )
         .with_context(stamp_context())
         .with_context_user("");
+        assert_eq!(header_value(&port.send_headers(), "x-erpx-context-user"), None);
+    }
+
+    #[test]
+    fn http_context_user_rejected_restamp_clears_prior_actor() {
+        let stamped = || {
+            HttpLegalPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![
+                    ("authorization".to_owned(), "Bearer kept".to_owned()),
+                    ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+                ],
+                Echo::new("{}"),
+            )
+            .with_context(stamp_context())
+        };
+        let port = stamped().with_context_user("u-1").with_context_user("");
+        let headers = port.send_headers();
+        assert_eq!(header_value(&headers, "x-erpx-context-user"), None);
+        assert_eq!(
+            header_value(&headers, "authorization"),
+            Some("Bearer kept")
+        );
+        assert_eq!(header_value(&headers, "x-erpx-context-company"), Some("co1"));
+        let port = stamped()
+            .with_context_user("u-1")
+            .with_context_user("u\n1");
+        assert_eq!(header_value(&port.send_headers(), "x-erpx-context-user"), None);
+        let port = stamped()
+            .with_context_user("u-1")
+            .with_context_user("u\u{7f}1");
+        assert_eq!(header_value(&port.send_headers(), "x-erpx-context-user"), None);
+        let port = stamped()
+            .with_context_user("u-1")
+            .with_context_user("u".repeat(257));
+        assert_eq!(header_value(&port.send_headers(), "x-erpx-context-user"), None);
+        let max_ok = "u".repeat(256);
+        let port = stamped()
+            .with_context_user("u-1")
+            .with_context_user(max_ok.clone());
         assert_eq!(
             header_value(&port.send_headers(), "x-erpx-context-user"),
-            Some("stale-user")
+            Some(max_ok.as_str())
         );
+        let port = stamped()
+            .with_context_user("u-1")
+            .with_context(stamp_context());
+        assert_eq!(
+            header_value(&port.send_headers(), "x-erpx-context-user"),
+            Some("u-1")
+        );
+        let port = stamped()
+            .with_context_user("u-1")
+            .with_context_user("")
+            .with_context_user("u-2");
+        assert_eq!(
+            header_value(&port.send_headers(), "x-erpx-context-user"),
+            Some("u-2")
+        );
+    }
+
+    #[test]
+    fn http_scope_stamp_tracks_slug_and_context() {
+        let plain = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], Echo::new("{}"));
+        assert_eq!(plain.scope_stamp(), "4:acme|0|");
+        assert_eq!(plain.scope_stamp(), plain.scope_stamp());
+        let other_slug =
+            HttpLegalPort::new("http://127.0.0.1:4100", "northstar", vec![], Echo::new("{}"));
+        assert_ne!(other_slug.scope_stamp(), plain.scope_stamp());
+        let stamped =
+            HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], Echo::new("{}"))
+                .with_context(stamp_context());
+        assert_ne!(stamped.scope_stamp(), plain.scope_stamp());
+        let same =
+            HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], Echo::new("{}"))
+                .with_context(stamp_context());
+        assert_eq!(same.scope_stamp(), stamped.scope_stamp());
+        let variants = [
+            Context::new("co2", "as-1", 4, 2, None, None).expect("context"),
+            Context::new("co1", "as-2", 4, 2, None, None).expect("context"),
+            Context::new("co1", "as-1", 5, 2, None, None).expect("context"),
+            Context::new("co1", "as-1", 4, 3, None, None).expect("context"),
+            Context::new("co1", "as-1", 4, 2, Some("bkk".to_owned()), None).expect("context"),
+            Context::new("co1", "as-1", 4, 2, None, Some("ops".to_owned())).expect("context"),
+        ];
+        for variant in variants {
+            let moved =
+                HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], Echo::new("{}"))
+                    .with_context(variant);
+            assert_ne!(moved.scope_stamp(), stamped.scope_stamp());
+        }
+    }
+
+    #[test]
+    fn http_scope_stamp_tracks_actor() {
+        let build = |user: Option<&str>| {
+            let base =
+                HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], Echo::new("{}"))
+                    .with_context(stamp_context());
+            match user {
+                Some(user) => base.with_context_user(user),
+                None => base,
+            }
+        };
+        let first = build(Some("u-1"));
+        assert_eq!(first.scope_stamp(), build(Some("u-1")).scope_stamp());
+        assert_ne!(first.scope_stamp(), build(Some("u-2")).scope_stamp());
+        assert_ne!(first.scope_stamp(), build(None).scope_stamp());
+        let cleared = build(Some("u-1")).with_context_user("");
+        assert_eq!(cleared.scope_stamp(), build(None).scope_stamp());
+        let actor_only =
+            HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], Echo::new("{}"))
+                .with_context_user("u-1");
+        assert_ne!(actor_only.scope_stamp(), "4:acme|0|");
+        let plain = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], Echo::new("{}"));
+        assert_ne!(actor_only.scope_stamp(), plain.scope_stamp());
+    }
+
+    #[test]
+    fn http_scope_stamp_tracks_plain_requested_company() {
+        let build = |selector: Option<&str>| {
+            let headers = match selector {
+                Some(selector) => {
+                    vec![("x-erpx-requested-company".to_owned(), selector.to_owned())]
+                }
+                None => Vec::new(),
+            };
+            HttpLegalPort::new("http://127.0.0.1:4100", "acme", headers, Echo::new("{}"))
+        };
+        assert_eq!(
+            header_value(&build(Some("co-1")).send_headers(), "x-erpx-requested-company"),
+            Some("co-1")
+        );
+        assert_eq!(build(None).scope_stamp(), "4:acme|0|");
+        assert_eq!(build(None).scope_stamp(), build(None).scope_stamp());
+        assert_ne!(build(Some("co-1")).scope_stamp(), build(None).scope_stamp());
+        assert_ne!(
+            build(Some("co-2")).scope_stamp(),
+            build(Some("co-1")).scope_stamp()
+        );
+        assert_eq!(
+            build(Some("co-1")).scope_stamp(),
+            build(Some("co-1")).scope_stamp()
+        );
+        let credentialed = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("authorization".to_owned(), "Bearer secret-token".to_owned()),
+                ("x-erpx-requested-company".to_owned(), "co-1".to_owned()),
+            ],
+            Echo::new("{}"),
+        );
+        assert_eq!(credentialed.scope_stamp(), build(Some("co-1")).scope_stamp());
+        assert!(!credentialed.scope_stamp().contains("secret-token"));
+        assert_ne!(build(Some("")).scope_stamp(), build(None).scope_stamp());
+        let crafted = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme|1|4:co-1;",
+            vec![],
+            Echo::new("{}"),
+        );
+        assert_eq!(crafted.scope_stamp(), "14:acme|1|4:co-1;|0|");
+        assert_ne!(crafted.scope_stamp(), build(Some("co-1")).scope_stamp());
+    }
+
+    #[test]
+    fn http_stale_window_identity_headers_never_override_current_scope() {
+        let port = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("authorization".to_owned(), "Bearer kept".to_owned()),
+                ("x-custom".to_owned(), "kept".to_owned()),
+                ("x-erpx-context-company".to_owned(), "stale-co".to_owned()),
+                (
+                    "x-erpx-context-assignment".to_owned(),
+                    "stale-as".to_owned(),
+                ),
+                ("x-erpx-context-revision".to_owned(), "99".to_owned()),
+                (
+                    "x-erpx-context-assignment-version".to_owned(),
+                    "99".to_owned(),
+                ),
+                (
+                    "x-erpx-workspace-branch".to_owned(),
+                    "stale-branch".to_owned(),
+                ),
+                (
+                    "x-erpx-workspace-department".to_owned(),
+                    "stale-dept".to_owned(),
+                ),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+                ("x-erpx-context-module".to_owned(), "stale".to_owned()),
+                ("x-erpx-context-destination".to_owned(), "stale".to_owned()),
+                ("x-erpx-context-proof".to_owned(), "stale".to_owned()),
+            ],
+            Echo::new("{}"),
+        )
+        .with_context(
+            Context::new(
+                "co1",
+                "as-1",
+                4,
+                2,
+                Some("bkk".to_owned()),
+                Some("legal".to_owned()),
+            )
+            .expect("context"),
+        );
+        let headers = port.send_headers();
+        assert_eq!(header_value(&headers, "authorization"), Some("Bearer kept"));
+        assert_eq!(header_value(&headers, "x-custom"), Some("kept"));
+        assert_eq!(header_value(&headers, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(
+            header_value(&headers, "x-erpx-context-assignment"),
+            Some("as-1")
+        );
+        assert_eq!(header_value(&headers, "x-erpx-context-revision"), Some("4"));
+        assert_eq!(
+            header_value(&headers, "x-erpx-context-assignment-version"),
+            Some("2")
+        );
+        assert_eq!(
+            header_value(&headers, "x-erpx-workspace-branch"),
+            Some("bkk")
+        );
+        assert_eq!(
+            header_value(&headers, "x-erpx-workspace-department"),
+            Some("legal")
+        );
+        for name in [
+            "x-erpx-context-company",
+            "x-erpx-context-assignment",
+            "x-erpx-context-revision",
+            "x-erpx-context-assignment-version",
+            "x-erpx-workspace-branch",
+            "x-erpx-workspace-department",
+        ] {
+            assert_eq!(
+                headers
+                    .iter()
+                    .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                    .count(),
+                1,
+                "{name} must appear once"
+            );
+        }
+        for name in [
+            "x-erpx-context-user",
+            "x-erpx-context-module",
+            "x-erpx-context-destination",
+            "x-erpx-context-proof",
+        ] {
+            assert_eq!(header_value(&headers, name), None, "{name} must be absent");
+        }
+    }
+
+    #[test]
+    fn http_outbound_get_and_post_strip_stale_context_record() {
+        let stale_headers = || {
+            vec![
+                ("authorization".to_owned(), "Bearer kept".to_owned()),
+                ("X-ERPX-CONTEXT-RECORD".to_owned(), "stale-1".to_owned()),
+                ("x-erpx-context-record".to_owned(), "stale-2".to_owned()),
+                ("x-erpx-context-company".to_owned(), "stale-co".to_owned()),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ]
+        };
+        let assert_clean = |headers: &[(String, String)]| {
+            assert_eq!(
+                headers
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-record"))
+                    .count(),
+                0
+            );
+            assert_eq!(header_value(headers, "authorization"), Some("Bearer kept"));
+            assert_eq!(header_value(headers, "x-erpx-context-company"), Some("co1"));
+            assert_eq!(header_value(headers, "x-erpx-context-user"), Some("u-1"));
+        };
+        let echo = Echo::new(r#"{"data":{"records":[],"total":0,"page":1,"counts":[],"enabled":true,"can_edit":false,"can_hold":false,"can_release_hold":false,"can_share":false},"context":{}}"#);
+        let get_port = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale_headers(),
+            echo.clone(),
+        )
+        .with_context(stamp_context())
+        .with_context_user("u-1");
+        run(get_port.list_requests(1)).expect("request list");
+        let calls = echo.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_clean(&calls[0].2);
+        let key = held_key();
+        let body = format!(r#"{{"data":{{"id":"{key}","version":1}}}}"#);
+        let rec = Rec::new(200, &body);
+        let post_port = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale_headers(),
+            rec.clone(),
+        )
+        .with_context(stamp_context())
+        .with_context_user("u-1");
+        run(post_port.create_exact(&request_create(), &key)).expect("create");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert_clean(&calls[0].2);
     }
 
     #[test]
@@ -18017,6 +18595,89 @@ mod tests {
         let dual = Dual::new(&activity_body("active"), "{}");
         let none = run(dual_port(dual).activity_kind("contract", "m1")).expect("kind mismatch");
         assert!(none.is_none());
+    }
+
+    #[derive(Clone)]
+    struct ScopeGate;
+
+    impl Transport for ScopeGate {
+        fn get(&self, _url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 403,
+                body: r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#.to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("scope gate does not post".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("scope gate does not patch".to_owned())
+        }
+    }
+
+    #[test]
+    fn http_detail_scope_isolation_rejects_mismatched_identity_and_denied() {
+        let body = activity_body("active");
+        let mismatch = LegalError::Unavailable("record id mismatch in Legal response".into());
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).get_kind("contract", "other")).expect_err("identity mismatch"),
+            mismatch
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).facts_kind("contract", "other")).expect_err("identity mismatch"),
+            mismatch
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).activity_kind("contract", "other"))
+                .expect_err("identity mismatch"),
+            mismatch
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).template_detail("other")).expect_err("identity mismatch"),
+            mismatch
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).record_data_kind("contract", "other"))
+                .expect_err("identity mismatch"),
+            mismatch
+        );
+        let dual = Dual::new(&body, "{}");
+        assert_eq!(
+            run(dual_port(dual).get_kind("contract", "m1")).expect("kind scope"),
+            None
+        );
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.get_kind("matter", "m1")).expect_err("denied detail"),
+            LegalError::Forbidden
+        );
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.facts_kind("matter", "m1")).expect_err("denied facts"),
+            LegalError::Forbidden
+        );
+        let denied = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], ScopeGate);
+        assert_eq!(
+            run(denied.activity_kind("matter", "m1")).expect_err("denied activity"),
+            LegalError::Forbidden
+        );
     }
 
     fn held_release_key() -> String {
@@ -20967,7 +21628,7 @@ mod tests {
 
     #[test]
     fn feature_groups_parse_rows_and_url() {
-        let body = "[{\"category\":\"intake\",\"total\":1,\"page\":1,\"rows\":[{\"id\":\"f1\",\"title\":\"Invoice copy\",\"owner_id\":\"u1\",\"due_date\":null,\"state\":\"requested\",\"version\":2,\"data\":{\"question\":\"Send the invoice?\"},\"created_by\":\"u1\",\"updated_by\":\"u2\"}]}]";
+        let body = "[{\"category\":\"intake\",\"total\":1,\"page\":1,\"rows\":[{\"id\":\"f1\",\"item_id\":\"r1\",\"title\":\"Invoice copy\",\"owner_id\":\"u1\",\"due_date\":null,\"state\":\"requested\",\"version\":2,\"data\":{\"question\":\"Send the invoice?\"},\"created_by\":\"u1\",\"updated_by\":\"u2\"}]}]";
         let echo = FeatEcho::new(body);
         let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", Vec::new(), echo.clone());
         let groups = run(http.feature_groups_kind("request", "r1", "intake", 1, "")).expect("groups");
@@ -20983,6 +21644,43 @@ mod tests {
         let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", Vec::new(), wrong);
         assert!(matches!(
             run(http.feature_groups_kind("request", "r1", "intake", 1, "")),
+            Err(LegalError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn feature_groups_reject_rows_for_other_license_record() {
+        let row = |item_id: &str| {
+            format!(
+                "{{\"id\":\"f9\",\"item_id\":\"{item_id}\",\"title\":\"Renewal filing\",\"owner_id\":\"u1\",\"due_date\":null,\"state\":\"preparing\",\"version\":1,\"data\":{{\"actionType\":\"renewal\",\"authority\":\"City licensing office\",\"requirements\":\"Fee receipt\"}},\"created_by\":\"u1\",\"updated_by\":\"u1\"}}"
+            )
+        };
+        let body = |item_id: &str| {
+            format!(
+                "[{{\"category\":\"corporate_action\",\"total\":1,\"page\":1,\"rows\":[{}]}}]",
+                row(item_id)
+            )
+        };
+        let http = |body: String| {
+            HttpLegalPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                Vec::new(),
+                FeatEcho::new(&body),
+            )
+        };
+        let groups =
+            run(http(body("lic1")).feature_groups_kind("license", "lic1", "corporate_action", 1, ""))
+                .expect("bound rows");
+        assert_eq!(groups[0].rows.len(), 1);
+        assert!(matches!(
+            run(http(body("other")).feature_groups_kind("license", "lic1", "corporate_action", 1, "")),
+            Err(LegalError::Unavailable(_))
+        ));
+        let unbound =
+            "[{\"category\":\"corporate_action\",\"total\":1,\"page\":1,\"rows\":[{\"id\":\"f9\",\"title\":\"Renewal filing\",\"owner_id\":\"u1\",\"due_date\":null,\"state\":\"preparing\",\"version\":1,\"data\":{\"actionType\":\"renewal\"},\"created_by\":\"u1\",\"updated_by\":\"u1\"}]}]";
+        assert!(matches!(
+            run(http(unbound.to_owned()).feature_groups_kind("license", "lic1", "corporate_action", 1, "")),
             Err(LegalError::Unavailable(_))
         ));
     }
@@ -23260,7 +23958,7 @@ mod tests {
     }
 
     fn approval_body() -> String {
-        r#"{"data":{"instance":{"id":"ap1","state":"pending","current_step":0},"steps":[{"ordinal":0,"approver_user_id":"u9","state":"pending"},{"ordinal":1,"approver_user_id":"u8","state":"waiting"}],"history":[{"action":"reroute","actor_user_id":"u1","approver_user_id":"u9","previous_approver_user_id":"u7","reason":"Reviewer unavailable","reviewed_version":3}]}}"#
+        r#"{"data":{"instance":{"id":"ap1","record_type":"legal","record_id":"c1","state":"pending","current_step":0},"steps":[{"ordinal":0,"approver_user_id":"u9","state":"pending"},{"ordinal":1,"approver_user_id":"u8","state":"waiting"}],"history":[{"action":"reroute","actor_user_id":"u1","approver_user_id":"u9","previous_approver_user_id":"u7","reason":"Reviewer unavailable","reviewed_version":3}]}}"#
             .to_owned()
     }
 
@@ -23365,6 +24063,30 @@ mod tests {
             LegalError::Invalid("approvals belong to contracts".into())
         );
         assert!(dual.calls().is_empty());
+    }
+
+    #[test]
+    fn http_approval_read_rejects_mismatched_record_scope() {
+        let malformed =
+            LegalError::Unavailable("malformed approval route in Legal response".into());
+        let wrong_record = approval_body().replace("\"record_id\":\"c1\"", "\"record_id\":\"c2\"");
+        let dual = Dual::new(&wrong_record, "{}");
+        assert_eq!(
+            run(dual_port(dual).approval_kind("contract", "c1")).expect_err("wrong record"),
+            malformed
+        );
+        let wrong_type = approval_body().replace("\"record_type\":\"legal\"", "\"record_type\":\"other\"");
+        let dual = Dual::new(&wrong_type, "{}");
+        assert_eq!(
+            run(dual_port(dual).approval_kind("contract", "c1")).expect_err("wrong type"),
+            malformed
+        );
+        let unscoped = approval_body().replace("\"record_id\":\"c1\",", "");
+        let dual = Dual::new(&unscoped, "{}");
+        assert_eq!(
+            run(dual_port(dual).approval_kind("contract", "c1")).expect_err("unscoped record"),
+            malformed
+        );
     }
 
     #[test]
@@ -23881,6 +24603,93 @@ mod tests {
         );
     }
 
+    #[test]
+    fn relist_thailand_stops_when_pages_repeat_ids() {
+        struct RepeatStub {
+            calls: Arc<Mutex<Vec<(String, i64)>>>,
+        }
+
+        impl LegalPort for RepeatStub {
+            fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+                self.calls
+                    .lock()
+                    .expect("calls lock")
+                    .push((kind.to_owned(), page));
+                Box::pin(async move {
+                    match kind {
+                        "rule" => Ok(thailand_page("rule", &["th1"], page, true)),
+                        _ => Ok(thailand_page(kind, &["th2"], page, false)),
+                    }
+                })
+            }
+
+            fn get_kind<'a>(
+                &'a self,
+                _kind: &'a str,
+                _id: &'a str,
+            ) -> Fut<'a, Option<LegalDetail>> {
+                Box::pin(async move { Ok(None) })
+            }
+        }
+        let stub = RepeatStub {
+            calls: Arc::new(Mutex::new(Vec::new())),
+        };
+        let ids = vec!["th1".to_owned(), "th2".to_owned()];
+        assert_eq!(run(stub.relist_thailand(&ids)).expect("relist"), 2);
+        assert_eq!(
+            stub.calls.lock().expect("calls lock").clone(),
+            vec![
+                ("rule".to_owned(), 1),
+                ("rule".to_owned(), 2),
+                ("template".to_owned(), 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn relist_thailand_stops_on_empty_page_and_stuck_echo() {
+        struct StuckStub {
+            calls: Arc<Mutex<Vec<(String, i64)>>>,
+        }
+
+        impl LegalPort for StuckStub {
+            fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+                self.calls
+                    .lock()
+                    .expect("calls lock")
+                    .push((kind.to_owned(), page));
+                Box::pin(async move {
+                    match kind {
+                        "rule" => Ok(thailand_page("rule", &[], page, true)),
+                        _ if page == 1 => Ok(thailand_page("template", &["other"], 1, true)),
+                        _ => Ok(thailand_page("template", &["th2"], 1, true)),
+                    }
+                })
+            }
+
+            fn get_kind<'a>(
+                &'a self,
+                _kind: &'a str,
+                _id: &'a str,
+            ) -> Fut<'a, Option<LegalDetail>> {
+                Box::pin(async move { Ok(None) })
+            }
+        }
+        let stub = StuckStub {
+            calls: Arc::new(Mutex::new(Vec::new())),
+        };
+        let ids = vec!["th1".to_owned(), "th2".to_owned()];
+        assert_eq!(run(stub.relist_thailand(&ids)).expect("relist"), 1);
+        assert_eq!(
+            stub.calls.lock().expect("calls lock").clone(),
+            vec![
+                ("rule".to_owned(), 1),
+                ("template".to_owned(), 1),
+                ("template".to_owned(), 2),
+            ]
+        );
+    }
+
     fn release_status_payload() -> Value {
         let gates: Vec<Value> = LEGAL_RELEASE_CRITERIA
             .iter()
@@ -23982,5 +24791,106 @@ mod tests {
             data_of(r#"{}"#).expect_err("missing data envelope"),
             LegalError::Unavailable("missing data envelope".into())
         );
+    }
+
+    #[derive(Clone)]
+    struct RoleStatus {
+        status: u16,
+    }
+
+    impl Transport for RoleStatus {
+        fn get(&self, _url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: self.status,
+                body: "{}".to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("work role status does not post".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("work role status does not patch".to_owned())
+        }
+    }
+
+    #[test]
+    fn http_work_role_choices_scope_visible_and_stale_selected() {
+        let echo = Echo::new(
+            r#"{"data":{"valid":true,"revision":7,"assignmentId":"a1","assignmentVersion":2,"companyId":"co1","userId":"u1","options":[{"id":"a1","version":2,"label":"Legal counsel","href":"/holdings/acme/legal"},{"id":"a2","version":0,"label":"Stale","href":"/x"},{"id":"a1","version":2,"label":"Duplicate","href":"/y"}]}}"#,
+        );
+        let port = echo_port(echo.clone());
+        let choices = run(port.get_work_role_choices("co1")).expect("work role choices");
+        let calls = echo.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/assignments/active"
+        );
+        assert_eq!(choices.company_id, "co1");
+        assert_eq!(choices.revision, 7);
+        assert_eq!(choices.selected_id.as_deref(), Some("a1"));
+        assert_eq!(choices.selected_version, 2);
+        assert_eq!(choices.options.len(), 2);
+        let visible = visible_work_role_options(&choices, "co1");
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].assignment_id, "a1");
+        assert!(visible_work_role_options(&choices, "co-other").is_empty());
+        assert!(work_roles_revoked(&choices, "co-other"));
+        assert!(work_role_pick_still_valid(&choices, "co1", "a1", 2, 7));
+        assert!(!work_role_pick_still_valid(&choices, "co1", "a1", 2, 6));
+        assert!(!work_role_pick_still_valid(&choices, "co1", "a2", 0, 7));
+        assert!(!work_role_pick_still_valid(&choices, "co-other", "a1", 2, 7));
+
+        let stale = Echo::new(
+            r#"{"data":{"valid":true,"revision":3,"assignmentId":"a9","assignmentVersion":1,"companyId":"co1","options":[{"id":"a1","version":2,"label":"Legal counsel"}]}}"#,
+        );
+        let stale_choices =
+            run(echo_port(stale).get_work_role_choices("co1")).expect("stale selected choices");
+        assert_eq!(stale_choices.selected_id, None);
+        assert_eq!(stale_choices.selected_version, 0);
+
+        let mismatch = Echo::new(
+            r#"{"data":{"valid":true,"revision":1,"companyId":"co-other","options":[]}}"#,
+        );
+        let refused = run(echo_port(mismatch).get_work_role_choices("co1"))
+            .expect_err("company mismatch must fail");
+        assert!(matches!(refused, LegalError::Unavailable(_)), "{refused:?}");
+
+        let invalid = run(port.get_work_role_choices("")).expect_err("empty company must fail");
+        assert!(matches!(invalid, LegalError::Invalid(_)), "{invalid:?}");
+        assert_eq!(echo.calls().len(), 1, "invalid company must not send");
+    }
+
+    #[test]
+    fn http_work_role_choices_maps_unauthorized_and_forbidden() {
+        let signed_out = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            RoleStatus { status: 401 },
+        );
+        let refused = run(signed_out.get_work_role_choices("co1"))
+            .expect_err("401 must fail");
+        assert_eq!(refused, LegalError::Unauthorized);
+        let denied = HttpLegalPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            RoleStatus { status: 403 },
+        );
+        let refused = run(denied.get_work_role_choices("co1")).expect_err("403 must fail");
+        assert_eq!(refused, LegalError::Forbidden);
     }
 }

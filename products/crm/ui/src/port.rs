@@ -3,6 +3,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
+use erpx_client::legal_wire;
 use erpx_client::wire::{
     command_key as shared_command_key, cursor_suffix, error_code, error_message, escape,
     valid_command_key,
@@ -1126,7 +1127,14 @@ pub trait CrmPort: Send + Sync {
     }
 }
 
-const CTX_HEADERS: [&str; 6] = [
+const DROP_HDRS: [&str; 4] = [
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
+    "x-erpx-requested-company",
+];
+
+const CTX_HDRS: [&str; 6] = [
     "x-erpx-context-company",
     "x-erpx-context-assignment",
     "x-erpx-context-revision",
@@ -1177,6 +1185,8 @@ impl<T: Transport> HttpCrmPort<T> {
             && user_id.chars().all(|ch| (' '..='~').contains(&ch))
         {
             self.context_user = Some(user_id);
+        } else {
+            self.context_user = None;
         }
         self
     }
@@ -1198,44 +1208,18 @@ impl<T: Transport> HttpCrmPort<T> {
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
-        if let Some(context) = &self.context {
-            out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
-            out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((
-                CTX_HEADERS[2].to_owned(),
-                context.revision().to_string(),
-            ));
-            out.push((
-                CTX_HEADERS[3].to_owned(),
-                context.assignment_version().to_string(),
-            ));
-            if let Some(branch) = context.branch() {
-                out.push((CTX_HEADERS[4].to_owned(), branch.to_owned()));
-            }
-            if let Some(department) = context.department() {
-                out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
-            }
-        }
-        if let Some(user_id) = &self.context_user {
-            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
-            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
-        }
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
-        }
+        let mut out = legal_wire::scoped_headers(
+            &self.headers,
+            self.context.as_ref(),
+            self.context_user.as_deref(),
+        );
+        out.retain(|(name, _)| {
+            !DROP_HDRS
+                .iter()
+                .any(|seen| seen.eq_ignore_ascii_case(name))
+                && (self.context_user.is_some()
+                    || !name.eq_ignore_ascii_case("x-erpx-context-user"))
+        });
         out
     }
 
@@ -1306,7 +1290,17 @@ impl<T: Transport> HttpCrmPort<T> {
         headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
         headers.retain(|(name, _)| !name.eq_ignore_ascii_case("idempotency-key"));
         headers.push(("content-type".to_owned(), "application/json".to_owned()));
-        headers.extend(extra.iter().cloned());
+        headers.extend(extra.iter().filter(|(name, _)| {
+            !name.eq_ignore_ascii_case("x-erpx-context-record")
+                && !name.eq_ignore_ascii_case("x-erpx-context-user")
+                && !name.eq_ignore_ascii_case("content-type")
+                && !DROP_HDRS
+                    .iter()
+                    .any(|seen| seen.eq_ignore_ascii_case(name))
+                && !CTX_HDRS
+                    .iter()
+                    .any(|seen| seen.eq_ignore_ascii_case(name))
+        }).cloned());
         let reply = self
             .transport
             .post(&self.url(suffix), &headers, body)
@@ -1365,13 +1359,78 @@ impl<T: Transport> HttpCrmPort<T> {
         }
     }
 
-    fn activity_purchase(&self, lead_id: &str) -> Result<Option<PurchaseContext>, CrmError> {
+    fn activity_purchase(
+        &self,
+        lead_id: &str,
+        activity_id: Option<&str>,
+    ) -> Result<Option<PurchaseContext>, CrmError> {
         let suffix = format!("/activities?leadId={}", escape(lead_id));
         let Some(reply) = self.get_opt(&suffix, &["CRM_LEAD_NOT_FOUND"])? else {
             return Ok(None);
         };
         let data = data_of(&reply.body)?;
+        let lead = data
+            .get("lead")
+            .filter(|value| value.is_object())
+            .ok_or_else(|| {
+                CrmError::Unavailable("malformed activity workspace in CRM response".into())
+            })?;
+        if text_of(lead, &["id"]) != lead_id {
+            return Err(CrmError::Unavailable(
+                "malformed activity workspace in CRM response".into(),
+            ));
+        }
+        if let Some(wanted) = activity_id {
+            let mut matching = items_of(&data)?
+                .iter()
+                .filter(|row| row.get("id").and_then(Value::as_str) == Some(wanted));
+            if matching.next().is_none() {
+                return Err(CrmError::Unavailable(
+                    "missing activity in CRM activity response".into(),
+                ));
+            }
+            if matching.next().is_some() {
+                return Err(CrmError::Unavailable(
+                    "duplicate activity in CRM activity response".into(),
+                ));
+            }
+        }
         Ok(Some(purchase_context_of(&data)?))
+    }
+
+    fn activity_row<'v>(
+        &self,
+        data: &'v Value,
+        lead_id: &str,
+        id: &str,
+        duplicate: &str,
+    ) -> Result<Option<&'v Value>, CrmError> {
+        let lead = data
+            .get("lead")
+            .filter(|value| value.is_object())
+            .ok_or_else(|| {
+                CrmError::Unavailable("malformed activity workspace in CRM response".into())
+            })?;
+        if text_of(lead, &["id"]) != lead_id {
+            return Err(CrmError::Unavailable(
+                "malformed activity workspace in CRM response".into(),
+            ));
+        }
+        let mut matching = items_of(data)?
+            .iter()
+            .filter(|row| row.get("id").and_then(Value::as_str) == Some(id));
+        let Some(row) = matching.next() else {
+            return Ok(None);
+        };
+        if matching.next().is_some() {
+            return Err(CrmError::Unavailable(duplicate.into()));
+        }
+        if text_of(row, &["lead_id", "leadId"]) != lead_id {
+            return Err(CrmError::Unavailable(
+                "mismatched activity lead in CRM response".into(),
+            ));
+        }
+        Ok(Some(row))
     }
 
     fn collaboration_lead(&self, id: &str) -> Result<Option<String>, CrmError> {
@@ -1380,6 +1439,11 @@ impl<T: Transport> HttpCrmPort<T> {
         let data = data_of(&reply.body)?;
         if data.is_null() {
             return Ok(None);
+        }
+        if !exact_keys(&data, &["lead_id"]) {
+            return Err(CrmError::Unavailable(
+                "missing lead_id in CRM collaboration response".into(),
+            ));
         }
         let lead_id = text_of(&data, &["lead_id"]);
         if lead_id.is_empty() {
@@ -2718,6 +2782,14 @@ fn capture_context_of(data: &Value) -> Result<CaptureContext, CrmError> {
     })
 }
 
+fn canonical_loss(change: &OpportunityChange) -> String {
+    match change.loss_reason.as_deref() {
+        Some(value) => value.trim().to_owned(),
+        None if change.action.trim() == "lose" => "other".to_owned(),
+        None => String::new(),
+    }
+}
+
 pub fn command_key(lead_id: &str, change: &OpportunityChange) -> String {
     let expected = change.expected_version.to_string();
     let lead_version = change.lead_version.to_string();
@@ -2729,20 +2801,21 @@ pub fn command_key(lead_id: &str, change: &OpportunityChange) -> String {
         .sales_version
         .map(|value| value.to_string())
         .unwrap_or_default();
+    let loss_reason = canonical_loss(change);
     shared_command_key(
         "crm-opportunity-change",
         &[
             lead_id,
-            &change.action,
+            change.action.trim(),
             &expected,
             &lead_version,
-            change.quote_id.as_deref().unwrap_or(""),
+            change.quote_id.as_deref().unwrap_or("").trim(),
             &quote_version,
-            change.loss_reason.as_deref().unwrap_or(""),
-            change.sales_id.as_deref().unwrap_or(""),
+            &loss_reason,
+            change.sales_id.as_deref().unwrap_or("").trim(),
             &sales_version,
-            change.reservation_id.as_deref().unwrap_or(""),
-            change.property_id.as_deref().unwrap_or(""),
+            change.reservation_id.as_deref().unwrap_or("").trim(),
+            change.property_id.as_deref().unwrap_or("").trim(),
             change.reason.trim(),
             &change.intent,
         ],
@@ -2773,10 +2846,7 @@ fn validate_change(change: &OpportunityChange) -> Result<(), CrmError> {
         return Err(CrmError::Invalid("Use a bounded reason.".into()));
     }
     let need_id = |value: &Option<String>| {
-        value
-            .as_ref()
-            .map(|text| !text.trim().is_empty() && text.chars().count() <= 200)
-            .unwrap_or(false)
+        value.as_ref().is_some_and(|text| valid_create_id(text))
     };
     match change.action.as_str() {
         "link-quote" if !need_id(&change.quote_id) || change.quote_version.unwrap_or(0) < 1 => {
@@ -2793,7 +2863,7 @@ fn validate_change(change: &OpportunityChange) -> Result<(), CrmError> {
             ));
         }
         "lose" => {
-            let loss = change.loss_reason.as_deref().unwrap_or("other");
+            let loss = change.loss_reason.as_deref().unwrap_or("other").trim();
             if !matches!(
                 loss,
                 "price" | "availability" | "competitor" | "timing" | "no_response" | "other"
@@ -4548,17 +4618,26 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
                 return Err(CrmError::Invalid("lead id is required".into()));
             }
             validate_change(change)?;
+            let trimmed = |value: &Option<String>| {
+                value.as_ref().map(|text| text.trim().to_owned())
+            };
+            let loss_reason = canonical_loss(change);
+            let loss_reason = if loss_reason.is_empty() {
+                None
+            } else {
+                Some(loss_reason.as_str())
+            };
             let body = serde_json::json!({
                 "action": change.action,
                 "expectedVersion": change.expected_version,
                 "leadVersion": change.lead_version,
-                "quoteId": change.quote_id,
+                "quoteId": trimmed(&change.quote_id),
                 "quoteVersion": change.quote_version,
-                "lossReason": change.loss_reason,
-                "salesId": change.sales_id,
+                "lossReason": loss_reason,
+                "salesId": trimmed(&change.sales_id),
                 "salesVersion": change.sales_version,
-                "reservationId": change.reservation_id,
-                "propertyId": change.property_id,
+                "reservationId": trimmed(&change.reservation_id),
+                "propertyId": trimmed(&change.property_id),
                 "reason": change.reason.trim(),
             })
             .to_string();
@@ -4763,10 +4842,31 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             let suffix = format!("/activities?leadId={}", escape(lead_id));
             let reply = self.get(&suffix)?;
             let data = data_of(&reply.body)?;
-            let items = items_of(&data)?
-                .iter()
-                .filter_map(activity_of)
-                .collect();
+            let lead = data
+                .get("lead")
+                .filter(|value| value.is_object())
+                .ok_or_else(|| {
+                    CrmError::Unavailable("malformed activity workspace in CRM response".into())
+                })?;
+            let workspace_lead = text_of(lead, &["id"]);
+            let mut seen: BTreeSet<String> = BTreeSet::new();
+            let mut items = Vec::new();
+            for row in items_of(&data)? {
+                if text_of(row, &["lead_id", "leadId"]) != workspace_lead {
+                    return Err(CrmError::Unavailable(
+                        "malformed activity workspace in CRM response".into(),
+                    ));
+                }
+                let Some(activity) = activity_of(row) else {
+                    continue;
+                };
+                if !seen.insert(activity.id.clone()) {
+                    return Err(CrmError::Unavailable(
+                        "duplicate activity in CRM response".into(),
+                    ));
+                }
+                items.push(activity);
+            }
             Ok(ActivityPage { items })
         })
     }
@@ -4837,19 +4937,16 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            let mut matching = items_of(&data)?
-                .iter()
-                .filter(|row| row.get("id").and_then(Value::as_str) == Some(id));
-            let Some(row) = matching.next() else {
+            let Some(row) = self.activity_row(
+                &data,
+                &lead_id,
+                id,
+                "duplicate activity in CRM activity response",
+            )? else {
                 return Err(CrmError::Unavailable(
                     "missing activity in CRM activity response".into(),
                 ));
             };
-            if matching.next().is_some() {
-                return Err(CrmError::Unavailable(
-                    "duplicate activity in CRM activity response".into(),
-                ));
-            }
             match activity_change_context_of(row) {
                 Some(context) if context.activity_id == id => Ok(Some(context)),
                 _ => Err(CrmError::Unavailable(
@@ -4910,19 +5007,16 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            let mut matching = items_of(&data)?
-                .iter()
-                .filter(|row| row.get("id").and_then(Value::as_str) == Some(id));
-            let Some(row) = matching.next() else {
+            let Some(row) = self.activity_row(
+                &data,
+                &lead_id,
+                id,
+                "duplicate activity in CRM activity response",
+            )? else {
                 return Err(CrmError::Unavailable(
                     "missing activity in CRM activity response".into(),
                 ));
             };
-            if matching.next().is_some() {
-                return Err(CrmError::Unavailable(
-                    "duplicate activity in CRM activity response".into(),
-                ));
-            }
             match activity_reassign_context_of(row, recipients_of(&data)) {
                 Some(context) if context.activity_id == id => Ok(Some(context)),
                 _ => Err(CrmError::Unavailable(
@@ -4982,17 +5076,14 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            let mut matching = items_of(&data)?
-                .iter()
-                .filter(|row| row.get("id").and_then(Value::as_str) == Some(id));
-            let Some(row) = matching.next() else {
+            let Some(row) = self.activity_row(
+                &data,
+                &lead_id,
+                id,
+                "duplicate activity in CRM response",
+            )? else {
                 return Ok(None);
             };
-            if matching.next().is_some() {
-                return Err(CrmError::Unavailable(
-                    "duplicate activity in CRM response".into(),
-                ));
-            }
             Ok(activity_of(row))
         })
     }
@@ -5257,6 +5348,17 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             let Some(data) = self.workspace_data(id)? else {
                 return Ok(None);
             };
+            let row = data
+                .get("row")
+                .filter(|value| value.is_object())
+                .ok_or_else(|| {
+                    CrmError::Unavailable("missing lead row in CRM response".into())
+                })?;
+            if text_of(row, &["id"]) != id {
+                return Err(CrmError::Unavailable(
+                    "malformed lead row in CRM response".into(),
+                ));
+            }
             Ok(Some(purchase_context_of(&data)?))
         })
     }
@@ -5269,7 +5371,7 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             if lead_id.is_empty() {
                 return Err(CrmError::Invalid("lead id is required".into()));
             }
-            self.activity_purchase(lead_id)
+            self.activity_purchase(lead_id, None)
         })
     }
 
@@ -5284,7 +5386,7 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             let Some(lead_id) = self.collaboration_lead(activity_id)? else {
                 return Ok(None);
             };
-            self.activity_purchase(&lead_id)
+            self.activity_purchase(&lead_id, Some(activity_id))
         })
     }
 
@@ -5422,7 +5524,7 @@ mod tests {
         opportunity_counts_suffix,
         activity_change_context_of, activity_change_key, activity_change_receipt_matches,
         activity_reassign_key, activity_reassign_receipt_matches, validate_activity_reassign,
-        activity_create_receipt_matches, activity_key, command_key, guest_sharing_key,
+        activity_create_receipt_matches, activity_key, canonical_loss, command_key, guest_sharing_key,
         guest_sharing_receipt_matches, identity_account_key, identity_account_receipt_matches,
         identity_contact_key, identity_contact_receipt_matches, identity_link_finance_key,
         identity_link_finance_receipt_matches, identity_link_guest_key,
@@ -5527,6 +5629,96 @@ mod tests {
         padded.reason = "  because  ".to_owned();
         assert_eq!(command_key("lead-1", &padded), key);
         assert!(valid_command_key(&key));
+    }
+
+    #[test]
+    fn opp_key_trims_linked_ids_so_padded_replay_matches() {
+        let mut win = opp("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        win.action = "win".to_owned();
+        win.sales_id = Some("sales-1".to_owned());
+        win.sales_version = Some(2);
+        let mut padded_win = win.clone();
+        padded_win.sales_id = Some("  sales-1  ".to_owned());
+        assert_eq!(command_key("lead-1", &padded_win), command_key("lead-1", &win));
+        let mut pms = opp("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        pms.action = "win-pms".to_owned();
+        pms.reservation_id = Some("res-1".to_owned());
+        pms.property_id = Some("prop-1".to_owned());
+        let mut padded_pms = pms.clone();
+        padded_pms.reservation_id = Some("\tres-1 ".to_owned());
+        padded_pms.property_id = Some(" prop-1\n".to_owned());
+        assert_eq!(
+            command_key("lead-1", &padded_pms),
+            command_key("lead-1", &pms)
+        );
+        let mut quote = opp("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        quote.action = "link-quote".to_owned();
+        quote.quote_id = Some("quote-1".to_owned());
+        quote.quote_version = Some(1);
+        let mut padded_quote = quote.clone();
+        padded_quote.quote_id = Some(" quote-1 ".to_owned());
+        assert_eq!(
+            command_key("lead-1", &padded_quote),
+            command_key("lead-1", &quote)
+        );
+        let mut loss = opp("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        loss.action = "lose".to_owned();
+        loss.loss_reason = Some("price".to_owned());
+        let mut padded_loss = loss.clone();
+        padded_loss.loss_reason = Some(" price ".to_owned());
+        assert_eq!(
+            command_key("lead-1", &padded_loss),
+            command_key("lead-1", &loss)
+        );
+    }
+
+    #[test]
+    fn opp_key_loss_none_matches_owner_other_default() {
+        let mut lose_none = opp("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        lose_none.action = "lose".to_owned();
+        let mut lose_other = lose_none.clone();
+        lose_other.loss_reason = Some("other".to_owned());
+        let mut padded_other = lose_none.clone();
+        padded_other.loss_reason = Some(" other ".to_owned());
+        assert_eq!(
+            command_key("lead-1", &lose_none),
+            command_key("lead-1", &lose_other)
+        );
+        assert_eq!(
+            command_key("lead-1", &lose_none),
+            command_key("lead-1", &padded_other)
+        );
+        let mut lose_price = lose_none.clone();
+        lose_price.loss_reason = Some("price".to_owned());
+        assert_ne!(
+            command_key("lead-1", &lose_none),
+            command_key("lead-1", &lose_price)
+        );
+        assert_eq!(canonical_loss(&lose_none), "other");
+        assert_eq!(canonical_loss(&opp("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")), "");
+    }
+
+    #[test]
+    fn validate_change_ids_use_trimmed_server_bounds() {
+        let mut win = opp("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        win.action = "win".to_owned();
+        win.sales_id = Some(format!("  {}  ", "s".repeat(199)));
+        win.sales_version = Some(1);
+        assert!(validate_change(&win).is_ok());
+        win.sales_id = Some(format!("  {}  ", "s".repeat(201)));
+        assert!(validate_change(&win).is_err());
+        win.sales_id = Some("sales\u{7f}-1".to_owned());
+        assert!(validate_change(&win).is_err());
+        let mut pms = opp("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        pms.action = "win-pms".to_owned();
+        pms.reservation_id = Some("res\u{1}-1".to_owned());
+        pms.property_id = Some("prop-1".to_owned());
+        assert!(validate_change(&pms).is_err());
+        pms.reservation_id = Some("res-1".to_owned());
+        pms.property_id = Some("prop\u{7f}-1".to_owned());
+        assert!(validate_change(&pms).is_err());
+        pms.property_id = Some("prop-1".to_owned());
+        assert!(validate_change(&pms).is_ok());
     }
 
     #[test]
@@ -8228,6 +8420,310 @@ mod tests {
     }
 
     #[test]
+    fn http_opportunity_purchase_scope_mismatch_and_denied_fail_closed() {
+        let purchase = serde_json::json!({
+            "newWork": false, "settleExisting": true, "history": true, "revision": "rev-1",
+        });
+        let matching = serde_json::json!({
+            "data": {"row": {"id": "lead-1"}, "purchase": purchase},
+            "context": {},
+        })
+        .to_string();
+        let (port, _) = hist_http(Ok((200, matching)));
+        let found = run(port.get_opportunity_purchase("lead-1"))
+            .expect("matching purchase")
+            .expect("found");
+        assert!(!found.new_work_allowed());
+        assert!(found.settle_allowed());
+        let mismatched = serde_json::json!({
+            "data": {"row": {"id": "lead-9"}, "purchase": purchase},
+            "context": {},
+        })
+        .to_string();
+        let (port, _) = hist_http(Ok((200, mismatched)));
+        assert!(matches!(
+            run(port.get_opportunity_purchase("lead-1")),
+            Err(CrmError::Unavailable(_))
+        ));
+        let no_row = serde_json::json!({
+            "data": {"purchase": purchase},
+            "context": {},
+        })
+        .to_string();
+        let (port, _) = hist_http(Ok((200, no_row)));
+        assert!(matches!(
+            run(port.get_opportunity_purchase("lead-1")),
+            Err(CrmError::Unavailable(_))
+        ));
+        let missing = "{\"error\":{\"code\":\"CRM_LEAD_NOT_FOUND\",\"message\":\"gone\"}}".to_owned();
+        let (port, _) = hist_http(Ok((404, missing)));
+        assert_eq!(
+            run(port.get_opportunity_purchase("lead-1")).expect("absent"),
+            None
+        );
+        let denied = "{\"error\":{\"code\":\"CRM_SCOPE_REQUIRED\",\"message\":\"denied\"}}".to_owned();
+        let (port, _) = hist_http(Ok((403, denied)));
+        assert_eq!(
+            run(port.get_opportunity_purchase("lead-1")),
+            Err(CrmError::Denied("denied".to_owned()))
+        );
+    }
+
+    #[test]
+    fn http_activity_purchase_scope_mismatch_and_denied_fail_closed() {
+        let purchase = serde_json::json!({
+            "newWork": false, "settleExisting": true, "history": true, "revision": "rev-1",
+        });
+        let matching = serde_json::json!({
+            "data": {"lead": {"id": "lead-1"}, "purchase": purchase},
+            "context": {},
+        })
+        .to_string();
+        let (port, _) = hist_http(Ok((200, matching)));
+        let found = run(port.get_activity_purchase("lead-1"))
+            .expect("matching purchase")
+            .expect("found");
+        assert!(!found.new_work_allowed());
+        let mismatched = serde_json::json!({
+            "data": {"lead": {"id": "lead-9"}, "purchase": purchase},
+            "context": {},
+        })
+        .to_string();
+        let (port, _) = hist_http(Ok((200, mismatched)));
+        assert!(matches!(
+            run(port.get_activity_purchase("lead-1")),
+            Err(CrmError::Unavailable(_))
+        ));
+        let no_lead = serde_json::json!({
+            "data": {"purchase": purchase},
+            "context": {},
+        })
+        .to_string();
+        let (port, _) = hist_http(Ok((200, no_lead)));
+        assert!(matches!(
+            run(port.get_activity_purchase("lead-1")),
+            Err(CrmError::Unavailable(_))
+        ));
+        let missing = "{\"error\":{\"code\":\"CRM_LEAD_NOT_FOUND\",\"message\":\"gone\"}}".to_owned();
+        let (port, _) = hist_http(Ok((404, missing)));
+        assert_eq!(
+            run(port.get_activity_purchase("lead-1")).expect("absent"),
+            None
+        );
+        let denied = "{\"error\":{\"code\":\"CRM_SCOPE_REQUIRED\",\"message\":\"denied\"}}".to_owned();
+        let (port, _) = hist_http(Ok((403, denied)));
+        assert_eq!(
+            run(port.get_activity_purchase("lead-1")),
+            Err(CrmError::Denied("denied".to_owned()))
+        );
+    }
+
+    struct CollabRec {
+        log: Arc<Mutex<Vec<String>>>,
+        collab: (u16, String),
+        activities: (u16, String),
+    }
+
+    impl Transport for CollabRec {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push(url.to_owned());
+            let (status, body) = if url.contains("collaboration-lead") {
+                &self.collab
+            } else {
+                &self.activities
+            };
+            Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("unused".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("unused".to_owned())
+        }
+    }
+
+    fn collab_http(
+        collab: (u16, String),
+        activities: (u16, String),
+    ) -> (HttpCrmPort<CollabRec>, Arc<Mutex<Vec<String>>>) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let transport = CollabRec {
+            log: log.clone(),
+            collab,
+            activities,
+        };
+        (
+            HttpCrmPort::new("https://host.test", "acme", Vec::new(), transport),
+            log,
+        )
+    }
+
+    #[test]
+    fn http_activity_change_purchase_scope_mismatch_and_denied_fail_closed() {
+        let purchase = || {
+            serde_json::json!({
+                "newWork": false, "settleExisting": true, "history": true, "revision": "rev-1",
+            })
+        };
+        let collab = serde_json::json!({
+            "data": {"lead_id": "lead-1"},
+            "context": {},
+        })
+        .to_string();
+        let done = serde_json::json!({
+            "data": {"lead": {"id": "lead-1"}, "items": [{"id": "act-1"}], "purchase": purchase()},
+            "context": {},
+        })
+        .to_string();
+        let (port, log) = collab_http((200, collab.clone()), (200, done.clone()));
+        let found = run(port.get_activity_change_purchase("act-1"))
+            .expect("matching purchase")
+            .expect("found");
+        assert!(!found.new_work_allowed());
+        assert!(found.settle_allowed());
+        let calls = log.lock().expect("log lock").clone();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].contains("collaboration-lead?id=act-1"));
+        assert!(calls[1].contains("activities?leadId=lead-1"));
+        let extra = serde_json::json!({
+            "data": {"lead_id": "lead-1", "id": "act-9"},
+            "context": {},
+        })
+        .to_string();
+        let (port, log) = collab_http((200, extra), (200, done.clone()));
+        assert_eq!(
+            run(port.get_activity_change_purchase("act-1")),
+            Err(CrmError::Unavailable(
+                "missing lead_id in CRM collaboration response".to_owned()
+            ))
+        );
+        assert_eq!(log.lock().expect("log lock").len(), 1);
+        let lead_mismatch = serde_json::json!({
+            "data": {"lead": {"id": "lead-9"}, "items": [{"id": "act-1"}], "purchase": purchase()},
+            "context": {},
+        })
+        .to_string();
+        let (port, _) = collab_http((200, collab.clone()), (200, lead_mismatch));
+        assert!(matches!(
+            run(port.get_activity_change_purchase("act-1")),
+            Err(CrmError::Unavailable(_))
+        ));
+        let act_mismatch = serde_json::json!({
+            "data": {"lead": {"id": "lead-1"}, "items": [{"id": "act-9"}], "purchase": purchase()},
+            "context": {},
+        })
+        .to_string();
+        let (port, _) = collab_http((200, collab.clone()), (200, act_mismatch));
+        assert_eq!(
+            run(port.get_activity_change_purchase("act-1")),
+            Err(CrmError::Unavailable(
+                "missing activity in CRM activity response".to_owned()
+            ))
+        );
+        let (port, log) = collab_http(
+            (200, "{\"data\":null,\"context\":{}}".to_owned()),
+            (200, done),
+        );
+        assert_eq!(
+            run(port.get_activity_change_purchase("act-1")).expect("absent"),
+            None
+        );
+        assert_eq!(log.lock().expect("log lock").len(), 1);
+        let denied =
+            "{\"error\":{\"code\":\"CRM_PERMISSION_REQUIRED\",\"message\":\"denied\"}}".to_owned();
+        let (port, log) = collab_http((403, denied), (200, "{}".to_owned()));
+        assert_eq!(
+            run(port.get_activity_change_purchase("act-1")),
+            Err(CrmError::Denied("denied".to_owned()))
+        );
+        assert_eq!(log.lock().expect("log lock").len(), 1);
+    }
+
+    #[test]
+    fn http_get_activity_by_id_rejects_stale_lead_and_row_lead() {
+        let collab = serde_json::json!({
+            "data": {"lead_id": "lead-1"},
+            "context": {},
+        })
+        .to_string();
+        let workspace = |lead: &str, row_lead: &str| {
+            serde_json::json!({
+                "data": {
+                    "lead": {"id": lead},
+                    "items": [{
+                        "id": "act-1",
+                        "lead_id": row_lead,
+                        "activity_type": "call",
+                        "subject": "Call",
+                        "status": "open",
+                        "version": 2,
+                        "canComplete": true,
+                    }],
+                },
+                "context": {},
+            })
+            .to_string()
+        };
+        let (port, _) = collab_http(
+            (200, collab.clone()),
+            (200, workspace("lead-1", "lead-1")),
+        );
+        let found = run(port.get_activity("act-1"))
+            .expect("matching workspace")
+            .expect("found");
+        assert_eq!(found.id, "act-1");
+        let (port, _) = collab_http(
+            (200, collab.clone()),
+            (200, workspace("lead-9", "lead-1")),
+        );
+        assert_eq!(
+            run(port.get_activity("act-1")),
+            Err(CrmError::Unavailable(
+                "malformed activity workspace in CRM response".to_owned()
+            ))
+        );
+        let (port, _) = collab_http(
+            (200, collab.clone()),
+            (200, workspace("lead-9", "lead-1")),
+        );
+        assert_eq!(
+            run(port.get_activity_change_context("act-1")),
+            Err(CrmError::Unavailable(
+                "malformed activity workspace in CRM response".to_owned()
+            ))
+        );
+        let (port, _) = collab_http(
+            (200, collab),
+            (200, workspace("lead-1", "lead-9")),
+        );
+        assert_eq!(
+            run(port.get_activity("act-1")),
+            Err(CrmError::Unavailable(
+                "mismatched activity lead in CRM response".to_owned()
+            ))
+        );
+    }
+
+    #[test]
     fn company_id_defaults_to_none_and_http_reads_context() {
         assert_eq!(BarePort.company_id(), None);
         let (plain, _) = hist_http(Ok((200, "{}".to_owned())));
@@ -8297,11 +8793,19 @@ mod tests {
 
         fn post(
             &self,
-            _url: &str,
-            _headers: &[(String, String)],
+            url: &str,
+            headers: &[(String, String)],
             _body: &str,
         ) -> Result<TransportResponse, String> {
-            Err("unused".to_owned())
+            self.calls.lock().expect("hdr log lock").push((
+                "POST".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+            ));
+            Ok(TransportResponse {
+                status: 200,
+                body: self.body.clone(),
+            })
         }
 
         fn patch(
@@ -8375,9 +8879,265 @@ mod tests {
         .with_context_user("");
         run(port.list_work()).expect("work list passthrough");
         let calls = rec.calls();
+        assert_eq!(hdr_header(&calls[0].2, "x-erpx-context-user"), None);
+    }
+
+    #[test]
+    fn http_context_user_rejected_replacement_clears_prior_actor() {
+        let ctx = Context::new("co1", "asg1", 7, 3, None, None).expect("context");
+        let rec = HdrRec::new("[]");
+        let port = HttpCrmPort::new(
+            "https://host.test",
+            "acme",
+            vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+            rec.clone(),
+        )
+        .with_context_user("u-1")
+        .with_context(ctx.clone());
+        run(port.list_work()).expect("work list preserved");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(hdr_header(&calls[0].2, "x-erpx-context-user"), Some("u-1"));
+        let long = "a".repeat(257);
+        for rejected in ["", "bad\u{1}user", "bad\u{7f}user", "üsér", long.as_str()] {
+            let rec = HdrRec::new("[]");
+            let port = HttpCrmPort::new(
+                "https://host.test",
+                "acme",
+                vec![
+                    ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+                    ("authorization".to_owned(), "Bearer [REDACTED]".to_owned()),
+                ],
+                rec.clone(),
+            )
+            .with_context(ctx.clone())
+            .with_context_user("u-1")
+            .with_context_user(rejected);
+            run(port.list_work()).expect("work list");
+            let calls = rec.calls();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(
+                calls[0]
+                    .2
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                    .count(),
+                0
+            );
+            assert_eq!(hdr_header(&calls[0].2, "x-erpx-context-user"), None);
+            assert_eq!(
+                hdr_header(&calls[0].2, "authorization"),
+                Some("Bearer [REDACTED]")
+            );
+            let extra = vec![(
+                "x-erpx-context-user".to_owned(),
+                "stale-extra".to_owned(),
+            )];
+            port.post("/leads", "{}", &extra).expect("post");
+            let calls = rec.calls();
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls[1].0, "POST");
+            assert_eq!(
+                calls[1]
+                    .2
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                    .count(),
+                0
+            );
+            assert_eq!(hdr_header(&calls[1].2, "x-erpx-context-user"), None);
+            assert_eq!(
+                hdr_header(&calls[1].2, "authorization"),
+                Some("Bearer [REDACTED]")
+            );
+        }
+    }
+
+    #[test]
+    fn http_stale_context_record_never_reaches_transport_on_get_or_post() {
+        let ctx = Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None)
+            .expect("context");
+        let stale_base: Vec<(String, String)> = [
+            ("x-erpx-context-record", "stale-base"),
+            ("X-ERPX-CONTEXT-RECORD", "stale-base-2"),
+            ("authorization", "Bearer [REDACTED]"),
+        ]
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+        let count = |sent: &[(String, String)], name: &str| {
+            sent.iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .count()
+        };
+        let rec = HdrRec::new("[]");
+        let port = HttpCrmPort::new("https://host.test", "acme", stale_base.clone(), rec.clone())
+            .with_context(ctx.clone())
+            .with_context_user("u-1");
+        run(port.list_work()).expect("work list");
+        let sent = rec.calls()[0].2.clone();
+        assert_eq!(count(&sent, "x-erpx-context-record"), 0);
+        assert_eq!(hdr_header(&sent, "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(count(&sent, "x-erpx-context-user"), 1);
+        assert_eq!(hdr_header(&sent, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(count(&sent, "x-erpx-context-company"), 1);
+        let rec = HdrRec::new("{}");
+        let port = HttpCrmPort::new("https://host.test", "acme", stale_base, rec.clone())
+            .with_context(ctx)
+            .with_context_user("u-1");
+        let extra: Vec<(String, String)> = [
+            ("x-erpx-context-record", "stale-extra"),
+            ("X-ERPX-CONTEXT-RECORD", "stale-extra-2"),
+            ("x-erpx-context-user", "stale-user"),
+            ("x-erpx-context-module", "stale-module"),
+            ("idempotency-key", "key-1"),
+        ]
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+        port.post("/leads", "{}", &extra).expect("post");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        let sent = calls[0].2.clone();
+        assert_eq!(count(&sent, "x-erpx-context-record"), 0);
+        assert_eq!(hdr_header(&sent, "x-erpx-context-record"), None);
+        assert_eq!(hdr_header(&sent, "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(count(&sent, "x-erpx-context-user"), 1);
+        assert_eq!(hdr_header(&sent, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(count(&sent, "x-erpx-context-company"), 1);
+        assert_eq!(hdr_header(&sent, "x-erpx-context-module"), None);
+        assert_eq!(hdr_header(&sent, "idempotency-key"), Some("key-1"));
+        assert_eq!(hdr_header(&sent, "content-type"), Some("application/json"));
+        assert_eq!(count(&sent, "content-type"), 1);
+        assert_eq!(hdr_header(&sent, "authorization"), Some("Bearer [REDACTED]"));
+    }
+
+    #[test]
+    fn http_post_extra_scope_headers_never_reach_transport() {
+        let ctx = Context::new(
+            "co1",
+            "asg1",
+            7,
+            3,
+            Some("bkk".to_owned()),
+            Some("dept".to_owned()),
+        )
+        .expect("context");
+        let rec = HdrRec::new("{}");
+        let port = HttpCrmPort::new("https://host.test", "acme", Vec::new(), rec.clone())
+            .with_context(ctx)
+            .with_context_user("u-1");
+        let extra: Vec<(String, String)> = [
+            ("x-erpx-context-company", "stale-co"),
+            ("X-ERPX-CONTEXT-ASSIGNMENT", "stale-asg"),
+            ("x-erpx-context-revision", "99"),
+            ("x-erpx-context-assignment-version", "99"),
+            ("x-erpx-workspace-branch", "stale-branch"),
+            ("x-erpx-workspace-department", "stale-dept"),
+            ("idempotency-key", "key-1"),
+        ]
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+        port.post("/leads", "{}", &extra).expect("post");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        let sent = calls[0].2.clone();
+        let count = |name: &str| {
+            sent.iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .count()
+        };
+        assert_eq!(hdr_header(&sent, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(count("x-erpx-context-company"), 1);
         assert_eq!(
-            hdr_header(&calls[0].2, "x-erpx-context-user"),
-            Some("stale-user")
+            hdr_header(&sent, "x-erpx-context-assignment"),
+            Some("asg1")
         );
+        assert_eq!(count("x-erpx-context-assignment"), 1);
+        assert_eq!(hdr_header(&sent, "x-erpx-context-revision"), Some("7"));
+        assert_eq!(count("x-erpx-context-revision"), 1);
+        assert_eq!(
+            hdr_header(&sent, "x-erpx-context-assignment-version"),
+            Some("3")
+        );
+        assert_eq!(count("x-erpx-context-assignment-version"), 1);
+        assert_eq!(hdr_header(&sent, "x-erpx-workspace-branch"), Some("bkk"));
+        assert_eq!(count("x-erpx-workspace-branch"), 1);
+        assert_eq!(
+            hdr_header(&sent, "x-erpx-workspace-department"),
+            Some("dept")
+        );
+        assert_eq!(count("x-erpx-workspace-department"), 1);
+        assert_eq!(hdr_header(&sent, "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(count("x-erpx-context-user"), 1);
+        assert_eq!(hdr_header(&sent, "idempotency-key"), Some("key-1"));
+    }
+
+    #[test]
+    fn http_stale_authority_headers_never_reach_transport() {
+        let stale: Vec<(String, String)> = [
+            ("x-erpx-context-company", "stale-co"),
+            ("x-erpx-context-assignment", "stale-asg"),
+            ("x-erpx-context-revision", "99"),
+            ("x-erpx-context-assignment-version", "99"),
+            ("x-erpx-workspace-branch", "stale-branch"),
+            ("x-erpx-workspace-department", "stale-dept"),
+            ("x-erpx-context-module", "stale-module"),
+            ("x-erpx-context-destination", "stale-dest"),
+            ("x-erpx-context-proof", "stale-proof"),
+            ("x-erpx-requested-company", "stale-req"),
+            ("x-erpx-context-user", "stale-user"),
+            ("X-ERPX-CONTEXT-COMPANY", "stale-co-2"),
+            ("authorization", "Bearer token-1"),
+            ("host", "acme.jesadakorn.com"),
+        ]
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+        let rec = HdrRec::new("[]");
+        let port = HttpCrmPort::new("https://host.test", "acme", stale.clone(), rec.clone());
+        run(port.list_work()).expect("work list scoped");
+        let sent = rec.calls()[0].2.clone();
+        for name in [
+            "x-erpx-context-company",
+            "x-erpx-context-assignment",
+            "x-erpx-context-revision",
+            "x-erpx-context-assignment-version",
+            "x-erpx-workspace-branch",
+            "x-erpx-workspace-department",
+            "x-erpx-context-module",
+            "x-erpx-context-destination",
+            "x-erpx-context-proof",
+            "x-erpx-requested-company",
+            "x-erpx-context-user",
+        ] {
+            assert_eq!(hdr_header(&sent, name), None, "{name}");
+        }
+        assert_eq!(hdr_header(&sent, "authorization"), Some("Bearer token-1"));
+        assert_eq!(hdr_header(&sent, "host"), Some("acme.jesadakorn.com"));
+        let ctx = Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None)
+            .expect("context");
+        let rec = HdrRec::new("[]");
+        let port = HttpCrmPort::new("https://host.test", "acme", stale, rec.clone())
+            .with_context(ctx);
+        run(port.list_work()).expect("work list stamped");
+        let sent = rec.calls()[0].2.clone();
+        let count = |name: &str| {
+            sent.iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .count()
+        };
+        assert_eq!(hdr_header(&sent, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(count("x-erpx-context-company"), 1);
+        assert_eq!(hdr_header(&sent, "x-erpx-workspace-branch"), Some("bkk"));
+        assert_eq!(count("x-erpx-workspace-branch"), 1);
+        assert_eq!(hdr_header(&sent, "x-erpx-workspace-department"), None);
+        assert_eq!(hdr_header(&sent, "x-erpx-context-user"), None);
+        assert_eq!(hdr_header(&sent, "x-erpx-context-module"), None);
+        assert_eq!(hdr_header(&sent, "x-erpx-context-proof"), None);
+        assert_eq!(hdr_header(&sent, "x-erpx-requested-company"), None);
+        assert_eq!(hdr_header(&sent, "authorization"), Some("Bearer token-1"));
     }
 }

@@ -2,12 +2,13 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
+use dioxus::prelude::*;
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_learn_product_ui::port::{
     Assignment, AssignmentAction, AssignmentChange, AssignmentDetail, AssignmentPage,
     AssignmentRequest, BenefitConsumption, CertificateRevocation, Course, CourseAction,
     CourseChange, CoursePage, CourseRequest, DocumentLink, DocumentPage, DocumentSet,
-    EligibilityQuery, ExecutiveMetricKind,
+    EligibilityQuery, EvidenceCursor, EvidenceQuery, EvidenceSearchQuery, ExecutiveMetricKind,
     ExecutiveMetricQuery, Fut, HttpLearnPort, LearnError, LearnPort, MetricBreakdown, MetricPage,
     MetricRow, WorkerAccount, WorkerDepartment, WorkerEngagement, WorkerNamed,
     WorkerPersonOption, WorkerPlacementRequest, WorkerPosition, WorkerPrepare, WorkerPreview,
@@ -17,14 +18,16 @@ use erpx_learn_product_ui::screens::{
     can_read_certificate_documents, can_read_course_documents, document_lines, size_text,
 };
 use erpx_learn_product_ui::screens::{
-    ChangeDraft, ConsumeDraft, CourseChangeDraft, CourseCreateDraft, EnrollDraft, RevokeDraft,
-    WorkerCancelDraft, WorkerForm, WorkerMode, WorkerPrepareDraft, WorkerSubmitDraft, actions_for,
-    assignment_rows, attachment_ids_of, can_cancel_worker, can_link, can_prepare, can_preview_worker,
-    can_submit_worker, course_rows, day_ms, dur_text, effective_at_ms, effective_pick, error_line,
-    metric_lines, plan_cancel, plan_draft, plan_metric, plan_prepare, plan_submit, readiness_text,
-    replay_held, retryable, review_selection, same_company, score_text, worker_create_ok,
-    worker_modes_for, worker_placement_request as placement_request_of, worker_preview_state,
-    worker_selection_changed, worker_source_of,
+    ChangeDraft, ConsumeDraft, CourseChangeDraft, CourseCreateDraft, EnrollDraft, LearnAssignmentDraft,
+    LearnCourseDraft, RevokeDraft, WorkerCancelDraft, WorkerForm, WorkerMode, WorkerPrepareDraft,
+    WorkerSubmitDraft, AssignmentRecordSection, actions_for, assignment_rows, attachment_ids_of, can_cancel_worker, can_link,
+    can_prepare, can_preview_worker, can_submit_worker, course_rows, day_ms, dur_text, effective_at_ms,
+    effective_pick, error_line, filter_courses, learn_assignment_dirty, learn_course_dirty, metric_lines,
+    View, learn_scope, plan_cancel, plan_draft, plan_metric, plan_prepare, plan_submit,
+    readiness_text, record_section, replay_held, retryable, review_selection, same_company,
+    score_text, scoped_view, search_assignments, settle_scope,
+    worker_create_ok, worker_modes_for, worker_placement_request as placement_request_of,
+    worker_preview_state, worker_selection_changed, worker_source_of,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -562,6 +565,109 @@ fn forged_company_stamp_is_replaced_by_signed_in_context() {
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_signed_in_stamps(&calls[0].2);
+}
+
+#[test]
+fn http_window_switch_sends_only_selected_company_branch_and_role() {
+    let rec = Rec::new(200, WS_BODY);
+    let win_a = HttpLearnPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        forged_headers(),
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let win_b = HttpLearnPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        forged_headers(),
+        rec.clone(),
+    )
+    .with_context(
+        Context::new(
+            "co2",
+            "asg2",
+            9,
+            5,
+            Some("sin".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("window b context"),
+    );
+    assert_eq!(
+        run(win_a.list_courses()).expect("window a page").items.len(),
+        2
+    );
+    assert_eq!(
+        run(win_b.list_courses()).expect("window b page").items.len(),
+        2
+    );
+    let invalid = HttpLearnPort::new(
+        "http://127.0.0.1:4100",
+        "",
+        forged_headers(),
+        rec.clone(),
+    )
+    .with_context(
+        Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None)
+            .expect("invalid window context"),
+    );
+    assert_eq!(
+        run(invalid.list_courses()).expect_err("empty holding slug must fail"),
+        LearnError::Invalid("holding slug is required".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 2);
+    assert!(Context::new("co2", "asg2", 9, 0, None, None).is_none());
+    assert!(Context::new("co2", "asg2", 9, 5, Some("Bad Branch".to_owned()), None).is_none());
+    assert!(Context::new("", "asg2", 9, 5, None, None).is_none());
+    assert_eq!(rec.calls().len(), 2);
+    assert_eq!(
+        run(win_a.list_courses()).expect("window a revisit").items.len(),
+        2
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 3);
+    for (call, company, assignment, revision, version, branch, department) in [
+        (&calls[0], "co1", "asg1", "7", "3", Some("bkk"), None),
+        (&calls[1], "co2", "asg2", "9", "5", Some("sin"), Some("ops")),
+        (&calls[2], "co1", "asg1", "7", "3", Some("bkk"), None),
+    ] {
+        assert_eq!(call.0, "GET");
+        assert_eq!(
+            call.1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/learning/workspace"
+        );
+        assert_eq!(header(&call.2, "x-erpx-context-company"), Some(company));
+        assert_eq!(
+            header(&call.2, "x-erpx-context-assignment"),
+            Some(assignment)
+        );
+        assert_eq!(header(&call.2, "x-erpx-context-revision"), Some(revision));
+        assert_eq!(
+            header(&call.2, "x-erpx-context-assignment-version"),
+            Some(version)
+        );
+        assert_eq!(header(&call.2, "x-erpx-workspace-branch"), branch);
+        assert_eq!(header(&call.2, "x-erpx-workspace-department"), department);
+        for (_, value) in &call.2 {
+            assert!(!matches!(
+                value.as_str(),
+                "null" | "branch-evil" | "department-evil" | "crm" | "evil" | "forged"
+            ));
+        }
+        for name in STAMP_NAMES {
+            let want = match name {
+                "x-erpx-context-company"
+                | "x-erpx-context-assignment"
+                | "x-erpx-context-revision"
+                | "x-erpx-context-assignment-version" => 1,
+                "x-erpx-workspace-branch" => usize::from(branch.is_some()),
+                "x-erpx-workspace-department" => usize::from(department.is_some()),
+                _ => 0,
+            };
+            assert_eq!(stamp_values(&call.2, name).len(), want, "{name}");
+        }
+    }
 }
 
 #[test]
@@ -1715,6 +1821,84 @@ fn http_executive_metric_denied_transport_and_malformed() {
         err,
         LearnError::Unavailable("malformed learning metric response".to_owned())
     );
+}
+
+#[test]
+fn http_evidence_search_scope_and_detail_identity() {
+    let completions = EvidenceSearchQuery {
+        kind: ExecutiveMetricKind::Completions,
+        query: " saf ".to_owned(),
+        from_ms: Some(1_700_000_000_000),
+        to_ms: Some(1_700_000_002_000),
+        limit: 25,
+        cursor: None,
+    };
+    let valid = r#"{"rows":[{"id":"evt-screen-1","assignment_id":"a1","event_version":2,"status":"completed","created_at":1700000001000,"course_title":"Safety"}]}"#;
+    let rec = Rec::posting(200, valid);
+    let port = http(rec.clone());
+    let rows = run(port.search_evidence(&completions)).expect("in-scope completions");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "evt-screen-1");
+    assert_eq!(rows[0].created_at, Some(1_700_000_001_000));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/learning/evidence-search"
+    );
+    assert!(calls[0].0.contains(r#""kind":"learning-completions""#));
+    assert!(calls[0].0.contains(r#""query":"saf""#));
+    assert!(calls[0].0.contains(r#""limit":25"#));
+    assert!(calls[0].0.contains(r#""from":1700000000000"#));
+    assert!(calls[0].0.contains(r#""toExclusive":1700000002000"#));
+    assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let at_bound = r#"{"rows":[{"id":"evt-screen-2","assignment_id":"a1","event_version":2,"status":"completed","created_at":1700000002000,"course_title":"Safety"}]}"#;
+    let port = http(Rec::posting(200, at_bound));
+    let err =
+        run(port.search_evidence(&completions)).expect_err("row at exclusive bound must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("malformed learning evidence response".to_owned())
+    );
+    let overdue = EvidenceSearchQuery {
+        kind: ExecutiveMetricKind::OverdueRequired,
+        query: String::new(),
+        from_ms: None,
+        to_ms: None,
+        limit: 25,
+        cursor: Some(EvidenceCursor {
+            created_at: None,
+            due_date: Some("2026-11-20".to_owned()),
+            id: "a-screen-0".to_owned(),
+        }),
+    };
+    let before_cursor = r#"{"rows":[{"id":"a-screen-1","version":3,"status":"assigned","due_date":"2026-11-19","updated_at":1700000000000,"course_title":"Safety","required_for":"Staff"}]}"#;
+    let port = http(Rec::posting(200, before_cursor));
+    let err = run(port.search_evidence(&overdue)).expect_err("row before cursor must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("malformed learning evidence response".to_owned())
+    );
+    let detail = EvidenceQuery {
+        kind: ExecutiveMetricKind::Completions,
+        id: "evt-screen-9".to_owned(),
+        from_ms: Some(1_700_000_000_000),
+        to_ms: Some(1_700_000_002_000),
+    };
+    let mismatched = r#"{"row":{"id":"evt-screen-8","assignment_id":"a1","event_version":2,"status":"completed","created_at":1700000001000,"course_title":"Safety"}}"#;
+    let port = http(Rec::posting(200, mismatched));
+    let err = run(port.get_evidence(&detail)).expect_err("mismatched detail id must fail");
+    assert_eq!(
+        err,
+        LearnError::Unavailable("evidence id mismatch".to_owned())
+    );
+    let matched = r#"{"row":{"id":"evt-screen-9","assignment_id":"a1","event_version":2,"status":"completed","created_at":1700000001000,"course_title":"Safety"}}"#;
+    let port = http(Rec::posting(200, matched));
+    let row = run(port.get_evidence(&detail))
+        .expect("matching detail")
+        .expect("row present");
+    assert_eq!(row.id, "evt-screen-9");
 }
 
 #[test]
@@ -4586,4 +4770,481 @@ fn document_page_without_links_has_no_lines() {
     );
     let empty = DocumentPage { items: Vec::new() };
     assert!(document_lines(&empty).is_empty());
+}
+
+#[test]
+fn record_section_only_resolves_absent_empty_or_exact_overview() {
+    assert_eq!(record_section(None), Some("overview"));
+    assert_eq!(record_section(Some("")), Some("overview"));
+    assert_eq!(record_section(Some("overview")), Some("overview"));
+    for denied in [
+        "courses",
+        "assignments",
+        "mine",
+        "settings",
+        "learners",
+        "home",
+        "documents",
+        "profile",
+        "OVERVIEW",
+        "overview ",
+        "overview\t",
+        "overview/",
+        "/overview",
+        "overview/extra",
+        "../overview",
+        "..",
+        ".",
+        "overview?tab=history",
+        "overview#top",
+        "%6fverview",
+        "overview%2fextra",
+        "\u{043e}verview",
+    ] {
+        assert_eq!(record_section(Some(denied)), None, "{denied:?}");
+    }
+}
+
+#[test]
+fn http_document_href_is_holding_scoped_and_escapes_delimiters() {
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    assert_eq!(
+        port.document_href("link-9", true),
+        Some(
+            "http://127.0.0.1:4100/api/v1/holdings/acme/attachment-links/link-9/content?variant=preview"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        port.document_href("link-9", false),
+        Some(
+            "http://127.0.0.1:4100/api/v1/holdings/acme/attachment-links/link-9/content?variant=original"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        port.document_href("a?b#c%d&e=f+g", true),
+        Some(
+            "http://127.0.0.1:4100/api/v1/holdings/acme/attachment-links/a%3Fb%23c%25d%26e%3Df%2Bg/content?variant=preview"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        port.document_href("café-1", true),
+        Some(
+            "http://127.0.0.1:4100/api/v1/holdings/acme/attachment-links/caf%C3%A9-1/content?variant=preview"
+                .to_owned()
+        )
+    );
+    let foreign = HttpLearnPort::new(
+        "http://127.0.0.1:4100",
+        "northstar",
+        Vec::new(),
+        Rec::new(200, "{}"),
+    );
+    assert_eq!(
+        foreign.document_href("link-9", false),
+        Some(
+            "http://127.0.0.1:4100/api/v1/holdings/northstar/attachment-links/link-9/content?variant=original"
+                .to_owned()
+        )
+    );
+    for denied in ["a\nb", "a\rb"] {
+        assert_eq!(port.document_href(denied, true), None, "{denied:?}");
+        assert_eq!(port.document_href(denied, false), None, "{denied:?}");
+    }
+    assert_eq!(
+        port.document_href(&"\u{1F600}".repeat(100), true),
+        Some(format!(
+            "http://127.0.0.1:4100/api/v1/holdings/acme/attachment-links/{}/content?variant=preview",
+            "%F0%9F%98%80".repeat(100)
+        ))
+    );
+    assert_eq!(port.document_href(&"\u{1F600}".repeat(101), true), None);
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn course_and_assignment_dirty_restore_to_clean_when_reverted() {
+    let course_base = LearnCourseDraft::default();
+    let mut course = course_base.clone();
+    course.enroll_learner = "p9".to_owned();
+    course.enroll_due = "2026-03-01".to_owned();
+    course.enroll_reason = "Sprint goals".to_owned();
+    course.review_pick = CourseAction::Reject;
+    course.review_reason = "Needs sources".to_owned();
+    course.doc_picked = true;
+    assert!(learn_course_dirty(&course, &course_base, false));
+    course.enroll_learner = course_base.enroll_learner.clone();
+    course.enroll_due = course_base.enroll_due.clone();
+    course.enroll_reason = course_base.enroll_reason.clone();
+    course.review_pick = course_base.review_pick;
+    course.review_reason = course_base.review_reason.clone();
+    course.doc_picked = course_base.doc_picked;
+    assert!(!learn_course_dirty(&course, &course_base, false));
+    assert!(learn_course_dirty(&course, &course_base, true));
+    let assignment_base = LearnAssignmentDraft::default();
+    let mut assignment = assignment_base.clone();
+    assignment.action = AssignmentAction::Complete;
+    assignment.attendance = "absent".to_owned();
+    assignment.score = "8500".to_owned();
+    assignment.evidence = "sheet-2".to_owned();
+    assignment.reason = "Redo lab".to_owned();
+    assignment.attach = "f9".to_owned();
+    assignment.cert_from = "2026-01-01".to_owned();
+    assignment.cert_until = "2027-01-01".to_owned();
+    assignment.revoke_reason = "Wrong issue".to_owned();
+    assignment.benefit_date = "2026-02-02".to_owned();
+    assignment.benefit_election = "course".to_owned();
+    assignment.doc_picked = true;
+    assignment.course_doc_picked = true;
+    assert!(learn_assignment_dirty(
+        &assignment,
+        &assignment_base,
+        false
+    ));
+    assignment.action = assignment_base.action;
+    assignment.attendance = assignment_base.attendance.clone();
+    assignment.score = assignment_base.score.clone();
+    assignment.evidence = assignment_base.evidence.clone();
+    assignment.reason = assignment_base.reason.clone();
+    assignment.attach = assignment_base.attach.clone();
+    assignment.cert_from = assignment_base.cert_from.clone();
+    assignment.cert_until = assignment_base.cert_until.clone();
+    assignment.revoke_reason = assignment_base.revoke_reason.clone();
+    assignment.benefit_date = assignment_base.benefit_date.clone();
+    assignment.benefit_election = assignment_base.benefit_election.clone();
+    assignment.doc_picked = assignment_base.doc_picked;
+    assignment.course_doc_picked = assignment_base.course_doc_picked;
+    assert!(!learn_assignment_dirty(
+        &assignment,
+        &assignment_base,
+        false
+    ));
+    assert!(learn_assignment_dirty(&assignment, &assignment_base, true));
+}
+
+#[test]
+fn list_rows_carry_record_ids_for_navigation() {
+    let mock = Mock::sample();
+    let courses = run(mock.list_courses()).expect("course page");
+    let course_ids: Vec<String> = course_rows(&courses)
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(course_ids, vec!["c1".to_owned(), "c2".to_owned()]);
+    let assignments = run(mock.list_assignments()).expect("assignment page");
+    let assignment_ids: Vec<String> = assignment_rows(&assignments)
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(assignment_ids, vec!["a1".to_owned(), "a2".to_owned()]);
+    let narrowed_courses: Vec<String> = course_rows(&CoursePage {
+        items: filter_courses(&courses.items, "privacy"),
+    })
+    .into_iter()
+    .map(|row| row.id)
+    .collect();
+    assert_eq!(narrowed_courses, vec!["c2".to_owned()]);
+    let narrowed_assignments: Vec<String> = assignment_rows(&AssignmentPage {
+        items: search_assignments(&assignments.items, "mali"),
+    })
+    .into_iter()
+    .map(|row| row.id)
+    .collect();
+    assert_eq!(narrowed_assignments, vec!["a2".to_owned()]);
+}
+
+#[test]
+fn course_record_scope_tag_hides_wrong_holding_id_and_port_results() {
+    let mock = Mock::sample();
+    let course = run(mock.get_course("c1"))
+        .expect("course read")
+        .expect("c1 present");
+    let port: Arc<dyn LearnPort> = Arc::new(Mock::sample());
+    let scope_now = learn_scope(&port, "acme", "c1");
+    assert_eq!(learn_scope(&port, "acme", "c1"), scope_now);
+    let other_port: Arc<dyn LearnPort> = Arc::new(Mock::sample());
+    for wrong in [
+        learn_scope(&port, "northstar", "c1"),
+        learn_scope(&port, "acme", "c2"),
+        learn_scope(&other_port, "acme", "c1"),
+    ] {
+        assert_ne!(wrong, scope_now);
+        let tagged = (wrong.clone(), Ok(course.clone()));
+        match scoped_view(Some(&tagged), &scope_now) {
+            View::Ready(shown) => panic!("wrong-scope course exposed: {}", shown.title),
+            View::Fail(_) => panic!("wrong-scope result surfaced as failure"),
+            View::Wait => {}
+        }
+        let tagged_err: (String, Result<Course, LearnError>) =
+            (wrong, Err(LearnError::Unauthorized));
+        match scoped_view(Some(&tagged_err), &scope_now) {
+            View::Wait => {}
+            _ => panic!("wrong-scope error exposed"),
+        }
+    }
+    let current = (scope_now.clone(), Ok(course.clone()));
+    match scoped_view(Some(&current), &scope_now) {
+        View::Ready(shown) => {
+            assert_eq!(shown.id, "c1");
+            assert_eq!(shown.title, "Safety basics");
+            assert_eq!(shown.description, "Shop floor safety");
+        }
+        _ => panic!("current-scope course must render"),
+    }
+    let current_err: (String, Result<Course, LearnError>) =
+        (scope_now.clone(), Err(LearnError::Unauthorized));
+    match scoped_view(Some(&current_err), &scope_now) {
+        View::Fail(error) => assert_eq!(*error, LearnError::Unauthorized),
+        _ => panic!("current-scope error must surface"),
+    }
+}
+
+#[test]
+fn course_record_stale_fetch_never_settles_but_current_scope_settles() {
+    let mock = Mock::sample();
+    let course = run(mock.get_course("c1"))
+        .expect("course read")
+        .expect("c1 present");
+    let port: Arc<dyn LearnPort> = Arc::new(Mock::sample());
+    let scope_now = learn_scope(&port, "acme", "c1");
+    let fetched = scope_now.clone();
+    let stale_now = learn_scope(&port, "acme", "c2");
+    let mut stale = Box::pin(settle_scope(
+        move || stale_now.clone(),
+        fetched.clone(),
+        Ok::<Option<Course>, LearnError>(Some(course.clone())),
+    ));
+    let waker = Waker::noop();
+    let mut cx = TaskContext::from_waker(&waker);
+    assert!(matches!(stale.as_mut().poll(&mut cx), Poll::Pending));
+    let settled_now = scope_now.clone();
+    let (tag, out) = run(settle_scope(
+        move || settled_now,
+        fetched,
+        Ok::<Option<Course>, LearnError>(Some(course.clone())),
+    ));
+    assert_eq!(tag, scope_now);
+    assert_eq!(
+        out.expect("settled course").expect("course present").title,
+        "Safety basics"
+    );
+}
+
+#[derive(Clone, Default)]
+struct CountingDetailPort {
+    detail_ids: Arc<Mutex<Vec<String>>>,
+    total: Arc<Mutex<usize>>,
+}
+
+impl CountingDetailPort {
+    fn tick(&self) {
+        *self.total.lock().expect("total lock") += 1;
+    }
+
+    fn detail_ids(&self) -> Vec<String> {
+        self.detail_ids.lock().expect("detail ids lock").clone()
+    }
+
+    fn total(&self) -> usize {
+        *self.total.lock().expect("total lock")
+    }
+}
+
+impl LearnPort for CountingDetailPort {
+    fn list_courses<'a>(&'a self) -> Fut<'a, CoursePage> {
+        self.tick();
+        Box::pin(async move { Ok(CoursePage { items: Vec::new() }) })
+    }
+
+    fn get_course<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Course>> {
+        self.tick();
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn list_assignments<'a>(&'a self) -> Fut<'a, AssignmentPage> {
+        self.tick();
+        Box::pin(async move { Ok(AssignmentPage { items: Vec::new() }) })
+    }
+
+    fn get_assignment<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Assignment>> {
+        self.tick();
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn get_assignment_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<AssignmentDetail>> {
+        self.tick();
+        self.detail_ids
+            .lock()
+            .expect("detail ids lock")
+            .push(id.to_owned());
+        let mut found = detail("in_progress", "p1", "p1", true, true, false);
+        found.assignment.id = id.to_owned();
+        found.attendance = "attended-private".to_owned();
+        found.result_evidence = "evidence-private-42".to_owned();
+        found.completion_reason = "reason-private-42".to_owned();
+        Box::pin(async move { Ok(Some(found)) })
+    }
+}
+
+#[derive(Clone)]
+struct AssignSectionPort(Arc<dyn LearnPort>);
+
+impl PartialEq for AssignSectionPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone, PartialEq, Props)]
+struct AssignSectionProps {
+    port: AssignSectionPort,
+    holding_slug: String,
+    id: String,
+    section: Option<String>,
+}
+
+fn assign_section_root(props: AssignSectionProps) -> Element {
+    AssignmentRecordSection(props.port.0, props.holding_slug, props.id, props.section)
+}
+
+fn render_assign_section(port: CountingDetailPort, section: Option<String>) -> Vec<String> {
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+    fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    out.push(value.clone());
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => out.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+    let mut dom = VirtualDom::new_with_props(
+        assign_section_root,
+        AssignSectionProps {
+            port: AssignSectionPort(Arc::new(port)),
+            holding_slug: "acme".to_owned(),
+            id: "a1".to_owned(),
+            section,
+        },
+    );
+    let mut out = Vec::new();
+    collect(&mut out, &dom.rebuild_to_vec());
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect(&mut out, &mutations);
+        if done {
+            break;
+        }
+    }
+    out
+}
+
+#[test]
+fn assignment_record_section_invalid_never_fetches_detail_valid_scope_settles() {
+    fn has(texts: &[String], needle: &str) -> bool {
+        texts.iter().any(|text| text.contains(needle))
+    }
+    for denied in [
+        "documents",
+        "history",
+        "../overview",
+        "OVERVIEW",
+        "overview/extra",
+        "overview?tab=history",
+    ] {
+        assert_eq!(record_section(Some(denied)), None, "{denied:?}");
+        let counter = CountingDetailPort::default();
+        let texts = render_assign_section(counter.clone(), Some(denied.to_owned()));
+        assert!(has(&texts, "Assignment not found"), "{denied:?}: {texts:?}");
+        assert!(!has(&texts, "evidence-private-42"), "{denied:?}");
+        assert!(!has(&texts, "Safety basics"), "{denied:?}");
+        assert!(counter.detail_ids().is_empty(), "{denied:?}");
+        assert_eq!(counter.total(), 0, "{denied:?}");
+    }
+    for valid in [None, Some(""), Some("overview")] {
+        assert_eq!(record_section(valid), Some("overview"));
+        let counter = CountingDetailPort::default();
+        let texts = render_assign_section(counter.clone(), valid.map(str::to_owned));
+        assert!(has(&texts, "Safety basics"), "{valid:?}: {texts:?}");
+        assert!(has(&texts, "evidence-private-42"), "{valid:?}");
+        assert!(!has(&texts, "Assignment not found"), "{valid:?}");
+        let ids = counter.detail_ids();
+        assert!(!ids.is_empty(), "{valid:?}");
+        assert!(ids.iter().all(|id| id == "a1"), "{valid:?}: {ids:?}");
+    }
+    let mut private = detail("in_progress", "p1", "p1", true, true, false);
+    private.attendance = "attended-private".to_owned();
+    private.result_evidence = "evidence-private-42".to_owned();
+    let port: Arc<dyn LearnPort> = Arc::new(CountingDetailPort::default());
+    let scope_now = learn_scope(&port, "acme", "a1");
+    let other_port: Arc<dyn LearnPort> = Arc::new(CountingDetailPort::default());
+    for wrong in [
+        learn_scope(&port, "northstar", "a1"),
+        learn_scope(&port, "acme", "a2"),
+        learn_scope(&other_port, "acme", "a1"),
+    ] {
+        assert_ne!(wrong, scope_now);
+        let tagged = (wrong.clone(), Ok(private.clone()));
+        match scoped_view(Some(&tagged), &scope_now) {
+            View::Ready(shown) => {
+                panic!("wrong-scope detail exposed: {}", shown.result_evidence)
+            }
+            View::Fail(_) => panic!("wrong-scope result surfaced as failure"),
+            View::Wait => {}
+        }
+        let tagged_err: (String, Result<AssignmentDetail, LearnError>) =
+            (wrong, Err(LearnError::Unauthorized));
+        match scoped_view(Some(&tagged_err), &scope_now) {
+            View::Wait => {}
+            _ => panic!("wrong-scope error exposed"),
+        }
+    }
+    let current = (scope_now.clone(), Ok(private.clone()));
+    match scoped_view(Some(&current), &scope_now) {
+        View::Ready(shown) => {
+            assert_eq!(shown.assignment.id, "a1");
+            assert_eq!(shown.result_evidence, "evidence-private-42");
+            assert_eq!(shown.attendance, "attended-private");
+        }
+        _ => panic!("current-scope detail must render"),
+    }
+    let current_err: (String, Result<AssignmentDetail, LearnError>) =
+        (scope_now.clone(), Err(LearnError::Unauthorized));
+    match scoped_view(Some(&current_err), &scope_now) {
+        View::Fail(error) => assert_eq!(*error, LearnError::Unauthorized),
+        _ => panic!("current-scope error must surface"),
+    }
+    let fetched = scope_now.clone();
+    let stale_now = learn_scope(&port, "acme", "a2");
+    let mut stale = Box::pin(settle_scope(
+        move || stale_now.clone(),
+        fetched.clone(),
+        Ok::<Option<AssignmentDetail>, LearnError>(Some(private.clone())),
+    ));
+    let waker = Waker::noop();
+    let mut cx = TaskContext::from_waker(&waker);
+    assert!(matches!(stale.as_mut().poll(&mut cx), Poll::Pending));
+    let settled_now = scope_now.clone();
+    let (tag, out) = run(settle_scope(
+        move || settled_now,
+        fetched,
+        Ok::<Option<AssignmentDetail>, LearnError>(Some(private)),
+    ));
+    assert_eq!(tag, scope_now);
+    assert_eq!(
+        out.expect("settled detail")
+            .expect("detail present")
+            .result_evidence,
+        "evidence-private-42"
+    );
 }

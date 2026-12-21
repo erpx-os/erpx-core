@@ -1676,6 +1676,12 @@ fn origin_of_base(base: &str) -> Option<String> {
 
 fn map_status(status: u16, body: &str) -> ProjectsError {
     let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
+    if matches!(
+        error_code(body).as_deref(),
+        Some("SESSION_EXPIRED" | "UNAUTHENTICATED")
+    ) {
+        return ProjectsError::Unauthorized;
+    }
     match status {
         401 => ProjectsError::Unauthorized,
         403 => ProjectsError::Forbidden(message),
@@ -2060,7 +2066,7 @@ fn attachment_set_of(row: &Value) -> Result<AttachmentSet, ProjectsError> {
     if expected < 1
         || policy < 1
         || required < 0
-        || max_files < 0
+        || max_files < 1
         || created_at < 0
         || updated_at < 0
     {
@@ -4480,7 +4486,7 @@ fn reserve_receipt_of(
         escape(&upload_id)
     );
     let url_ok = upload_url == path || upload_url == format!("{base}{path}");
-    if expires_at < 0 || !url_ok {
+    if expires_at < 1 || !url_ok {
         return Err(malformed("attachment reserve"));
     }
     Ok(ReserveReceipt {
@@ -4567,7 +4573,11 @@ fn upload_status_of(data: &Value, upload_id: &str) -> Result<UploadStatus, Proje
     let expires_at = req_num(data, "expiresAt", kind)?;
     let scan_attempts = scan_attempts_of(data, kind)?;
     let scanned_at = opt_num(data, "scannedAt", kind)?;
-    if found_id != upload_id || expires_at < 0 || scanned_at.is_some_and(|value| value < 0) {
+    if found_id != upload_id
+        || expires_at < 1
+        || scanned_at == Some(0)
+        || (bindable && link_state != "draft")
+    {
         return Err(malformed(kind));
     }
     Ok(UploadStatus {
@@ -4609,14 +4619,21 @@ fn attachment_link_status_of(
     let expires_at = req_num(data, "expiresAt", kind)?;
     let bound_at = opt_num(data, "boundAt", kind)?;
     let withdrawn_at = opt_num(data, "withdrawnAt", kind)?;
-    if found_id != link_id || expires_at < 0 {
+    let source_state = opt_nonempty(data, "sourceState", kind)?;
+    if found_id != link_id
+        || expires_at < 1
+        || scan_definition_updated_at == Some(0)
+        || scan_scanned_at == Some(0)
+        || (bindable
+            && (source_state.as_deref() != Some("available") || link_state != "draft"))
+    {
         return Err(malformed(kind));
     }
     Ok(AttachmentLinkStatus {
         link_id: found_id,
         set_id,
         source_id: opt_nonempty(data, "sourceId", kind)?,
-        source_state: opt_nonempty(data, "sourceState", kind)?,
+        source_state,
         link_state,
         scan_attempts,
         scan_last_result,
@@ -5953,7 +5970,7 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
 
     fn list_attachment_sets<'a>(&'a self, project_id: &'a str) -> Fut<'a, AttachmentSetPage> {
         Box::pin(async move {
-            if project_id.is_empty() {
+            if !bare_id(project_id) {
                 return Err(ProjectsError::Invalid("project id is required".into()));
             }
             let suffix = format!("/{}/attachment-sets", escape(project_id));
@@ -6028,7 +6045,7 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
 
     fn get_attachment_upload_status<'a>(&'a self, upload_id: &'a str) -> Fut<'a, UploadStatus> {
         Box::pin(async move {
-            if upload_id.is_empty() {
+            if !bare_id(upload_id) {
                 return Err(ProjectsError::Invalid("upload id is required".into()));
             }
             let suffix = format!("/uploads/{}/status", escape(upload_id));
@@ -6378,6 +6395,51 @@ mod tests {
             vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
             rec,
         )
+    }
+
+    #[test]
+    fn session_expired_code_maps_unauthorized_on_any_status() {
+        for (status, code) in [
+            (401, None),
+            (403, Some("SESSION_EXPIRED")),
+            (409, Some("UNAUTHENTICATED")),
+            (503, Some("SESSION_EXPIRED")),
+        ] {
+            let body = match code {
+                Some(code) => format!(
+                    r#"{{"error":{{"code":"{code}","message":"Sign in again."}}}}"#
+                ),
+                None => "not json".to_owned(),
+            };
+            assert_eq!(
+                map_status(status, &body),
+                ProjectsError::Unauthorized,
+                "{status} {code:?}"
+            );
+        }
+        assert_eq!(
+            map_status(
+                403,
+                r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#
+            ),
+            ProjectsError::Forbidden("No access".to_owned())
+        );
+        assert_eq!(
+            map_status(
+                404,
+                r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#
+            ),
+            ProjectsError::Unavailable("Not found.".to_owned())
+        );
+        let expired = r#"{"error":{"code":"SESSION_EXPIRED","message":"Sign in again."}}"#;
+        assert_eq!(
+            run(http(mk_rec(503, expired)).list_projects()),
+            Err(ProjectsError::Unauthorized)
+        );
+        assert_eq!(
+            run(http(mk_rec(403, expired)).get_project("project-1")),
+            Err(ProjectsError::Unauthorized)
+        );
     }
 
     #[test]
@@ -6880,6 +6942,15 @@ mod tests {
                 "malformed attachment set row in projects response".to_owned()
             )
         );
+        let zero_max = attachment_page_json().replace(r#""maxFiles":10"#, r#""maxFiles":0"#);
+        let err = run(http(mk_rec(200, &zero_max)).list_attachment_sets("project-1"))
+            .expect_err("zero maxFiles must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable(
+                "malformed attachment set row in projects response".to_owned()
+            )
+        );
     }
 
     #[test]
@@ -6891,6 +6962,15 @@ mod tests {
         .list_attachment_sets("project-1"))
         .expect_err("denied must fail");
         assert_eq!(err, ProjectsError::Forbidden("No access".to_owned()));
+        let rec = mk_rec(200, &attachment_page_json());
+        let log = rec.log.clone();
+        let err = run(http(rec).list_attachment_sets("project/1"))
+            .expect_err("slash project must fail before any request");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid("project id is required".to_owned())
+        );
+        assert!(log.lock().expect("log lock").is_empty());
     }
 
     #[test]
@@ -7130,6 +7210,15 @@ mod tests {
                 "malformed attachment reserve row in projects response".to_owned()
             )
         );
+        let stale = reserve_json().replace(r#""expiresAt":1769299200000"#, r#""expiresAt":0"#);
+        let err = run(http(mk_rec(201, &stale)).reserve_attachment_file(&sample_reserve()))
+            .expect_err("epoch expiry must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable(
+                "malformed attachment reserve row in projects response".to_owned()
+            )
+        );
     }
 
     #[test]
@@ -7285,6 +7374,20 @@ mod tests {
             err,
             ProjectsError::Invalid("upload id is required".to_owned())
         );
+        let stale = status_json().replace(r#""expiresAt":1769299200000"#, r#""expiresAt":0"#);
+        let err = run(http(mk_rec(200, &stale)).get_attachment_upload_status("upload-1"))
+            .expect_err("epoch expiry must fail");
+        assert!(matches!(err, ProjectsError::Unavailable(_)));
+        let unscanned =
+            status_json().replace(r#""scannedAt":1768435200000,"expiresAt""#, r#""scannedAt":0,"expiresAt""#);
+        let err = run(http(mk_rec(200, &unscanned)).get_attachment_upload_status("upload-1"))
+            .expect_err("epoch scan time must fail");
+        assert!(matches!(err, ProjectsError::Unavailable(_)));
+        let bound =
+            status_json().replace(r#""linkState":"draft""#, r#""linkState":"bound""#);
+        let err = run(http(mk_rec(200, &bound)).get_attachment_upload_status("upload-1"))
+            .expect_err("bindable bound link must fail");
+        assert!(matches!(err, ProjectsError::Unavailable(_)));
     }
 
     fn link_status_json() -> String {
@@ -7361,6 +7464,21 @@ mod tests {
             err,
             ProjectsError::Invalid("attachment link id is required".to_owned())
         );
+        let stale = link_status_json().replace(r#""expiresAt":1769299200000"#, r#""expiresAt":0"#);
+        let err = run(http(mk_rec(200, &stale)).get_attachment_link_status("project-1", "link-1"))
+            .expect_err("epoch expiry must fail");
+        assert!(matches!(err, ProjectsError::Unavailable(_)));
+        let unscanned = link_status_json()
+            .replace(r#""scannedAt":1768435200000},"previewAvailable""#, r#""scannedAt":0},"previewAvailable""#);
+        let err = run(http(mk_rec(200, &unscanned)).get_attachment_link_status("project-1", "link-1"))
+            .expect_err("epoch scan time must fail");
+        assert!(matches!(err, ProjectsError::Unavailable(_)));
+        let inconsistent =
+            link_status_json().replace(r#""bindable":false"#, r#""bindable":true"#);
+        let err =
+            run(http(mk_rec(200, &inconsistent)).get_attachment_link_status("project-1", "link-1"))
+                .expect_err("bindable bound link must fail");
+        assert!(matches!(err, ProjectsError::Unavailable(_)));
     }
 
     fn sample_save() -> SaveProject {

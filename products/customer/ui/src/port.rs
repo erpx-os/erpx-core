@@ -1,9 +1,10 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::{Context, ContextIdentity, Transport, TransportResponse};
 use erpx_client::wire::{cursor_suffix, error_message, escape, valid_command_key};
 use serde_json::Value;
 
@@ -494,11 +495,12 @@ pub trait CustomerPort: Send + Sync {
     }
 }
 
-pub(crate) const CTX_HEADERS: [&str; 6] = [
+pub(crate) const CTX_HEADERS: [&str; 7] = [
     "x-erpx-context-company",
     "x-erpx-context-assignment",
     "x-erpx-context-revision",
     "x-erpx-context-assignment-version",
+    "x-erpx-context-user",
     "x-erpx-workspace-branch",
     "x-erpx-workspace-department",
 ];
@@ -508,44 +510,7 @@ pub(crate) fn scoped_headers(
     context: Option<&Context>,
     context_user: Option<&str>,
 ) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = headers
-        .iter()
-        .filter(|(name, _)| {
-            !CTX_HEADERS
-                .iter()
-                .any(|seen| seen.eq_ignore_ascii_case(name))
-        })
-        .cloned()
-        .collect();
-    if let Some(context) = context {
-        out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
-        out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-        out.push((
-            CTX_HEADERS[2].to_owned(),
-            context.revision().to_string(),
-        ));
-        out.push((
-            CTX_HEADERS[3].to_owned(),
-            context.assignment_version().to_string(),
-        ));
-        if let Some(branch) = context.branch() {
-            out.push((CTX_HEADERS[4].to_owned(), branch.to_owned()));
-        }
-        if let Some(department) = context.department() {
-            out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
-        }
-    }
-    if let Some(user_id) = context_user {
-        out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
-        out.push(("x-erpx-context-user".to_owned(), user_id.to_owned()));
-    }
-    if !out
-        .iter()
-        .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-    {
-        out.push(("accept".to_owned(), "application/json".to_owned()));
-    }
-    out
+    erpx_client::legal_wire::scoped_headers(headers, context, context_user)
 }
 
 pub(crate) fn command_headers(
@@ -604,6 +569,8 @@ pub struct HttpCustomerPort<T: Transport> {
     context: Arc<Mutex<Option<Context>>>,
     context_user: Arc<Mutex<Option<String>>>,
     generation: Arc<Mutex<u64>>,
+    sent: Arc<Mutex<Vec<(String, String, String)>>>,
+    doc_scope: Arc<Mutex<HashMap<(String, i64), (u64, Option<Context>, Option<String>)>>>,
     transport: Shared<T>,
     upload_transport: Option<Arc<dyn BytesTransport>>,
 }
@@ -622,6 +589,8 @@ impl<T: Transport> HttpCustomerPort<T> {
             context: Arc::new(Mutex::new(None)),
             context_user: Arc::new(Mutex::new(None)),
             generation: Arc::new(Mutex::new(0)),
+            sent: Arc::new(Mutex::new(Vec::new())),
+            doc_scope: Arc::new(Mutex::new(HashMap::new())),
             transport: Shared(Arc::new(transport)),
             upload_transport: None,
         }
@@ -639,23 +608,31 @@ impl<T: Transport> HttpCustomerPort<T> {
 
     pub fn with_context_user(self, user_id: impl Into<String>) -> Self {
         let user_id = user_id.into();
-        if !user_id.is_empty()
+        let valid = !user_id.is_empty()
             && user_id.len() <= 256
-            && user_id.chars().all(|ch| (' '..='~').contains(&ch))
+            && user_id.chars().all(|ch| (' '..='~').contains(&ch));
         {
-            match self.context_user.lock() {
-                Ok(mut held) => *held = Some(user_id),
-                Err(poisoned) => *poisoned.into_inner() = Some(user_id),
+            let mut generation = match self.generation.lock() {
+                Ok(held) => held,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let mut held = match self.context_user.lock() {
+                Ok(held) => held,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if valid {
+                if held.as_deref() != Some(user_id.as_str()) {
+                    *held = Some(user_id);
+                    *generation = generation.wrapping_add(1);
+                    self.clear_sent();
+                }
+            } else if held.is_some() {
+                *held = None;
+                *generation = generation.wrapping_add(1);
+                self.clear_sent();
             }
         }
         self
-    }
-
-    fn held_context_user(&self) -> Option<String> {
-        match self.context_user.lock() {
-            Ok(held) => held.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
     }
 
     fn held_context(&self) -> Option<Context> {
@@ -666,32 +643,140 @@ impl<T: Transport> HttpCustomerPort<T> {
     }
 
     fn install_context(&self, context: Context) {
-        match self.context.lock() {
-            Ok(mut held) => *held = Some(context),
-            Err(poisoned) => *poisoned.into_inner() = Some(context),
-        }
-        self.bump_generation();
+        let mut generation = match self.generation.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let mut held = match self.context.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *held = Some(context);
+        *generation = generation.wrapping_add(1);
+        self.clear_sent();
     }
 
-    fn generation(&self) -> u64 {
-        match self.generation.lock() {
-            Ok(held) => *held,
-            Err(poisoned) => *poisoned.into_inner(),
+    fn capture_stamp(&self) -> (u64, Option<Context>, Option<String>) {
+        let generation = match self.generation.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let user = match self.context_user.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let context = match self.context.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        (*generation, context.clone(), user.clone())
+    }
+
+    fn check_stamp(
+        &self,
+        stamp: &(u64, Option<Context>, Option<String>),
+    ) -> Result<(), CustomerError> {
+        let generation = match self.generation.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let user = match self.context_user.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let context = match self.context.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if *generation == stamp.0 && *context == stamp.1 && *user == stamp.2 {
+            Ok(())
+        } else {
+            Err(stale_org_error())
         }
     }
 
-    fn bump_generation(&self) {
-        match self.generation.lock() {
-            Ok(mut held) => *held = held.wrapping_add(1),
-            Err(poisoned) => {
-                let mut held = poisoned.into_inner();
-                *held = held.wrapping_add(1);
-            }
-        }
+    fn stamp_headers(
+        &self,
+        scoped: bool,
+    ) -> ((u64, Option<Context>, Option<String>), Vec<(String, String)>) {
+        let generation = match self.generation.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let user = match self.context_user.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let context = match self.context.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let headers = if scoped {
+            scoped_headers(&self.headers, context.as_ref(), user.as_deref())
+        } else {
+            scoped_headers(&self.headers, None, None)
+        };
+        ((*generation, context.clone(), user.clone()), headers)
     }
 
-    fn check_generation(&self, generation: u64) -> Result<(), CustomerError> {
-        if self.generation() == generation {
+    fn install_context_if_unchanged(
+        &self,
+        context: Context,
+        stamp: &(u64, Option<Context>, Option<String>),
+    ) -> Result<(), CustomerError> {
+        let mut generation = match self.generation.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let user = match self.context_user.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let mut held = match self.context.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if *generation != stamp.0 || *user != stamp.2 || *held != stamp.1 {
+            return Err(stale_org_error());
+        }
+        *held = Some(context);
+        *generation = generation.wrapping_add(1);
+        self.clear_sent();
+        Ok(())
+    }
+
+    fn clear_sent(&self) {
+        let mut held = match self.sent.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        held.clear();
+    }
+
+    fn record_doc_scope(
+        &self,
+        doc: &Doc,
+        stamp: &(u64, Option<Context>, Option<String>),
+    ) {
+        let mut held = match self.doc_scope.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        held.insert((doc.id.clone(), doc.binding_version), stamp.clone());
+    }
+
+    fn check_doc_scope(&self, doc: &Doc) -> Result<(), CustomerError> {
+        let recorded = {
+            let held = match self.doc_scope.lock() {
+                Ok(held) => held,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            held.get(&(doc.id.clone(), doc.binding_version)).cloned()
+        };
+        let Some(recorded) = recorded else {
+            return Ok(());
+        };
+        if recorded == self.capture_stamp() {
             Ok(())
         } else {
             Err(stale_org_error())
@@ -700,12 +785,6 @@ impl<T: Transport> HttpCustomerPort<T> {
 
     fn base_headers(&self) -> Vec<(String, String)> {
         scoped_headers(&self.headers, None, None)
-    }
-
-    fn send_headers(&self) -> Vec<(String, String)> {
-        let context = self.held_context();
-        let user_id = self.held_context_user();
-        scoped_headers(&self.headers, context.as_ref(), user_id.as_deref())
     }
 
     fn url(&self, suffix: &str) -> String {
@@ -812,15 +891,10 @@ impl<T: Transport> HttpCustomerPort<T> {
         if self.slug.is_empty() {
             return Err(CustomerError::Invalid("holding slug is required".into()));
         }
-        let headers = if scoped {
-            self.send_headers()
-        } else {
-            self.base_headers()
-        };
-        let reply = self
-            .transport
-            .get(url, &headers)
-            .map_err(CustomerError::Unavailable)?;
+        let (stamp, headers) = self.stamp_headers(scoped);
+        let reply = self.transport.get(url, &headers);
+        self.check_stamp(&stamp)?;
+        let reply = reply.map_err(CustomerError::Unavailable)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
         }
@@ -853,6 +927,26 @@ impl<T: Transport> HttpCustomerPort<T> {
         self.post_command_with(suffix, key, body, false)
     }
 
+    fn record_command(&self, url: &str, key: &str, body: &str) -> Result<(), CustomerError> {
+        let mut sent = match self.sent.lock() {
+            Ok(held) => held,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some((_, seen_url, seen_body)) =
+            sent.iter().find(|(seen, _, _)| seen.as_str() == key)
+        {
+            return if seen_url == url && seen_body == body {
+                Ok(())
+            } else {
+                Err(CustomerError::Conflict(
+                    "idempotency key reused with a different request".into(),
+                ))
+            };
+        }
+        sent.push((key.to_owned(), url.to_owned(), body.to_owned()));
+        Ok(())
+    }
+
     fn post_command_with(
         &self,
         suffix: &str,
@@ -863,16 +957,13 @@ impl<T: Transport> HttpCustomerPort<T> {
         if self.slug.is_empty() {
             return Err(CustomerError::Invalid("holding slug is required".into()));
         }
-        let source = if scoped {
-            self.send_headers()
-        } else {
-            self.base_headers()
-        };
+        let url = self.url(suffix);
+        self.record_command(&url, key, body)?;
+        let (stamp, source) = self.stamp_headers(scoped);
         let headers = command_headers(source, key);
-        let reply = self
-            .transport
-            .post(&self.url(suffix), &headers, body)
-            .map_err(CustomerError::Unavailable)?;
+        let reply = self.transport.post(&url, &headers, body);
+        self.check_stamp(&stamp)?;
+        let reply = reply.map_err(CustomerError::Unavailable)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
         }
@@ -888,7 +979,8 @@ impl<T: Transport> HttpCustomerPort<T> {
         if self.slug.is_empty() {
             return Err(CustomerError::Invalid("holding slug is required".into()));
         }
-        let mut headers = command_headers(self.send_headers(), key);
+        let (stamp, source) = self.stamp_headers(true);
+        let mut headers = command_headers(source, key);
         if !headers
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case("origin"))
@@ -897,10 +989,11 @@ impl<T: Transport> HttpCustomerPort<T> {
                 headers.push(("origin".to_owned(), origin));
             }
         }
-        let reply = self
-            .transport
-            .post(&self.portal_url(suffix), &headers, body)
-            .map_err(CustomerError::Unavailable)?;
+        let url = self.portal_url(suffix);
+        self.record_command(&url, key, body)?;
+        let reply = self.transport.post(&url, &headers, body);
+        self.check_stamp(&stamp)?;
+        let reply = reply.map_err(CustomerError::Unavailable)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
         }
@@ -916,11 +1009,13 @@ impl<T: Transport> HttpCustomerPort<T> {
         if self.slug.is_empty() {
             return Err(CustomerError::Invalid("holding slug is required".into()));
         }
-        let headers = command_headers(self.send_headers(), key);
-        let reply = self
-            .transport
-            .post(&self.portals_url(suffix), &headers, body)
-            .map_err(CustomerError::Unavailable)?;
+        let (stamp, source) = self.stamp_headers(true);
+        let headers = command_headers(source, key);
+        let url = self.portals_url(suffix);
+        self.record_command(&url, key, body)?;
+        let reply = self.transport.post(&url, &headers, body);
+        self.check_stamp(&stamp)?;
+        let reply = reply.map_err(CustomerError::Unavailable)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
         }
@@ -946,6 +1041,7 @@ impl<T: Transport> HttpCustomerPort<T> {
                 "Use a valid Idempotency-Key for this action.".into(),
             ));
         }
+        self.check_doc_scope(doc)?;
         let note = note.trim();
         if note.is_empty() {
             return Err(CustomerError::Invalid(
@@ -983,11 +1079,11 @@ impl<T: Transport> HttpCustomerPort<T> {
             "attachmentSetIds": sets
         })
         .to_string();
-        let generation = self.generation();
+        let stamp = self.capture_stamp();
         let reply = self.post_command("/customer-portal", key, &body)?;
-        self.check_generation(generation)?;
+        self.check_stamp(&stamp)?;
         let data = data_of(&reply.body)?;
-        portal_outcome_of(&data, &doc.id, "request_support")
+        portal_outcome_of(&data, &doc.id, &doc.order_id, "request_support")
     }
 }
 
@@ -1011,6 +1107,7 @@ pub(crate) fn map_status(status: u16, body: &str) -> CustomerError {
 fn portal_outcome_of(
     data: &Value,
     binding_id: &str,
+    order_id: &str,
     action: &str,
 ) -> Result<AckOutcome, CustomerError> {
     let bad = || CustomerError::Unavailable("invalid portal acknowledgement".into());
@@ -1035,7 +1132,10 @@ fn portal_outcome_of(
         status: text(&["status"])?,
         created_at,
     };
-    if outcome.binding_id != binding_id || outcome.action != action {
+    if outcome.binding_id != binding_id
+        || outcome.action != action
+        || (!order_id.is_empty() && outcome.order_id != order_id)
+    {
         return Err(bad());
     }
     Ok(outcome)
@@ -1387,6 +1487,88 @@ fn page_cursor_of(data: &Value, bad: &dyn Fn() -> CustomerError) -> Result<(bool
     Ok((has_more, next_cursor))
 }
 
+fn b64v(byte: u8) -> Option<u32> {
+    match byte {
+        b'A'..=b'Z' => Some((byte - b'A') as u32),
+        b'a'..=b'z' => Some((byte - b'a' + 26) as u32),
+        b'0'..=b'9' => Some((byte - b'0' + 52) as u32),
+        b'-' => Some(62),
+        b'_' => Some(63),
+        _ => None,
+    }
+}
+
+fn cur_bytes(value: &str) -> Option<Vec<u8>> {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    let mut i = 0;
+    while i < bytes.len() {
+        let rem = bytes.len() - i;
+        let n = (b64v(bytes[i])? << 18)
+            | (b64v(*bytes.get(i + 1)?)? << 12)
+            | ((if rem > 2 { b64v(*bytes.get(i + 2)?)? } else { 0 }) << 6)
+            | (if rem > 3 { b64v(*bytes.get(i + 3)?)? } else { 0 });
+        out.push((n >> 16) as u8);
+        if rem > 2 {
+            out.push((n >> 8) as u8);
+        }
+        if rem > 3 {
+            out.push(n as u8);
+        }
+        i += 4;
+    }
+    Some(out)
+}
+
+fn cur_ok(cursor: &str, customer_id: &str, last: &TimelineItem) -> bool {
+    if !(1..=1000).contains(&cursor.chars().count()) {
+        return false;
+    }
+    let Some(bytes) = cur_bytes(cursor) else {
+        return false;
+    };
+    let Ok(wire) = serde_json::from_slice::<Value>(&bytes) else {
+        return false;
+    };
+    let Some(obj) = wire.as_object() else {
+        return false;
+    };
+    if obj.len() != 3 {
+        return false;
+    }
+    let Some(scope) = obj.get("scope").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(at) = obj.get("at").and_then(Value::as_i64) else {
+        return false;
+    };
+    let Some(id) = obj.get("id").and_then(Value::as_str) else {
+        return false;
+    };
+    if at != last.at || id != last.id {
+        return false;
+    }
+    let Ok(tuple) = serde_json::from_str::<Value>(scope) else {
+        return false;
+    };
+    let Some(parts) = tuple.as_array() else {
+        return false;
+    };
+    if parts.len() != 4 {
+        return false;
+    }
+    let scoped = |v: &Value| {
+        v.is_null() || v.as_str().is_some_and(|s| bounded_text(s, 1, 200))
+    };
+    parts[0].as_str().is_some_and(|s| bounded_text(s, 1, 200))
+        && scoped(&parts[1])
+        && scoped(&parts[2])
+        && parts[3].as_str() == Some(customer_id)
+}
+
 fn timeline_detail_of(data: &Value, customer_id: &str) -> Result<TimelineDetail, CustomerError> {
     let bad = || CustomerError::Unavailable("invalid customer timeline".into());
     let customer = data
@@ -1403,6 +1585,13 @@ fn timeline_detail_of(data: &Value, customer_id: &str) -> Result<TimelineDetail,
         items.push(item);
     }
     let (has_more, next_cursor) = page_cursor_of(data, &bad)?;
+    if has_more {
+        let cursor = next_cursor.as_deref().ok_or_else(bad)?;
+        let last = items.last().ok_or_else(bad)?;
+        if !cur_ok(cursor, customer_id, last) {
+            return Err(bad());
+        }
+    }
     let coverage_rows = data
         .get("coverage")
         .and_then(Value::as_array)
@@ -1457,9 +1646,9 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
     fn list_customers<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, CustomerPage> {
         Box::pin(async move {
             let suffix = format!("/customers{}", cursor_suffix(cursor));
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let reply = self.get(&suffix)?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             let bad = || CustomerError::Unavailable("invalid customer directory".into());
             let mut items = Vec::new();
@@ -1495,14 +1684,14 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
     ) -> Fut<'a, Option<TimelineDetail>> {
         Box::pin(async move {
             self.check(id, "customer id is required")?;
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let suffix = format!(
                 "/customers/{}/timeline{}",
                 escape(id),
                 cursor_suffix(cursor)
             );
             let reply = self.get_opt(&suffix)?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let Some(reply) = reply else {
                 return Ok(None);
             };
@@ -1513,27 +1702,33 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
 
     fn list_docs<'a>(&'a self) -> Fut<'a, DocPage> {
         Box::pin(async move {
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let reply = self.get("/customer-portal")?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
-            Ok(DocPage {
-                items: docs_of(&data)?,
-            })
+            let items = docs_of(&data)?;
+            for doc in &items {
+                self.record_doc_scope(doc, &stamp);
+            }
+            Ok(DocPage { items })
         })
     }
 
     fn get_doc<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Doc>> {
         Box::pin(async move {
             self.check(id, "portal document id is required")?;
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let reply = self.get_opt("/customer-portal")?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let Some(reply) = reply else {
                 return Ok(None);
             };
             let data = data_of(&reply.body)?;
-            Ok(docs_of(&data)?.into_iter().find(|doc| doc.id == id))
+            let docs = docs_of(&data)?;
+            for doc in &docs {
+                self.record_doc_scope(doc, &stamp);
+            }
+            Ok(docs.into_iter().find(|doc| doc.id == id))
         })
     }
 
@@ -1551,6 +1746,7 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
                     "Use a valid Idempotency-Key for this action.".into(),
                 ));
             }
+            self.check_doc_scope(doc)?;
             let body = serde_json::json!({
                 "bindingId": doc.id,
                 "expectedBindingVersion": doc.binding_version,
@@ -1559,11 +1755,11 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
                 "attachmentSetIds": []
             })
             .to_string();
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let reply = self.post_command("/customer-portal", key, &body)?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
-            portal_outcome_of(&data, &doc.id, "acknowledge_delivery")
+            portal_outcome_of(&data, &doc.id, &doc.order_id, "acknowledge_delivery")
         })
     }
 
@@ -1595,14 +1791,15 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
                         .into(),
                 ));
             }
+            self.check_doc_scope(doc)?;
             let suffix = format!(
                 "/attachments/attachment-sets?targetType=customer_access_binding&targetId={}&purposeKey=customer_support_evidence&componentKind=action&expectedTargetVersion={}",
                 escape(&doc.id),
                 doc.binding_version
             );
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let reply = self.get_portal(&suffix)?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             evidence_sets_of(&data)
         })
@@ -1612,12 +1809,13 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
             if self.slug.is_empty() {
                 return Err(CustomerError::Invalid("holding slug is required".into()));
             }
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let reply = self.get_unscoped("/field-service/work-roles/companies")?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
-            let active_id = self
-                .held_context()
+            let active_id = stamp
+                .1
+                .as_ref()
                 .map(|context| context.company().to_owned());
             org_list_of(&data, active_id)
         })
@@ -1628,46 +1826,23 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
     }
 
     fn scope_stamp(&self) -> String {
-        let held = self.held_context();
-        let company = held.as_ref().map(|context| context.company()).unwrap_or("");
-        let assignment = held
-            .as_ref()
-            .map(|context| context.assignment())
-            .unwrap_or("");
-        let revision = held
-            .as_ref()
-            .map(|context| context.revision())
-            .unwrap_or(0);
-        let version = held
-            .as_ref()
-            .map(|context| context.assignment_version())
-            .unwrap_or(0);
-        let branch = held
-            .as_ref()
-            .and_then(|context| context.branch())
-            .unwrap_or("");
-        let department = held
-            .as_ref()
-            .and_then(|context| context.department())
-            .unwrap_or("");
-        format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}",
+        let (generation, held, user) = self.capture_stamp();
+        let base = format!(
+            "{}:{};{}|{}",
+            self.slug.len(),
             self.slug,
-            company,
-            assignment,
-            revision,
-            version,
-            branch,
-            department,
-            self.generation()
-        )
+            ContextIdentity::stamp_of(&held),
+            generation
+        );
+        let headers = scoped_headers(&self.headers, held.as_ref(), user.as_deref());
+        ContextIdentity::stamp_with_selector(&base, &headers)
     }
 
     fn legal_port(&self) -> Option<Arc<dyn LegalPortalPort>> {
         let port = HttpLegalPortalPort::new(
             self.base.clone(),
             self.slug.clone(),
-            self.headers.clone(),
+            self.base_headers(),
             Shared(self.transport.0.clone()),
         )
         .with_live(
@@ -1682,7 +1857,7 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
         let port = HttpTicketPort::new(
             self.base.clone(),
             self.slug.clone(),
-            self.headers.clone(),
+            self.base_headers(),
             Shared(self.transport.0.clone()),
         )
         .with_live(
@@ -1727,7 +1902,7 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
     fn portal_enroll_port(&self) -> Option<Arc<dyn PortalEnrollPort>> {
         let port = HttpPortalEnrollPort::new(
             self.base.clone(),
-            self.headers.clone(),
+            self.base_headers(),
             Shared(self.transport.0.clone()),
         );
         Some(Arc::new(port))
@@ -1737,7 +1912,7 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
         let mut port = HttpAttachmentPort::new(
             self.base.clone(),
             self.slug.clone(),
-            self.headers.clone(),
+            self.base_headers(),
             Shared(self.transport.0.clone()),
         )
         .with_live(
@@ -1765,13 +1940,13 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
                 ));
             }
             let body = serde_json::json!({ "companyId": org_id }).to_string();
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let reply = self.post_command_unscoped(
                 "/field-service/work-roles/preferences",
                 key,
                 &body,
             )?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             let saved = data
                 .get("company")
@@ -1786,8 +1961,7 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
             let reply = self.get_unscoped("/field-service/work-roles/context")?;
             let data = data_of(&reply.body)?;
             let context = work_context_of(&data, org_id)?;
-            self.check_generation(generation)?;
-            self.install_context(context);
+            self.install_context_if_unchanged(context, &stamp)?;
             Ok(OrgSwitch {
                 organization_id: org_id.to_owned(),
             })
@@ -1797,10 +1971,10 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
     fn list_notes<'a>(&'a self, customer_id: &'a str) -> Fut<'a, NotesView> {
         Box::pin(async move {
             self.check(customer_id, "customer id is required")?;
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let suffix = format!("/customer-notes?customerId={}", escape(customer_id));
             let reply = self.get(&suffix)?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             notes_view_of(&data, customer_id)
         })
@@ -1818,9 +1992,9 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
                 ));
             }
             let body = create_note_body(input)?;
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let reply = self.post_command("/customer-notes", key, &body)?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             let result = note_result_of(&data)?;
             if result.version != 1 {
@@ -1844,9 +2018,9 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
                 ));
             }
             let body = change_note_body(input)?;
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let reply = self.post_command("/customer-notes", key, &body)?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             let result = note_result_of(&data)?;
             if result.id != input.id || result.version != input.expected_version + 1 {
@@ -1860,9 +2034,9 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
 
     fn list_duplicates<'a>(&'a self) -> Fut<'a, DupWorkspace> {
         Box::pin(async move {
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let reply = self.get("/customer-duplicates")?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             dup_workspace_of(&data)
         })
@@ -1871,10 +2045,10 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
     fn get_duplicate<'a>(&'a self, review_id: &'a str) -> Fut<'a, Option<DupDetail>> {
         Box::pin(async move {
             self.check(review_id, "duplicate review id is required")?;
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let suffix = format!("/customer-duplicates?id={}", escape(review_id));
             let reply = self.get_opt(&suffix)?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             match reply {
                 None => Ok(None),
                 Some(reply) => {
@@ -1897,9 +2071,9 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
                 ));
             }
             let body = dup_request_body(input)?;
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let reply = self.post_command("/customer-duplicates", key, &body)?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             let receipt = dup_receipt_of(&data)?;
             if receipt.status != "pending"
@@ -1923,9 +2097,9 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
                 ));
             }
             let body = dup_change_body(input)?;
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let reply = self.post_command("/customer-duplicates", key, &body)?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             let receipt = dup_receipt_of(&data)?;
             let status_ok = dup_action_status(&input.action) == Some(receipt.status.as_str());
@@ -1945,9 +2119,9 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
 
     fn list_identity<'a>(&'a self) -> Fut<'a, IdWorkspace> {
         Box::pin(async move {
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let reply = self.get("/customer-identity")?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             id_workspace_of(&data)
         })
@@ -1956,10 +2130,10 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
     fn get_identity<'a>(&'a self, change_id: &'a str) -> Fut<'a, Option<IdDetail>> {
         Box::pin(async move {
             self.check(change_id, "identity review id is required")?;
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let suffix = format!("/customer-identity?id={}", escape(change_id));
             let reply = self.get_opt(&suffix)?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             match reply {
                 None => Ok(None),
                 Some(reply) => {
@@ -1982,9 +2156,9 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
                 ));
             }
             let body = id_request_body(input)?;
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let reply = self.post_command("/customer-identity", key, &body)?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             let receipt = id_receipt_of(&data)?;
             if receipt.status != "pending"
@@ -2009,9 +2183,9 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
                 ));
             }
             let body = id_change_body(input)?;
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let reply = self.post_command("/customer-identity", key, &body)?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             let receipt = id_receipt_of(&data)?;
             let status_ok = id_action_status(&input.action) == Some(receipt.status.as_str());
@@ -2027,9 +2201,9 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
 
     fn list_access<'a>(&'a self) -> Fut<'a, AccessWorkspace> {
         Box::pin(async move {
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let reply = self.get("/customer-access")?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             access_workspace_of(&data)
         })
@@ -2038,10 +2212,10 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
     fn get_access<'a>(&'a self, binding_id: &'a str) -> Fut<'a, Option<AccessDetail>> {
         Box::pin(async move {
             self.check(binding_id, "access review id is required")?;
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let suffix = format!("/customer-access/{}/detail-history", escape(binding_id));
             let reply = self.get_opt(&suffix)?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             match reply {
                 None => Ok(None),
                 Some(reply) => {
@@ -2064,9 +2238,9 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
                 ));
             }
             let body = access_request_body(input)?;
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let reply = self.post_command("/customer-access", key, &body)?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             let receipt = access_receipt_of(&data)?;
             if receipt.status != "pending"
@@ -2091,10 +2265,10 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
                 ));
             }
             let body = access_change_body(input)?;
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let suffix = format!("/customer-access/{}", escape(&input.binding_id));
             let reply = self.post_command(&suffix, key, &body)?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             let receipt = access_receipt_of(&data)?;
             let status_ok = access_action_status(&input.action) == Some(receipt.status.as_str());
@@ -2120,10 +2294,10 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
                 ));
             }
             let body = invite_body(input)?;
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let suffix = format!("/customer-access/{}/invitations", escape(&input.binding_id));
             let reply = self.post_command(&suffix, key, &body)?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             let receipt = invitation_receipt_of(&data)?;
             if receipt.id != input.binding_id
@@ -2142,9 +2316,9 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
             if self.slug.is_empty() {
                 return Err(CustomerError::Invalid("holding slug is required".into()));
             }
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let reply = self.get_portal("/quick-access")?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             quick_access_of(&data)
         })
@@ -2172,9 +2346,9 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
                         .into(),
                 ));
             }
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let reply = self.post_portal_command("/quick-access", key, &body)?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             let saved = quick_access_of(&data)?;
             if saved.pinned_ids.as_slice() != pins || saved.version <= expected_version {
@@ -2187,10 +2361,11 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
     fn list_support_threads<'a>(&'a self, doc: &'a Doc) -> Fut<'a, Vec<SupportThread>> {
         Box::pin(async move {
             self.check(&doc.id, "portal document id is required")?;
-            let generation = self.generation();
+            self.check_doc_scope(doc)?;
+            let stamp = self.capture_stamp();
             let suffix = format!("/customer-access/support/threads/{}", escape(&doc.id));
             let reply = self.get_portals(&suffix)?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             threads_of(&data)
         })
@@ -2208,13 +2383,13 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
                 ));
             }
             let body = ack_thread_body(input)?;
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let suffix = format!(
                 "/customer-access/support/{}/acknowledge",
                 escape(&input.request_id)
             );
             let reply = self.post_portals_command(&suffix, key, &body)?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             thread_ack_of(&data, input)
         })
@@ -2225,9 +2400,9 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
             if let Some(message) = activity_error(query) {
                 return Err(CustomerError::Invalid(message));
             }
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let reply = self.get(&activity_suffix(query))?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             activity_page_of(&data, query.limit)
         })
@@ -2241,9 +2416,9 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
             if let Some(message) = metric_error(query) {
                 return Err(CustomerError::Invalid(message));
             }
-            let generation = self.generation();
+            let stamp = self.capture_stamp();
             let reply = self.get(&metric_suffix(query))?;
-            self.check_generation(generation)?;
+            self.check_stamp(&stamp)?;
             let data = data_of(&reply.body)?;
             activity_metric_of(&data, &query.breakdown)
         })
@@ -2508,14 +2683,272 @@ mod tests {
         let port = HttpCustomerPort::new(
             "http://127.0.0.1:4100",
             "acme",
-            vec![("x-erpx-context-user".to_owned(), "stale-user".to_owned())],
+            vec![
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+                ("x-erpx-context-company".to_owned(), "stale-co".to_owned()),
+                (
+                    "x-erpx-workspace-branch".to_owned(),
+                    "stale-branch".to_owned(),
+                ),
+                (
+                    "x-erpx-workspace-department".to_owned(),
+                    "stale-dept".to_owned(),
+                ),
+                ("authorization".to_owned(), "Bearer kept".to_owned()),
+            ],
             rec.clone(),
         )
         .with_context(ctx(None, None))
         .with_context_user("");
-        futures_block(port.list_customers(None)).expect("customer list passthrough");
+        futures_block(port.list_customers(None)).expect("customer list stale stripped");
         let calls = rec.calls.lock().unwrap();
-        assert_eq!(header(&calls[0], "x-erpx-context-user"), Some("stale-user"));
+        assert_eq!(header(&calls[0], "x-erpx-context-user"), None);
+        assert_eq!(header(&calls[0], "x-erpx-context-company"), Some("co1"));
+        assert_eq!(header(&calls[0], "x-erpx-workspace-branch"), None);
+        assert_eq!(header(&calls[0], "x-erpx-workspace-department"), None);
+        assert_eq!(header(&calls[0], "authorization"), Some("Bearer kept"));
+        drop(calls);
+        let stale = vec![
+            ("X-ERPX-Context-User".to_owned(), "stale-1".to_owned()),
+            ("x-erpx-context-user".to_owned(), "stale-2".to_owned()),
+        ];
+        let denied = scoped_headers(&stale, None, None);
+        assert_eq!(header(&denied, "x-erpx-context-user"), None);
+        let explicit = scoped_headers(&stale, None, Some("u-1"));
+        assert_eq!(
+            explicit
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                .count(),
+            1
+        );
+        assert_eq!(header(&explicit, "x-erpx-context-user"), Some("u-1"));
+        assert!(
+            CTX_HEADERS
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case("x-erpx-context-user"))
+        );
+    }
+
+    #[derive(Clone, Default)]
+    struct WireRec {
+        gets: Arc<Mutex<Vec<Vec<(String, String)>>>>,
+        posts: Arc<Mutex<Vec<Vec<(String, String)>>>>,
+    }
+
+    impl Transport for WireRec {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.gets.lock().unwrap().push(headers.to_vec());
+            let body = if url.contains("/customers") {
+                "{\"data\":{\"items\":[],\"hasMore\":false,\"nextCursor\":null}}"
+            } else {
+                "{\"data\":[]}"
+            };
+            Ok(TransportResponse {
+                status: 200,
+                body: body.to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.posts.lock().unwrap().push(headers.to_vec());
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+    }
+
+    #[test]
+    fn stale_record_header_never_reaches_wire_on_get_or_post() {
+        let rec = WireRec::default();
+        let port = HttpCustomerPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("X-ERPX-Context-Record".to_owned(), "stale-1".to_owned()),
+                ("x-erpx-context-record".to_owned(), "stale-2".to_owned()),
+                ("authorization".to_owned(), "Bearer kept".to_owned()),
+                ("x-erpx-context-company".to_owned(), "stale-co".to_owned()),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ],
+            rec.clone(),
+        )
+        .with_context(ctx(None, None))
+        .with_context_user("u-1");
+        futures_block(port.list_customers(None)).expect("scoped get");
+        port.get_unscoped("/customers").expect("unscoped get");
+        port.post_command("/customers", "key-1", "{}")
+            .expect("scoped post");
+        port.post_command_unscoped("/customers", "key-2", "{}")
+            .expect("unscoped post");
+        port.post_portal_command("/support", "key-3", "{}")
+            .expect("portal post");
+        let gets = rec.gets.lock().unwrap();
+        let posts = rec.posts.lock().unwrap();
+        assert_eq!(gets.len(), 2);
+        assert_eq!(posts.len(), 3);
+        for sent in gets.iter().chain(posts.iter()) {
+            assert_eq!(
+                sent.iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-record"))
+                    .count(),
+                0
+            );
+            assert_eq!(header(sent, "authorization"), Some("Bearer kept"));
+        }
+        assert_eq!(header(&gets[0], "x-erpx-context-company"), Some("co1"));
+        assert_eq!(
+            gets[0]
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                .count(),
+            1
+        );
+        assert_eq!(header(&gets[0], "x-erpx-context-user"), Some("u-1"));
+        assert_eq!(header(&gets[1], "x-erpx-context-company"), None);
+        assert_eq!(header(&gets[1], "x-erpx-context-user"), None);
+        assert_eq!(header(&posts[0], "x-erpx-context-company"), Some("co1"));
+        assert_eq!(header(&posts[0], "idempotency-key"), Some("key-1"));
+        assert_eq!(header(&posts[1], "x-erpx-context-company"), None);
+        assert_eq!(header(&posts[1], "x-erpx-context-user"), None);
+        assert_eq!(header(&posts[2], "x-erpx-context-company"), Some("co1"));
+        assert_eq!(header(&posts[2], "idempotency-key"), Some("key-3"));
+        drop(gets);
+        drop(posts);
+        let mut fresh = port.stamp_headers(true).1;
+        fresh.push(("x-erpx-context-record".to_owned(), "fresh".to_owned()));
+        assert_eq!(
+            fresh
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-record"))
+                .count(),
+            1
+        );
+        assert_eq!(header(&fresh, "x-erpx-context-record"), Some("fresh"));
+    }
+
+    struct Flaky {
+        posts: Arc<Mutex<Vec<(String, String, String)>>>,
+        calls: Arc<Mutex<u32>>,
+    }
+
+    impl Transport for Flaky {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            let mut calls = self.calls.lock().unwrap();
+            *calls += 1;
+            let first = *calls == 1;
+            drop(calls);
+            self.posts.lock().unwrap().push((
+                url.to_owned(),
+                header(headers, "idempotency-key")
+                    .unwrap_or_default()
+                    .to_owned(),
+                body.to_owned(),
+            ));
+            if first {
+                Err("connection refused".to_owned())
+            } else {
+                Ok(TransportResponse {
+                    status: 200,
+                    body: "{}".to_owned(),
+                })
+            }
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+    }
+
+    #[test]
+    fn same_key_retry_replays_identical_payload_only() {
+        let flaky = Flaky {
+            posts: Arc::new(Mutex::new(Vec::new())),
+            calls: Arc::new(Mutex::new(0)),
+        };
+        let posts = flaky.posts.clone();
+        let port = HttpCustomerPort::new("http://127.0.0.1:4100", "acme", Vec::new(), flaky);
+        let clash = || {
+            CustomerError::Conflict("idempotency key reused with a different request".to_owned())
+        };
+        assert_eq!(
+            port.post_command("/customer-notes", "retry-key-0001", "{\"a\":1}")
+                .err(),
+            Some(CustomerError::Unavailable("connection refused".to_owned()))
+        );
+        assert!(port
+            .post_command("/customer-notes", "retry-key-0001", "{\"a\":1}")
+            .is_ok());
+        assert_eq!(
+            port.post_command("/customer-notes", "retry-key-0001", "{\"a\":2}")
+                .err(),
+            Some(clash())
+        );
+        assert_eq!(
+            port.post_command("/elsewhere", "retry-key-0001", "{\"a\":1}")
+                .err(),
+            Some(clash())
+        );
+        assert!(port
+            .post_command("/customer-notes", "retry-key-0002", "{\"a\":2}")
+            .is_ok());
+        let seen = posts.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[0], seen[1]);
+        assert_eq!(
+            seen[0].0,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/customer-notes"
+        );
+        assert_eq!(seen[0].1, "retry-key-0001");
+        assert_eq!(seen[0].2, "{\"a\":1}");
+        assert_eq!(seen[2].1, "retry-key-0002");
+        assert_eq!(seen[2].2, "{\"a\":2}");
     }
 
     #[test]
@@ -2528,5 +2961,849 @@ mod tests {
         port.install_context(ctx(Some("cnx"), Some("support")));
         let third = port.scope_stamp();
         assert_ne!(second, third);
+    }
+
+    #[test]
+    fn plain_requested_company_changes_scope_stamp() {
+        fn plain(selector: Option<&str>) -> HttpCustomerPort<Stub> {
+            let mut headers =
+                vec![("authorization".to_owned(), "Bearer secret-token".to_owned())];
+            if let Some(value) = selector {
+                headers.push(("x-erpx-requested-company".to_owned(), value.to_owned()));
+            }
+            HttpCustomerPort::new("http://127.0.0.1:4100", "acme", headers, Stub)
+        }
+        let missing = plain(None).scope_stamp();
+        let first = plain(Some("co-a")).scope_stamp();
+        let second = plain(Some("co-b")).scope_stamp();
+        assert_eq!(missing, "9:4:acme;|0|0|");
+        assert_eq!(first, "9:4:acme;|0|1|4:co-a;");
+        assert_ne!(missing, first);
+        assert_ne!(first, second);
+        assert_ne!(missing, plain(Some("")).scope_stamp());
+        assert!(!first.contains("secret-token"));
+        fn multi(values: &[&str]) -> HttpCustomerPort<Stub> {
+            let headers = values
+                .iter()
+                .map(|value| ("x-erpx-requested-company".to_owned(), (*value).to_owned()))
+                .collect();
+            HttpCustomerPort::new("http://127.0.0.1:4100", "acme", headers, Stub)
+        }
+        assert_ne!(multi(&["a", "b"]).scope_stamp(), multi(&["a;1:b"]).scope_stamp());
+        assert_ne!(
+            multi(&["ab", "c"]).scope_stamp(),
+            multi(&["a", "bc"]).scope_stamp()
+        );
+        assert_ne!(
+            multi(&["a|1:b;"]).scope_stamp(),
+            multi(&["a"]).scope_stamp()
+        );
+        assert_ne!(
+            multi(&["a", "b"]).scope_stamp(),
+            multi(&["b", "a"]).scope_stamp()
+        );
+        let slug_mimic = HttpCustomerPort::new(
+            "http://127.0.0.1:4100",
+            "x|1|1:a;",
+            Vec::new(),
+            Stub,
+        )
+        .scope_stamp();
+        let selector_a = HttpCustomerPort::new(
+            "http://127.0.0.1:4100",
+            "x",
+            vec![("x-erpx-requested-company".to_owned(), "a".to_owned())],
+            Stub,
+        )
+        .scope_stamp();
+        assert_ne!(slug_mimic, selector_a);
+        let with_ctx = |selector: Option<&str>| plain(selector).with_context(ctx(None, None));
+        assert!(with_ctx(None).scope_stamp().ends_with("|0|"));
+        assert_ne!(
+            with_ctx(None).scope_stamp(),
+            with_ctx(Some("co-a")).scope_stamp()
+        );
+        assert_ne!(
+            with_ctx(Some("co-a")).scope_stamp(),
+            with_ctx(Some("co-b")).scope_stamp()
+        );
+    }
+
+    #[test]
+    fn user_change_same_context_changes_scope_stamp() {
+        let port = port()
+            .with_context(ctx(Some("bkk"), Some("support")))
+            .with_context_user("usr-alpha-9f27");
+        let first = port.scope_stamp();
+        let port = port.with_context_user("usr-beta-3c81");
+        let second = port.scope_stamp();
+        assert_ne!(first, second);
+        assert!(!first.contains("usr-alpha-9f27"));
+        assert!(!second.contains("usr-beta-3c81"));
+        let port = port.with_context_user("usr-beta-3c81");
+        assert_eq!(second, port.scope_stamp());
+    }
+
+    #[test]
+    fn with_context_user_rejected_replacement_clears_prior_actor() {
+        let long = "x".repeat(257);
+        for invalid in ["", "bad\u{1}user", long.as_str()] {
+            let rec = StampRec::default();
+            let port = HttpCustomerPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![
+                    ("authorization".to_owned(), "Bearer kept".to_owned()),
+                    ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+                ],
+                rec.clone(),
+            )
+            .with_context(ctx(None, None))
+            .with_context_user("u-current");
+            let before = port.scope_stamp();
+            let port = port.with_context_user(invalid);
+            assert_ne!(before, port.scope_stamp());
+            futures_block(port.list_customers(None)).expect("cleared actor list");
+            let calls = rec.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(
+                calls[0]
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+                    .count(),
+                0
+            );
+            assert_eq!(header(&calls[0], "authorization"), Some("Bearer kept"));
+            assert_eq!(header(&calls[0], "x-erpx-context-company"), Some("co1"));
+            drop(calls);
+            let cleared = port.scope_stamp();
+            let port = port.with_context_user(invalid);
+            assert_eq!(cleared, port.scope_stamp());
+            let port = port.with_context_user("u-next");
+            let headers = port.stamp_headers(true).1;
+            assert_eq!(header(&headers, "x-erpx-context-user"), Some("u-next"));
+            let port = port.with_context(ctx(Some("bkk"), None));
+            let headers = port.stamp_headers(true).1;
+            assert_eq!(header(&headers, "x-erpx-context-user"), Some("u-next"));
+            assert_eq!(header(&headers, "x-erpx-workspace-branch"), Some("bkk"));
+        }
+    }
+
+    struct UserSwap {
+        context_user: Arc<Mutex<Option<String>>>,
+        swapped: Option<String>,
+        swap: bool,
+    }
+
+    impl UserSwap {
+        fn trip(&self) {
+            if self.swap {
+                *self.context_user.lock().unwrap() = self.swapped.clone();
+            }
+        }
+    }
+
+    impl Transport for UserSwap {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.trip();
+            Ok(TransportResponse {
+                status: 200,
+                body: "{\"data\":{\"items\":[{\"id\":\"c1\",\"name\":\"Ada\",\"code\":\"A1\"}],\"hasMore\":false,\"nextCursor\":null}}".to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.trip();
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.trip();
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+    }
+
+    fn user_swap_port(swapped: Option<String>, swap: bool) -> HttpCustomerPort<UserSwap> {
+        let shared = Arc::new(Mutex::new(Some("usr-old-7d2e".to_owned())));
+        let stub = UserSwap {
+            context_user: shared.clone(),
+            swapped,
+            swap,
+        };
+        let mut port = HttpCustomerPort::new("http://127.0.0.1:4100", "acme", Vec::new(), stub)
+            .with_context(ctx(None, None));
+        port.context_user = shared;
+        port
+    }
+
+    #[test]
+    fn user_swap_mid_flight_discards_without_leaking_ids() {
+        let port = user_swap_port(Some("usr-new-51ab".to_owned()), false);
+        futures_block(port.list_customers(None)).expect("same user list");
+        let port = user_swap_port(Some("usr-new-51ab".to_owned()), true);
+        let error = futures_block(port.list_customers(None)).expect_err("stale user list");
+        assert_eq!(error, stale_org_error());
+        let text = error.to_string();
+        assert!(!text.contains("usr-old-7d2e"));
+        assert!(!text.contains("usr-new-51ab"));
+        let port = user_swap_port(None, true);
+        let error = futures_block(port.list_customers(None)).expect_err("revoked user list");
+        assert_eq!(error, stale_org_error());
+        assert!(!error.to_string().contains("usr-old-7d2e"));
+    }
+
+    struct Swap {
+        context: Arc<Mutex<Option<Context>>>,
+        swapped: Context,
+        swap: bool,
+        get_body: String,
+        post_body: String,
+    }
+
+    impl Swap {
+        fn trip(&self) {
+            if self.swap {
+                *self.context.lock().unwrap() = Some(self.swapped.clone());
+            }
+        }
+    }
+
+    impl Transport for Swap {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.trip();
+            Ok(TransportResponse {
+                status: 200,
+                body: self.get_body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.trip();
+            Ok(TransportResponse {
+                status: 200,
+                body: self.post_body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.trip();
+            Ok(TransportResponse {
+                status: 200,
+                body: self.post_body.clone(),
+            })
+        }
+    }
+
+    fn swap_port(get_body: &str, post_body: &str, swap: bool) -> HttpCustomerPort<Swap> {
+        let shared = Arc::new(Mutex::new(Some(ctx(None, None))));
+        let stub = Swap {
+            context: shared.clone(),
+            swapped: Context::new("co3", "asg3", 11, 5, None, None).expect("context"),
+            swap,
+            get_body: get_body.to_owned(),
+            post_body: post_body.to_owned(),
+        };
+        let mut port = HttpCustomerPort::new("http://127.0.0.1:4100", "acme", Vec::new(), stub);
+        port.context = shared;
+        port
+    }
+
+    #[test]
+    fn context_swap_mid_flight_discards_workspace_and_detail() {
+        let port = swap_port(
+            "{\"data\":{\"items\":[{\"id\":\"c1\",\"name\":\"Ada\",\"code\":\"A1\"}],\"hasMore\":false,\"nextCursor\":null}}",
+            "{}",
+            true,
+        );
+        assert_eq!(
+            futures_block(port.list_customers(None)),
+            Err(stale_org_error())
+        );
+        let port = swap_port(
+            "{\"data\":{\"customer\":{\"id\":\"c1\",\"name\":\"Ada\",\"code\":\"A1\"},\"items\":[],\"hasMore\":false,\"nextCursor\":null,\"coverage\":[],\"limitations\":\"\"}}",
+            "{}",
+            true,
+        );
+        assert_eq!(
+            futures_block(port.get_customer_page("c1", None)),
+            Err(stale_org_error())
+        );
+    }
+
+    #[test]
+    fn context_swap_mid_flight_discards_detail_getters() {
+        let port = swap_port("{\"data\":{}}", "{}", true);
+        assert_eq!(
+            futures_block(port.get_duplicate("dup-1")),
+            Err(stale_org_error())
+        );
+        let port = swap_port("{\"data\":{}}", "{}", true);
+        assert_eq!(
+            futures_block(port.get_identity("chg-1")),
+            Err(stale_org_error())
+        );
+        let port = swap_port("{\"data\":{}}", "{}", true);
+        assert_eq!(
+            futures_block(port.get_access("bind-1")),
+            Err(stale_org_error())
+        );
+    }
+
+    fn enc(bytes: &[u8]) -> String {
+        const A: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let n = ((chunk[0] as u32) << 16)
+                | ((chunk.get(1).copied().unwrap_or(0) as u32) << 8)
+                | chunk.get(2).copied().unwrap_or(0) as u32;
+            out.push(A[((n >> 18) & 63) as usize] as char);
+            out.push(A[((n >> 12) & 63) as usize] as char);
+            if chunk.len() > 1 {
+                out.push(A[((n >> 6) & 63) as usize] as char);
+            }
+            if chunk.len() > 2 {
+                out.push(A[(n & 63) as usize] as char);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn timeline_cursor_must_match_scope_and_last_item() {
+        let bad = || CustomerError::Unavailable("invalid customer timeline".into());
+        let item = "{\"id\":\"order:source-1\",\"source_id\":\"source-1\",\"source_type\":\"order\",\"title\":\"Ordered\",\"status\":\"open\",\"version\":1,\"at\":5,\"href\":\"/commerce/orders/source-1\"}";
+        let page = |cursor: &str, items: &str| {
+            serde_json::from_str(&format!(
+                "{{\"customer\":{{\"id\":\"c1\",\"name\":\"Ada\",\"code\":\"A1\"}},\"items\":{items},\"hasMore\":true,\"nextCursor\":\"{cursor}\",\"coverage\":[],\"limitations\":\"\"}}"
+            ))
+            .expect("page")
+        };
+        let wire = |value: serde_json::Value| enc(value.to_string().as_bytes());
+        let scope1 = "[\"co1\",null,null,\"c1\"]";
+        let good = wire(serde_json::json!({"scope": scope1, "at": 5, "id": "order:source-1"}));
+        let one = format!("[{item}]");
+        let parsed = timeline_detail_of(&page(&good, &one), "c1").expect("valid cursor");
+        assert!(parsed.has_more);
+        assert_eq!(parsed.next_cursor.as_deref(), Some(good.as_str()));
+        for cursor in [
+            "not!base64".to_owned(),
+            format!("{good}="),
+            wire(serde_json::json!({"scope": "[\"co1\",null,null,\"c2\"]", "at": 5, "id": "order:source-1"})),
+            wire(serde_json::json!({"scope": scope1, "at": 6, "id": "order:source-1"})),
+            wire(serde_json::json!({"scope": scope1, "at": 5, "id": "order:other"})),
+            wire(serde_json::json!({"scope": scope1, "at": 5, "id": "order:source-1", "x": 1})),
+            wire(serde_json::json!({"scope": scope1, "at": -1, "id": "order:source-1"})),
+        ] {
+            assert_eq!(timeline_detail_of(&page(&cursor, &one), "c1"), Err(bad()));
+        }
+        assert_eq!(timeline_detail_of(&page(&good, "[]"), "c1"), Err(bad()));
+    }
+
+    struct Denied;
+
+    impl Transport for Denied {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 403,
+                body: "{}".to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 403,
+                body: "{}".to_owned(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 403,
+                body: "{}".to_owned(),
+            })
+        }
+    }
+
+    #[test]
+    fn denied_detail_response_is_not_accepted() {
+        let port = HttpCustomerPort::new("http://127.0.0.1:4100", "acme", Vec::new(), Denied);
+        assert_eq!(
+            futures_block(port.get_duplicate("dup-1")),
+            Err(CustomerError::Unauthorized)
+        );
+        assert_eq!(
+            futures_block(port.get_identity("chg-1")),
+            Err(CustomerError::Unauthorized)
+        );
+        assert_eq!(
+            futures_block(port.get_access("bind-1")),
+            Err(CustomerError::Unauthorized)
+        );
+    }
+
+    #[test]
+    fn context_swap_mid_flight_blocks_stale_switch_install() {
+        let get_body = "{\"data\":{\"valid\":true,\"companyId\":\"co2\",\"selection\":{\"assignmentId\":\"asg2\",\"revision\":9,\"assignmentVersion\":4},\"options\":[{\"id\":\"asg2\",\"companyId\":\"co2\"}]}}";
+        let post_body = "{\"data\":{\"company\":{\"companyId\":\"co2\"}}}";
+        let port = swap_port(get_body, post_body, true);
+        assert_eq!(
+            futures_block(port.switch_organization("co2", "org-switch-1")),
+            Err(stale_org_error())
+        );
+        assert_eq!(port.active_organization().as_deref(), Some("co3"));
+        let port = swap_port(get_body, post_body, false);
+        assert_eq!(
+            futures_block(port.switch_organization("co2", "org-switch-1")),
+            Ok(OrgSwitch {
+                organization_id: "co2".to_owned(),
+            })
+        );
+        assert_eq!(port.active_organization().as_deref(), Some("co2"));
+    }
+
+    struct SwitchUserSwap {
+        context_user: Arc<Mutex<Option<String>>>,
+        swapped: Option<String>,
+        swap: bool,
+    }
+
+    impl Transport for SwitchUserSwap {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            if self.swap {
+                *self.context_user.lock().unwrap() = self.swapped.clone();
+            }
+            Ok(TransportResponse {
+                status: 200,
+                body: "{\"data\":{\"valid\":true,\"companyId\":\"co2\",\"selection\":{\"assignmentId\":\"asg2\",\"revision\":9,\"assignmentVersion\":4},\"options\":[{\"id\":\"asg2\",\"companyId\":\"co2\"}]}}".to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{\"data\":{\"company\":{\"companyId\":\"co2\"}}}".to_owned(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+    }
+
+    fn switch_user_swap_port(swap: bool) -> HttpCustomerPort<SwitchUserSwap> {
+        let shared = Arc::new(Mutex::new(Some("usr-old-7d2e".to_owned())));
+        let stub = SwitchUserSwap {
+            context_user: shared.clone(),
+            swapped: Some("usr-new-51ab".to_owned()),
+            swap,
+        };
+        let mut port = HttpCustomerPort::new("http://127.0.0.1:4100", "acme", Vec::new(), stub)
+            .with_context(ctx(None, None));
+        port.context_user = shared;
+        port
+    }
+
+    #[test]
+    fn user_swap_mid_flight_blocks_stale_switch_install() {
+        let port = switch_user_swap_port(true);
+        let error = futures_block(port.switch_organization("co2", "org-switch-1"))
+            .expect_err("stale user switch");
+        assert_eq!(error, stale_org_error());
+        assert!(!error.to_string().contains("usr-old-7d2e"));
+        assert!(!error.to_string().contains("usr-new-51ab"));
+        assert_eq!(port.active_organization().as_deref(), Some("co1"));
+        let port = switch_user_swap_port(false);
+        assert_eq!(
+            futures_block(port.switch_organization("co2", "org-switch-1")),
+            Ok(OrgSwitch {
+                organization_id: "co2".to_owned(),
+            })
+        );
+        assert_eq!(port.active_organization().as_deref(), Some("co2"));
+    }
+
+    fn reply_doc() -> Doc {
+        Doc {
+            id: "bind-1".to_owned(),
+            number: "DOC-1".to_owned(),
+            kind: "invoice".to_owned(),
+            state: "open".to_owned(),
+            due_date: "2026-01-01".to_owned(),
+            currency: "THB".to_owned(),
+            shared_files: 0,
+            binding_version: 1,
+            order_id: String::new(),
+            actions: Vec::new(),
+        }
+    }
+
+    struct ReplySwap {
+        context: Arc<Mutex<Option<Context>>>,
+        swapped: Context,
+        swap: bool,
+        status: u16,
+        body: String,
+        transport_error: Option<String>,
+    }
+
+    impl ReplySwap {
+        fn reply(&self) -> Result<TransportResponse, String> {
+            if self.swap {
+                *self.context.lock().unwrap() = Some(self.swapped.clone());
+            }
+            if let Some(error) = &self.transport_error {
+                return Err(error.clone());
+            }
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+    }
+
+    impl Transport for ReplySwap {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.reply()
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.reply()
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.reply()
+        }
+    }
+
+    fn reply_swap_port(
+        swap: bool,
+        status: u16,
+        body: &str,
+        transport_error: Option<&str>,
+    ) -> HttpCustomerPort<ReplySwap> {
+        let shared = Arc::new(Mutex::new(Some(ctx(None, None))));
+        let stub = ReplySwap {
+            context: shared.clone(),
+            swapped: Context::new("co3", "asg3", 11, 5, None, None).expect("context"),
+            swap,
+            status,
+            body: body.to_owned(),
+            transport_error: transport_error.map(str::to_owned),
+        };
+        let mut port = HttpCustomerPort::new("http://127.0.0.1:4100", "acme", Vec::new(), stub);
+        port.context = shared;
+        port
+    }
+
+    #[test]
+    fn context_swap_mid_flight_discards_generation_only_success() {
+        let doc = reply_doc();
+        let port = reply_swap_port(false, 200, "{\"data\":[]}", None);
+        assert!(futures_block(port.list_support_evidence(&doc))
+            .expect("same scope evidence")
+            .is_empty());
+        let port = reply_swap_port(true, 200, "{\"data\":[]}", None);
+        assert_eq!(
+            futures_block(port.list_support_evidence(&doc)),
+            Err(stale_org_error())
+        );
+    }
+
+    #[test]
+    fn failed_reply_after_context_swap_never_leaks_prior_detail() {
+        let doc = reply_doc();
+        let port = reply_swap_port(
+            true,
+            409,
+            "{\"error\":{\"message\":\"co1-secret-9911\"}}",
+            None,
+        );
+        let error = futures_block(port.list_support_evidence(&doc))
+            .expect_err("swapped failure evidence");
+        assert_eq!(error, stale_org_error());
+        assert!(!error.to_string().contains("co1-secret-9911"));
+    }
+
+    #[test]
+    fn transport_failure_keeps_replay_error_until_scope_swaps() {
+        let doc = reply_doc();
+        let port = reply_swap_port(false, 200, "{}", Some("dial-reset-9911"));
+        assert_eq!(
+            futures_block(port.acknowledge_delivery(&doc, "test-key-1")),
+            Err(CustomerError::Unavailable("dial-reset-9911".to_owned()))
+        );
+        let port = reply_swap_port(true, 200, "{}", Some("dial-reset-9911"));
+        let error = futures_block(port.acknowledge_delivery(&doc, "test-key-1"))
+            .expect_err("swapped transport failure");
+        assert_eq!(error, stale_org_error());
+        assert!(!error.to_string().contains("dial-reset-9911"));
+    }
+
+    #[derive(Clone, Default)]
+    struct SwitchRec {
+        posts: Arc<Mutex<Vec<Vec<(String, String)>>>>,
+        order_id: String,
+    }
+
+    impl Transport for SwitchRec {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            let body = if url.contains("/customer-portal") {
+                "{\"data\":{\"items\":[{\"bindingId\":\"bind-1\",\"number\":\"DOC-1\",\"kind\":\"invoice\",\"state\":\"open\",\"dueDate\":\"2026-01-01\",\"currency\":\"THB\",\"bindingVersion\":1,\"orderId\":\"ord-1\",\"actions\":[]}]}}"
+            } else {
+                "{\"data\":{\"items\":[],\"hasMore\":false,\"nextCursor\":null}}"
+            };
+            Ok(TransportResponse {
+                status: 200,
+                body: body.to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.posts.lock().unwrap().push(headers.to_vec());
+            let order_id = if self.order_id.is_empty() {
+                "ord-1"
+            } else {
+                self.order_id.as_str()
+            };
+            Ok(TransportResponse {
+                status: 200,
+                body: format!(
+                    "{{\"data\":{{\"id\":\"ack-1\",\"bindingId\":\"bind-1\",\"orderId\":\"{order_id}\",\"action\":\"acknowledge_delivery\",\"status\":\"acknowledged\",\"createdAt\":1}}}}"
+                ),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+    }
+
+    #[test]
+    fn account_switch_invalidates_sent_and_stale_doc_binding() {
+        let rec = SwitchRec::default();
+        let port = HttpCustomerPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone())
+            .with_context(ctx(None, None))
+            .with_context_user("usr-old-7d2e");
+        let doc = futures_block(port.list_docs())
+            .expect("docs old account")
+            .items
+            .into_iter()
+            .next()
+            .expect("doc");
+        futures_block(port.acknowledge_delivery(&doc, "ack-key-0001"))
+            .expect("ack old account");
+        {
+            let posts = rec.posts.lock().unwrap();
+            assert_eq!(posts.len(), 1);
+            assert_eq!(header(&posts[0], "x-erpx-context-user"), Some("usr-old-7d2e"));
+            assert_eq!(header(&posts[0], "x-erpx-context-company"), Some("co1"));
+        }
+        port.post_command("/customer-notes", "shared-key-001", "{\"a\":1}")
+            .expect("note old account");
+        let port = port.with_context_user("usr-new-51ab");
+        assert_eq!(
+            futures_block(port.acknowledge_delivery(&doc, "ack-key-0002")),
+            Err(stale_org_error())
+        );
+        {
+            let posts = rec.posts.lock().unwrap();
+            assert_eq!(posts.len(), 2);
+        }
+        port.post_command("/customer-notes", "shared-key-001", "{\"a\":2}")
+            .expect("note new account reuses key slot");
+        {
+            let posts = rec.posts.lock().unwrap();
+            assert_eq!(header(&posts[2], "x-erpx-context-user"), Some("usr-new-51ab"));
+        }
+        let fresh = futures_block(port.list_docs())
+            .expect("docs new account")
+            .items
+            .into_iter()
+            .next()
+            .expect("fresh doc");
+        futures_block(port.acknowledge_delivery(&fresh, "ack-key-0003"))
+            .expect("ack new account");
+        port.install_context(Context::new("co2", "asg2", 8, 4, None, None).expect("context"));
+        assert_eq!(
+            futures_block(port.acknowledge_delivery(&fresh, "ack-key-0004")),
+            Err(stale_org_error())
+        );
+        port.post_command("/customer-notes", "shared-key-001", "{\"a\":3}")
+            .expect("note new company reuses key slot");
+        let posts = rec.posts.lock().unwrap();
+        assert_eq!(posts.len(), 5);
+        assert_eq!(header(&posts[3], "x-erpx-context-user"), Some("usr-new-51ab"));
+        assert_eq!(header(&posts[4], "x-erpx-context-company"), Some("co2"));
+        assert_eq!(header(&posts[4], "x-erpx-context-user"), Some("usr-new-51ab"));
+    }
+
+    #[test]
+    fn org_round_trip_invalidates_recorded_doc_despite_equal_context() {
+        let rec = SwitchRec::default();
+        let port = HttpCustomerPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone())
+            .with_context(ctx(None, None))
+            .with_context_user("usr-old-7d2e");
+        let doc = futures_block(port.list_docs())
+            .expect("docs co1")
+            .items
+            .into_iter()
+            .next()
+            .expect("doc");
+        futures_block(port.acknowledge_delivery(&doc, "ack-key-0001")).expect("ack co1");
+        port.install_context(Context::new("co2", "asg2", 8, 4, None, None).expect("context"));
+        port.install_context(ctx(None, None));
+        assert_eq!(
+            futures_block(port.acknowledge_delivery(&doc, "ack-key-0002")),
+            Err(stale_org_error())
+        );
+        assert_eq!(rec.posts.lock().unwrap().len(), 1);
+        let fresh = futures_block(port.list_docs())
+            .expect("docs co1 again")
+            .items
+            .into_iter()
+            .next()
+            .expect("fresh doc");
+        futures_block(port.acknowledge_delivery(&fresh, "ack-key-0003")).expect("ack fresh");
+        assert_eq!(rec.posts.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn user_round_trip_invalidates_recorded_doc() {
+        let rec = SwitchRec::default();
+        let port = HttpCustomerPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec.clone())
+            .with_context(ctx(None, None))
+            .with_context_user("usr-old-7d2e");
+        let doc = futures_block(port.list_docs())
+            .expect("docs old user")
+            .items
+            .into_iter()
+            .next()
+            .expect("doc");
+        let port = port.with_context_user("usr-new-51ab");
+        let port = port.with_context_user("usr-old-7d2e");
+        assert_eq!(
+            futures_block(port.acknowledge_delivery(&doc, "ack-key-0001")),
+            Err(stale_org_error())
+        );
+        assert_eq!(rec.posts.lock().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn ack_reply_for_other_order_is_invalid() {
+        let rec = SwitchRec {
+            order_id: "ord-other".to_owned(),
+            ..Default::default()
+        };
+        let port = HttpCustomerPort::new("http://127.0.0.1:4100", "acme", Vec::new(), rec)
+            .with_context(ctx(None, None));
+        let doc = futures_block(port.list_docs())
+            .expect("docs")
+            .items
+            .into_iter()
+            .next()
+            .expect("doc");
+        assert_eq!(
+            futures_block(port.acknowledge_delivery(&doc, "ack-key-0001")),
+            Err(CustomerError::Unavailable(
+                "invalid portal acknowledgement".to_owned()
+            ))
+        );
     }
 }

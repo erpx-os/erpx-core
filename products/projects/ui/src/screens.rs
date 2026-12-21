@@ -162,6 +162,13 @@ pub fn task_create_locked_visible(
         && (list_denied(record) || list_denied(members) || list_denied(list))
 }
 
+pub fn task_new_due_seed(initial: Option<&str>) -> String {
+    match initial {
+        Some(value) if due_iso(js_trim(value)).is_some() => js_trim(value).to_owned(),
+        _ => String::new(),
+    }
+}
+
 pub fn project_record_visible(
     project_id: &str,
     record: Option<&Result<Option<Project>, ProjectsError>>,
@@ -217,6 +224,26 @@ pub fn handoffs_visible(
             .items
             .iter()
             .all(|handoff| handoff.project_id == project_id),
+        _ => false,
+    }
+}
+
+pub fn attachments_visible(
+    project_id: &str,
+    record: Option<&Result<Option<Project>, ProjectsError>>,
+    list: Option<&Result<AttachmentSetPage, ProjectsError>>,
+) -> bool {
+    if project_id.is_empty() || list_denied(list) {
+        return false;
+    }
+    if !matches!(record, Some(Ok(Some(project))) if project.id == project_id) {
+        return false;
+    }
+    match list {
+        Some(Ok(page)) => page
+            .items
+            .iter()
+            .all(|set| set.target_type == "project" && set.target_id == project_id),
         _ => false,
     }
 }
@@ -464,6 +491,281 @@ pub fn project_link_of(href: &str) -> Option<ProjectLink> {
         return None;
     }
     project_link(&unescape(parts[2])?, &unescape(parts[5])?)
+}
+
+pub const RECORD_UNAVAILABLE_TEXT: &str =
+    "This record is unavailable in your current work scope.";
+
+pub fn record_sections() -> [&'static str; 6] {
+    [
+        "overview",
+        "tasks",
+        "structure",
+        "actuals",
+        "handoff",
+        "documents",
+    ]
+}
+
+pub fn default_record_section() -> &'static str {
+    "overview"
+}
+
+pub fn record_section_of(raw: &str) -> Option<&'static str> {
+    if raw.is_empty() {
+        return Some(default_record_section());
+    }
+    record_sections().into_iter().find(|section| *section == raw)
+}
+
+pub fn pick_record_section(raw: &str) -> Pick {
+    match record_section_of(raw) {
+        Some(section) => Pick::Show(section.to_owned()),
+        None => Pick::Missing(raw.to_owned()),
+    }
+}
+
+pub fn record_denied(error: &ProjectsError) -> bool {
+    matches!(
+        error,
+        ProjectsError::Forbidden(_) | ProjectsError::NotFound
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectRecordLink {
+    pub slug: String,
+    pub id: String,
+    pub section: &'static str,
+}
+
+pub fn project_record_link(slug: &str, id: &str, section: &str) -> Option<ProjectRecordLink> {
+    let link = project_link(slug, id)?;
+    let section = record_section_of(section)?;
+    Some(ProjectRecordLink {
+        slug: link.slug,
+        id: link.id,
+        section,
+    })
+}
+
+pub fn record_link_href(link: &ProjectRecordLink) -> String {
+    format!(
+        "{}/{}",
+        project_href(&ProjectLink {
+            slug: link.slug.clone(),
+            id: link.id.clone(),
+        }),
+        erpx_client::wire::escape(link.section)
+    )
+}
+
+pub fn record_link_of(href: &str) -> Option<ProjectRecordLink> {
+    if href.contains('?') || href.contains('#') {
+        return None;
+    }
+    let parts: Vec<&str> = href.split('/').collect();
+    if parts.len() != 6 && parts.len() != 7 {
+        return None;
+    }
+    if parts[0] != ""
+        || parts[1] != "holdings"
+        || parts[3] != "projects-routines"
+        || parts[4] != "projects"
+    {
+        return None;
+    }
+    let section = if parts.len() == 6 {
+        default_record_section()
+    } else {
+        if parts[6].is_empty() {
+            return None;
+        }
+        record_section_of(&unescape(parts[6])?)?
+    };
+    let link = project_link(&unescape(parts[2])?, &unescape(parts[5])?)?;
+    Some(ProjectRecordLink {
+        slug: link.slug,
+        id: link.id,
+        section,
+    })
+}
+
+pub fn record_section_href(
+    slug: &str,
+    project_id: &str,
+    section: &str,
+    record: Option<&Result<Option<Project>, ProjectsError>>,
+) -> Option<String> {
+    let link = project_record_link(slug, project_id, section)?;
+    if !project_record_visible(project_id, record) {
+        return None;
+    }
+    Some(record_link_href(&link))
+}
+
+pub const ROOT_UNAVAILABLE_TEXT: &str =
+    "This area is unavailable in your current work scope.";
+
+pub fn root_denied<T>(value: Option<&Result<T, ProjectsError>>) -> bool {
+    list_denied(value)
+}
+
+pub fn root_visible<T>(value: Option<&Result<T, ProjectsError>>) -> bool {
+    matches!(value, Some(Ok(_)))
+}
+
+pub fn projects_root_href(slug: &str) -> Option<String> {
+    if slug.is_empty() || slug.contains('/') || slug.chars().any(char::is_control) {
+        return None;
+    }
+    Some(format!(
+        "/holdings/{}/projects-routines/projects",
+        erpx_client::wire::escape(slug)
+    ))
+}
+
+pub fn projects_root_of(href: &str) -> Option<String> {
+    if href.contains('?') || href.contains('#') {
+        return None;
+    }
+    let parts: Vec<&str> = href.split('/').collect();
+    let shape_ok = match parts.len() {
+        4 => parts[3] == "projects-routines",
+        5 => parts[3] == "projects-routines" && parts[4] == "projects",
+        _ => false,
+    };
+    if !shape_ok || parts[0] != "" || parts[1] != "holdings" {
+        return None;
+    }
+    let slug = unescape(parts[2])?;
+    projects_root_href(&slug)?;
+    Some(slug)
+}
+
+pub const WORK_ROLE_CHANGED_TEXT: &str =
+    "Your access or selected role changed. Review the current choices and choose again.";
+pub const WORK_ROLE_NONE_TEXT: &str =
+    "No current role and package can open this page. Return to Apps to choose a workspace.";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleOption {
+    pub assignment_id: String,
+    pub assignment_version: i64,
+    pub label: String,
+    pub purchase_purpose: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkRoleChoices {
+    pub company_id: String,
+    pub company_name: String,
+    pub revision: i64,
+    pub selected_id: Option<String>,
+    pub target: Option<String>,
+    pub options: Vec<WorkRoleOption>,
+}
+
+fn work_role_id_ok(value: &str) -> bool {
+    !value.is_empty() && value.chars().count() <= 128
+}
+
+pub fn work_role_visible(choices: &WorkRoleChoices, company_id: &str) -> Vec<WorkRoleOption> {
+    if !work_role_id_ok(company_id) || choices.company_id != company_id || choices.revision < 0 {
+        return Vec::new();
+    }
+    choices
+        .options
+        .iter()
+        .filter(|option| {
+            work_role_id_ok(&option.assignment_id)
+                && option.assignment_version > 0
+                && !js_trim(&option.label).is_empty()
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn work_role_none_visible(
+    value: Option<&Result<WorkRoleChoices, ProjectsError>>,
+    company_id: &str,
+) -> bool {
+    match value {
+        Some(Ok(choices)) => work_role_visible(choices, company_id).is_empty(),
+        _ => list_denied(value),
+    }
+}
+
+pub fn work_role_launch_path(company_id: &str, target: &str) -> String {
+    format!(
+        "/launch?companyId={}&next={}",
+        erpx_client::wire::escape(company_id),
+        erpx_client::wire::escape(target)
+    )
+}
+
+pub fn work_role_choose_path(company_id: &str, target: &str, access_changed: bool) -> String {
+    let base = format!(
+        "/choose-work-role?companyId={}&next={}",
+        erpx_client::wire::escape(company_id),
+        erpx_client::wire::escape(target)
+    );
+    if access_changed {
+        format!("{base}&notice=access-changed")
+    } else {
+        base
+    }
+}
+
+pub fn work_role_auto_launch(
+    choices: &WorkRoleChoices,
+    notice: Option<&str>,
+) -> Option<String> {
+    if notice == Some("access-changed") {
+        return None;
+    }
+    let target = choices.target.as_deref()?;
+    if target.is_empty() || !work_role_id_ok(&choices.company_id) {
+        return None;
+    }
+    Some(work_role_launch_path(&choices.company_id, target))
+}
+
+pub fn work_role_launch_action(holding_routing: bool) -> &'static str {
+    if holding_routing {
+        "/launch?app=projects"
+    } else {
+        "/launch"
+    }
+}
+
+pub fn work_role_pick_valid(
+    choices: &WorkRoleChoices,
+    company_id: &str,
+    assignment_id: &str,
+    assignment_version: i64,
+    revision: i64,
+) -> bool {
+    revision == choices.revision
+        && work_role_visible(choices, company_id).iter().any(|option| {
+            option.assignment_id == assignment_id
+                && option.assignment_version == assignment_version
+        })
+}
+
+pub fn work_role_choice_ok(
+    company_id: &str,
+    target: &str,
+    assignment_id: &str,
+    assignment_version: i64,
+    revision: i64,
+) -> bool {
+    work_role_id_ok(company_id)
+        && !target.is_empty()
+        && target.chars().count() <= 2000
+        && work_role_id_ok(assignment_id)
+        && assignment_version > 0
+        && revision >= 0
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2005,6 +2307,17 @@ pub fn link_open_hint(status: &AttachmentLinkStatus) -> &'static str {
     }
 }
 
+pub fn link_download_ready(
+    link: &AttachmentLink,
+    status: &AttachmentLinkStatus,
+    set_id: &str,
+) -> bool {
+    status.link_id == link.id
+        && status.set_id == set_id
+        && link_status_openable(status)
+        && !matches!(link.link_state.as_str(), "withdrawn" | "expired")
+}
+
 pub fn attachment_content_href(
     slug: &str,
     project_id: &str,
@@ -2628,6 +2941,10 @@ pub fn save_receipt_matches(held: &SaveProject, done: &SaveReceipt) -> bool {
     }
 }
 
+pub fn save_pending(held: bool, has_receipt: bool, has_error: bool) -> bool {
+    held && !has_receipt && !has_error
+}
+
 fn project_frozen(state: &str) -> bool {
     state != "active"
 }
@@ -3168,6 +3485,36 @@ fn not_found(title: &str) -> Element {
         div { class: "proj-empty",
             p { class: "proj-empty-title", "{title}" }
             p { class: "proj-muted", "It may belong to another workspace, or it may no longer exist." }
+        }
+    }
+}
+
+fn record_unavailable() -> Element {
+    rsx! {
+        div { class: "proj-empty", role: "alert",
+            p { class: "proj-empty-title", "Record unavailable" }
+            p { class: "proj-muted", "{RECORD_UNAVAILABLE_TEXT}" }
+        }
+    }
+}
+
+fn root_unavailable() -> Element {
+    rsx! {
+        div { class: "proj-empty", role: "alert",
+            p { class: "proj-empty-title", "Projects unavailable" }
+            p { class: "proj-muted", "{ROOT_UNAVAILABLE_TEXT}" }
+        }
+    }
+}
+
+fn record_shell(slug: &str, body: Element) -> Element {
+    rsx! {
+        div { class: "proj-root",
+            style { "{CSS}" }
+            {head("Project", slug)}
+            section { class: "proj-card", aria_label: "Project record",
+                {body}
+            }
         }
     }
 }
@@ -3799,7 +4146,11 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let submitting = save_pending(
+        intent.read().is_some(),
+        receipt.is_some(),
+        submit_error.is_some(),
+    );
     let held = intent.read().is_some();
     let title_now = title.read().clone();
     let description_now = description.read().clone();
@@ -3887,6 +4238,9 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
                     type: "button",
                     disabled: fields_blocked,
                     onclick: move |_| {
+                        if intent.read().is_some() {
+                            return;
+                        }
                         match create_project_draft(
                             &title.read().clone(),
                             &description.read().clone(),
@@ -5591,6 +5945,7 @@ fn ProjectTaskCreatePanel(
     owner_id: Option<String>,
     members: Vec<String>,
     members_ready: bool,
+    initial_due_date: Option<String>,
     on_saved: Callback<()>,
 ) -> Element {
     ProjectTaskCreate(
@@ -5602,6 +5957,7 @@ fn ProjectTaskCreatePanel(
         owner_id,
         members,
         members_ready,
+        initial_due_date,
         on_saved,
     )
 }
@@ -5616,13 +5972,15 @@ fn ProjectTaskCreate(
     owner_id: Option<String>,
     members: Vec<String>,
     members_ready: bool,
+    initial_due_date: Option<String>,
     on_saved: Callback<()>,
 ) -> Element {
     let options = owner_options(owner_id.as_deref(), &members);
     let seed_assignee = options.first().cloned().unwrap_or_default();
+    let seed_due = initial_due_date.clone().unwrap_or_default();
     let mut title = use_signal(String::new);
     let mut description = use_signal(String::new);
-    let mut due_date = use_signal(String::new);
+    let mut due_date = use_signal(|| seed_due.clone());
     let mut start_approvers = use_signal(String::new);
     let mut completion_approvers = use_signal(String::new);
     let mut assignee = use_signal(|| seed_assignee.clone());
@@ -7709,9 +8067,10 @@ fn AttachmentOpenPanel(
     port: EditorPort,
     holding_slug: String,
     project_id: String,
+    set_id: String,
     link: AttachmentLink,
 ) -> Element {
-    AttachmentOpen(port.0, holding_slug, project_id, link)
+    AttachmentOpen(port.0, holding_slug, project_id, set_id, link)
 }
 
 #[allow(non_snake_case)]
@@ -7719,31 +8078,58 @@ fn AttachmentOpen(
     port: Arc<dyn ProjectsPort>,
     holding_slug: String,
     project_id: String,
+    set_id: String,
     link: AttachmentLink,
 ) -> Element {
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+    }
     let mut want = use_signal(|| None::<String>);
-    let check_port = port.clone();
     let check_project = project_id.clone();
-    let checked_link = link.id.clone();
+    let check_set = set_id.clone();
     let status = use_resource(move || {
-        let p = check_port.clone();
+        let p = bound.read().clone();
         let pid = check_project.clone();
+        let want_set = check_set.clone();
         async move {
             match want.read().clone() {
-                Some(wanted) => p.get_attachment_link_status(&pid, &wanted).await.map(Some),
+                Some(wanted) => {
+                    let stamp = p.scope_stamp();
+                    let outcome = p.get_attachment_link_status(&pid, &wanted).await;
+                    let guarded = stamp_guard(&stamp, &bound.read().scope_stamp(), outcome);
+                    guarded
+                        .and_then(|done| {
+                            if done.set_id == want_set {
+                                Ok(done)
+                            } else {
+                                Err(ProjectsError::Unavailable(
+                                    "malformed attachment link status row in projects response"
+                                        .to_owned(),
+                                ))
+                            }
+                        })
+                        .map(Some)
+                }
                 None => Ok(None),
             }
         }
     });
     let got = status.read();
     let (checked, check_error) = match ((*got).as_ref(), want.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) if done.link_id == checked_link => {
+        (Some(Ok(Some(done))), Some(wanted))
+            if wanted == link.id && done.link_id == link.id && done.set_id == set_id =>
+        {
             (Some(done.clone()), None)
         }
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        (Some(Err(error)), Some(wanted)) if wanted == link.id => {
+            (None, Some(error.clone()))
+        }
         _ => (None, None),
     };
-    let checking = want.read().is_some() && checked.is_none() && check_error.is_none();
+    let checking = matches!(want.read().clone(), Some(wanted) if wanted == link.id)
+        && checked.is_none()
+        && check_error.is_none();
     let check_link_id = link.id.clone();
     let retry_check = Callback::new(move |_: ()| {
         let mut r = status;
@@ -7751,11 +8137,15 @@ fn AttachmentOpen(
     });
     let open_href = checked
         .as_ref()
-        .filter(|seen| link_status_openable(seen))
+        .filter(|seen| link_download_ready(&link, seen, &set_id))
         .and_then(|_| attachment_content_href(&holding_slug, &project_id, &link.id, "original"));
     let preview_href = checked
         .as_ref()
-        .filter(|seen| link_status_openable(seen) && seen.preview_available)
+        .filter(|seen| {
+            link_download_ready(&link, seen, &set_id)
+                && seen.preview_available
+                && link.preview_available
+        })
         .and_then(|_| attachment_content_href(&holding_slug, &project_id, &link.id, "preview"));
     rsx! {
         div { class: "proj-row",
@@ -9650,6 +10040,29 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
         let mut r = record;
         r.restart();
     });
+    let root_ok = root_visible((*got_projects).as_ref());
+    if root_denied((*got_projects).as_ref()) {
+        return rsx! {
+            div { class: "proj-root",
+                style { "{CSS}" }
+                {head("Projects home", &holding_slug)}
+                section { class: "proj-card", aria_label: "Projects unavailable",
+                    {root_unavailable()}
+                }
+            }
+        };
+    }
+    if let Some(Err(error)) = (*got_projects).as_ref() {
+        return rsx! {
+            div { class: "proj-root",
+                style { "{CSS}" }
+                {head("Projects home", &holding_slug)}
+                section { class: "proj-card", aria_label: "Projects",
+                    {fail_block(error, reload_home)}
+                }
+            }
+        };
+    }
     rsx! {
         div { class: "proj-root",
             style { "{CSS}" }
@@ -9671,12 +10084,14 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                     span { class: "proj-tile-caption", "{member_caption}" }
                 }
             }
+            if root_ok {
             section { class: "proj-card", aria_label: "New project",
                 ProjectCreatePanel {
                     key: "new-project",
                     port: EditorPort(port.clone()),
                     on_saved: reload_home,
                 }
+            }
             }
             if first_project_id_value.is_some() {
                 section { class: "proj-card", aria_label: "First project",
@@ -10505,6 +10920,86 @@ pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: Stri
                 }
             }
         }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ProjectRecordSection(
+    port: Arc<dyn ProjectsPort>,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+    }
+    let known = record_section_of(&section);
+    let want = id.clone();
+    let record_slug = holding_slug.clone();
+    let record = use_resource(move || {
+        let p = bound.read().clone();
+        let want = want.clone();
+        let slug = record_slug.clone();
+        async move {
+            if known.is_none() {
+                return Ok::<Option<Project>, ProjectsError>(None);
+            }
+            let stamp = p.scope_stamp();
+            let Some(link) = project_link(&slug, &want) else {
+                return Err(ProjectsError::Invalid("project id is required".into()));
+            };
+            let outcome = open_record(&*p, &link).await;
+            stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+        }
+    });
+    let got = record.read();
+    let record_ok = project_record_visible(&id, (*got).as_ref());
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let Some(known) = known else {
+        return record_shell(&holding_slug, record_unavailable());
+    };
+    match view((*got).as_ref()) {
+        View::Wait => record_shell(
+            &holding_slug,
+            rsx! {
+                p { class: "proj-muted", "Loading…" }
+            },
+        ),
+        View::Fail(error) if record_denied(error) => {
+            record_shell(&holding_slug, record_unavailable())
+        }
+        View::Fail(error) => record_shell(&holding_slug, fail_block(error, retry)),
+        View::Ready(_) if !record_ok => record_shell(&holding_slug, record_unavailable()),
+        View::Ready(_) => rsx! {
+            ProjectRecordSectionPanel {
+                key: "record-{known}-{id}",
+                port: EditorPort(port.clone()),
+                holding_slug: holding_slug.clone(),
+                id: id.clone(),
+                section: known.to_owned(),
+            }
+        },
+    }
+}
+
+#[component]
+fn ProjectRecordSectionPanel(
+    port: EditorPort,
+    holding_slug: String,
+    id: String,
+    section: String,
+) -> Element {
+    match section.as_str() {
+        "tasks" => ProjectTasks(port.0, holding_slug, id),
+        "structure" => ProjectStructure(port.0, holding_slug, id),
+        "actuals" => ProjectActuals(port.0, holding_slug, id),
+        "handoff" => ProjectHandoffs(port.0, holding_slug, id),
+        "documents" => ProjectAttachments(port.0, holding_slug, id),
+        _ => ProjectRecord(port.0, holding_slug, id),
     }
 }
 
@@ -11528,6 +12023,7 @@ fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                     owner_id: owner_id.clone(),
                     members: roster_ids.clone(),
                     members_ready: roster_ready,
+                    initial_due_date: None,
                     on_saved: reload_tasks,
                 }
                 }
@@ -11550,6 +12046,231 @@ fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                         },
                         None => not_found("Task not found"),
                     }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ProjectTaskNew(
+    port: Arc<dyn ProjectsPort>,
+    holding_slug: String,
+    project_id: String,
+    initial_due_date: Option<String>,
+) -> Element {
+    rsx! {
+        div { class: "proj-root",
+            style { "{CSS}" }
+            {head("Create a Project task", &holding_slug)}
+            TaskNewPanel {
+                key: "task-new-{holding_slug}-{project_id}-{port.scope_stamp()}",
+                port: EditorPort(port.clone()),
+                holding_slug: holding_slug.clone(),
+                project_id: project_id.clone(),
+                initial_due_date: initial_due_date.clone(),
+            }
+        }
+    }
+}
+
+#[component]
+fn TaskNewPanel(
+    port: EditorPort,
+    holding_slug: String,
+    project_id: String,
+    initial_due_date: Option<String>,
+) -> Element {
+    TaskNew(port.0, holding_slug, project_id, initial_due_date)
+}
+
+#[allow(non_snake_case)]
+fn TaskNew(
+    port: Arc<dyn ProjectsPort>,
+    holding_slug: String,
+    project_id: String,
+    initial_due_date: Option<String>,
+) -> Element {
+    let mut bound = use_signal(|| port.clone());
+    if bound.read().scope_stamp() != port.scope_stamp() {
+        bound.set(port.clone());
+    }
+    let want_list = project_id.clone();
+    let list = use_resource(move || {
+        let p = bound.read().clone();
+        let want_list = want_list.clone();
+        async move {
+            if want_list.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                let stamp = p.scope_stamp();
+                let outcome = p.list_project_tasks(&want_list).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+            }
+        }
+    });
+    let want_members = project_id.clone();
+    let members = use_resource(move || {
+        let p = bound.read().clone();
+        let want_members = want_members.clone();
+        async move {
+            if want_members.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                let stamp = p.scope_stamp();
+                let outcome = p.list_members(&want_members).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+            }
+        }
+    });
+    let want_record = project_id.clone();
+    let record = use_resource(move || {
+        let p = bound.read().clone();
+        let want_record = want_record.clone();
+        async move {
+            if want_record.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                let stamp = p.scope_stamp();
+                let outcome = p.get_project(&want_record).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+            }
+        }
+    });
+    let got = list.read();
+    let got_members = members.read();
+    let got_record = record.read();
+    let retry_list = Callback::new(move |_: ()| {
+        let mut r = list;
+        r.restart();
+    });
+    let retry_members = Callback::new(move |_: ()| {
+        let mut r = members;
+        r.restart();
+    });
+    let retry_record = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    let reload_new = Callback::new(move |_: ()| {
+        let mut l = list;
+        l.restart();
+        let mut m = members;
+        m.restart();
+        let mut p = record;
+        p.restart();
+    });
+    let record_ok = project_record_visible(&project_id, (*got_record).as_ref());
+    let (roster_ids, roster_ready) = match (*got_members).as_ref() {
+        Some(Ok(page)) => (
+            page.items
+                .iter()
+                .map(|member| member.user_id.clone())
+                .collect::<Vec<String>>(),
+            true,
+        ),
+        _ => (Vec::new(), false),
+    };
+    let roster_key = format!("{}-{}", roster_ready, roster_ids.join(","));
+    let (owner_id, project_state, project_version, project_title) =
+        match (*got_record).as_ref() {
+            Some(Ok(Some(project))) if record_ok => (
+                Some(project.owner.clone()),
+                Some(project.state.clone()),
+                project.version,
+                Some(project.title.clone()),
+            ),
+            _ => (None, None, 0, None),
+        };
+    let intro = match &project_title {
+        Some(title) => {
+            format!("Assign work within {title}. The task keeps this Project as its source.")
+        }
+        None => "Assign work within this Project. The task keeps this Project as its source."
+            .to_owned(),
+    };
+    let list_error = match (*got).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let members_error = match (*got_members).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let record_error = match (*got_record).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let create_allowed = task_create_allowed(
+        &project_id,
+        (*got_record).as_ref(),
+        (*got_members).as_ref(),
+        (*got).as_ref(),
+    );
+    let create_locked_visible = task_create_locked_visible(
+        &project_id,
+        (*got_record).as_ref(),
+        (*got_members).as_ref(),
+        (*got).as_ref(),
+    );
+    let list_fail_visible = section_fail_visible((*got).as_ref());
+    let members_fail_visible = section_fail_visible((*got_members).as_ref());
+    let record_fail_visible = section_fail_visible((*got_record).as_ref());
+    let waiting = (*got).is_none() || (*got_members).is_none() || (*got_record).is_none();
+    let record_unavailable_visible =
+        (*got_record).is_some() && !record_ok && !record_fail_visible;
+    let back_href = record_section_href(
+        &holding_slug,
+        &project_id,
+        "tasks",
+        (*got_record).as_ref(),
+    );
+    let due_seed = task_new_due_seed(initial_due_date.as_deref());
+    rsx! {
+        section { class: "proj-card", aria_label: "Create a Project task",
+            if let Some(href) = &back_href {
+                if let Some(title) = &project_title {
+                    a { class: "proj-muted", href: "{href}", "← {title}" }
+                }
+            }
+            p { class: "proj-muted", "{intro}" }
+            if waiting {
+                p { class: "proj-muted", "Loading…" }
+            }
+            if record_unavailable_visible {
+                {record_unavailable()}
+            }
+            if record_fail_visible {
+                if let Some(error) = &record_error {
+                    {fail_block(error, retry_record)}
+                }
+            }
+            if members_fail_visible {
+                if let Some(error) = &members_error {
+                    {fail_block(error, retry_members)}
+                }
+            }
+            if list_fail_visible {
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+            }
+            if create_locked_visible {
+                p { class: "proj-muted", role: "status", "{TASK_LOCKED_TEXT}" }
+            }
+            if create_allowed {
+                ProjectTaskCreatePanel {
+                    key: "task-new-page-{project_id}-{roster_key}-v{project_version}-{project_state.clone().unwrap_or_default()}-{due_seed}",
+                    port: EditorPort(port.clone()),
+                    allowed: create_allowed,
+                    locked_visible: create_locked_visible,
+                    project_id: project_id.clone(),
+                    project_state: project_state.clone(),
+                    owner_id: owner_id.clone(),
+                    members: roster_ids.clone(),
+                    members_ready: roster_ready,
+                    initial_due_date: Some(due_seed.clone()),
+                    on_saved: reload_new,
                 }
             }
         }
@@ -11961,13 +12682,8 @@ fn Attachments(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: St
         .and_then(|(page, id)| find_attachment_set(page, id).cloned());
     let picked_set = picked_set
         .filter(|set| set.target_type == "project" && set.target_id == project_id);
-    let sets_scoped = match &page {
-        Some(found) => found
-            .items
-            .iter()
-            .all(|set| set.target_type == "project" && set.target_id == project_id),
-        None => false,
-    };
+    let sets_scoped =
+        attachments_visible(&project_id, (*got_record).as_ref(), (*got).as_ref());
     let rows = if sets_scoped { rows } else { Vec::new() };
     let want = if sets_scoped { want } else { None };
     let reload_sets = Callback::new(move |_: ()| {
@@ -12053,10 +12769,11 @@ fn Attachments(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: St
                                 div { class: "proj-rows",
                                     for link in set.links.clone() {
                                         AttachmentOpenPanel {
-                                            key: "attach-open-{link.id}-{link.link_state}-{link.source_state.as_deref().unwrap_or_default()}",
+                                            key: "attach-open-{set.id}-{project_id}-{link.id}-{link.link_state}-{link.source_state.as_deref().unwrap_or_default()}",
                                             port: EditorPort(port.clone()),
                                             holding_slug: holding_slug.clone(),
                                             project_id: project_id.clone(),
+                                            set_id: set.id.clone(),
                                             link: link.clone(),
                                         }
                                     }
@@ -12530,6 +13247,14 @@ mod tests {
                 version: 2,
             }
         ));
+    }
+
+    #[test]
+    fn save_pending_stays_held_until_receipt_or_error() {
+        assert!(save_pending(true, false, false));
+        assert!(!save_pending(true, true, false));
+        assert!(!save_pending(true, false, true));
+        assert!(!save_pending(false, false, false));
     }
 
     #[test]
@@ -13055,6 +13780,27 @@ mod tests {
     }
 
     #[test]
+    fn task_new_due_seed_trims_defaults_and_keeps_back_link_scoped() {
+        assert_eq!(task_new_due_seed(None), "");
+        assert_eq!(task_new_due_seed(Some("")), "");
+        assert_eq!(task_new_due_seed(Some("   ")), "");
+        assert_eq!(task_new_due_seed(Some("2026-01-15")), "2026-01-15");
+        assert_eq!(task_new_due_seed(Some(" 2026-01-15 ")), "2026-01-15");
+        assert_eq!(task_new_due_seed(Some("2026-13-45")), "");
+        assert_eq!(task_new_due_seed(Some(" 2026-13-45 ")), "");
+        assert_eq!(task_new_due_seed(Some("2026-02-29")), "");
+        assert_eq!(task_new_due_seed(Some("2028-02-29")), "2028-02-29");
+        let found: Result<Option<Project>, ProjectsError> = Ok(Some(proj("active", 1)));
+        assert_eq!(
+            record_section_href("acme", "project-1", "tasks", Some(&found)).as_deref(),
+            Some("/holdings/acme/projects-routines/projects/project-1/tasks")
+        );
+        let denied: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        assert_eq!(record_section_href("acme", "project-1", "tasks", Some(&denied)), None);
+    }
+
+    #[test]
     fn owner_locked_visible_requires_settled_inputs_and_explicit_refusal() {
         let allowed: Result<ProjectAccess, ProjectsError> = Ok(ProjectAccess {
             is_owner: true,
@@ -13199,6 +13945,187 @@ mod tests {
             project_link_of("/holdings/acme/projects-routines/projects/project-1"),
             project_link("acme", "project-1")
         );
+    }
+
+    #[test]
+    fn record_section_selection_and_link_round_trip() {
+        assert_eq!(
+            record_sections(),
+            ["overview", "tasks", "structure", "actuals", "handoff", "documents"]
+        );
+        assert_eq!(default_record_section(), "overview");
+        assert_eq!(pick_record_section(""), Pick::Show("overview".to_owned()));
+        assert_eq!(
+            pick_record_section("tasks"),
+            Pick::Show("tasks".to_owned())
+        );
+        assert_eq!(
+            pick_record_section("documents"),
+            Pick::Show("documents".to_owned())
+        );
+        assert_eq!(pick_record_section("bogus"), Pick::Missing("bogus".to_owned()));
+        assert_eq!(
+            pick_record_section("milestones"),
+            Pick::Missing("milestones".to_owned())
+        );
+        assert_eq!(
+            pick_record_section("Overview"),
+            Pick::Missing("Overview".to_owned())
+        );
+        assert_eq!(record_section_of("handoff"), Some("handoff"));
+        assert_eq!(record_section_of("handoffs"), None);
+        let plain = record_link_of("/holdings/acme/projects-routines/projects/project-1")
+            .expect("record link without section");
+        assert_eq!(
+            plain,
+            ProjectRecordLink {
+                slug: "acme".to_owned(),
+                id: "project-1".to_owned(),
+                section: "overview",
+            }
+        );
+        for section in record_sections() {
+            let link = project_record_link("acme", "project-1", section)
+                .expect("supported record section");
+            assert_eq!(link.section, section);
+            let href = record_link_href(&link);
+            assert_eq!(
+                href,
+                format!("/holdings/acme/projects-routines/projects/project-1/{section}")
+            );
+            assert_eq!(record_link_of(&href), Some(link));
+        }
+        assert_eq!(
+            record_link_of("/holdings/acme/projects-routines/projects/project-1/bogus"),
+            None
+        );
+        assert_eq!(
+            record_link_of("/holdings/acme/projects-routines/projects/project-1/milestones"),
+            None
+        );
+        assert_eq!(
+            record_link_of("/holdings/acme/projects-routines/projects/project-1/"),
+            None
+        );
+        assert_eq!(
+            record_link_of("/holdings/acme/projects-routines/projects/project-1/tasks?view=tasks"),
+            None
+        );
+        assert_eq!(
+            record_link_of("/holdings/acme/projects-routines/projects/a%2Fb/tasks"),
+            Some(ProjectRecordLink {
+                slug: "acme".to_owned(),
+                id: "a/b".to_owned(),
+                section: "tasks",
+            })
+        );
+        assert_eq!(project_record_link("acme", "project-1", "bogus"), None);
+        assert_eq!(project_record_link("a/b", "project-1", "tasks"), None);
+        assert_eq!(project_record_link("acme", "", "tasks"), None);
+    }
+
+    #[test]
+    fn record_section_href_scoped_and_denied_state() {
+        let found: Result<Option<Project>, ProjectsError> = Ok(Some(proj("active", 1)));
+        assert_eq!(
+            record_section_href("acme", "project-1", "tasks", Some(&found)).as_deref(),
+            Some("/holdings/acme/projects-routines/projects/project-1/tasks")
+        );
+        assert_eq!(
+            record_section_href("acme", "project-1", "", Some(&found)).as_deref(),
+            Some("/holdings/acme/projects-routines/projects/project-1/overview")
+        );
+        assert_eq!(record_section_href("acme", "project-1", "bogus", Some(&found)), None);
+        assert_eq!(record_section_href("acme", "project-2", "tasks", Some(&found)), None);
+        assert_eq!(record_section_href("acme", "project-1", "tasks", None), None);
+        let missing: Result<Option<Project>, ProjectsError> = Ok(None);
+        assert_eq!(
+            record_section_href("acme", "project-1", "tasks", Some(&missing)),
+            None
+        );
+        let denied: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        assert_eq!(
+            record_section_href("acme", "project-1", "tasks", Some(&denied)),
+            None
+        );
+        assert!(record_denied(&ProjectsError::Forbidden("no".to_owned())));
+        assert!(record_denied(&ProjectsError::NotFound));
+        assert!(!record_denied(&ProjectsError::Unauthorized));
+        assert!(!record_denied(&ProjectsError::Invalid("bad".to_owned())));
+        assert!(!record_denied(&ProjectsError::Conflict("busy".to_owned())));
+        assert!(!record_denied(&ProjectsError::Unavailable(
+            "down".to_owned()
+        )));
+        assert_eq!(
+            RECORD_UNAVAILABLE_TEXT,
+            "This record is unavailable in your current work scope."
+        );
+    }
+
+    #[test]
+    fn root_landing_authorized_unavailable_and_href_round_trip() {
+        let ok: Result<ProjectPage, ProjectsError> = Ok(ProjectPage { items: Vec::new() });
+        assert!(root_visible(Some(&ok)));
+        assert!(!root_denied(Some(&ok)));
+        let denied: Result<ProjectPage, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        assert!(root_denied(Some(&denied)));
+        assert!(!root_visible(Some(&denied)));
+        let missing: Result<ProjectPage, ProjectsError> = Err(ProjectsError::NotFound);
+        assert!(root_denied(Some(&missing)));
+        assert!(!root_visible(Some(&missing)));
+        let down: Result<ProjectPage, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        assert!(!root_denied(Some(&down)));
+        assert!(!root_visible(Some(&down)));
+        let expired: Result<ProjectPage, ProjectsError> = Err(ProjectsError::Unauthorized);
+        assert!(!root_denied(Some(&expired)));
+        assert!(!root_visible(Some(&expired)));
+        assert!(!root_visible(None::<&Result<ProjectPage, ProjectsError>>));
+        assert!(!root_denied(None::<&Result<ProjectPage, ProjectsError>>));
+        assert_eq!(
+            ROOT_UNAVAILABLE_TEXT,
+            "This area is unavailable in your current work scope."
+        );
+        assert_eq!(
+            projects_root_href("acme").as_deref(),
+            Some("/holdings/acme/projects-routines/projects")
+        );
+        assert_eq!(projects_root_href(""), None);
+        assert_eq!(projects_root_href("a/b"), None);
+        assert_eq!(
+            projects_root_of("/holdings/acme/projects-routines/projects"),
+            Some("acme".to_owned())
+        );
+        assert_eq!(
+            projects_root_of("/holdings/acme/projects-routines"),
+            Some("acme".to_owned())
+        );
+        assert_eq!(
+            projects_root_of("/holdings/ac%2Fb/projects-routines/projects"),
+            None
+        );
+        assert_eq!(
+            projects_root_of("/holdings/acme/projects-routines/projects/project-1"),
+            None
+        );
+        assert_eq!(
+            projects_root_of("/holdings/acme/projects-routines/projects/"),
+            None
+        );
+        assert_eq!(
+            projects_root_of("/holdings/acme/projects-routines/projects?view=all"),
+            None
+        );
+        assert_eq!(projects_root_of("/holdings//projects-routines/projects"), None);
+        assert_eq!(
+            projects_root_of("holdings/acme/projects-routines/projects"),
+            None
+        );
+        assert_eq!(default_record_section(), "overview");
+        assert_eq!(record_section_of("tasks"), Some("tasks"));
+        assert_eq!(record_section_of("bogus"), None);
     }
 
     #[test]
@@ -13818,6 +14745,60 @@ mod tests {
             attachment_content_href("a b", "project-1", "link-1", "preview")
                 .is_some_and(|href| href.contains("a%20b"))
         );
+    }
+
+    #[test]
+    fn attachments_visible_requires_matching_record_and_scoped_sets() {
+        let list = Ok(AttachmentSetPage {
+            items: vec![aset("staged", 2)],
+        });
+        let record = Ok(Some(proj("active", 2)));
+        assert!(attachments_visible("project-1", Some(&record), Some(&list)));
+        let other_record = Ok(Some(Project {
+            id: "project-2".to_owned(),
+            ..proj("active", 2)
+        }));
+        assert!(!attachments_visible(
+            "project-1",
+            Some(&other_record),
+            Some(&list)
+        ));
+        let missing_record: Result<Option<Project>, ProjectsError> = Ok(None);
+        assert!(!attachments_visible(
+            "project-1",
+            Some(&missing_record),
+            Some(&list)
+        ));
+        let mut foreign = aset("staged", 2);
+        foreign.target_id = "project-2".to_owned();
+        let foreign_list = Ok(AttachmentSetPage {
+            items: vec![foreign],
+        });
+        assert!(!attachments_visible(
+            "project-1",
+            Some(&record),
+            Some(&foreign_list)
+        ));
+        assert!(!attachments_visible("", Some(&record), Some(&list)));
+        assert!(!attachments_visible("project-1", None, Some(&list)));
+        assert!(!attachments_visible("project-1", Some(&record), None));
+    }
+
+    #[test]
+    fn link_download_ready_requires_set_link_and_fresh_link_state() {
+        let link = alink("link-1", "bound");
+        let status = lstat();
+        assert!(link_download_ready(&link, &status, "set-1"));
+        assert!(!link_download_ready(&link, &status, "set-2"));
+        let other_link = alink("link-2", "bound");
+        assert!(!link_download_ready(&other_link, &status, "set-1"));
+        let withdrawn_link = alink("link-1", "withdrawn");
+        assert!(!link_download_ready(&withdrawn_link, &status, "set-1"));
+        let expired_link = alink("link-1", "expired");
+        assert!(!link_download_ready(&expired_link, &status, "set-1"));
+        let mut wrong_set = lstat();
+        wrong_set.set_id = "set-2".to_owned();
+        assert!(!link_download_ready(&link, &wrong_set, "set-1"));
     }
 
     fn supersede_page() -> (AttachmentSet, AttachmentSet) {
@@ -15827,6 +16808,85 @@ mod tests {
         assert!(matches!(
             stamp_guard(switched, switched, fresh_refused),
             Err(ProjectsError::Forbidden(_))
+        ));
+    }
+
+    #[test]
+    fn work_role_choices_deny_stale_and_auto_launch_projects_audience() {
+        let good = WorkRoleOption {
+            assignment_id: "a1".to_owned(),
+            assignment_version: 2,
+            label: "Project manager".to_owned(),
+            purchase_purpose: Some("projects".to_owned()),
+        };
+        let choices = WorkRoleChoices {
+            company_id: "co-1".to_owned(),
+            company_name: "Acme".to_owned(),
+            revision: 7,
+            selected_id: Some("a1".to_owned()),
+            target: Some("/holdings/acme/projects-routines/projects".to_owned()),
+            options: vec![
+                good.clone(),
+                WorkRoleOption {
+                    assignment_id: "a2".to_owned(),
+                    assignment_version: 1,
+                    label: " ".to_owned(),
+                    purchase_purpose: None,
+                },
+                WorkRoleOption {
+                    assignment_id: "a3".to_owned(),
+                    assignment_version: 0,
+                    label: "Stale".to_owned(),
+                    purchase_purpose: None,
+                },
+            ],
+        };
+        assert_eq!(work_role_visible(&choices, "co-1"), vec![good.clone()]);
+        assert!(work_role_visible(&choices, "co-other").is_empty());
+        assert!(work_role_pick_valid(&choices, "co-1", "a1", 2, 7));
+        assert!(!work_role_pick_valid(&choices, "co-1", "a1", 1, 7));
+        assert!(!work_role_pick_valid(&choices, "co-1", "a1", 2, 6));
+        assert!(!work_role_pick_valid(&choices, "co-other", "a1", 2, 7));
+        let denied: Result<WorkRoleChoices, ProjectsError> =
+            Err(ProjectsError::Forbidden("no role".to_owned()));
+        assert!(work_role_none_visible(Some(&denied), "co-1"));
+        let missing: Result<WorkRoleChoices, ProjectsError> = Err(ProjectsError::NotFound);
+        assert!(work_role_none_visible(Some(&missing), "co-1"));
+        let signed_out: Result<WorkRoleChoices, ProjectsError> =
+            Err(ProjectsError::Unauthorized);
+        assert!(!work_role_none_visible(Some(&signed_out), "co-1"));
+        let ready = Ok(choices.clone());
+        assert!(!work_role_none_visible(Some(&ready), "co-1"));
+        assert!(work_role_none_visible(Some(&ready), "co-other"));
+        assert_eq!(
+            work_role_auto_launch(&choices, None),
+            Some(
+                "/launch?companyId=co-1&next=%2Fholdings%2Facme%2Fprojects-routines%2Fprojects"
+                    .to_owned()
+            )
+        );
+        assert_eq!(work_role_auto_launch(&choices, Some("access-changed")), None);
+        let no_target = WorkRoleChoices {
+            target: None,
+            ..choices.clone()
+        };
+        assert_eq!(work_role_auto_launch(&no_target, None), None);
+        assert_eq!(
+            work_role_choose_path("co-1", "/holdings/acme/projects", true),
+            "/choose-work-role?companyId=co-1&next=%2Fholdings%2Facme%2Fprojects&notice=access-changed"
+        );
+        assert_eq!(work_role_launch_action(true), "/launch?app=projects");
+        assert_eq!(work_role_launch_action(false), "/launch");
+        assert!(work_role_choice_ok("co-1", "/holdings/acme/projects", "a1", 2, 7));
+        assert!(!work_role_choice_ok("", "/x", "a1", 2, 7));
+        assert!(!work_role_choice_ok("co-1", "/x", "a1", 0, 7));
+        assert!(!work_role_choice_ok("co-1", "/x", "a1", 2, -1));
+        assert!(!work_role_choice_ok(
+            "co-1",
+            &"x".repeat(2001),
+            "a1",
+            2,
+            7
         ));
     }
 }

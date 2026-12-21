@@ -13,8 +13,9 @@ pub use port::{
 };
 pub use screens::{
     BOOKING_APPEARANCE_COOKIE, BOOKING_LANGUAGE_COOKIE,
-    DocumentRecord, HotelList, HotelRecord as HotelRecordScreen, ManageRecord, PaymentRecord,
-    Pick, ProtoStep, RecoverRecord, Row, Sel, View, access_key, add_sel, attempt_ok, auto_poll,
+    DirectoryRecord, DocumentRecord, HotelList, HotelRecord as HotelRecordScreen, ManageRecord,
+    PaymentRecord, Pick, ProtoStep, RecoverRecord, Row, Sel, View, access_key, add_sel,
+    attempt_ok, auto_poll,
     booking_host_allowed, brand_href, brand_text, can_cancel_all, can_change, cart_hotel_ok,
     change_due_at_hotel, check_edit_bounds, checkout_continuation, child_ages_of, contact_href,
     content_line, cookie_value, copy_text, directory_hotel_href, directory_manage_href,

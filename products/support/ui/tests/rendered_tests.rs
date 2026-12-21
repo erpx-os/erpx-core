@@ -1,18 +1,23 @@
 use std::any::Any;
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId};
-use dioxus::prelude::{Element, VirtualDom};
+use dioxus::prelude::{Element, ReadableExt, Signal, VirtualDom, WritableExt, use_signal};
 use erpx_support_product_ui::port::{
-    ContactNote, EvidenceItem, EvidenceWorkspace, Fut, Incident, IncidentCandidate, IncidentDetail,
-    IncidentEvent, IncidentLink, IncidentPage, IncidentTicketSource, IncidentWorkspace,
-    PortalBinding, PortalTicket, PortalWorkspace, Recipient, ServiceTeam, ServiceTeamCategoryChoice,
-    ServiceTeamMemberChoice, ServiceTeamNodeChoice, ServiceTeamOptions,
+    BindEvidence, ContactNote, EvidenceItem, EvidenceWorkspace, Fut, Incident, IncidentCandidate,
+    IncidentDetail, IncidentEvent, IncidentLink, IncidentPage, IncidentTicketSource,
+    IncidentWorkspace, PortalBinding, PortalTicket, PortalWorkspace, Recipient, ServiceTeam,
+    ServiceTeamCategoryChoice, ServiceTeamMemberChoice, ServiceTeamNodeChoice, ServiceTeamOptions,
     SessionCapability, SessionDetail, SessionHistoryEvent, SessionTicketSource, SessionWorkspace,
     SlaAlert, SlaCalendar, SlaClockItem, SlaPolicyChoice, SlaPolicyRecord, SlaPolicySpec,
-    SlaWorkspace, SupportError, SupportPort, SupportSession, TeamHandler, Ticket,
+    SlaResult, SlaWorkspace, SupportError, SupportPort, SupportSession, TeamHandler, Ticket,
     TicketDetail, TicketEvent, TicketPage, TicketWorkspace,
 };
 use erpx_support_product_ui::{
@@ -228,12 +233,65 @@ fn binding() -> PortalBinding {
     }
 }
 
+fn binding_authorized() -> PortalBinding {
+    let mut found = binding();
+    found.can_approve = true;
+    found.can_respond = true;
+    found
+}
+
+fn binding_approved() -> PortalBinding {
+    let mut found = binding_authorized();
+    found.status = "approved".to_owned();
+    found
+}
+
+#[derive(Default)]
+struct Gate {
+    open: Mutex<bool>,
+    waker: Mutex<Option<Waker>>,
+}
+
+impl Gate {
+    fn open(&self) {
+        *self.open.lock().expect("gate lock") = true;
+        if let Some(wake) = self.waker.lock().expect("gate lock").take() {
+            wake.wake();
+        }
+    }
+}
+
+struct GateWait {
+    gate: Arc<Gate>,
+}
+
+impl Future for GateWait {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if *self.gate.open.lock().expect("gate lock") {
+            return Poll::Ready(());
+        }
+        *self.gate.waker.lock().expect("gate lock") = Some(cx.waker().clone());
+        if *self.gate.open.lock().expect("gate lock") {
+            return Poll::Ready(());
+        }
+        Poll::Pending
+    }
+}
+
 struct Fake {
     tickets: Vec<Ticket>,
     incidents: Vec<Incident>,
     fail: Option<SupportError>,
     hold: Option<String>,
+    hold_ws: Option<Arc<Gate>>,
+    ws_calls: Arc<AtomicUsize>,
     mismatch: bool,
+    authorized: bool,
+    approved: bool,
+    download: bool,
+    deny_detail: bool,
 }
 
 impl Fake {
@@ -246,7 +304,13 @@ impl Fake {
             incidents: vec![inc("i1", "Branch outage")],
             fail: None,
             hold: None,
+            hold_ws: None,
+            ws_calls: Arc::new(AtomicUsize::new(0)),
             mismatch: false,
+            authorized: false,
+            approved: false,
+            download: false,
+            deny_detail: false,
         }
     }
 
@@ -256,7 +320,13 @@ impl Fake {
             incidents: Vec::new(),
             fail: None,
             hold: None,
+            hold_ws: None,
+            ws_calls: Arc::new(AtomicUsize::new(0)),
             mismatch: false,
+            authorized: false,
+            approved: false,
+            download: false,
+            deny_detail: false,
         }
     }
 
@@ -269,7 +339,28 @@ impl Fake {
             incidents: vec![inc("i1", "Branch outage")],
             fail: None,
             hold: None,
+            hold_ws: None,
+            ws_calls: Arc::new(AtomicUsize::new(0)),
             mismatch: false,
+            authorized: false,
+            approved: false,
+            download: false,
+            deny_detail: false,
+        }
+    }
+
+    fn authorized() -> Self {
+        Self {
+            authorized: true,
+            ..Self::sample()
+        }
+    }
+
+    fn approved() -> Self {
+        Self {
+            approved: true,
+            authorized: true,
+            ..Self::sample()
         }
     }
 
@@ -293,6 +384,13 @@ impl Fake {
         Self {
             fail: Some(SupportError::Denied("No access".to_owned())),
             ..Self::sample()
+        }
+    }
+
+    fn denied_detail() -> Self {
+        Self {
+            deny_detail: true,
+            ..Self::mixed()
         }
     }
 
@@ -334,6 +432,18 @@ fn portal_ws() -> PortalWorkspace {
         }),
         bindings: vec![binding()],
     }
+}
+
+fn portal_ws_authorized() -> PortalWorkspace {
+    let mut found = portal_ws();
+    found.bindings = vec![binding_authorized()];
+    found
+}
+
+fn portal_ws_approved() -> PortalWorkspace {
+    let mut found = portal_ws();
+    found.bindings = vec![binding_approved()];
+    found
 }
 
 fn sla_ws() -> SlaWorkspace {
@@ -440,6 +550,25 @@ impl SupportPort for Fake {
     }
 
     fn ticket_workspace<'a>(&'a self) -> Fut<'a, TicketWorkspace> {
+        self.ws_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(gate) = &self.hold_ws {
+            let gate = Arc::clone(gate);
+            let fail = self.fail.clone();
+            let items = self.tickets.clone();
+            return Box::pin(async move {
+                GateWait { gate }.await;
+                match fail {
+                    Some(error) => Err(error),
+                    None => Ok(TicketWorkspace {
+                        can_create: false,
+                        can_create_order: false,
+                        own_reports_only: false,
+                        sources: Vec::new(),
+                        items,
+                    }),
+                }
+            });
+        }
         self.ready(TicketWorkspace {
             can_create: false,
             can_create_order: false,
@@ -450,6 +579,13 @@ impl SupportPort for Fake {
     }
 
     fn get_ticket_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<TicketDetail>> {
+        if self.deny_detail {
+            return Box::pin(async {
+                Err::<Option<TicketDetail>, SupportError>(SupportError::Denied(
+                    "No access".to_owned(),
+                ))
+            });
+        }
         if self.hold.as_deref() == Some(id) {
             return Box::pin(std::future::pending::<
                 Result<Option<TicketDetail>, SupportError>,
@@ -520,6 +656,17 @@ impl SupportPort for Fake {
             can_change: false,
             can_share: false,
         })
+    }
+
+    fn evidence_download_url(&self, item: &EvidenceItem) -> Option<String> {
+        if self.download {
+            Some(format!(
+                "/holdings/acme/support/evidence/{}/content",
+                item.id
+            ))
+        } else {
+            None
+        }
     }
 
     fn incident_workspace<'a>(&'a self) -> Fut<'a, IncidentWorkspace> {
@@ -616,16 +763,145 @@ impl SupportPort for Fake {
     }
 
     fn portal_workspace<'a>(&'a self, _ticket_id: Option<&'a str>) -> Fut<'a, PortalWorkspace> {
-        self.ready(portal_ws())
+        self.ready(if self.approved {
+            portal_ws_approved()
+        } else if self.authorized {
+            portal_ws_authorized()
+        } else {
+            portal_ws()
+        })
     }
 
     fn get_portal_binding<'a>(&'a self, id: &'a str) -> Fut<'a, Option<PortalWorkspace>> {
-        let found = (id == "pb1").then(portal_ws);
+        let found = (id == "pb1").then(|| {
+            if self.approved {
+                portal_ws_approved()
+            } else if self.authorized {
+                portal_ws_authorized()
+            } else {
+                portal_ws()
+            }
+        });
         self.ready(found)
     }
 
     fn service_team_options<'a>(&'a self) -> Fut<'a, ServiceTeamOptions> {
         self.ready(team_opts())
+    }
+}
+
+struct EvidenceFake {
+    inner: Fake,
+    pending: bool,
+    calls: Arc<AtomicUsize>,
+    keys: Arc<Mutex<Vec<String>>>,
+}
+
+impl SupportPort for EvidenceFake {
+    fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+        self.inner.list_tickets()
+    }
+
+    fn get_ticket<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Ticket>> {
+        self.inner.get_ticket(id)
+    }
+
+    fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+        self.inner.list_incidents()
+    }
+
+    fn get_incident<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Incident>> {
+        self.inner.get_incident(id)
+    }
+
+    fn ticket_workspace<'a>(&'a self) -> Fut<'a, TicketWorkspace> {
+        self.inner.ticket_workspace()
+    }
+
+    fn get_ticket_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<TicketDetail>> {
+        self.inner.get_ticket_detail(id)
+    }
+
+    fn ticket_history<'a>(&'a self, id: &'a str) -> Fut<'a, Vec<TicketEvent>> {
+        self.inner.ticket_history(id)
+    }
+
+    fn evidence_workspace<'a>(&'a self, _ticket_id: &'a str) -> Fut<'a, EvidenceWorkspace> {
+        Box::pin(async move {
+            Ok(EvidenceWorkspace {
+                items: vec![EvidenceItem {
+                    id: "ev1".to_owned(),
+                    original_name: "photo.png".to_owned(),
+                    media_type: "image/png".to_owned(),
+                    bytes: 1200,
+                    checksum_sha256: "abc123".to_owned(),
+                    created_at: 1_767_225_600_000,
+                    created_by: "u1".to_owned(),
+                    revoked_at: None,
+                    legal_hold: false,
+                }],
+                can_change: true,
+                can_share: true,
+            })
+        })
+    }
+
+    fn bind_evidence_with_key<'a>(
+        &'a self,
+        _ticket_id: &'a str,
+        _input: &'a BindEvidence,
+        key: &'a str,
+    ) -> Fut<'a, SlaResult> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.keys
+            .lock()
+            .expect("bind keys")
+            .push(key.to_owned());
+        if self.pending {
+            Box::pin(std::future::pending::<Result<SlaResult, SupportError>>())
+        } else {
+            Box::pin(async move {
+                Err(SupportError::Unavailable(
+                    "evidence store unreachable".to_owned(),
+                ))
+            })
+        }
+    }
+
+    fn incident_workspace<'a>(&'a self) -> Fut<'a, IncidentWorkspace> {
+        self.inner.incident_workspace()
+    }
+
+    fn get_incident_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<IncidentDetail>> {
+        self.inner.get_incident_detail(id)
+    }
+
+    fn incident_history<'a>(&'a self, id: &'a str) -> Fut<'a, Vec<IncidentEvent>> {
+        self.inner.incident_history(id)
+    }
+
+    fn session_workspace<'a>(&'a self) -> Fut<'a, SessionWorkspace> {
+        self.inner.session_workspace()
+    }
+
+    fn get_session_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<SessionDetail>> {
+        self.inner.get_session_detail(id)
+    }
+
+    fn sla_workspace<'a>(&'a self) -> Fut<'a, SlaWorkspace> {
+        self.inner.sla_workspace()
+    }
+
+    fn portal_workspace<'a>(&'a self, ticket_id: Option<&'a str>) -> Fut<'a, PortalWorkspace> {
+        self.inner.portal_workspace(ticket_id)
+    }
+
+    fn get_portal_binding<'a>(&'a self, id: &'a str) -> Fut<'a, Option<PortalWorkspace>> {
+        self.inner.get_portal_binding(id)
+    }
+
+    fn service_team_options<'a>(&'a self) -> Fut<'a, ServiceTeamOptions> {
+        self.inner.service_team_options()
     }
 }
 
@@ -853,6 +1129,99 @@ impl Tree {
             .map(|(raw, _)| ElementId::from_raw(*raw))
             .expect("button id")
     }
+
+    fn field_id(&self, needle: &str) -> ElementId {
+        fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+            out.push(idx);
+            for kid in tree.els[idx].kids.clone() {
+                walk(tree, kid, out);
+            }
+        }
+        let mut live = Vec::new();
+        walk(self, 0, &mut live);
+        let node = live
+            .into_iter()
+            .find(|idx| {
+                self.els[*idx]
+                    .attrs
+                    .iter()
+                    .any(|(key, value)| key == "id" && value == needle)
+            })
+            .expect("field");
+        self.by_id
+            .iter()
+            .find(|(_, found)| **found == node)
+            .map(|(raw, _)| ElementId::from_raw(*raw))
+            .expect("field id")
+    }
+}
+
+struct FormText {
+    value: String,
+}
+
+impl dioxus::html::HasFileData for FormText {
+    fn files(&self) -> Vec<dioxus::html::FileData> {
+        Vec::new()
+    }
+}
+
+impl dioxus::html::HasFormData for FormText {
+    fn value(&self) -> String {
+        self.value.clone()
+    }
+
+    fn valid(&self) -> bool {
+        true
+    }
+
+    fn values(&self) -> Vec<(String, dioxus::html::FormValue)> {
+        vec![(
+            "value".to_owned(),
+            dioxus::html::FormValue::Text(self.value.clone()),
+        )]
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+struct KeyData {
+    key: dioxus::html::Key,
+    code: dioxus::html::Code,
+}
+
+impl dioxus::html::ModifiersInteraction for KeyData {
+    fn modifiers(&self) -> dioxus::html::Modifiers {
+        dioxus::html::Modifiers::empty()
+    }
+}
+
+impl dioxus::html::HasKeyboardData for KeyData {
+    fn key(&self) -> dioxus::html::Key {
+        self.key.clone()
+    }
+
+    fn code(&self) -> dioxus::html::Code {
+        self.code
+    }
+
+    fn location(&self) -> dioxus::html::Location {
+        dioxus::html::Location::Standard
+    }
+
+    fn is_auto_repeating(&self) -> bool {
+        false
+    }
+
+    fn is_composing(&self) -> bool {
+        false
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
 }
 
 struct Click;
@@ -909,9 +1278,20 @@ impl dioxus::html::HtmlEventConverter for Conv {
     fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
     fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
     fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
-    fn convert_form_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData { panic!("unsupported") }
+    fn convert_form_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData {
+        let data = e.downcast::<FormText>().expect("form text events carry text");
+        dioxus::html::FormData::new(FormText {
+            value: data.value.clone(),
+        })
+    }
     fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
-    fn convert_keyboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData { panic!("unsupported") }
+    fn convert_keyboard_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData {
+        let data = e.downcast::<KeyData>().expect("key events carry key data");
+        dioxus::html::KeyboardData::new(KeyData {
+            key: data.key.clone(),
+            code: data.code,
+        })
+    }
     fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
     fn convert_mounted_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData { panic!("unsupported") }
     fn convert_mouse_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
@@ -959,6 +1339,33 @@ fn click(dom: &mut VirtualDom, tree: &Tree, needle: &str) {
     );
     dom.runtime()
         .handle_event_for_target(RenderTargetId::ROOT, "click", event, id);
+}
+
+fn fill(dom: &mut VirtualDom, tree: &Tree, html_id: &str, value: &str) {
+    install();
+    let id = tree.field_id(html_id);
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+            value: value.to_owned(),
+        }))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "input", event, id);
+}
+
+fn press_enter(dom: &mut VirtualDom, tree: &Tree, html_id: &str) {
+    install();
+    let id = tree.field_id(html_id);
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(KeyData {
+            key: dioxus::html::Key::Named(dioxus::html::NamedKey::Enter),
+            code: dioxus::html::Code::Enter,
+        }))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "keydown", event, id);
 }
 
 #[test]
@@ -1265,4 +1672,352 @@ fn ticket_record_rejects_detail_for_another_ticket() {
     has(&text, "Ticket not found");
     assert!(!text.contains("Cannot print"), "{text}");
     assert!(!text.contains("Customer called about printer"), "{text}");
+}
+
+#[test]
+fn portal_record_hides_decision_and_response_from_denied_role() {
+    let mut dom = VirtualDom::new_with_props(portal, rp(Fake::sample().arc(), "pb1"));
+    let text = settle(&mut dom);
+    has(&text, "No customer access decision is available for your role.");
+    has(&text, "A different authorized colleague must publish the response.");
+    for needle in [
+        "Approve customer access",
+        "Reject customer access",
+        "Revoke customer access",
+        "Record customer access decision",
+        "Publish customer response",
+        "Customer-facing response",
+    ] {
+        assert!(!text.contains(needle), "{text}");
+    }
+}
+
+#[test]
+fn portal_record_hides_binding_when_scope_denied() {
+    let mut dom = VirtualDom::new_with_props(portal, rp(Fake::denied().arc(), "pb1"));
+    let text = settle(&mut dom);
+    has(&text, "No access");
+    for needle in [
+        "ops@acme.example",
+        "Cannot print updates",
+        "Printer is down on floor 3",
+        "Record customer access decision",
+        "Publish customer response",
+        "Try again",
+    ] {
+        assert!(!text.contains(needle), "{text}");
+    }
+}
+
+#[test]
+fn portal_record_shows_decision_and_response_when_authorized() {
+    let mut dom = VirtualDom::new_with_props(portal, rp(Fake::authorized().arc(), "pb1"));
+    let text = settle(&mut dom);
+    has(&text, "Approve customer access");
+    has(&text, "Record customer access decision");
+    has(&text, "Publish customer response");
+    for needle in [
+        "Revoke customer access",
+        "No customer access decision is available for your role.",
+        "A different authorized colleague must publish the response.",
+    ] {
+        assert!(!text.contains(needle), "{text}");
+    }
+}
+
+#[test]
+fn portal_record_shows_customer_portal_link_when_approved() {
+    let mut dom = VirtualDom::new_with_props(portal, rp(Fake::approved().arc(), "pb1"));
+    let text = settle(&mut dom);
+    has(&text, "Cannot print updates");
+    has(&text, "Customer Portal link · recipient sign-in required");
+    has(&text, "/customer-portal/acme/tickets#support-ticket-pb1");
+}
+
+#[test]
+fn portal_record_suppresses_customer_portal_link_before_approval_and_when_denied() {
+    let mut dom = VirtualDom::new_with_props(portal, rp(Fake::sample().arc(), "pb1"));
+    let text = settle(&mut dom);
+    has(&text, "Cannot print updates");
+    assert!(!text.contains("Customer Portal link"), "{text}");
+    assert!(!text.contains("/customer-portal/acme/tickets"), "{text}");
+
+    let mut dom = VirtualDom::new_with_props(portal, rp(Fake::denied().arc(), "pb1"));
+    let text = settle(&mut dom);
+    has(&text, "No access");
+    assert!(!text.contains("Customer Portal link"), "{text}");
+    assert!(!text.contains("/customer-portal/acme/tickets"), "{text}");
+    assert!(!text.contains("Cannot print updates"), "{text}");
+}
+
+#[test]
+fn ticket_record_bind_evidence_pending_submit_ignores_repeat_and_keyboard() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let keys = Arc::new(Mutex::new(Vec::new()));
+    let port: Arc<dyn SupportPort> = Arc::new(EvidenceFake {
+        inner: Fake::sample(),
+        pending: true,
+        calls: Arc::clone(&calls),
+        keys: Arc::clone(&keys),
+    });
+    let mut dom = VirtualDom::new_with_props(ticket, rp(port, "t1"));
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    pump(&mut dom, &mut tree);
+    has(&shown(&tree), "Bind reviewed file set");
+    fill(&mut dom, &tree, "sup-evidence-set", "set-9");
+    pump(&mut dom, &mut tree);
+    fill(&mut dom, &tree, "sup-evidence-bind-reason", "Reviewed printer photo");
+    pump(&mut dom, &mut tree);
+    click(&mut dom, &tree, "Bind reviewed file set");
+    pump(&mut dom, &mut tree);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    click(&mut dom, &tree, "Bind reviewed file set");
+    pump(&mut dom, &mut tree);
+    press_enter(&mut dom, &tree, "sup-evidence-bind-reason");
+    pump(&mut dom, &mut tree);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(keys.lock().expect("bind keys").len(), 1);
+    let now = shown(&tree);
+    has(&now, "Bind reviewed file set");
+    assert!(!now.contains("Evidence bound"), "{now}");
+}
+
+#[test]
+fn ticket_record_bind_evidence_unknown_outcome_reuses_key_and_blocks_edit() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let keys = Arc::new(Mutex::new(Vec::new()));
+    let port: Arc<dyn SupportPort> = Arc::new(EvidenceFake {
+        inner: Fake::sample(),
+        pending: false,
+        calls: Arc::clone(&calls),
+        keys: Arc::clone(&keys),
+    });
+    let mut dom = VirtualDom::new_with_props(ticket, rp(port, "t1"));
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    pump(&mut dom, &mut tree);
+    has(&shown(&tree), "Bind reviewed file set");
+    fill(&mut dom, &tree, "sup-evidence-set", "set-9");
+    pump(&mut dom, &mut tree);
+    fill(&mut dom, &tree, "sup-evidence-bind-reason", "Reviewed printer photo");
+    pump(&mut dom, &mut tree);
+    click(&mut dom, &tree, "Bind reviewed file set");
+    pump(&mut dom, &mut tree);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let now = shown(&tree);
+    has(&now, "Outcome unknown");
+    has(&now, "evidence store unreachable");
+    click(&mut dom, &tree, "Bind reviewed file set");
+    pump(&mut dom, &mut tree);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    {
+        let held = keys.lock().expect("bind keys");
+        assert_eq!(held.len(), 2);
+        assert!(!held[0].is_empty());
+        assert_eq!(held[0], held[1]);
+    }
+    fill(&mut dom, &tree, "sup-evidence-bind-reason", "Changed reason text");
+    pump(&mut dom, &mut tree);
+    click(&mut dom, &tree, "Bind reviewed file set");
+    pump(&mut dom, &mut tree);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    has(&shown(&tree), "The previous attempt may have reached the server.");
+}
+
+#[derive(Clone)]
+struct SwitchP {
+    first: Arc<dyn SupportPort>,
+    second: Arc<dyn SupportPort>,
+    gate: Arc<Mutex<Option<Signal<bool>>>>,
+}
+
+fn switch_tickets(p: SwitchP) -> Element {
+    let on = use_signal(|| false);
+    {
+        let mut gate = p.gate.lock().expect("gate lock");
+        if gate.is_none() {
+            *gate = Some(on);
+        }
+    }
+    let port = if *on.read() { p.second.clone() } else { p.first.clone() };
+    TicketList(port, "acme".to_owned())
+}
+
+#[test]
+fn ticket_list_port_switch_drops_stale_in_flight_workspace() {
+    let gate = Arc::new(Gate::default());
+    let mut old = Fake::sample();
+    old.tickets = vec![tk("t0", "Stale session ticket", "open", "")];
+    old.hold_ws = Some(Arc::clone(&gate));
+    let calls = Arc::clone(&old.ws_calls);
+    let mut new = Fake::empty();
+    new.tickets = vec![tk("t9", "New session ticket", "open", "Nok")];
+    let held = Arc::new(Mutex::new(None));
+    let mut dom = VirtualDom::new_with_props(
+        switch_tickets,
+        SwitchP {
+            first: old.arc(),
+            second: new.arc(),
+            gate: Arc::clone(&held),
+        },
+    );
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    pump(&mut dom, &mut tree);
+    assert!(
+        calls.load(Ordering::SeqCst) >= 1,
+        "first workspace load must be in flight before the switch"
+    );
+    let before = shown(&tree);
+    has(&before, "Loading…");
+    assert!(!before.contains("Stale session ticket"), "{before}");
+    dom.in_runtime(|| {
+        let mut on = held.lock().expect("gate lock").expect("switch signal");
+        on.set(true);
+    });
+    pump(&mut dom, &mut tree);
+    gate.open();
+    pump(&mut dom, &mut tree);
+    let now = shown(&tree);
+    has(&now, "New session ticket");
+    has(&now, "Tickets returned: 1");
+    assert!(!now.contains("Stale session ticket"), "{now}");
+    assert!(!now.contains("support store is down"), "{now}");
+    click(&mut dom, &tree, "New session ticket");
+    pump(&mut dom, &mut tree);
+    let detail = shown(&tree);
+    has(&detail, "Ticket t9");
+    has(&detail, "Customer called about printer");
+    assert!(!detail.contains("Stale session ticket"), "{detail}");
+}
+
+fn live_hrefs(tree: &Tree) -> Vec<String> {
+    fn walk(tree: &Tree, idx: usize, out: &mut Vec<String>) {
+        for (key, value) in &tree.els[idx].attrs {
+            if key == "href" {
+                out.push(value.clone());
+            }
+        }
+        for kid in tree.els[idx].kids.clone() {
+            walk(tree, kid, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(tree, 0, &mut out);
+    out
+}
+
+#[derive(Clone)]
+struct CaseSwitchP {
+    first: Arc<dyn SupportPort>,
+    second: Arc<dyn SupportPort>,
+    gate: Arc<Mutex<Option<Signal<bool>>>>,
+}
+
+fn switch_case(p: CaseSwitchP) -> Element {
+    let on = use_signal(|| false);
+    {
+        let mut gate = p.gate.lock().expect("gate lock");
+        if gate.is_none() {
+            *gate = Some(on);
+        }
+    }
+    if *on.read() {
+        CaseRecord(p.second.clone(), "acme".to_owned(), "t3".to_owned())
+    } else {
+        CaseRecord(p.first.clone(), "acme".to_owned(), "t2".to_owned())
+    }
+}
+
+#[test]
+fn case_record_switch_to_denied_drops_stale_contact_and_attachment() {
+    let mut first = Fake::mixed();
+    first.download = true;
+    let held = Arc::new(Mutex::new(None));
+    let mut dom = VirtualDom::new_with_props(
+        switch_case,
+        CaseSwitchP {
+            first: first.arc(),
+            second: Fake::denied().arc(),
+            gate: Arc::clone(&held),
+        },
+    );
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    pump(&mut dom, &mut tree);
+    let before = shown(&tree);
+    has(&before, "Service cases");
+    has(&before, "Order printer broken");
+    has(&before, "Customer contact");
+    has(&before, "Customer called about printer");
+    has(&before, "photo.png");
+    has(&before, "Download file");
+    has(&before, "SO-9");
+    has(&before, "Started remote diagnosis");
+    let before_links = live_hrefs(&tree);
+    assert!(
+        before_links.iter().any(|href| href.contains("/ev1/content")),
+        "{before_links:?}"
+    );
+    dom.in_runtime(|| {
+        let mut on = held.lock().expect("gate lock").expect("switch signal");
+        on.set(true);
+    });
+    pump(&mut dom, &mut tree);
+    let now = shown(&tree);
+    has(&now, "Service cases");
+    has(&now, "This record is unavailable in your current work scope.");
+    assert!(!now.contains("No access"), "{now}");
+    assert!(!now.contains("Try again"), "{now}");
+    assert!(!now.contains("Order printer broken"), "{now}");
+    assert!(!now.contains("Customer contact"), "{now}");
+    assert!(!now.contains("Customer called about printer"), "{now}");
+    assert!(!now.contains("photo.png"), "{now}");
+    assert!(!now.contains("Download file"), "{now}");
+    assert!(!now.contains("SO-9"), "{now}");
+    assert!(!now.contains("Started remote diagnosis"), "{now}");
+    let now_links = live_hrefs(&tree);
+    assert!(
+        !now_links.iter().any(|href| href.contains("ev1")),
+        "{now_links:?}"
+    );
+}
+
+#[test]
+fn ticket_list_denied_selection_shows_error_without_retry_or_detail() {
+    let mut dom = VirtualDom::new_with_props(tickets, lp(Fake::denied_detail().arc()));
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    pump(&mut dom, &mut tree);
+    has(&shown(&tree), "Tickets returned: 2");
+    click(&mut dom, &tree, "Cannot print");
+    pump(&mut dom, &mut tree);
+    let now = shown(&tree);
+    has(&now, "Tickets returned: 2");
+    has(&now, "Order printer broken");
+    has(&now, "Ticket t1");
+    has(&now, "No access");
+    assert!(!now.contains("Try again"), "{now}");
+    assert!(!now.contains("Customer called about printer"), "{now}");
+    assert!(!now.contains("Printer down on floor 3"), "{now}");
+}
+
+#[test]
+fn case_list_denied_selection_clears_detail_and_keeps_rows() {
+    let mut dom = VirtualDom::new_with_props(cases, lp(Fake::denied_detail().arc()));
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    pump(&mut dom, &mut tree);
+    has(&shown(&tree), "Cases returned: 1");
+    click(&mut dom, &tree, "Order printer broken");
+    pump(&mut dom, &mut tree);
+    let now = shown(&tree);
+    has(&now, "Service cases");
+    has(&now, "Cases returned: 1");
+    has(&now, "Order printer broken");
+    assert!(!now.contains("Ticket t2"), "{now}");
+    assert!(!now.contains("Customer called about printer"), "{now}");
+    assert!(!now.contains("Printer down on floor 3"), "{now}");
+    assert!(!now.contains("Try again"), "{now}");
 }

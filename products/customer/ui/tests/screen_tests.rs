@@ -712,7 +712,7 @@ fn mock_get_customer_page_returns_stored_detail() {
 fn http_get_customer_page_by_id_url_and_detail_fields() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"customer":{"id":"c1","name":"Acme","code":"ACM-1"},"items":[{"id":"order:o1","source_id":"o1","source_type":"order","title":"Order 1001","status":"fulfilled","version":2,"at":1700000000000,"href":"/orders/o1"}],"hasMore":true,"nextCursor":"cur2","coverage":["orders"],"limitations":"Visible history only"},"context":{}}"#,
+        r#"{"data":{"customer":{"id":"c1","name":"Acme","code":"ACM-1"},"items":[{"id":"order:o1","source_id":"o1","source_type":"order","title":"Order 1001","status":"fulfilled","version":2,"at":1700000000000,"href":"/orders/o1"}],"hasMore":true,"nextCursor":"eyJzY29wZSI6IltcImNvMVwiLFwiYmtrXCIsbnVsbCxcImMxXCJdIiwiYXQiOjE3MDAwMDAwMDAwMDAsImlkIjoib3JkZXI6bzEifQ","coverage":["orders"],"limitations":"Visible history only"},"context":{}}"#,
     );
     let port = http(rec.clone());
     let got = run(port.get_customer_page("c1", Some("cur/1"))).expect("detail page");
@@ -720,7 +720,10 @@ fn http_get_customer_page_by_id_url_and_detail_fields() {
     assert_eq!(detail.customer.name, "Acme");
     assert_eq!(detail.items.len(), 1);
     assert!(detail.has_more);
-    assert_eq!(detail.next_cursor.as_deref(), Some("cur2"));
+    assert_eq!(
+        detail.next_cursor.as_deref(),
+        Some("eyJzY29wZSI6IltcImNvMVwiLFwiYmtrXCIsbnVsbCxcImMxXCJdIiwiYXQiOjE3MDAwMDAwMDAwMDAsImlkIjoib3JkZXI6bzEifQ")
+    );
     assert_eq!(detail.coverage, vec!["orders".to_owned()]);
     assert_eq!(detail.limitations, "Visible history only");
     let calls = rec.calls();
@@ -728,6 +731,19 @@ fn http_get_customer_page_by_id_url_and_detail_fields() {
     assert_eq!(
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/customers/c1/timeline?cursor=cur%2F1"
+    );
+}
+
+#[test]
+fn http_get_customer_page_malformed_cursor_is_unavailable() {
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"customer":{"id":"c1","name":"Acme","code":"ACM-1"},"items":[{"id":"order:o1","source_id":"o1","source_type":"order","title":"Order 1001","status":"fulfilled","version":2,"at":1700000000000,"href":"/orders/o1"}],"hasMore":true,"nextCursor":"cur2","coverage":["orders"],"limitations":"Visible history only"},"context":{}}"#,
+    ));
+    let err = run(port.get_customer_page("c1", None)).expect_err("malformed cursor must fail");
+    assert_eq!(
+        err,
+        CustomerError::Unavailable("invalid customer timeline".to_owned())
     );
 }
 
@@ -849,6 +865,122 @@ fn standalone_without_context_strips_stale_headers() {
     assert_eq!(header(&calls[0].2, "cookie"), Some("session=standalone"));
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), None);
     assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), None);
+}
+
+fn preload_actor_port(rec: Rec, replacement: &Option<String>) -> HttpCustomerPort<Rec> {
+    let port = HttpCustomerPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "origin".to_owned(),
+                "https://acme.jesadakorn.com".to_owned(),
+            ),
+            (
+                "X-ERPX-Context-User".to_owned(),
+                "stale-actor-7f3a".to_owned(),
+            ),
+        ],
+        rec,
+    )
+    .with_context(ctx());
+    match replacement {
+        Some(user_id) => port.with_context_user(user_id.as_str()),
+        None => port,
+    }
+}
+
+fn assert_no_actor(headers: &[(String, String)]) {
+    assert_eq!(header_count(headers, "x-erpx-context-user"), 0);
+    assert_eq!(header(headers, "x-erpx-context-user"), None);
+}
+
+fn assert_actor(headers: &[(String, String)], want: &str) {
+    assert_eq!(header_count(headers, "x-erpx-context-user"), 1);
+    assert_eq!(header(headers, "x-erpx-context-user"), Some(want));
+}
+
+fn exercise_actor_replacement(replacement: &Option<String>, want: Option<&str>) {
+    let check_actor = |headers: &[(String, String)]| match want {
+        Some(user_id) => assert_actor(headers, user_id),
+        None => assert_no_actor(headers),
+    };
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[],"hasMore":false,"nextCursor":null}}"#,
+    );
+    let port = preload_actor_port(rec.clone(), replacement);
+    run(port.list_customers(None)).expect("customer list");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    check_actor(&calls[0].2);
+    let rec = Rec::new(
+        200,
+        "{\"data\":{\"schemaAvailable\":true,\"contextKey\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"items\":[]}}",
+    );
+    let port = preload_actor_port(rec.clone(), replacement);
+    let tickets = port.ticket_port().expect("ticket port");
+    run(tickets.list_tickets()).expect("ticket page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    check_actor(&calls[0].2);
+    let rec = Rec::new(200, CONTINUE_SNAPSHOT);
+    let port = preload_actor_port(rec.clone(), replacement);
+    let legal = port.legal_port().expect("legal port");
+    run(snapshot_with_preset(
+        legal.as_ref(),
+        Some("share-1".to_owned()),
+    ))
+    .expect("legal snapshot");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    check_actor(&calls[0].2);
+    let rec = Rec::new(201, CREATED_SET_BODY);
+    let port = preload_actor_port(rec.clone(), replacement);
+    let attachment = port.attachment_port().expect("attachment port");
+    run(attachment.create_set(&portal_doc(), ATTACH_KEY)).expect("evidence set");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    check_actor(&calls[0].2);
+    let reply = format!(r#"{{"data":{{"quote":{QUOTE_JSON},"token":"tok-1"}}}}"#);
+    let rec = Rec::new(200, &reply);
+    let port = preload_actor_port(rec.clone(), replacement);
+    let booking = port.booking_port().expect("booking port");
+    run(booking.quote("hotel-1", &[room_selection(2)])).expect("booking quote");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_no_actor(&calls[0].2);
+    let rec = Rec::new(200, PORTAL_ACCEPT_REPLY);
+    let port = preload_actor_port(rec.clone(), replacement);
+    let enroll = port.portal_enroll_port().expect("enroll port");
+    run(enroll.accept("invite-secret", ENROLL_KEY)).expect("portal accept");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_no_actor(&calls[0].2);
+    let rec = Rec::new(201, r#"{"data":{"id":"cand-1","status":"pending"}}"#);
+    let port = preload_actor_port(rec.clone(), replacement);
+    let form = port.form_port().expect("form port");
+    form.submit(&form_config(), 2, &form_submission(), FORM_KEY)
+        .expect("form receipt");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_no_actor(&calls[0].2);
+}
+
+#[test]
+fn http_stale_context_user_never_transmitted_across_typed_ports() {
+    let missing: Vec<Option<String>> = vec![
+        None,
+        Some(String::new()),
+        Some("bad\nactor".to_owned()),
+        Some("usér-actor".to_owned()),
+        Some("a".repeat(257)),
+    ];
+    for replacement in &missing {
+        exercise_actor_replacement(replacement, None);
+    }
+    exercise_actor_replacement(&Some("usr-valid-42".to_owned()), Some("usr-valid-42"));
 }
 
 #[test]
@@ -1594,6 +1726,124 @@ fn http_switch_organization_mismatch_and_invalid_context_fail() {
         run(port.switch_organization("co2", ORG_KEY)),
         Err(CustomerError::Unauthorized)
     );
+}
+
+#[test]
+fn http_switched_window_scopes_next_request_and_failed_switch_keeps_window() {
+    let page = r#"{"data":{"items":[],"hasMore":false,"nextCursor":null}}"#;
+    let rec = Rec::queued(&[
+        (200, r#"{"data":{"company":{"companyId":"co2"}}}"#),
+        (
+            200,
+            r#"{"data":{"valid":true,"companyId":"co2","selection":{"assignmentId":"asg2","revision":9,"assignmentVersion":4},"options":[{"id":"asg2","companyId":"co2","branchSlug":"cnx","departmentSlug":"support"}]}}"#,
+        ),
+        (200, page),
+    ]);
+    let port = http(rec.clone());
+    run(port.switch_organization("co2", ORG_KEY)).expect("switch");
+    run(port.list_customers(None)).expect("scoped page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(
+        calls[2].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/customers"
+    );
+    assert_eq!(header_count(&calls[2].2, "x-erpx-context-company"), 1);
+    assert_eq!(header(&calls[2].2, "x-erpx-context-company"), Some("co2"));
+    assert_eq!(
+        header(&calls[2].2, "x-erpx-context-assignment"),
+        Some("asg2")
+    );
+    assert_eq!(header(&calls[2].2, "x-erpx-context-revision"), Some("9"));
+    assert_eq!(
+        header(&calls[2].2, "x-erpx-context-assignment-version"),
+        Some("4")
+    );
+    assert_eq!(header(&calls[2].2, "x-erpx-workspace-branch"), Some("cnx"));
+    assert_eq!(
+        header(&calls[2].2, "x-erpx-workspace-department"),
+        Some("support")
+    );
+    let rec = Rec::queued(&[
+        (200, r#"{"data":{"company":{"companyId":"co2"}}}"#),
+        (200, r#"{"data":{"valid":false,"companyId":"co2"}}"#),
+        (200, page),
+    ]);
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.switch_organization("co2", ORG_KEY)),
+        Err(CustomerError::Unavailable(
+            "invalid organization switch".to_owned()
+        ))
+    );
+    run(port.list_customers(None)).expect("scoped page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(header_count(&calls[2].2, "x-erpx-context-company"), 1);
+    assert_eq!(header(&calls[2].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(
+        header(&calls[2].2, "x-erpx-context-assignment"),
+        Some("asg1")
+    );
+    assert_eq!(header(&calls[2].2, "x-erpx-context-revision"), Some("7"));
+    assert_eq!(
+        header(&calls[2].2, "x-erpx-context-assignment-version"),
+        Some("3")
+    );
+    assert_eq!(header(&calls[2].2, "x-erpx-workspace-branch"), Some("bkk"));
+    assert_eq!(header(&calls[2].2, "x-erpx-workspace-department"), None);
+}
+
+#[test]
+fn http_switch_organization_invalidates_prior_account_data() {
+    let rec = Rec::queued(&[
+        (
+            200,
+            r#"{"data":{"items":[{"id":"c1","name":"Acme","code":"ACM-1"}],"hasMore":false,"nextCursor":null}}"#,
+        ),
+        (
+            200,
+            r#"{"data":{"customer":{"id":"c1","name":"Acme","code":"ACM-1"},"items":[],"hasMore":false,"nextCursor":null,"coverage":[],"limitations":"staff"},"context":{}}"#,
+        ),
+        (200, r#"{"data":{"company":{"companyId":"co2"}}}"#),
+        (
+            200,
+            r#"{"data":{"valid":true,"companyId":"co2","selection":{"assignmentId":"asg2","revision":9,"assignmentVersion":4},"options":[{"id":"asg2","companyId":"co2","branchSlug":"cnx","departmentSlug":"support"}]}}"#,
+        ),
+        (
+            200,
+            r#"{"data":{"items":[{"id":"c9","name":"Coastal","code":"CST-9"}],"hasMore":false,"nextCursor":null}}"#,
+        ),
+    ]);
+    let port = http(rec.clone());
+    let before_org = port.active_organization();
+    let before_stamp = port.scope_stamp();
+    let prior = run(port.list_customers(None)).expect("prior page");
+    let prior_rows = customer_rows(&prior);
+    assert_eq!(prior_rows.len(), 1);
+    assert_eq!(prior_rows[0].title, "Acme");
+    assert_eq!(pick_customer(&prior, "c1"), Pick::Show("c1".to_owned()));
+    let prior_record = run(port.get_customer("c1"))
+        .expect("prior timeline")
+        .expect("some prior timeline");
+    assert_eq!(prior_record.customer.name, "Acme");
+    let switched = run(port.switch_organization("co2", ORG_KEY)).expect("switch");
+    assert_eq!(switched.organization_id, "co2");
+    assert!(org_changed(&before_org, &port.active_organization()));
+    assert_ne!(port.scope_stamp(), before_stamp);
+    let fresh = run(port.list_customers(None)).expect("fresh page");
+    let fresh_rows = customer_rows(&fresh);
+    assert_eq!(fresh_rows.len(), 1);
+    assert_eq!(fresh_rows[0].title, "Coastal");
+    assert_eq!(
+        pick_customer(&fresh, "c1"),
+        Pick::Missing("c1".to_owned())
+    );
+    assert!(find_customer(&fresh, "c1").is_none());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 5);
+    assert_eq!(header_count(&calls[4].2, "x-erpx-context-company"), 1);
+    assert_eq!(header(&calls[4].2, "x-erpx-context-company"), Some("co2"));
 }
 
 #[test]

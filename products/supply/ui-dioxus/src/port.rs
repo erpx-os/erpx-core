@@ -2,7 +2,9 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use erpx_client::wire::{error_code, error_message, escape};
+use erpx_client::wire::{
+    data_envelope, error_code, error_message, escape, public_headers, text_of, valid_command_key,
+};
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
 
@@ -2302,7 +2304,7 @@ pub trait SupplyPort: Send + Sync {
     }
 }
 
-const CTX_HEADERS: [&str; 9] = [
+const CTX_HEADERS: [&str; 20] = [
     "x-erpx-context-company",
     "x-erpx-context-assignment",
     "x-erpx-context-revision",
@@ -2312,9 +2314,6 @@ const CTX_HEADERS: [&str; 9] = [
     "x-erpx-context-module",
     "x-erpx-context-destination",
     "x-erpx-context-proof",
-];
-
-const OWNER_HEADERS: [&str; 8] = [
     "x-erpx-context-user",
     "x-erpx-context-permissions",
     "x-erpx-context-modules",
@@ -2323,6 +2322,9 @@ const OWNER_HEADERS: [&str; 8] = [
     "x-erpx-context-department-id",
     "x-erpx-context-branch",
     "x-erpx-context-department",
+    "x-erpx-context-role",
+    "x-erpx-context-roles",
+    "x-erpx-requested-company",
 ];
 
 pub struct HttpSupplyPort<T: Transport> {
@@ -2355,19 +2357,7 @@ impl<T: Transport> HttpSupplyPort<T> {
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
-                    && !OWNER_HEADERS
-                        .iter()
-                        .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
+        let mut out = public_headers(&self.headers, &CTX_HEADERS);
         if let Some(context) = &self.context {
             out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
             out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
@@ -2391,12 +2381,6 @@ impl<T: Transport> HttpSupplyPort<T> {
             if let Some(proof) = context.proof() {
                 out.push((CTX_HEADERS[8].to_owned(), proof.to_owned()));
             }
-        }
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
         }
         out
     }
@@ -2459,6 +2443,11 @@ impl<T: Transport> HttpSupplyPort<T> {
     fn post(&self, suffix: &str, body: &str, key: &str) -> Result<TransportResponse, SupplyError> {
         if self.slug.is_empty() {
             return Err(SupplyError::Invalid("holding slug is required".into()));
+        }
+        if !valid_command_key(key) {
+            return Err(SupplyError::Invalid(
+                "Idempotency key is required.".into(),
+            ));
         }
         let mut headers = self.send_headers();
         headers.push(("content-type".to_owned(), "application/json".to_owned()));
@@ -2555,7 +2544,7 @@ impl FetchError {
 }
 
 fn req_text(row: &Value, key: &str) -> Option<String> {
-    row.get(key).and_then(Value::as_str).map(str::to_owned)
+    text_of(row, key).map(str::to_owned)
 }
 
 fn req_minor(row: &Value, key: &str) -> Option<i64> {
@@ -2949,7 +2938,7 @@ fn valid_quantity_shape(value: &str) -> bool {
 
 fn create_body(input: &RfqCreateInput, key: &str) -> Result<String, SupplyError> {
     let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
-    if key.is_empty() || key.len() > 200 {
+    if !valid_key(key) {
         return Err(invalid("Idempotency key is required."));
     }
     let title =
@@ -3000,15 +2989,14 @@ fn create_body(input: &RfqCreateInput, key: &str) -> Result<String, SupplyError>
     .to_string())
 }
 
-fn receipt_of(data: &Value) -> Result<RfqReceipt, SupplyError> {
-    let id = req_text(data, "id").filter(|value| !value.is_empty() && value.len() <= 200);
-    let version = req_minor(data, "version").filter(|value| (1..=MAX_SAFE).contains(value));
-    match (id, version) {
-        (Some(id), Some(version)) => Ok(RfqReceipt { id, version }),
-        _ => Err(SupplyError::Unavailable(
-            "malformed quotation request receipt".into(),
-        )),
+fn receipt_of(data: &Value, key: &str) -> Result<RfqReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed quotation request receipt".into());
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    let version = req_minor(data, "version").ok_or_else(bad)?;
+    if !valid_stock_id(&rid) || rid != format!("rfq-{key}") || version != 1 {
+        return Err(bad());
     }
+    Ok(RfqReceipt { id: rid, version })
 }
 
 fn rfq_line_of(row: &Value) -> Option<RfqDetailLine> {
@@ -3207,10 +3195,7 @@ fn valid_match_id(value: &str) -> bool {
 }
 
 fn valid_key(value: &str) -> bool {
-    (8..=180).contains(&value.len())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-'))
+    valid_command_key(value)
 }
 
 fn decide_body(input: &BillDecisionInput, key: &str) -> Result<String, SupplyError> {
@@ -7807,15 +7792,26 @@ fn posting_view_of(data: &Value) -> Result<PostingSetupView, SupplyError> {
         }
         accounts.push(item);
     }
+    let company_id = req_text(data, "companyId").ok_or_else(bad)?;
+    if !valid_stock_id(&company_id) {
+        return Err(bad());
+    }
     Ok(PostingSetupView {
-        company_id: req_text(data, "companyId").ok_or_else(bad)?,
+        company_id,
         available: flag("available")?,
         configured: opt_flag("configured")?,
         version,
         can_configure: flag("canConfigure")?,
         context_key: match data.get("contextKey") {
             Some(Value::Null) | None => None,
-            Some(Value::String(text)) if text.len() == 64 => Some(text.clone()),
+            Some(Value::String(text))
+                if text.len() == 64
+                    && text
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) =>
+            {
+                Some(text.clone())
+            }
             _ => return Err(bad()),
         },
         configuration,
@@ -7880,6 +7876,22 @@ fn posting_body(input: &PostingSetupInput, key: &str) -> Result<String, SupplyEr
         "cashAccountId": input.cash_account_id,
     })
     .to_string())
+}
+
+fn posting_company_of(
+    view: &PostingSetupView,
+    input: &PostingSetupInput,
+    context_company: Option<&str>,
+) -> Result<String, SupplyError> {
+    if view.context_key.as_deref() != Some(input.context_key.as_str()) {
+        return Err(SupplyError::Invalid(
+            "Refresh posting setup before configuring.".into(),
+        ));
+    }
+    if context_company.is_some_and(|company| company != view.company_id) {
+        return Err(SupplyError::Unavailable("malformed posting setup".into()));
+    }
+    Ok(view.company_id.clone())
 }
 
 fn posting_receipt_of(data: &Value, want_company: &str) -> Result<PostingReceipt, SupplyError> {
@@ -8047,11 +8059,7 @@ fn bill_policy_receipt_of(
 }
 
 fn data_of(body: &str) -> Result<Value, SupplyError> {
-    let root: Value =
-        serde_json::from_str(body).map_err(|error| SupplyError::Unavailable(error.to_string()))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| SupplyError::Unavailable("missing data envelope".into()))
+    data_envelope(body).map_err(SupplyError::Unavailable)
 }
 
 impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
@@ -8062,12 +8070,15 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let rows = data.get("rfqs").and_then(Value::as_array).ok_or_else(|| {
                 SupplyError::Unavailable("missing rfqs in Supply response".into())
             })?;
-            let items = rows
-                .iter()
-                .map(|row| {
-                    rfq_of(row).ok_or_else(|| SupplyError::Unavailable("malformed rfq row".into()))
-                })
-                .collect::<Result<Vec<Rfq>, SupplyError>>()?;
+            let mut items = Vec::new();
+            for row in rows {
+                let item = rfq_of(row)
+                    .ok_or_else(|| SupplyError::Unavailable("malformed rfq row".into()))?;
+                if items.iter().any(|seen: &Rfq| seen.id == item.id) {
+                    return Err(SupplyError::Unavailable("duplicate rfq".into()));
+                }
+                items.push(item);
+            }
             Ok(RfqPage { items })
         })
     }
@@ -8106,13 +8117,15 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let rows = data.as_array().ok_or_else(|| {
                 SupplyError::Unavailable("missing bills in Supply response".into())
             })?;
-            let items = rows
-                .iter()
-                .map(|row| {
-                    bill_of(row)
-                        .ok_or_else(|| SupplyError::Unavailable("malformed bill row".into()))
-                })
-                .collect::<Result<Vec<Bill>, SupplyError>>()?;
+            let mut items = Vec::new();
+            for row in rows {
+                let item = bill_of(row)
+                    .ok_or_else(|| SupplyError::Unavailable("malformed bill row".into()))?;
+                if items.iter().any(|seen: &Bill| seen.id == item.id) {
+                    return Err(SupplyError::Unavailable("duplicate supplier bill".into()));
+                }
+                items.push(item);
+            }
             Ok(BillPage { items })
         })
     }
@@ -8373,7 +8386,7 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let body = create_body(&input, &key)?;
             let reply = self.post("/procurement-rfqs", &body, &key)?;
             let data = data_of(&reply.body)?;
-            receipt_of(&data)
+            receipt_of(&data, &key)
         })
     }
 
@@ -9780,14 +9793,14 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
         let key = key.to_owned();
         Box::pin(async move {
             let body = posting_body(&input, &key)?;
-            let want_company = match &self.context {
-                Some(context) => context.company().to_owned(),
-                None => {
-                    let reply = self.get("/commerce/posting-setup")?;
-                    let data = data_of(&reply.body)?;
-                    posting_view_of(&data)?.company_id
-                }
-            };
+            let reply = self.get("/commerce/posting-setup")?;
+            let data = data_of(&reply.body)?;
+            let live = posting_view_of(&data)?;
+            let want_company = posting_company_of(
+                &live,
+                &input,
+                self.context.as_ref().map(|context| context.company()),
+            )?;
             let reply = self.post("/commerce/posting-setup", &body, &key)?;
             let data = data_of(&reply.body)?;
             posting_receipt_of(&data, &want_company)
@@ -9990,6 +10003,67 @@ mod tests {
             "id": want_id, "status": "submitted", "version": 1, "journalId": "journal-1"
         });
         assert!(landed_receipt_of(&with_journal, Some(&want_id), None).is_err());
+    }
+
+    #[test]
+    fn rfq_create_receipt_bound_to_key() {
+        let key = "supply-rfq-0123456789abcdef0123456789abcdef-1";
+        let good = serde_json::json!({ "id": format!("rfq-{key}"), "version": 1 });
+        let receipt = receipt_of(&good, key).expect("create receipt");
+        assert_eq!(receipt.id, format!("rfq-{key}"));
+        assert_eq!(receipt.version, 1);
+        let wrong_id = serde_json::json!({ "id": "rfq-new-1", "version": 1 });
+        assert!(matches!(
+            receipt_of(&wrong_id, key),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let wrong_version = serde_json::json!({ "id": format!("rfq-{key}"), "version": 2 });
+        assert!(receipt_of(&wrong_version, key).is_err());
+        let missing_id = serde_json::json!({ "version": 1 });
+        assert!(receipt_of(&missing_id, key).is_err());
+        let missing_version = serde_json::json!({ "id": format!("rfq-{key}") });
+        assert!(receipt_of(&missing_version, key).is_err());
+    }
+
+    #[test]
+    fn rfq_create_rejects_non_command_keys_before_transport() {
+        let input = RfqCreateInput {
+            title: "Restock widgets".to_owned(),
+            warehouse_id: "warehouse-1".to_owned(),
+            needed_date: "2026-12-31".to_owned(),
+            demand_evidence: "Demand evidence".to_owned(),
+            lines: vec![RfqCreateLine {
+                product_id: "product-1".to_owned(),
+                quantity: "2".to_owned(),
+            }],
+        };
+        for key in [
+            "".to_owned(),
+            "short12".to_owned(),
+            "a".repeat(181),
+            "has space key".to_owned(),
+            "slash/key-123".to_owned(),
+            "plus+key123".to_owned(),
+        ] {
+            assert!(
+                matches!(create_body(&input, &key), Err(SupplyError::Invalid(_))),
+                "{key:?}"
+            );
+            let rec = PostRec::new(200, "{\"data\":{}}");
+            let port = post_http(rec.clone());
+            assert!(
+                matches!(
+                    run(port.create_rfq(&input, &key)),
+                    Err(SupplyError::Invalid(_))
+                ),
+                "{key:?}"
+            );
+            assert!(rec.calls().is_empty(), "{key:?}");
+        }
+        for key in ["abcd1234", "ab:cd_ef.12-3"] {
+            assert!(create_body(&input, key).is_ok(), "{key:?}");
+        }
+        assert!(create_body(&input, &"a".repeat(180)).is_ok());
     }
 
     fn reorder_save(expected_version: Option<i64>) -> ReorderSaveInput {
@@ -10258,6 +10332,51 @@ mod tests {
         let other_company =
             serde_json::json!({ "id": "company-2", "status": "configured", "version": 1 });
         assert!(posting_receipt_of(&other_company, "company-1").is_err());
+        let mut bad_company = view.clone();
+        bad_company["companyId"] = Value::String(String::new());
+        assert!(posting_view_of(&bad_company).is_err());
+        bad_company["companyId"] = Value::String("company 1".to_owned());
+        assert!(posting_view_of(&bad_company).is_err());
+        let mut bad_key_view = view.clone();
+        bad_key_view["contextKey"] = Value::String("A".repeat(64));
+        assert!(posting_view_of(&bad_key_view).is_err());
+        bad_key_view["contextKey"] = Value::String("g".repeat(64));
+        assert!(posting_view_of(&bad_key_view).is_err());
+        input.context_key = "a".repeat(64);
+        let live_view = PostingSetupView {
+            company_id: "company-1".to_owned(),
+            available: true,
+            configured: Some(false),
+            version: Some(0),
+            can_configure: true,
+            context_key: Some("a".repeat(64)),
+            configuration: None,
+            charts: Vec::new(),
+            accounts: Vec::new(),
+            unavailable_reason: None,
+        };
+        assert_eq!(
+            posting_company_of(&live_view, &input, Some("company-1")).expect("bound company"),
+            "company-1"
+        );
+        assert_eq!(
+            posting_company_of(&live_view, &input, None).expect("bound company without context"),
+            "company-1"
+        );
+        assert!(posting_company_of(&live_view, &input, Some("company-2")).is_err());
+        let stale = PostingSetupView {
+            context_key: Some("b".repeat(64)),
+            ..live_view.clone()
+        };
+        assert!(matches!(
+            posting_company_of(&stale, &input, Some("company-1")),
+            Err(SupplyError::Invalid(_))
+        ));
+        let unavailable = PostingSetupView {
+            context_key: None,
+            ..live_view
+        };
+        assert!(posting_company_of(&unavailable, &input, None).is_err());
     }
 
     fn po_detail_json() -> Value {
@@ -11835,6 +11954,55 @@ mod tests {
     }
 
     #[test]
+    fn http_home_reads_reject_duplicate_rows_and_map_auth_errors() {
+        let rfq_row = "{\"id\":\"rfq-1\",\"title\":\"Restock widgets\",\"status\":\"open\",\"currency\":\"THB\",\"needed_date\":\"2026-12-31\"}";
+        let bill_row = "{\"id\":\"bill-1\",\"reference\":\"INV-1\",\"supplier_name\":\"Acme\",\"order_number\":\"PO-1\",\"subtotal_minor\":1000,\"tax_minor\":70,\"currency\":\"THB\",\"status\":\"review\"}";
+        let rec = Rec::new(200, &format!("{{\"data\":{{\"rfqs\":[{rfq_row}]}}}}"));
+        let page = run(http(rec.clone()).list_rfqs()).expect("rfqs");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "rfq-1");
+        assert!(rec.calls()[0]
+            .1
+            .ends_with("/api/v1/holdings/acme/procurement-rfqs"));
+        let dup_rfqs = format!("{{\"data\":{{\"rfqs\":[{rfq_row},{rfq_row}]}}}}");
+        assert!(matches!(
+            run(http(Rec::new(200, &dup_rfqs)).list_rfqs()),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let rec = Rec::new(200, &format!("{{\"data\":[{bill_row}]}}"));
+        let page = run(http(rec.clone()).list_bills()).expect("bills");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "bill-1");
+        assert_eq!(page.items[0].total_minor, 1070);
+        assert!(rec.calls()[0]
+            .1
+            .ends_with("/api/v1/holdings/acme/supplier-bills"));
+        let dup_bills = format!("{{\"data\":[{bill_row},{bill_row}]}}");
+        assert!(matches!(
+            run(http(Rec::new(200, &dup_bills)).list_bills()),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let unauthenticated = "{\"error\":{\"code\":\"UNAUTHENTICATED\",\"message\":\"Sign in.\"}}";
+        assert_eq!(
+            run(http(Rec::new(401, unauthenticated)).list_rfqs()),
+            Err(SupplyError::Unauthorized)
+        );
+        assert_eq!(
+            run(http(Rec::new(401, unauthenticated)).list_bills()),
+            Err(SupplyError::Unauthorized)
+        );
+        let denied = "{\"error\":{\"code\":\"PERMISSION_REQUIRED\",\"message\":\"Denied.\"}}";
+        assert_eq!(
+            run(http(Rec::new(403, denied)).list_rfqs()),
+            Err(SupplyError::Forbidden)
+        );
+        assert_eq!(
+            run(http(Rec::new(403, denied)).list_bills()),
+            Err(SupplyError::Forbidden)
+        );
+    }
+
+    #[test]
     fn http_list_stock_register_parse_and_url() {
         let rec = Rec::new(200, &register_body());
         let port = http(rec.clone());
@@ -12291,6 +12459,237 @@ mod tests {
             run(post_http(PostRec::new(200, &duplicate)).list_warehouses()),
             Err(SupplyError::Unavailable(_))
         ));
+    }
+
+    #[test]
+    fn http_send_strips_stale_authority_headers_and_preserves_allowed() {
+        fn values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        let rec = PostRec::new(200, &warehouses_overview_body());
+        let port = HttpSupplyPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("Authorization".to_owned(), "Bearer token".to_owned()),
+                ("x-custom".to_owned(), "keep".to_owned()),
+                ("X-ERPX-CONTEXT-COMPANY".to_owned(), "stale-co".to_owned()),
+                ("x-erpx-workspace-branch".to_owned(), "stale-branch".to_owned()),
+                (
+                    "x-erpx-workspace-department".to_owned(),
+                    "stale-dept".to_owned(),
+                ),
+                ("x-erpx-context-role".to_owned(), "owner".to_owned()),
+                ("x-erpx-context-roles".to_owned(), "owner".to_owned()),
+                (
+                    "x-erpx-requested-company".to_owned(),
+                    "stale-co".to_owned(),
+                ),
+                ("x-erpx-context-user".to_owned(), "stale-user".to_owned()),
+            ],
+            rec.clone(),
+        )
+        .with_context(
+            Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context"),
+        );
+        run(port.list_warehouses()).expect("warehouses");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        let sent = &calls[0].2;
+        assert_eq!(values(sent, "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(values(sent, "x-erpx-workspace-branch"), vec!["bkk"]);
+        assert_eq!(values(sent, "x-erpx-workspace-department"), Vec::<&str>::new());
+        assert_eq!(values(sent, "x-erpx-context-role"), Vec::<&str>::new());
+        assert_eq!(values(sent, "x-erpx-context-roles"), Vec::<&str>::new());
+        assert_eq!(values(sent, "x-erpx-requested-company"), Vec::<&str>::new());
+        assert_eq!(values(sent, "x-erpx-context-user"), Vec::<&str>::new());
+        assert_eq!(values(sent, "authorization"), vec!["Bearer token"]);
+        assert_eq!(values(sent, "x-custom"), vec!["keep"]);
+        assert_eq!(values(sent, "accept"), vec!["application/json"]);
+    }
+
+    #[test]
+    fn http_get_post_strip_stale_context_record() {
+        fn values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        fn stale_port(rec: PostRec) -> HttpSupplyPort<PostRec> {
+            HttpSupplyPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![
+                    ("Authorization".to_owned(), "Bearer token".to_owned()),
+                    ("x-custom".to_owned(), "keep".to_owned()),
+                    ("X-ERPX-CONTEXT-RECORD".to_owned(), "stale-1".to_owned()),
+                    ("x-erpx-context-record".to_owned(), "stale-2".to_owned()),
+                    ("X-ErPx-CoNtExT-ReCoRd".to_owned(), "stale-3".to_owned()),
+                    ("x-erpx-context-company".to_owned(), "stale-co".to_owned()),
+                ],
+                rec,
+            )
+            .with_context(
+                Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None)
+                    .expect("context"),
+            )
+        }
+        fn check(sent: &[(String, String)]) {
+            assert_eq!(values(sent, "x-erpx-context-record"), Vec::<&str>::new());
+            assert_eq!(values(sent, "x-erpx-context-company"), vec!["co1"]);
+            assert_eq!(values(sent, "authorization"), vec!["Bearer token"]);
+            assert_eq!(values(sent, "x-custom"), vec!["keep"]);
+        }
+
+        let get_rec = PostRec::new(200, &warehouses_overview_body());
+        let port = stale_port(get_rec.clone());
+        run(port.list_warehouses()).expect("warehouses");
+        let get_calls = get_rec.calls();
+        assert_eq!(get_calls.len(), 1);
+        assert_eq!(get_calls[0].0, "GET");
+        check(&get_calls[0].2);
+
+        let key = "supply-rfq-0123456789abcdef0123456789abcdef-1";
+        let post_body = serde_json::json!({
+            "data": { "id": format!("rfq-{key}"), "version": 1 }
+        })
+        .to_string();
+        let post_rec = PostRec::new(200, &post_body);
+        let input = RfqCreateInput {
+            title: "Restock widgets".to_owned(),
+            warehouse_id: "warehouse-1".to_owned(),
+            needed_date: "2026-12-31".to_owned(),
+            demand_evidence: "Demand evidence".to_owned(),
+            lines: vec![RfqCreateLine {
+                product_id: "product-1".to_owned(),
+                quantity: "2".to_owned(),
+            }],
+        };
+        let port = stale_port(post_rec.clone());
+        let receipt = run(port.create_rfq(&input, key)).expect("rfq receipt");
+        assert_eq!(receipt.id, format!("rfq-{key}"));
+        let post_calls = post_rec.calls();
+        assert_eq!(post_calls.len(), 1);
+        assert_eq!(post_calls[0].0, "POST");
+        check(&post_calls[0].2);
+
+        let read_rec = PostRec::new(200, "{\"rows\":[]}");
+        let port = stale_port(read_rec.clone());
+        run(port.list_transfers()).expect("transfers");
+        let read_calls = read_rec.calls();
+        assert_eq!(read_calls.len(), 1);
+        assert_eq!(read_calls[0].0, "POST");
+        check(&read_calls[0].2);
+    }
+
+    #[test]
+    fn scope_switch_keeps_pending_replies_separate() {
+        fn values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+            headers
+                .iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .collect()
+        }
+        fn scoped(rec: PostRec, company: &str, branch: &str) -> HttpSupplyPort<PostRec> {
+            HttpSupplyPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+                rec,
+            )
+            .with_context(
+                Context::new(company, "asg1", 7, 3, Some(branch.to_owned()), None)
+                    .expect("context"),
+            )
+        }
+        fn warehouses_body(id: &str, company: &str, code: &str) -> String {
+            serde_json::json!({
+                "data": {
+                    "orders": [],
+                    "parties": [],
+                    "products": [],
+                    "warehouses": [{
+                        "id": id,
+                        "company_id": company,
+                        "branch_id": "branch-1",
+                        "code": code,
+                        "name": "Main warehouse",
+                        "status": "active",
+                        "version": 2
+                    }],
+                    "currency": "THB"
+                }
+            })
+            .to_string()
+        }
+
+        let old_rec = PostRec::new(200, &warehouses_body("warehouse-1", "co1", "WH1"));
+        let old_port = scoped(old_rec.clone(), "co1", "bkk");
+        let new_rec = PostRec::new(200, &warehouses_body("warehouse-9", "co2", "WH9"));
+        let new_port = scoped(new_rec.clone(), "co2", "cnx");
+        let old_read = old_port.list_warehouses();
+        let new_read = new_port.list_warehouses();
+        let new_page = run(new_read).expect("new warehouses");
+        let old_page = run(old_read).expect("old warehouses");
+        assert_eq!(new_page.items[0].code, "WH9");
+        assert_eq!(old_page.items[0].code, "WH1");
+        let old_calls = old_rec.calls();
+        let new_calls = new_rec.calls();
+        assert_eq!(values(&old_calls[0].2, "x-erpx-context-company"), vec!["co1"]);
+        assert_eq!(values(&old_calls[0].2, "x-erpx-workspace-branch"), vec!["bkk"]);
+        assert_eq!(values(&new_calls[0].2, "x-erpx-context-company"), vec!["co2"]);
+        assert_eq!(values(&new_calls[0].2, "x-erpx-workspace-branch"), vec!["cnx"]);
+
+        let denied_rec = PostRec::new(
+            403,
+            "{\"error\":{\"code\":\"PERMISSION_REQUIRED\",\"message\":\"co1 detail\"}}",
+        );
+        let denied_port = scoped(denied_rec, "co1", "bkk");
+        let denied = denied_port.list_warehouses();
+        let allowed_port = scoped(
+            PostRec::new(200, &warehouses_body("warehouse-9", "co2", "WH9")),
+            "co2",
+            "cnx",
+        );
+        let allowed = run(allowed_port.list_warehouses()).expect("allowed warehouses");
+        assert_eq!(allowed.items[0].code, "WH9");
+        assert_eq!(run(denied), Err(SupplyError::Forbidden));
+
+        let key = "supply-rfq-0123456789abcdef0123456789abcdef-1";
+        let input = RfqCreateInput {
+            title: "Restock widgets".to_owned(),
+            warehouse_id: "warehouse-1".to_owned(),
+            needed_date: "2026-12-31".to_owned(),
+            demand_evidence: "Demand evidence".to_owned(),
+            lines: vec![RfqCreateLine {
+                product_id: "product-1".to_owned(),
+                quantity: "2".to_owned(),
+            }],
+        };
+        let down_rec = PostRec::down("socket reset");
+        let down_port = scoped(down_rec.clone(), "co1", "bkk");
+        assert!(matches!(
+            run(down_port.create_rfq(&input, key)),
+            Err(SupplyError::Unavailable(message)) if message == "socket reset"
+        ));
+        let down_calls = down_rec.calls();
+        assert_eq!(down_calls.len(), 1);
+        assert_eq!(down_calls[0].0, "POST");
+        assert_eq!(values(&down_calls[0].2, "idempotency-key"), vec![key]);
+        let replay_body = serde_json::json!({
+            "data": { "id": format!("rfq-{key}"), "version": 1 }
+        })
+        .to_string();
+        let replay_port = scoped(PostRec::new(200, &replay_body), "co2", "cnx");
+        let receipt = run(replay_port.create_rfq(&input, key)).expect("replayed receipt");
+        assert_eq!(receipt.id, format!("rfq-{key}"));
     }
 
     #[test]

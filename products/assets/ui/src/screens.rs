@@ -114,6 +114,10 @@ pub fn retryable(error: &AssetsError) -> bool {
     )
 }
 
+pub fn retry_after_reject(error: &AssetsError) -> bool {
+    !matches!(error, AssetsError::Unavailable(_))
+}
+
 pub fn asset_row(asset: &Asset) -> Row {
     Row {
         id: asset.id.clone(),
@@ -167,6 +171,151 @@ pub fn next_shown(total: usize, shown: usize) -> usize {
     shown_count(total, shown)
         .saturating_add(LIST_PAGE_SIZE)
         .min(total)
+}
+
+pub fn kept_pick(picked: &Option<String>, rows: &[Row], ready: bool) -> Option<String> {
+    if !ready {
+        return picked.clone();
+    }
+    picked
+        .as_ref()
+        .filter(|id| rows.iter().any(|row| &row.id == *id))
+        .cloned()
+}
+
+fn pick_after_detail<T>(
+    picked: &Option<String>,
+    detail: Option<&Result<Option<T>, AssetsError>>,
+) -> Option<String> {
+    match detail {
+        Some(Err(error)) if record_unavailable(error) => None,
+        Some(Ok(None)) => None,
+        _ => picked.clone(),
+    }
+}
+
+pub fn asset_pick_after_detail(
+    picked: &Option<String>,
+    detail: Option<&Result<Option<AssetDetailView>, AssetsError>>,
+) -> Option<String> {
+    pick_after_detail(picked, detail)
+}
+
+pub fn financial_pick_after_detail(
+    picked: &Option<String>,
+    detail: Option<&Result<Option<FinancialDetailView>, AssetsError>>,
+) -> Option<String> {
+    pick_after_detail(picked, detail)
+}
+
+pub fn work_pick_after_detail(
+    picked: &Option<String>,
+    detail: Option<&Result<Option<WorkDetailView>, AssetsError>>,
+) -> Option<String> {
+    pick_after_detail(picked, detail)
+}
+
+pub fn plan_pick_after_detail(
+    picked: &Option<String>,
+    detail: Option<&Result<Option<PlanDetailView>, AssetsError>>,
+) -> Option<String> {
+    pick_after_detail(picked, detail)
+}
+
+pub fn selected_asset_detail<'a>(
+    picked: &Option<String>,
+    detail: Option<&'a Result<Option<AssetDetailView>, AssetsError>>,
+) -> Option<&'a AssetDetailView> {
+    let want = asset_pick_after_detail(picked, detail)?;
+    match detail {
+        Some(Ok(Some(view))) if view.asset.id == want => Some(view),
+        _ => None,
+    }
+}
+
+fn selected_detail<'a, T>(
+    picked: &Option<String>,
+    detail: Option<&'a Result<Option<T>, AssetsError>>,
+    id: impl Fn(&T) -> &str,
+) -> Option<&'a T> {
+    let want = picked.as_ref()?;
+    match detail {
+        Some(Err(error)) if record_unavailable(error) => None,
+        Some(Ok(Some(view))) if id(view) == want.as_str() => Some(view),
+        _ => None,
+    }
+}
+
+pub fn selected_financial_detail<'a>(
+    picked: &Option<String>,
+    detail: Option<&'a Result<Option<FinancialDetailView>, AssetsError>>,
+) -> Option<&'a FinancialDetailView> {
+    selected_detail(picked, detail, |view| view.detail.id.as_str())
+}
+
+pub fn selected_work_detail<'a>(
+    picked: &Option<String>,
+    detail: Option<&'a Result<Option<WorkDetailView>, AssetsError>>,
+) -> Option<&'a WorkDetailView> {
+    selected_detail(picked, detail, |view| view.work.id.as_str())
+}
+
+pub fn selected_plan_detail<'a>(
+    picked: &Option<String>,
+    detail: Option<&'a Result<Option<PlanDetailView>, AssetsError>>,
+) -> Option<&'a PlanDetailView> {
+    selected_detail(picked, detail, |view| view.plan.id.as_str())
+}
+
+pub const PLAN_OVERLAY_CSS: &str = ".ast-plan-scrim{position:fixed;inset:0;z-index:40;border:0;padding:0;background:rgba(10,16,24,.45);cursor:pointer}.ast-plan-overlay{position:fixed;top:0;right:0;bottom:0;z-index:41;width:min(560px,100vw);overflow-y:auto;box-sizing:border-box;margin:0;border-radius:0}@media (prefers-reduced-motion:reduce){.ast-plan-scrim,.ast-plan-overlay{transition:none!important;animation:none!important}}";
+
+pub fn plan_overlay_id(want: &Option<String>, open: &Option<String>) -> Option<String> {
+    match (want, open) {
+        (Some(want), Some(open)) if want == open => Some(want.clone()),
+        _ => None,
+    }
+}
+
+pub fn plan_focus_after_close(picked: &Option<String>, open: &Option<String>) -> Option<String> {
+    match open {
+        Some(id) if picked.as_ref() == Some(id) => Some(id.clone()),
+        _ => picked.clone(),
+    }
+}
+
+pub fn plan_row_dom_id(id: &str) -> String {
+    format!("ast-plan-row-{id}")
+}
+
+pub fn plan_focus_script(id: &str) -> String {
+    format!(
+        "document.getElementById({:?})?.focus();",
+        plan_row_dom_id(id)
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+fn focus_plan_row(id: &str) {
+    document::eval(&plan_focus_script(id));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn focus_plan_row(_id: &str) {}
+
+pub fn ctx_scope(holding_slug: &str, port: usize, id: &str) -> String {
+    format!("{holding_slug}\u{1f}{port:x}\u{1f}{id}")
+}
+
+fn scoped_key(holding_slug: &str, stamp: &str, id: &str) -> String {
+    format!("{holding_slug}\u{1f}{stamp}\u{1f}{id}")
+}
+
+pub fn port_scope(holding_slug: &str, port: &Arc<dyn AssetsPort>, id: &str) -> String {
+    let stamp = port.scope_stamp();
+    if stamp.is_empty() {
+        return ctx_scope(holding_slug, Arc::as_ptr(port) as *const () as usize, id);
+    }
+    scoped_key(holding_slug, &stamp, id)
 }
 
 pub fn asset_page_rows(page: &AssetPage, filter: Custody, shown: usize) -> Vec<Row> {
@@ -518,6 +667,38 @@ pub fn place_input_error(
     }
 }
 
+pub fn place_error_field(message: &str) -> Option<&'static str> {
+    match message {
+        "Choose a custodian." => Some("ast-custodian"),
+        "Enter a placement between 2 and 200 characters." => Some("ast-placement"),
+        "Enter a reason between 3 and 2000 characters." => Some("ast-reason"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod place_error_tests {
+    use super::*;
+
+    #[test]
+    fn place_error_field_maps_each_field_message() {
+        assert_eq!(
+            place_error_field(place_input_error("", "", "").unwrap()),
+            Some("ast-custodian")
+        );
+        assert_eq!(
+            place_error_field(place_input_error("x", "person-1", "because").unwrap()),
+            Some("ast-placement")
+        );
+        assert_eq!(
+            place_error_field(place_input_error("Bay 4", "person-1", "no").unwrap()),
+            Some("ast-reason")
+        );
+        assert_eq!(place_error_field("Retry the submitted custody assignment first, or refresh the record to start again."), None);
+        assert_eq!(place_error_field(""), None);
+    }
+}
+
 pub fn place_key() -> Option<String> {
     let nonce = erpx_client::new_intent_nonce()?;
     if nonce.len() == 32 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -566,6 +747,80 @@ pub fn place_stale_blocker(
         ));
     }
     None
+}
+
+#[cfg(test)]
+mod place_stale_tests {
+    use super::*;
+
+    fn view(version: i64, custodian_id: &str) -> AssetDetailView {
+        AssetDetailView {
+            asset: Asset {
+                id: "ast1".to_owned(),
+                code: "AST-1".to_owned(),
+                name: "Pump".to_owned(),
+                category: "pump".to_owned(),
+                cost_minor: 0,
+                currency: "THB".to_owned(),
+                condition: "good".to_owned(),
+                state: "in_service".to_owned(),
+                placement: "Bay 2".to_owned(),
+                custodian: "Nok".to_owned(),
+            },
+            version,
+            custodian_id: custodian_id.to_owned(),
+            can_create: true,
+            register_settle_existing: None,
+            can_review: false,
+            can_link_finance: false,
+            finance_asset_id: String::new(),
+            finance_asset_version: None,
+            finance_options: Vec::new(),
+            people: Vec::new(),
+            actor_id: "u1".to_owned(),
+            retire_requester: String::new(),
+            history: Vec::new(),
+            maintenance: Vec::new(),
+            linked_finance: None,
+        }
+    }
+
+    fn held(version: i64) -> PlaceRequest {
+        PlaceRequest {
+            expected_version: version,
+            placement: "Bay 2".to_owned(),
+            custodian_id: "u1".to_owned(),
+            reason: "New bay".to_owned(),
+            idempotency_key: "assets-place-test".to_owned(),
+        }
+    }
+
+    #[test]
+    fn stale_intent_after_custodian_change_needs_refresh() {
+        let held = held(3);
+        let changed = view(4, "u2");
+        let message = place_stale_blocker(&changed, Some(&held), None).expect("stale intent");
+        assert!(message.contains("Refresh the record"));
+        assert!(message.contains("start again"));
+    }
+
+    #[test]
+    fn stale_receipt_after_later_change_needs_reload() {
+        let held = held(3);
+        let later = view(5, "u2");
+        let message = place_stale_blocker(&later, Some(&held), Some(4)).expect("stale receipt");
+        assert!(message.contains("Reload the record"));
+    }
+
+    #[test]
+    fn current_intent_and_receipt_are_not_stale() {
+        let held = held(3);
+        assert_eq!(place_stale_blocker(&view(3, "u2"), Some(&held), None), None);
+        assert_eq!(
+            place_stale_blocker(&view(4, "u1"), Some(&held), Some(4)),
+            None
+        );
+    }
 }
 
 pub fn retire_renewable(view: &AssetDetailView) -> bool {
@@ -1235,6 +1490,80 @@ pub fn spare_journal_links(holding_slug: &str, view: &WorkJournalView) -> Vec<Ro
             })
         })
         .collect()
+}
+
+pub fn register_href(holding_slug: &str, id: Option<&str>) -> Option<String> {
+    let slug = holding_slug.trim();
+    if slug.is_empty()
+        || slug.len() > 180
+        || !slug
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return None;
+    }
+    match id {
+        None => Some(format!("/holdings/{slug}/services/assets/register")),
+        Some(value) => {
+            let id = value.trim();
+            if id.is_empty()
+                || matches!(id, "." | "..")
+                || id.len() > 180
+                || !id.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+                })
+            {
+                return None;
+            }
+            let mut encoded = String::with_capacity(id.len());
+            for byte in id.bytes() {
+                if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_') {
+                    encoded.push(byte as char);
+                } else {
+                    encoded.push_str(&format!("%{byte:02X}"));
+                }
+            }
+            Some(format!("/holdings/{slug}/services/assets/register/{encoded}"))
+        }
+    }
+}
+
+pub fn linked_register_rows(holding_slug: &str, links: &[FinancialLink]) -> Vec<Row> {
+    links
+        .iter()
+        .map(|link| Row {
+            id: link.id.clone(),
+            title: join_bits(&[&link.code, &link.name, &link.status]),
+            sub: format!("v{}", link.version),
+            amount: register_href(holding_slug, Some(&link.id)).unwrap_or_default(),
+        })
+        .collect()
+}
+
+pub fn register_prompt_visible(can_register_physical: bool, view: &FinancialDetailView) -> bool {
+    can_register_physical && view.detail.status == "in_service" && view.physical_links.is_empty()
+}
+
+pub fn register_prompt_trusted(page: Option<&FinancialPage>, view: &FinancialDetailView) -> bool {
+    let Some(page) = page else {
+        return false;
+    };
+    if !page.available || !page.can_register_physical || !view.can_register_physical {
+        return false;
+    }
+    let (Some(page_key), Some(view_key)) = (
+        page.context_key.as_deref().map(str::trim),
+        view.context_key.as_deref().map(str::trim),
+    ) else {
+        return false;
+    };
+    !page_key.is_empty()
+        && page_key == view_key
+        && register_prompt_visible(page.can_register_physical, view)
+}
+
+pub fn register_prompt_detail(view: &FinancialDetailView) -> bool {
+    register_prompt_visible(view.can_register_physical, view)
 }
 
 pub fn support_issue_href(holding_slug: &str, path: &str) -> Option<String> {
@@ -2045,6 +2374,15 @@ fn fail_block_as(error: &AssetsError, retry: Callback<()>, sign_in_text: &str) -
     }
 }
 
+fn record_unavailable_block() -> Element {
+    rsx! {
+        div { class: "ast-empty", role: "alert",
+            p { class: "ast-empty-title", "{RECORD_UNAVAILABLE_TEXT}" }
+            p { class: "ast-muted", "It may belong to another workspace, or it may no longer exist." }
+        }
+    }
+}
+
 fn custody_detail_view(view: &AssetDetailView) -> Element {
     let asset = &view.asset;
     let has = named_detail(view);
@@ -2172,15 +2510,15 @@ fn AssignCustody(
     view: AssetDetailView,
     on_saved: Callback<()>,
 ) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let mut placement = use_signal(String::new);
     let mut custodian = use_signal(String::new);
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<PlaceRequest>);
     let mut validation = use_signal(|| None::<String>);
-    let submit_port = port.clone();
     let submit_id = view.asset.id.clone();
     let submit = use_resource(move || {
-        let p = submit_port.clone();
+        let p = live_port.peek().clone();
         let submit_id = submit_id.clone();
         async move {
             match intent.read().clone() {
@@ -2189,6 +2527,11 @@ fn AssignCustody(
             }
         }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut s = submit;
+        s.restart();
+    }
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
         (Some(Ok(Some(done))), Some(held))
@@ -2207,7 +2550,10 @@ fn AssignCustody(
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let submitting = intent.read().is_some() && submit.pending();
+    let unknown_outcome = submit_error
+        .as_ref()
+        .is_some_and(|error| !retry_after_reject(error));
     let placement_now = placement.read().clone();
     let custodian_now = custodian.read().clone();
     let reason_now = reason.read().clone();
@@ -2216,13 +2562,6 @@ fn AssignCustody(
     let retry_same = Callback::new(move |_: ()| {
         let mut s = submit;
         s.restart();
-    });
-    let refresh = Callback::new(move |_: ()| {
-        intent.set(None);
-        validation.set(None);
-        let mut s = submit;
-        s.restart();
-        on_saved.call(());
     });
     let reload_done = Callback::new(move |_: ()| {
         intent.set(None);
@@ -2261,7 +2600,7 @@ fn AssignCustody(
                     button {
                         class: "ast-btn ast-btn-ghost",
                         type: "button",
-                        onclick: move |_| refresh.call(()),
+                        onclick: move |_| reload_done.call(()),
                         "Refresh record"
                     }
                 }
@@ -2276,6 +2615,7 @@ fn AssignCustody(
             }
         };
     }
+    let bad_field = validation_now.as_deref().and_then(place_error_field);
     rsx! {
         div { class: "ast-assign", aria_label: "Assign custody",
             h3 { class: "ast-h3", "Assign custody" }
@@ -2296,16 +2636,18 @@ fn AssignCustody(
                     div { class: "ast-load-error",
                         p { class: "ast-error", role: "alert", "{error_line(error)}" }
                         div { class: "ast-form-actions",
-                            button {
-                                class: "ast-btn ast-btn-ghost",
-                                type: "button",
-                                onclick: move |_| retry_same.call(()),
-                                "Try again"
+                            if !unknown_outcome {
+                                button {
+                                    class: "ast-btn ast-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| retry_same.call(()),
+                                    "Try again"
+                                }
                             }
                             button {
                                 class: "ast-btn ast-btn-ghost",
                                 type: "button",
-                                onclick: move |_| refresh.call(()),
+                                onclick: move |_| reload_done.call(()),
                                 "Refresh record"
                             }
                         }
@@ -2316,6 +2658,8 @@ fn AssignCustody(
                     input {
                         id: "ast-placement",
                         class: "ast-input",
+                        aria_invalid: if bad_field == Some("ast-placement") { "true" } else { "false" },
+                        aria_describedby: if bad_field == Some("ast-placement") { "ast-place-error" } else { "" },
                         value: "{placement_now}",
                         oninput: move |event| placement.set(event.value()),
                     }
@@ -2325,6 +2669,8 @@ fn AssignCustody(
                     select {
                         id: "ast-custodian",
                         class: "ast-input",
+                        aria_invalid: if bad_field == Some("ast-custodian") { "true" } else { "false" },
+                        aria_describedby: if bad_field == Some("ast-custodian") { "ast-place-error" } else { "" },
                         value: "{custodian_now}",
                         onchange: move |event| custodian.set(event.value()),
                         option { value: "", "Choose a custodian" }
@@ -2338,19 +2684,24 @@ fn AssignCustody(
                     textarea {
                         id: "ast-reason",
                         class: "ast-input",
+                        aria_invalid: if bad_field == Some("ast-reason") { "true" } else { "false" },
+                        aria_describedby: if bad_field == Some("ast-reason") { "ast-place-error" } else { "" },
                         rows: 3,
                         value: "{reason_now}",
                         oninput: move |event| reason.set(event.value()),
                     }
                 }
                 if let Some(message) = &validation_now {
-                    p { class: "ast-error", role: "alert", "{message}" }
+                    p { id: "ast-place-error", class: "ast-error", role: "alert", "{message}" }
                 }
                 button {
                     class: "ast-btn",
                     type: "button",
-                    disabled: submitting,
+                    disabled: submitting || unknown_outcome,
                     onclick: move |_| {
+                        if intent.read().is_some() && submit.pending() {
+                            return;
+                        }
                         let placement_text = placement.read().clone();
                         let custodian_text = custodian.read().clone();
                         let reason_text = reason.read().clone();
@@ -2388,6 +2739,7 @@ fn AssignCustody(
                                             intent.set(Some(request));
                                             let mut s = submit;
                                             s.restart();
+                                            s.clear();
                                         }
                                         None => validation.set(Some(
                                             "This action could not be prepared securely. Refresh the record and try again."
@@ -2422,13 +2774,13 @@ fn RetireCustody(
     approve: bool,
     on_saved: Callback<()>,
 ) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<RetireRequest>);
     let mut validation = use_signal(|| None::<String>);
-    let submit_port = port.clone();
     let submit_id = view.asset.id.clone();
     let submit = use_resource(move || {
-        let p = submit_port.clone();
+        let p = live_port.peek().clone();
         let submit_id = submit_id.clone();
         async move {
             match intent.read().clone() {
@@ -2443,6 +2795,11 @@ fn RetireCustody(
             }
         }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut s = submit;
+        s.restart();
+    }
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
         (Some(Ok(Some(done))), Some(held))
@@ -2466,7 +2823,10 @@ fn RetireCustody(
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let submitting = intent.read().is_some() && submit.pending();
+    let unknown_outcome = submit_error
+        .as_ref()
+        .is_some_and(|error| !retry_after_reject(error));
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
     let pending = view.asset.state == "retirement_pending";
@@ -2542,11 +2902,13 @@ fn RetireCustody(
                     div { class: "ast-load-error",
                         p { class: "ast-error", role: "alert", "{error_line(error)}" }
                         div { class: "ast-form-actions",
-                            button {
-                                class: "ast-btn ast-btn-ghost",
-                                type: "button",
-                                onclick: move |_| retry_same.call(()),
-                                "Try again"
+                            if !unknown_outcome {
+                                button {
+                                    class: "ast-btn ast-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| retry_same.call(()),
+                                    "Try again"
+                                }
                             }
                             button {
                                 class: "ast-btn ast-btn-ghost",
@@ -2573,8 +2935,11 @@ fn RetireCustody(
                 button {
                     class: "ast-btn",
                     type: "button",
-                    disabled: submitting,
+                    disabled: submitting || unknown_outcome,
                     onclick: move |_| {
+                        if intent.read().is_some() && submit.pending() {
+                            return;
+                        }
                         let reason_text = reason.read().clone();
                         let trimmed = reason_text.trim().to_owned();
                         match retire_input_error(&reason_text) {
@@ -2603,6 +2968,7 @@ fn RetireCustody(
                                             }));
                                             let mut s = submit;
                                             s.restart();
+                                            s.clear();
                                         }
                                         None => validation.set(Some(
                                             "This action could not be prepared securely. Refresh the record and try again.".to_owned(),
@@ -2642,6 +3008,7 @@ fn ConditionCustody(
     view: AssetDetailView,
     on_saved: Callback<()>,
 ) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let initial = if matches!(
         view.asset.condition.as_str(),
         "good" | "degraded" | "unsafe"
@@ -2654,10 +3021,9 @@ fn ConditionCustody(
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<ConditionRequest>);
     let mut validation = use_signal(|| None::<String>);
-    let submit_port = port.clone();
     let submit_id = view.asset.id.clone();
     let submit = use_resource(move || {
-        let p = submit_port.clone();
+        let p = live_port.peek().clone();
         let submit_id = submit_id.clone();
         async move {
             match intent.read().clone() {
@@ -2666,6 +3032,11 @@ fn ConditionCustody(
             }
         }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut s = submit;
+        s.restart();
+    }
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
         (Some(Ok(Some(done))), Some(held))
@@ -2684,7 +3055,10 @@ fn ConditionCustody(
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let submitting = intent.read().is_some() && submit.pending();
+    let unknown_outcome = submit_error
+        .as_ref()
+        .is_some_and(|error| !retry_after_reject(error));
     let condition_now = condition.read().clone();
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
@@ -2736,11 +3110,13 @@ fn ConditionCustody(
                     div { class: "ast-load-error",
                         p { class: "ast-error", role: "alert", "{error_line(error)}" }
                         div { class: "ast-form-actions",
-                            button {
-                                class: "ast-btn ast-btn-ghost",
-                                type: "button",
-                                onclick: move |_| retry_same.call(()),
-                                "Try again"
+                            if !unknown_outcome {
+                                button {
+                                    class: "ast-btn ast-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| retry_same.call(()),
+                                    "Try again"
+                                }
                             }
                             button {
                                 class: "ast-btn ast-btn-ghost",
@@ -2779,8 +3155,11 @@ fn ConditionCustody(
                 button {
                     class: "ast-btn",
                     type: "button",
-                    disabled: submitting,
+                    disabled: submitting || unknown_outcome,
                     onclick: move |_| {
+                        if intent.read().is_some() && submit.pending() {
+                            return;
+                        }
                         let condition_text = condition.read().clone();
                         let reason_text = reason.read().clone();
                         let trimmed = reason_text.trim().to_owned();
@@ -2812,6 +3191,7 @@ fn ConditionCustody(
                                             }));
                                             let mut s = submit;
                                             s.restart();
+                                            s.clear();
                                         }
                                         None => validation.set(Some(
                                             "This action could not be prepared securely. Refresh the record and try again.".to_owned(),
@@ -2839,14 +3219,14 @@ fn LinkCustody(
     view: AssetDetailView,
     on_saved: Callback<()>,
 ) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let mut finance = use_signal(String::new);
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<LinkFinanceRequest>);
     let mut validation = use_signal(|| None::<String>);
-    let submit_port = port.clone();
     let submit_id = view.asset.id.clone();
     let submit = use_resource(move || {
-        let p = submit_port.clone();
+        let p = live_port.peek().clone();
         let submit_id = submit_id.clone();
         async move {
             match intent.read().clone() {
@@ -2855,6 +3235,11 @@ fn LinkCustody(
             }
         }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut s = submit;
+        s.restart();
+    }
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
         (Some(Ok(Some(done))), Some(held))
@@ -2873,7 +3258,10 @@ fn LinkCustody(
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let submitting = intent.read().is_some() && submit.pending();
+    let unknown_outcome = submit_error
+        .as_ref()
+        .is_some_and(|error| !retry_after_reject(error));
     let finance_now = finance.read().clone();
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
@@ -2927,11 +3315,13 @@ fn LinkCustody(
                     div { class: "ast-load-error",
                         p { class: "ast-error", role: "alert", "{error_line(error)}" }
                         div { class: "ast-form-actions",
-                            button {
-                                class: "ast-btn ast-btn-ghost",
-                                type: "button",
-                                onclick: move |_| retry_same.call(()),
-                                "Try again"
+                            if !unknown_outcome {
+                                button {
+                                    class: "ast-btn ast-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| retry_same.call(()),
+                                    "Try again"
+                                }
                             }
                             button {
                                 class: "ast-btn ast-btn-ghost",
@@ -2971,8 +3361,11 @@ fn LinkCustody(
                 button {
                     class: "ast-btn",
                     type: "button",
-                    disabled: submitting,
+                    disabled: submitting || unknown_outcome,
                     onclick: move |_| {
+                        if intent.read().is_some() && submit.pending() {
+                            return;
+                        }
                         let finance_text = finance.read().clone();
                         let reason_text = reason.read().clone();
                         let trimmed = reason_text.trim().to_owned();
@@ -3012,6 +3405,7 @@ fn LinkCustody(
                                             }));
                                             let mut s = submit;
                                             s.restart();
+                                            s.clear();
                                         }
                                         None => validation.set(Some(
                                             "This action could not be prepared securely. Refresh the record and try again.".to_owned(),
@@ -3045,6 +3439,7 @@ fn RegisterCustody(
     prefix: &'static str,
     on_saved: Callback<()>,
 ) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let mut branch = use_signal(String::new);
     let mut department = use_signal(String::new);
     let mut code = use_signal(String::new);
@@ -3057,9 +3452,8 @@ fn RegisterCustody(
     let mut warranty = use_signal(String::new);
     let mut intent = use_signal(|| None::<CreateRequest>);
     let mut validation = use_signal(|| None::<String>);
-    let submit_port = port.clone();
     let submit = use_resource(move || {
-        let p = submit_port.clone();
+        let p = live_port.peek().clone();
         async move {
             match intent.read().clone() {
                 Some(request) => p.create_asset(&request).await.map(Some),
@@ -3067,6 +3461,11 @@ fn RegisterCustody(
             }
         }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut s = submit;
+        s.restart();
+    }
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
         (Some(Ok(Some(done))), Some(held))
@@ -3090,7 +3489,10 @@ fn RegisterCustody(
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let submitting = intent.read().is_some() && submit.pending();
+    let unknown_outcome = submit_error
+        .as_ref()
+        .is_some_and(|error| !retry_after_reject(error));
     let branches = create_branches(&view);
     let branch_now = branch.read().clone();
     let departments = create_departments(&view, &branch_now);
@@ -3172,11 +3574,13 @@ fn RegisterCustody(
                     div { class: "ast-load-error",
                         p { class: "ast-error", role: "alert", "{error_line(error)}" }
                         div { class: "ast-form-actions",
-                            button {
-                                class: "ast-btn ast-btn-ghost",
-                                type: "button",
-                                onclick: move |_| retry_same.call(()),
-                                "Try again"
+                            if !unknown_outcome {
+                                button {
+                                    class: "ast-btn ast-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| retry_same.call(()),
+                                    "Try again"
+                                }
                             }
                             button {
                                 class: "ast-btn ast-btn-ghost",
@@ -3302,8 +3706,11 @@ fn RegisterCustody(
                 button {
                     class: "ast-btn",
                     type: "button",
-                    disabled: submitting,
+                    disabled: submitting || unknown_outcome,
                     onclick: move |_| {
+                        if intent.read().is_some() && submit.pending() {
+                            return;
+                        }
                         let branch_text = branch.read().clone();
                         let department_text = department.read().clone().trim().to_owned();
                         let code_text = code.read().clone();
@@ -3387,6 +3794,7 @@ fn RegisterCustody(
                                             }));
                                             let mut s = submit;
                                             s.restart();
+                                            s.clear();
                                         }
                                         None => validation.set(Some(
                                             "This action could not be prepared securely. Refresh the register and try again.".to_owned(),
@@ -3512,13 +3920,18 @@ fn SpareJournalPanel(port: AssignPort, holding_slug: String, work_id: String) ->
 
 #[allow(non_snake_case)]
 fn SpareJournals(port: Arc<dyn AssetsPort>, holding_slug: String, work_id: String) -> Element {
-    let load_port = port.clone();
+    let mut live_port = use_signal(|| port.clone());
     let want = work_id.clone();
     let journals = use_resource(move || {
-        let p = load_port.clone();
+        let p = live_port.peek().clone();
         let want = want.clone();
         async move { p.get_work_journals(&want).await }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut j = journals;
+        j.restart();
+    }
     let got = journals.read();
     let waiting = (*got).is_none();
     let (links, failure) = match view((*got).as_ref()) {
@@ -3558,6 +3971,7 @@ fn SpareJournals(port: Arc<dyn AssetsPort>, holding_slug: String, work_id: Strin
 
 #[allow(non_snake_case)]
 fn WorkActions(port: Arc<dyn AssetsPort>, view: WorkDetailView, on_saved: Callback<()>) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let allowed = work_allowed_actions(&view.work.state);
     let first_action = allowed.first().copied().unwrap_or("").to_owned();
     let mut action = use_signal(|| first_action);
@@ -3572,10 +3986,9 @@ fn WorkActions(port: Arc<dyn AssetsPort>, view: WorkDetailView, on_saved: Callba
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<WorkIntent>);
     let mut validation = use_signal(|| None::<String>);
-    let submit_port = port.clone();
     let submit_id = view.work.id.clone();
     let submit = use_resource(move || {
-        let p = submit_port.clone();
+        let p = live_port.peek().clone();
         let submit_id = submit_id.clone();
         async move {
             match intent.read().clone() {
@@ -3607,6 +4020,11 @@ fn WorkActions(port: Arc<dyn AssetsPort>, view: WorkDetailView, on_saved: Callba
             }
         }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut s = submit;
+        s.restart();
+    }
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
         (Some(Ok(Some(done))), Some(held))
@@ -3625,7 +4043,10 @@ fn WorkActions(port: Arc<dyn AssetsPort>, view: WorkDetailView, on_saved: Callba
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let submitting = intent.read().is_some() && submit.pending();
+    let unknown_outcome = submit_error
+        .as_ref()
+        .is_some_and(|error| !retry_after_reject(error));
     let action_now = action.read().clone();
     let owner_now = owner.read().clone();
     let when_now = when_text.read().clone();
@@ -3713,11 +4134,13 @@ fn WorkActions(port: Arc<dyn AssetsPort>, view: WorkDetailView, on_saved: Callba
                     div { class: "ast-load-error",
                         p { class: "ast-error", role: "alert", "{error_line(error)}" }
                         div { class: "ast-form-actions",
-                            button {
-                                class: "ast-btn ast-btn-ghost",
-                                type: "button",
-                                onclick: move |_| retry_same.call(()),
-                                "Try again"
+                            if !unknown_outcome {
+                                button {
+                                    class: "ast-btn ast-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| retry_same.call(()),
+                                    "Try again"
+                                }
                             }
                             button {
                                 class: "ast-btn ast-btn-ghost",
@@ -3865,8 +4288,11 @@ fn WorkActions(port: Arc<dyn AssetsPort>, view: WorkDetailView, on_saved: Callba
                 button {
                     class: "ast-btn",
                     type: "button",
-                    disabled: submitting,
+                    disabled: submitting || unknown_outcome,
                     onclick: move |_| {
+                        if intent.read().is_some() && submit.pending() {
+                            return;
+                        }
                         let chosen = action.read().clone();
                         let reason_text = reason.read().clone();
                         let owner_text = owner.read().clone();
@@ -4088,6 +4514,7 @@ fn WorkActions(port: Arc<dyn AssetsPort>, view: WorkDetailView, on_saved: Callba
                                             intent.set(Some(candidate));
                                             let mut s = submit;
                                             s.restart();
+                                            s.clear();
                                         }
                                     }
                                     None => validation.set(Some(
@@ -4121,6 +4548,7 @@ fn OpenWork(
     prefix: &'static str,
     on_saved: Callback<()>,
 ) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let mut asset = use_signal(String::new);
     let mut title = use_signal(String::new);
     let mut priority = use_signal(|| "normal".to_owned());
@@ -4129,9 +4557,8 @@ fn OpenWork(
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<CreateWorkRequest>);
     let mut validation = use_signal(|| None::<String>);
-    let submit_port = port.clone();
     let submit = use_resource(move || {
-        let p = submit_port.clone();
+        let p = live_port.peek().clone();
         async move {
             match intent.read().clone() {
                 Some(request) => p.create_work(&request).await.map(Some),
@@ -4139,6 +4566,11 @@ fn OpenWork(
             }
         }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut s = submit;
+        s.restart();
+    }
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
         (Some(Ok(Some(done))), Some(held))
@@ -4162,7 +4594,10 @@ fn OpenWork(
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let submitting = intent.read().is_some() && submit.pending();
+    let unknown_outcome = submit_error
+        .as_ref()
+        .is_some_and(|error| !retry_after_reject(error));
     let asset_now = asset.read().clone();
     let title_now = title.read().clone();
     let priority_now = priority.read().clone();
@@ -4229,11 +4664,13 @@ fn OpenWork(
                     div { class: "ast-load-error",
                         p { class: "ast-error", role: "alert", "{error_line(error)}" }
                         div { class: "ast-form-actions",
-                            button {
-                                class: "ast-btn ast-btn-ghost",
-                                type: "button",
-                                onclick: move |_| retry_same.call(()),
-                                "Try again"
+                            if !unknown_outcome {
+                                button {
+                                    class: "ast-btn ast-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| retry_same.call(()),
+                                    "Try again"
+                                }
                             }
                             button {
                                 class: "ast-btn ast-btn-ghost",
@@ -4317,8 +4754,11 @@ fn OpenWork(
                 button {
                     class: "ast-btn",
                     type: "button",
-                    disabled: submitting,
+                    disabled: submitting || unknown_outcome,
                     onclick: move |_| {
+                        if intent.read().is_some() && submit.pending() {
+                            return;
+                        }
                         let asset_text = asset.read().clone();
                         let asset_version = view_for_submit
                             .assets
@@ -4373,6 +4813,7 @@ fn OpenWork(
                                             intent.set(Some(candidate));
                                             let mut s = submit;
                                             s.restart();
+                                            s.clear();
                                         }
                                     }
                                     None => validation.set(Some(
@@ -4463,6 +4904,7 @@ fn CreatePlan(
     prefix: &'static str,
     on_saved: Callback<()>,
 ) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let mut asset = use_signal(String::new);
     let mut title = use_signal(String::new);
     let mut priority = use_signal(|| "normal".to_owned());
@@ -4474,9 +4916,8 @@ fn CreatePlan(
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<CreatePlanRequest>);
     let mut validation = use_signal(|| None::<String>);
-    let submit_port = port.clone();
     let submit = use_resource(move || {
-        let p = submit_port.clone();
+        let p = live_port.peek().clone();
         async move {
             match intent.read().clone() {
                 Some(request) => p.create_plan(&request).await.map(Some),
@@ -4484,6 +4925,11 @@ fn CreatePlan(
             }
         }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut s = submit;
+        s.restart();
+    }
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
         (Some(Ok(Some(done))), Some(held))
@@ -4502,7 +4948,10 @@ fn CreatePlan(
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let submitting = intent.read().is_some() && submit.pending();
+    let unknown_outcome = submit_error
+        .as_ref()
+        .is_some_and(|error| !retry_after_reject(error));
     let asset_now = asset.read().clone();
     let title_now = title.read().clone();
     let priority_now = priority.read().clone();
@@ -4578,11 +5027,13 @@ fn CreatePlan(
                     div { class: "ast-load-error",
                         p { class: "ast-error", role: "alert", "{error_line(error)}" }
                         div { class: "ast-form-actions",
-                            button {
-                                class: "ast-btn ast-btn-ghost",
-                                type: "button",
-                                onclick: move |_| retry_same.call(()),
-                                "Try again"
+                            if !unknown_outcome {
+                                button {
+                                    class: "ast-btn ast-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| retry_same.call(()),
+                                    "Try again"
+                                }
                             }
                             button {
                                 class: "ast-btn ast-btn-ghost",
@@ -4695,8 +5146,11 @@ fn CreatePlan(
                 button {
                     class: "ast-btn",
                     type: "button",
-                    disabled: submitting,
+                    disabled: submitting || unknown_outcome,
                     onclick: move |_| {
+                        if intent.read().is_some() && submit.pending() {
+                            return;
+                        }
                         let asset_text = asset.read().clone();
                         let asset_version = view_for_submit
                             .assets
@@ -4756,6 +5210,7 @@ fn CreatePlan(
                                             intent.set(Some(candidate));
                                             let mut s = submit;
                                             s.restart();
+                                            s.clear();
                                         }
                                     }
                                     None => validation.set(Some(
@@ -4779,6 +5234,7 @@ fn RevisePlanPanel(port: AssignPort, view: PlanDetailView, on_saved: Callback<()
 
 #[allow(non_snake_case)]
 fn RevisePlan(port: Arc<dyn AssetsPort>, view: PlanDetailView, on_saved: Callback<()>) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let initial_title = view.plan.title.clone();
     let initial_priority = view.plan.priority.clone();
     let initial_owner = view.plan.owner_id.clone();
@@ -4796,10 +5252,9 @@ fn RevisePlan(port: Arc<dyn AssetsPort>, view: PlanDetailView, on_saved: Callbac
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<RevisePlanRequest>);
     let mut validation = use_signal(|| None::<String>);
-    let submit_port = port.clone();
     let submit_id = view.plan.id.clone();
     let submit = use_resource(move || {
-        let p = submit_port.clone();
+        let p = live_port.peek().clone();
         let submit_id = submit_id.clone();
         async move {
             match intent.read().clone() {
@@ -4808,6 +5263,11 @@ fn RevisePlan(port: Arc<dyn AssetsPort>, view: PlanDetailView, on_saved: Callbac
             }
         }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut s = submit;
+        s.restart();
+    }
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
         (Some(Ok(Some(done))), Some(held))
@@ -4826,7 +5286,10 @@ fn RevisePlan(port: Arc<dyn AssetsPort>, view: PlanDetailView, on_saved: Callbac
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let submitting = intent.read().is_some() && submit.pending();
+    let unknown_outcome = submit_error
+        .as_ref()
+        .is_some_and(|error| !retry_after_reject(error));
     let title_now = title.read().clone();
     let priority_now = priority.read().clone();
     let owner_now = owner.read().clone();
@@ -4885,11 +5348,13 @@ fn RevisePlan(port: Arc<dyn AssetsPort>, view: PlanDetailView, on_saved: Callbac
                     div { class: "ast-load-error",
                         p { class: "ast-error", role: "alert", "{error_line(error)}" }
                         div { class: "ast-form-actions",
-                            button {
-                                class: "ast-btn ast-btn-ghost",
-                                type: "button",
-                                onclick: move |_| retry_same.call(()),
-                                "Try again"
+                            if !unknown_outcome {
+                                button {
+                                    class: "ast-btn ast-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| retry_same.call(()),
+                                    "Try again"
+                                }
                             }
                             button {
                                 class: "ast-btn ast-btn-ghost",
@@ -4990,8 +5455,11 @@ fn RevisePlan(port: Arc<dyn AssetsPort>, view: PlanDetailView, on_saved: Callbac
                 button {
                     class: "ast-btn",
                     type: "button",
-                    disabled: submitting,
+                    disabled: submitting || unknown_outcome,
                     onclick: move |_| {
+                        if intent.read().is_some() && submit.pending() {
+                            return;
+                        }
                         let asset_version = view_for_submit.asset_version.unwrap_or(0);
                         let title_text = title.read().clone();
                         let priority_text = priority.read().clone();
@@ -5046,6 +5514,7 @@ fn RevisePlan(port: Arc<dyn AssetsPort>, view: PlanDetailView, on_saved: Callbac
                                             intent.set(Some(candidate));
                                             let mut s = submit;
                                             s.restart();
+                                            s.clear();
                                         }
                                     }
                                     None => validation.set(Some(
@@ -5069,16 +5538,16 @@ fn PlanActionPanel(port: AssignPort, view: PlanDetailView, on_saved: Callback<()
 
 #[allow(non_snake_case)]
 fn PlanActions(port: Arc<dyn AssetsPort>, view: PlanDetailView, on_saved: Callback<()>) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let allowed = plan_allowed_actions(&view);
     let first_action = allowed.first().copied().unwrap_or("").to_owned();
     let mut action = use_signal(|| first_action);
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<PlanIntent>);
     let mut validation = use_signal(|| None::<String>);
-    let submit_port = port.clone();
     let submit_id = view.plan.id.clone();
     let submit = use_resource(move || {
-        let p = submit_port.clone();
+        let p = live_port.peek().clone();
         let submit_id = submit_id.clone();
         async move {
             match intent.read().clone() {
@@ -5101,6 +5570,11 @@ fn PlanActions(port: Arc<dyn AssetsPort>, view: PlanDetailView, on_saved: Callba
             }
         }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut s = submit;
+        s.restart();
+    }
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
         (Some(Ok(Some(done))), Some(held))
@@ -5119,7 +5593,10 @@ fn PlanActions(port: Arc<dyn AssetsPort>, view: PlanDetailView, on_saved: Callba
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let submitting = intent.read().is_some() && submit.pending();
+    let unknown_outcome = submit_error
+        .as_ref()
+        .is_some_and(|error| !retry_after_reject(error));
     let action_now = action.read().clone();
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
@@ -5171,11 +5648,13 @@ fn PlanActions(port: Arc<dyn AssetsPort>, view: PlanDetailView, on_saved: Callba
                     div { class: "ast-load-error",
                         p { class: "ast-error", role: "alert", "{error_line(error)}" }
                         div { class: "ast-form-actions",
-                            button {
-                                class: "ast-btn ast-btn-ghost",
-                                type: "button",
-                                onclick: move |_| retry_same.call(()),
-                                "Try again"
+                            if !unknown_outcome {
+                                button {
+                                    class: "ast-btn ast-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| retry_same.call(()),
+                                    "Try again"
+                                }
                             }
                             button {
                                 class: "ast-btn ast-btn-ghost",
@@ -5214,8 +5693,11 @@ fn PlanActions(port: Arc<dyn AssetsPort>, view: PlanDetailView, on_saved: Callba
                 button {
                     class: "ast-btn",
                     type: "button",
-                    disabled: submitting,
+                    disabled: submitting || unknown_outcome,
                     onclick: move |_| {
+                        if intent.read().is_some() && submit.pending() {
+                            return;
+                        }
                         let chosen = action.read().clone();
                         let reason_text = reason.read().clone();
                         let chosen_static = match chosen.as_str() {
@@ -5259,6 +5741,7 @@ fn PlanActions(port: Arc<dyn AssetsPort>, view: PlanDetailView, on_saved: Callba
                                             intent.set(Some(candidate));
                                             let mut s = submit;
                                             s.restart();
+                                            s.clear();
                                         }
                                     }
                                     None => validation.set(Some(
@@ -5292,11 +5775,11 @@ fn GeneratedWork(
     plan: PlanDetailView,
     on_saved: Callback<()>,
 ) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let occurrences = generated_occurrences(&plan);
     let mut picked = use_signal(|| None::<String>);
-    let work_port = port.clone();
     let work = use_resource(move || {
-        let p = work_port.clone();
+        let p = live_port.peek().clone();
         async move {
             let want = picked.read().clone();
             match want {
@@ -5305,6 +5788,11 @@ fn GeneratedWork(
             }
         }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut w = work;
+        w.restart();
+    }
     let retry_work = Callback::new(move |_: ()| {
         let mut r = work;
         r.restart();
@@ -5354,7 +5842,7 @@ fn GeneratedWork(
                 match view((*got_work).as_ref()) {
                     View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_work),
-                    View::Ready(Some(detail)) => rsx! {
+                    View::Ready(Some(detail)) if selected_work_detail(&want_work, (*got_work).as_ref()).is_some() => rsx! {
                         {work_detail_view(detail)}
                         WorkActionPanel {
                             key: "generated-work-actions-{detail.work.id}-v{detail.work.version}",
@@ -5379,6 +5867,7 @@ fn GeneratedWork(
                             work: true,
                         }
                     },
+                    View::Ready(Some(_)) => rsx! { p { class: "ast-muted", "Loading…" } },
                     View::Ready(None) => not_found("Generated work not found"),
                 }
             }
@@ -5397,11 +5886,11 @@ fn MaintenanceWork(
     asset: AssetDetailView,
     on_saved: Callback<()>,
 ) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let references = openable_maintenance(&asset);
     let mut picked = use_signal(|| None::<String>);
-    let work_port = port.clone();
     let work = use_resource(move || {
-        let p = work_port.clone();
+        let p = live_port.peek().clone();
         async move {
             let want = picked.read().clone();
             match want {
@@ -5410,6 +5899,11 @@ fn MaintenanceWork(
             }
         }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut w = work;
+        w.restart();
+    }
     let retry_work = Callback::new(move |_: ()| {
         let mut r = work;
         r.restart();
@@ -5463,7 +5957,7 @@ fn MaintenanceWork(
                 match view((*got_work).as_ref()) {
                     View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_work),
-                    View::Ready(Some(detail)) => rsx! {
+                    View::Ready(Some(detail)) if selected_work_detail(&want_work, (*got_work).as_ref()).is_some() => rsx! {
                         {work_detail_view(detail)}
                         WorkActionPanel {
                             key: "maintenance-work-actions-{detail.work.id}-v{detail.work.version}",
@@ -5482,6 +5976,7 @@ fn MaintenanceWork(
                             work: true,
                         }
                     },
+                    View::Ready(Some(_)) => rsx! { p { class: "ast-muted", "Loading…" } },
                     View::Ready(None) => not_found("Maintenance work not found"),
                 }
             }
@@ -5501,13 +5996,18 @@ fn SupportIssue(
     asset_id: String,
     version: i64,
 ) -> Element {
-    let load_port = port.clone();
+    let mut live_port = use_signal(|| port.clone());
     let want = asset_id.clone();
     let issue = use_resource(move || {
-        let p = load_port.clone();
+        let p = live_port.peek().clone();
         let want = want.clone();
         async move { p.support_issue_path(&want, version).await }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut i = issue;
+        i.restart();
+    }
     let got = issue.read();
     let retry = Callback::new(move |_: ()| {
         let mut resource = issue;
@@ -5582,7 +6082,7 @@ fn doc_link_actions(
                 type: "button",
                 disabled: busy_any,
                 onclick: move |_| {
-                    if wd_intent.read().is_some() && wd_submit.read().is_none() {
+                    if wd_intent.read().is_some() && wd_submit.pending() {
                         return;
                     }
                     let reason_text = reason.read().clone();
@@ -5611,6 +6111,7 @@ fn doc_link_actions(
                     validation.set(None);
                     let mut s = wd_submit;
                     s.restart();
+                    s.clear();
                 },
                 "Withdraw file"
             }
@@ -5641,6 +6142,7 @@ fn DocDocs(
     title: String,
     work: bool,
 ) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let purposes: &'static [crate::port::DocPurpose] = if work { WORK_DOCS } else { ASSET_DOCS };
     let first_purpose = purposes.first().map(|item| item.key.to_owned()).unwrap_or_default();
     let mut purpose = use_signal(|| first_purpose.clone());
@@ -5697,11 +6199,10 @@ fn DocDocs(
             _ => {}
         }
     });
-    let list_port = port.clone();
     let list_type = target_type.clone();
     let list_id = target_id.clone();
     let list = use_resource(move || {
-        let p = list_port.clone();
+        let p = live_port.peek().clone();
         let target_type = list_type.clone();
         let target_id = list_id.clone();
         async move {
@@ -5715,11 +6216,10 @@ fn DocDocs(
         }
     });
     let mut up_intent = use_signal(|| None::<DocUp>);
-    let up_port = port.clone();
     let up_type = target_type.clone();
     let up_id = target_id.clone();
     let up_submit = use_resource(move || {
-        let p = up_port.clone();
+        let p = live_port.peek().clone();
         let target_type = up_type.clone();
         let target_id = up_id.clone();
         async move {
@@ -5768,9 +6268,8 @@ fn DocDocs(
         }
     });
     let mut bind_intent = use_signal(|| None::<DocBind>);
-    let bind_port = port.clone();
     let bind_submit = use_resource(move || {
-        let p = bind_port.clone();
+        let p = live_port.peek().clone();
         async move {
             match bind_intent.read().clone() {
                 Some(request) => p.bind_docs(&request).await.map(Some),
@@ -5779,9 +6278,8 @@ fn DocDocs(
         }
     });
     let mut wd_intent = use_signal(|| None::<DocWithdraw>);
-    let wd_port = port.clone();
     let wd_submit = use_resource(move || {
-        let p = wd_port.clone();
+        let p = live_port.peek().clone();
         async move {
             match wd_intent.read().clone() {
                 Some(request) => p.withdraw_doc(&request).await.map(Some),
@@ -5790,9 +6288,8 @@ fn DocDocs(
         }
     });
     let mut status_link = use_signal(|| None::<String>);
-    let status_port = port.clone();
     let status_read = use_resource(move || {
-        let p = status_port.clone();
+        let p = live_port.peek().clone();
         async move {
             match status_link.read().clone() {
                 Some(link_id) => p.doc_status(&link_id).await.map(Some),
@@ -5800,6 +6297,19 @@ fn DocDocs(
             }
         }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut l = list;
+        l.restart();
+        let mut u = up_submit;
+        u.restart();
+        let mut b = bind_submit;
+        b.restart();
+        let mut w = wd_submit;
+        w.restart();
+        let mut t = status_read;
+        t.restart();
+    }
     let mut validation = use_signal(|| None::<String>);
     let got_list = list.read();
     let list_state: Result<Option<Vec<DocSet>>, AssetsError> = match (*got_list).as_ref() {
@@ -5842,7 +6352,7 @@ fn DocDocs(
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let up_busy = up_intent.read().is_some() && (*got_up).is_none() && up_error.is_none();
+    let up_busy = up_intent.read().is_some() && up_submit.pending();
     let got_bind = bind_submit.read();
     let (bind_done, bind_error) = match ((*got_bind).as_ref(), bind_intent.read().clone()) {
         (Some(Ok(Some(done))), Some(held))
@@ -5857,7 +6367,7 @@ fn DocDocs(
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let bind_busy = bind_intent.read().is_some() && (*got_bind).is_none() && bind_error.is_none();
+    let bind_busy = bind_intent.read().is_some() && bind_submit.pending();
     let got_wd = wd_submit.read();
     let (wd_done, wd_error) = match ((*got_wd).as_ref(), wd_intent.read().clone()) {
         (Some(Ok(Some(status))), Some(held)) if status.link_id == held.link_id => {
@@ -5870,14 +6380,23 @@ fn DocDocs(
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let wd_busy = wd_intent.read().is_some() && (*got_wd).is_none() && wd_error.is_none();
+    let wd_busy = wd_intent.read().is_some() && wd_submit.pending();
+    let up_unknown = up_error
+        .as_ref()
+        .is_some_and(|error| !retry_after_reject(error));
+    let bind_unknown = bind_error
+        .as_ref()
+        .is_some_and(|error| !retry_after_reject(error));
+    let wd_unknown = wd_error
+        .as_ref()
+        .is_some_and(|error| !retry_after_reject(error));
     let got_status = status_read.read();
     let status_now = match (*got_status).as_ref() {
         Some(Ok(Some(status))) => Some(status.clone()),
         _ => None,
     };
     let on_upload = Callback::new(move |_: ()| {
-        if up_intent.read().is_some() && up_submit.read().is_none() {
+        if up_intent.read().is_some() && up_submit.pending() {
             return;
         }
         let Some(file) = doc_file.read().clone() else {
@@ -5921,10 +6440,11 @@ fn DocDocs(
         validation.set(None);
         let mut s = up_submit;
         s.restart();
+        s.clear();
     });
     let current_for_bind = current.clone();
     let on_bind = Callback::new(move |_: ()| {
-        if bind_intent.read().is_some() && bind_submit.read().is_none() {
+        if bind_intent.read().is_some() && bind_submit.pending() {
             return;
         }
         let Some(set) = current_for_bind.clone() else {
@@ -5954,6 +6474,7 @@ fn DocDocs(
         validation.set(None);
         let mut s = bind_submit;
         s.restart();
+        s.clear();
     });
     let on_withdraw_retry = Callback::new(move |_: ()| {
         let mut s = wd_submit;
@@ -6054,7 +6575,7 @@ fn DocDocs(
                             }
                         }
                         if editable && set.state == "draft" && doc_active(&link) {
-                            {doc_link_actions(link, prefix.clone(), reason_now.clone(), busy_any, reason, validation, wd_intent, status_link, wd_submit, status_read)}
+                            {doc_link_actions(link, prefix.clone(), reason_now.clone(), busy_any || wd_unknown, reason, validation, wd_intent, status_link, wd_submit, status_read)}
                         }
                     }
                 }
@@ -6134,7 +6655,9 @@ fn DocDocs(
                     div { class: "ast-load-error",
                         p { class: "ast-error", role: "alert", "{error_line(error)}" }
                         div { class: "ast-form-actions",
-                            button { class: "ast-btn ast-btn-ghost", type: "button", onclick: move |_| on_up_retry.call(()), "Try again" }
+                            if !up_unknown {
+                                button { class: "ast-btn ast-btn-ghost", type: "button", onclick: move |_| on_up_retry.call(()), "Try again" }
+                            }
                             button { class: "ast-btn ast-btn-ghost", type: "button", onclick: move |_| refresh_after_done.call(()), "Refresh files" }
                         }
                     }
@@ -6163,7 +6686,9 @@ fn DocDocs(
                             div { class: "ast-load-error",
                                 p { class: "ast-error", role: "alert", "{error_line(error)}" }
                                 div { class: "ast-form-actions",
-                                    button { class: "ast-btn ast-btn-ghost", type: "button", onclick: move |_| on_bind_retry.call(()), "Try again" }
+                                    if !bind_unknown {
+                                        button { class: "ast-btn ast-btn-ghost", type: "button", onclick: move |_| on_bind_retry.call(()), "Try again" }
+                                    }
                                     button { class: "ast-btn ast-btn-ghost", type: "button", onclick: move |_| refresh_after_done.call(()), "Refresh files" }
                                 }
                             }
@@ -6193,7 +6718,9 @@ fn DocDocs(
                 div { class: "ast-load-error",
                     p { class: "ast-error", role: "alert", "{error_line(error)}" }
                     div { class: "ast-form-actions",
-                        button { class: "ast-btn ast-btn-ghost", type: "button", onclick: move |_| on_withdraw_retry.call(()), "Try again" }
+                        if !wd_unknown {
+                            button { class: "ast-btn ast-btn-ghost", type: "button", onclick: move |_| on_withdraw_retry.call(()), "Try again" }
+                        }
                         button { class: "ast-btn ast-btn-ghost", type: "button", onclick: move |_| refresh_after_done.call(()), "Refresh files" }
                     }
                 }
@@ -6892,6 +7419,7 @@ fn FinancialCreate(
     prefix: &'static str,
     on_saved: Callback<()>,
 ) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let mut chart = use_signal(String::new);
     let mut asset_number = use_signal(String::new);
     let mut name = use_signal(String::new);
@@ -6905,9 +7433,8 @@ fn FinancialCreate(
     let mut depreciation_expense = use_signal(String::new);
     let mut intent = use_signal(|| None::<FinancialCreateRequest>);
     let mut validation = use_signal(|| None::<String>);
-    let submit_port = port.clone();
     let submit = use_resource(move || {
-        let p = submit_port.clone();
+        let p = live_port.peek().clone();
         async move {
             match intent.read().clone() {
                 Some(request) => p.create_financial(&request).await.map(Some),
@@ -6915,6 +7442,11 @@ fn FinancialCreate(
             }
         }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut s = submit;
+        s.restart();
+    }
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
         (Some(Ok(Some(done))), Some(held))
@@ -6936,7 +7468,10 @@ fn FinancialCreate(
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let submitting = intent.read().is_some() && submit.pending();
+    let unknown_outcome = submit_error
+        .as_ref()
+        .is_some_and(|error| !retry_after_reject(error));
     let chart_now = chart.read().clone();
     let account_now = account.read().clone();
     let cost_options: Vec<AccountOption> =
@@ -7034,11 +7569,13 @@ fn FinancialCreate(
                     div { class: "ast-load-error",
                         p { class: "ast-error", role: "alert", "{financial_error_line(error)}" }
                         div { class: "ast-form-actions",
-                            button {
-                                class: "ast-btn ast-btn-ghost",
-                                type: "button",
-                                onclick: move |_| retry_same.call(()),
-                                "Try again"
+                            if !unknown_outcome {
+                                button {
+                                    class: "ast-btn ast-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| retry_same.call(()),
+                                    "Try again"
+                                }
                             }
                             button {
                                 class: "ast-btn ast-btn-ghost",
@@ -7178,8 +7715,11 @@ fn FinancialCreate(
                 button {
                     class: "ast-btn",
                     type: "button",
-                    disabled: submitting,
+                    disabled: submitting || unknown_outcome,
                     onclick: move |_| {
+                        if intent.read().is_some() && submit.pending() {
+                            return;
+                        }
                         let number_text = asset_number.read().clone();
                         let name_text = name.read().clone();
                         let currency_text = currency.read().clone();
@@ -7227,6 +7767,7 @@ fn FinancialCreate(
                                             }));
                                             let mut s = submit;
                                             s.restart();
+                                            s.clear();
                                         }
                                         None => validation.set(Some(
                                             "This action could not be prepared securely. Refresh financial assets and try again.".to_owned(),
@@ -7277,6 +7818,7 @@ fn FinancialSetup(
     prerequisites: FinancialPrerequisites,
     on_saved: Callback<()>,
 ) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let allowed_kinds: Vec<&'static str> = ["charts", "accounts", "periods", "rates"]
         .into_iter()
         .filter(|kind| financial_setup_blocker(&prerequisites, kind).is_none())
@@ -7299,9 +7841,8 @@ fn FinancialSetup(
     let mut note = use_signal(String::new);
     let mut intent = use_signal(|| None::<FinancialSetupIntent>);
     let mut validation = use_signal(|| None::<String>);
-    let submit_port = port.clone();
     let submit = use_resource(move || {
-        let p = submit_port.clone();
+        let p = live_port.peek().clone();
         async move {
             match intent.read().clone() {
                 Some(FinancialSetupIntent::Chart(request)) => p
@@ -7324,6 +7865,11 @@ fn FinancialSetup(
             }
         }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut s = submit;
+        s.restart();
+    }
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
         (Some(Ok(Some(done))), Some(held))
@@ -7352,7 +7898,10 @@ fn FinancialSetup(
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let submitting = intent.read().is_some() && submit.pending();
+    let unknown_outcome = submit_error
+        .as_ref()
+        .is_some_and(|error| !retry_after_reject(error));
     let kind_now = kind.read().clone();
     let name_now = name.read().clone();
     let base_now = base_currency.read().clone();
@@ -7432,11 +7981,13 @@ fn FinancialSetup(
                     div { class: "ast-load-error",
                         p { class: "ast-error", role: "alert", "{financial_error_line(error)}" }
                         div { class: "ast-form-actions",
-                            button {
-                                class: "ast-btn ast-btn-ghost",
-                                type: "button",
-                                onclick: move |_| retry_same.call(()),
-                                "Try again"
+                            if !unknown_outcome {
+                                button {
+                                    class: "ast-btn ast-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| retry_same.call(()),
+                                    "Try again"
+                                }
                             }
                             button {
                                 class: "ast-btn ast-btn-ghost",
@@ -7647,8 +8198,11 @@ fn FinancialSetup(
                 button {
                     class: "ast-btn",
                     type: "button",
-                    disabled: submitting,
+                    disabled: submitting || unknown_outcome,
                     onclick: move |_| {
+                        if intent.read().is_some() && submit.pending() {
+                            return;
+                        }
                         let context_key = prerequisites_for_submit.context_key.clone().unwrap_or_default();
                         let kind_text = kind.read().clone();
                         let candidate = if context_key.trim().is_empty() {
@@ -7781,6 +8335,7 @@ fn FinancialSetup(
                                         intent.set(Some(held));
                                         let mut s = submit;
                                         s.restart();
+                                        s.clear();
                                     }
                                     None => validation.set(Some(
                                         "This action could not be prepared securely. Refresh financial assets and try again.".to_owned(),
@@ -7873,6 +8428,7 @@ fn FinancialDetailActions(
     view: FinancialDetailView,
     on_saved: Callback<()>,
 ) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let allowed: Vec<&'static str> = ["edit", "cancel", "recognize", "prepare-disposal"]
         .into_iter()
         .filter(|action| financial_action_blocker(&view, action).is_none())
@@ -7919,10 +8475,9 @@ fn FinancialDetailActions(
     let mut dimension_values = use_signal(HashMap::<String, String>::new);
     let mut intent = use_signal(|| None::<FinancialIntent>);
     let mut validation = use_signal(|| None::<String>);
-    let submit_port = port.clone();
     let submit_id = view.detail.id.clone();
     let submit = use_resource(move || {
-        let p = submit_port.clone();
+        let p = live_port.peek().clone();
         let submit_id = submit_id.clone();
         async move {
             match intent.read().clone() {
@@ -7946,6 +8501,11 @@ fn FinancialDetailActions(
             }
         }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut s = submit;
+        s.restart();
+    }
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
         (Some(Ok(Some(done))), Some(held))
@@ -7962,7 +8522,10 @@ fn FinancialDetailActions(
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let submitting = intent.read().is_some() && submit.pending();
+    let unknown_outcome = submit_error
+        .as_ref()
+        .is_some_and(|error| !retry_after_reject(error));
     let action_now = action.read().clone();
     let number_now = asset_number.read().clone();
     let name_now = name.read().clone();
@@ -8093,11 +8656,13 @@ fn FinancialDetailActions(
                     div { class: "ast-load-error",
                         p { class: "ast-error", role: "alert", "{financial_error_line(error)}" }
                         div { class: "ast-form-actions",
-                            button {
-                                class: "ast-btn ast-btn-ghost",
-                                type: "button",
-                                onclick: move |_| retry_same.call(()),
-                                "Try again"
+                            if !unknown_outcome {
+                                button {
+                                    class: "ast-btn ast-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| retry_same.call(()),
+                                    "Try again"
+                                }
                             }
                             button {
                                 class: "ast-btn ast-btn-ghost",
@@ -8368,8 +8933,11 @@ fn FinancialDetailActions(
                 button {
                     class: "ast-btn",
                     type: "button",
-                    disabled: submitting,
+                    disabled: submitting || unknown_outcome,
                     onclick: move |_| {
+                        if intent.read().is_some() && submit.pending() {
+                            return;
+                        }
                         let chosen = action.read().clone();
                         let candidate = match chosen.as_str() {
                             "edit" => {
@@ -8506,6 +9074,7 @@ fn FinancialDetailActions(
                                         intent.set(Some(held));
                                         let mut s = submit;
                                         s.restart();
+                                        s.clear();
                                     }
                                     None => validation.set(Some(
                                         "This action could not be prepared securely. Refresh the record and try again.".to_owned(),
@@ -8538,6 +9107,7 @@ fn FinancialDisposalActions(
     prefix: &'static str,
     on_saved: Callback<()>,
 ) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let disposals = view.disposals.clone();
     let first_id = disposals
         .first()
@@ -8564,9 +9134,8 @@ fn FinancialDisposalActions(
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<(String, bool, FinancialDecideRequest)>);
     let mut validation = use_signal(|| None::<String>);
-    let submit_port = port.clone();
     let submit = use_resource(move || {
-        let p = submit_port.clone();
+        let p = live_port.peek().clone();
         async move {
             match intent.read().clone() {
                 Some((disposal_id, post, request)) => p
@@ -8577,6 +9146,11 @@ fn FinancialDisposalActions(
             }
         }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut s = submit;
+        s.restart();
+    }
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
         (Some(Ok(Some(done))), Some((disposal_id, post, held)))
@@ -8595,7 +9169,10 @@ fn FinancialDisposalActions(
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
-    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let submitting = intent.read().is_some() && submit.pending();
+    let unknown_outcome = submit_error
+        .as_ref()
+        .is_some_and(|error| !retry_after_reject(error));
     let choice_now = choice.read().clone();
     let effective_post = if allowed.contains(&choice_now) {
         choice_now
@@ -8680,11 +9257,13 @@ fn FinancialDisposalActions(
                     div { class: "ast-load-error",
                         p { class: "ast-error", role: "alert", "{financial_error_line(error)}" }
                         div { class: "ast-form-actions",
-                            button {
-                                class: "ast-btn ast-btn-ghost",
-                                type: "button",
-                                onclick: move |_| retry_same.call(()),
-                                "Try again"
+                            if !unknown_outcome {
+                                button {
+                                    class: "ast-btn ast-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| retry_same.call(()),
+                                    "Try again"
+                                }
                             }
                             button {
                                 class: "ast-btn ast-btn-ghost",
@@ -8723,8 +9302,11 @@ fn FinancialDisposalActions(
                 button {
                     class: "ast-btn",
                     type: "button",
-                    disabled: submitting,
+                    disabled: submitting || unknown_outcome,
                     onclick: move |_| {
+                        if intent.read().is_some() && submit.pending() {
+                            return;
+                        }
                         let Some(current) = selected_for_submit.clone() else {
                             validation.set(Some("Refresh the record to load the current disposal.".to_owned()));
                             return;
@@ -8760,6 +9342,7 @@ fn FinancialDisposalActions(
                                             })));
                                             let mut s = submit;
                                             s.restart();
+                                            s.clear();
                                         }
                                         None => validation.set(Some(
                                             "This action could not be prepared securely. Refresh the record and try again.".to_owned(),
@@ -8831,7 +9414,7 @@ fn prerequisites_view(prerequisites: &FinancialPrerequisites) -> Element {
     }
 }
 
-fn financial_detail_view(view: &FinancialDetailView) -> Element {
+fn financial_detail_view(holding_slug: &str, prompt: bool, view: &FinancialDetailView) -> Element {
     let detail = &view.detail;
     rsx! {
         div {
@@ -8871,11 +9454,31 @@ fn financial_detail_view(view: &FinancialDetailView) -> Element {
                 view.depreciations.iter().map(depreciation_row).collect(),
                 "No depreciation posted yet.",
             )}
-            {rows_view(
-                "Physical register",
-                view.physical_links.iter().map(financial_link_row).collect(),
-                "No physical asset is linked in this workspace.",
-            )}
+            h3 { class: "ast-h3", "Linked physical records" }
+            if view.physical_links.is_empty() {
+                p { class: "ast-muted", "No physical asset is linked in this workspace." }
+            }
+            div { class: "ast-rows",
+                for row in linked_register_rows(holding_slug, &view.physical_links) {
+                    div { key: "{row.id}", class: "ast-row",
+                        span {
+                            span { class: "ast-row-title", "{row.title}" }
+                            span { class: "ast-row-sub", "{row.sub}" }
+                        }
+                        if !row.amount.is_empty() {
+                            a { class: "ast-row-amount", href: "{row.amount}", "Open register record" }
+                        }
+                    }
+                }
+            }
+            if prompt {
+                if let Some(href) = register_href(holding_slug, None) {
+                    p {
+                        a { href: "{href}", "Register and select this recognized asset with original register authority" }
+                        " · {money(detail.cost_minor, &detail.currency)}"
+                    }
+                }
+            }
             {rows_view(
                 "History",
                 view.events.iter().map(financial_event_row).collect(),
@@ -8888,18 +9491,34 @@ fn financial_detail_view(view: &FinancialDetailView) -> Element {
 
 #[allow(non_snake_case)]
 pub fn FinancialList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
-    let first = port.clone();
+    let scope = port_scope(&holding_slug, &port, "");
+    rsx! {
+        FinancialListBodyView {
+            key: "{scope}",
+            port: AssignPort(port),
+            holding_slug,
+        }
+    }
+}
+
+#[component]
+fn FinancialListBodyView(port: AssignPort, holding_slug: String) -> Element {
+    FinancialListBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn FinancialListBody(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let list = use_resource(move || {
-        let p = first.clone();
+        let p = live_port.peek().clone();
         async move { p.list_financial().await }
     });
     let mut picked = use_signal(|| None::<String>);
     let mut shown = use_signal(|| LIST_PAGE_SIZE);
     let mut term = use_signal(String::new);
     let mut status = use_signal(String::new);
-    let second = port.clone();
     let record = use_resource(move || {
-        let p = second.clone();
+        let p = live_port.peek().clone();
         async move {
             let want = picked.read().clone();
             match want {
@@ -8908,40 +9527,95 @@ pub fn FinancialList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element
             }
         }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+    }
     let got = list.read();
     let shown_now = *shown.read();
     let term_now = term.read().clone();
     let status_now = status.read().clone();
-    let (rows, total, filtered_total, available, list_error, create_blocker, statuses) =
-        match view((*got).as_ref()) {
-            View::Ready(page) => (
-                financial_page_rows_filtered(page, &term_now, &status_now, shown_now),
-                if page.available {
-                    page.items.len()
-                } else {
-                    0
-                },
-                matching_financial(page, &term_now, &status_now).len(),
-                page.available,
-                None,
-                financial_create_blocker(page),
-                financial_statuses(page),
-            ),
-            View::Fail(error) => (
-                Vec::new(),
-                0,
-                0,
-                false,
-                Some(error.clone()),
-                None,
-                Vec::new(),
-            ),
-            View::Wait => (Vec::new(), 0, 0, false, None, None, Vec::new()),
-        };
+    let (
+        rows,
+        total,
+        filtered_total,
+        available,
+        list_error,
+        create_blocker,
+        statuses,
+        can_read_physical,
+    ) = match view((*got).as_ref()) {
+        View::Ready(page) => (
+            financial_page_rows_filtered(page, &term_now, &status_now, shown_now),
+            if page.available {
+                page.items.len()
+            } else {
+                0
+            },
+            matching_financial(page, &term_now, &status_now).len(),
+            page.available,
+            None,
+            financial_create_blocker(page),
+            financial_statuses(page),
+            page.can_read_physical_register,
+        ),
+        View::Fail(error) => (
+            Vec::new(),
+            0,
+            0,
+            false,
+            Some(error.clone()),
+            None,
+            Vec::new(),
+            false,
+        ),
+        View::Wait => (
+            Vec::new(),
+            0,
+            0,
+            false,
+            None,
+            None,
+            Vec::new(),
+            false,
+        ),
+    };
     let visible = shown_count(filtered_total, shown_now);
     let waiting = (*got).is_none();
-    let want = picked.read().clone();
+    let ready = matches!(view((*got).as_ref()), View::Ready(_));
     let got_record = record.read();
+    let want = financial_pick_after_detail(
+        &kept_pick(&picked.read().clone(), &rows, ready),
+        (*got_record).as_ref(),
+    );
+    let mut scope_denied = use_signal(|| false);
+    use_effect(move || {
+        let raw = picked.read().clone();
+        let detail = record.read();
+        let settled = financial_pick_after_detail(&raw, (*detail).as_ref());
+        if raw.is_some() && settled.is_none() {
+            let mut current = picked;
+            if current.read().is_some() {
+                current.set(None);
+            }
+            let mut denied = scope_denied;
+            if !*denied.read() {
+                denied.set(true);
+            }
+        } else if settled.is_some() {
+            let mut denied = scope_denied;
+            if *denied.read() {
+                denied.set(false);
+            }
+        }
+    });
+    let detail_page = match view((*got).as_ref()) {
+        View::Ready(page) => Some(page.clone()),
+        _ => None,
+    };
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -8974,6 +9648,13 @@ pub fn FinancialList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element
                 if !waiting && list_error.is_none() {
                     if let Some(blocker) = &create_blocker {
                         p { class: "ast-muted", "{blocker}" }
+                    }
+                    if can_read_physical {
+                        if let Some(href) = register_href(&holding_slug, None) {
+                            p {
+                                a { class: "ast-btn ast-btn-ghost", href: "{href}", "Physical register and placement" }
+                            }
+                        }
                     }
                     if rows.is_empty() && total == 0 && create_blocker.is_none() {
                         div { class: "ast-empty",
@@ -9071,6 +9752,9 @@ pub fn FinancialList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element
                 },
                 _ => rsx! {},
             }
+            if *scope_denied.read() {
+                {record_unavailable_block()}
+            }
             if let Some(id) = &want {
                 section { class: "ast-card", aria_label: "Financial asset record",
                     div { class: "ast-detail-head",
@@ -9083,9 +9767,19 @@ pub fn FinancialList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element
                     }
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
-                        View::Fail(error) => financial_fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! {
-                            {financial_detail_view(detail)}
+                        View::Fail(error) => {
+                            if record_unavailable(error) {
+                                record_unavailable_block()
+                            } else {
+                                financial_fail_block(error, retry_record)
+                            }
+                        },
+                        View::Ready(Some(detail)) if selected_financial_detail(&want, (*got_record).as_ref()).is_some() => rsx! {
+                            {financial_detail_view(
+                                &holding_slug,
+                                register_prompt_trusted(detail_page.as_ref(), detail),
+                                detail,
+                            )}
                             FinancialDetailPanel {
                                 port: AssignPort(detail_port.clone()),
                                 view: detail.clone(),
@@ -9098,7 +9792,8 @@ pub fn FinancialList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element
                                 on_saved: refresh_all,
                             }
                         },
-                        View::Ready(None) => not_found("Financial asset not found"),
+                        View::Ready(Some(_)) => rsx! { p { class: "ast-muted", "Loading…" } },
+                        View::Ready(None) => record_unavailable_block(),
                     }
                 }
             }
@@ -9108,17 +9803,53 @@ pub fn FinancialList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element
 
 #[allow(non_snake_case)]
 pub fn FinancialRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
+    let scope = port_scope(&holding_slug, &port, &id);
+    rsx! {
+        FinancialRecordBodyView {
+            key: "{scope}",
+            port: AssignPort(port),
+            holding_slug,
+            id,
+        }
+    }
+}
+
+#[component]
+fn FinancialRecordBodyView(port: AssignPort, holding_slug: String, id: String) -> Element {
+    FinancialRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn FinancialRecordBody(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let want = id.clone();
     let record = use_resource(move || {
-        let p = first.clone();
+        let p = live_port.peek().clone();
         let want = want.clone();
         async move { p.get_financial_detail(&want).await }
     });
+    let page = use_resource(move || {
+        let p = live_port.peek().clone();
+        async move { p.list_financial().await }
+    });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut r = record;
+        r.restart();
+        let mut p = page;
+        p.restart();
+    }
     let got = record.read();
+    let got_page = page.read();
+    let detail_page = match view((*got_page).as_ref()) {
+        View::Ready(ready) => Some(ready.clone()),
+        _ => None,
+    };
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
+        let mut p = page;
+        p.restart();
     });
     let detail_port = port.clone();
     rsx! {
@@ -9129,9 +9860,15 @@ pub fn FinancialRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: Stri
                 h2 { class: "ast-h2", "Financial asset {id}" }
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
-                    View::Fail(error) => financial_fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! {
-                        {financial_detail_view(detail)}
+                    View::Fail(error) => {
+                        if record_unavailable(error) {
+                            record_unavailable_block()
+                        } else {
+                            financial_fail_block(error, retry)
+                        }
+                    },
+                    View::Ready(Some(detail)) if selected_financial_detail(&Some(id.clone()), (*got).as_ref()).is_some() => rsx! {
+                        {financial_detail_view(&holding_slug, detail.detail.id == id && register_prompt_trusted(detail_page.as_ref(), detail), detail)}
                         FinancialDetailPanel {
                             port: AssignPort(detail_port.clone()),
                             view: detail.clone(),
@@ -9144,7 +9881,8 @@ pub fn FinancialRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: Stri
                             on_saved: retry,
                         }
                     },
-                    View::Ready(None) => not_found("Financial asset not found"),
+                    View::Ready(Some(_)) => record_unavailable_block(),
+                    View::Ready(None) => record_unavailable_block(),
                 }
             }
         }
@@ -9153,27 +9891,41 @@ pub fn FinancialRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: Stri
 
 #[allow(non_snake_case)]
 pub fn AssetsHome(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
-    let first = port.clone();
+    let scope = port_scope(&holding_slug, &port, "");
+    rsx! {
+        AssetsHomeBodyView {
+            key: "{scope}",
+            port: AssignPort(port),
+            holding_slug,
+        }
+    }
+}
+
+#[component]
+fn AssetsHomeBodyView(port: AssignPort, holding_slug: String) -> Element {
+    AssetsHomeBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn AssetsHomeBody(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let assets = use_resource(move || {
-        let p = first.clone();
+        let p = live_port.peek().clone();
         async move { p.list_assets().await }
     });
-    let second = port.clone();
     let work = use_resource(move || {
-        let p = second.clone();
+        let p = live_port.peek().clone();
         async move { p.list_work().await }
     });
-    let third = port.clone();
     let workspace = use_resource(move || {
-        let p = third.clone();
+        let p = live_port.peek().clone();
         async move { p.get_workspace().await }
     });
     let register_port = port.clone();
     let detail_port = port.clone();
     let mut picked = use_signal(|| None::<String>);
-    let board_port = port.clone();
     let board = use_resource(move || {
-        let p = board_port.clone();
+        let p = live_port.peek().clone();
         async move {
             let want = picked.read().clone();
             match want {
@@ -9182,6 +9934,17 @@ pub fn AssetsHome(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
             }
         }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut a = assets;
+        a.restart();
+        let mut w = work;
+        w.restart();
+        let mut s = workspace;
+        s.restart();
+        let mut b = board;
+        b.restart();
+    }
     let got_assets = assets.read();
     let (ast_value, ast_caption) = tile(view((*got_assets).as_ref()), |page: &AssetPage| {
         (page.items.len(), false)
@@ -9218,8 +9981,29 @@ pub fn AssetsHome(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
         View::Fail(error) => (Vec::new(), Vec::new(), false, Some(error.clone())),
         View::Wait => (Vec::new(), Vec::new(), true, None),
     };
-    let want = picked.read().clone();
     let got_board = board.read();
+    let want = asset_pick_after_detail(&picked.read().clone(), (*got_board).as_ref());
+    let mut scope_denied = use_signal(|| false);
+    use_effect(move || {
+        let raw = picked.read().clone();
+        let detail = board.read();
+        let settled = asset_pick_after_detail(&raw, (*detail).as_ref());
+        if raw.is_some() && settled.is_none() {
+            let mut current = picked;
+            if current.read().is_some() {
+                current.set(None);
+            }
+            let mut denied = scope_denied;
+            if !*denied.read() {
+                denied.set(true);
+            }
+        } else if settled.is_some() {
+            let mut denied = scope_denied;
+            if *denied.read() {
+                denied.set(false);
+            }
+        }
+    });
     let retry_board = Callback::new(move |_: ()| {
         let mut r = board;
         r.restart();
@@ -9310,11 +10094,20 @@ pub fn AssetsHome(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                             }
                         }
                     }
+                    if *scope_denied.read() {
+                        {record_unavailable_block()}
+                    }
                     if let Some(_id) = &want {
                         match view((*got_board).as_ref()) {
                             View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
-                            View::Fail(error) => fail_block(error, retry_board),
-                            View::Ready(Some(detail)) => rsx! {
+                            View::Fail(error) => {
+                                if record_unavailable(error) {
+                                    record_unavailable_block()
+                                } else {
+                                    fail_block(error, retry_board)
+                                }
+                            },
+                            View::Ready(Some(detail)) if selected_asset_detail(&want, (*got_board).as_ref()).is_some() => rsx! {
                                 {asset_detail_view(detail)}
                                 SupportIssuePanel {
                                     key: "home-support-issue-{detail.asset.id}-v{detail.version}",
@@ -9374,7 +10167,8 @@ pub fn AssetsHome(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                                     work: false,
                                 }
                             },
-                            View::Ready(None) => not_found("Asset not found"),
+                            View::Ready(Some(_)) => rsx! { p { class: "ast-muted", "Loading…" } },
+                            View::Ready(None) => record_unavailable_block(),
                         }
                     }
                 }
@@ -9408,9 +10202,26 @@ fn not_found(title: &str) -> Element {
 
 #[allow(non_snake_case)]
 pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
-    let first = port.clone();
+    let scope = port_scope(&holding_slug, &port, "");
+    rsx! {
+        AssetListBodyView {
+            key: "{scope}",
+            port: AssignPort(port),
+            holding_slug,
+        }
+    }
+}
+
+#[component]
+fn AssetListBodyView(port: AssignPort, holding_slug: String) -> Element {
+    AssetListBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn AssetListBody(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let list = use_resource(move || {
-        let p = first.clone();
+        let p = live_port.peek().clone();
         async move { p.list_assets().await }
     });
     let mut picked = use_signal(|| None::<String>);
@@ -9419,9 +10230,8 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     let mut term = use_signal(String::new);
     let mut category = use_signal(String::new);
     let mut status = use_signal(String::new);
-    let second = port.clone();
     let record = use_resource(move || {
-        let p = second.clone();
+        let p = live_port.peek().clone();
         async move {
             let want = picked.read().clone();
             match want {
@@ -9431,11 +10241,19 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
         }
     });
     let assign_port = port.clone();
-    let third = port.clone();
     let workspace = use_resource(move || {
-        let p = third.clone();
+        let p = live_port.peek().clone();
         async move { p.get_workspace().await }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+        let mut w = workspace;
+        w.restart();
+    }
     let got = list.read();
     let want_filter = *filter.read();
     let shown_now = *shown.read();
@@ -9472,8 +10290,33 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     let visible = shown_count(filtered_total, shown_now);
     let (total, (named_count, unnamed_count)) = counts;
     let waiting = (*got).is_none();
-    let want = picked.read().clone();
+    let ready = matches!(view((*got).as_ref()), View::Ready(_));
     let got_record = record.read();
+    let want = asset_pick_after_detail(
+        &kept_pick(&picked.read().clone(), &rows, ready),
+        (*got_record).as_ref(),
+    );
+    let mut scope_denied = use_signal(|| false);
+    use_effect(move || {
+        let raw = picked.read().clone();
+        let detail = record.read();
+        let settled = asset_pick_after_detail(&raw, (*detail).as_ref());
+        if raw.is_some() && settled.is_none() {
+            let mut current = picked;
+            if current.read().is_some() {
+                current.set(None);
+            }
+            let mut denied = scope_denied;
+            if !*denied.read() {
+                denied.set(true);
+            }
+        } else if settled.is_some() {
+            let mut denied = scope_denied;
+            if *denied.read() {
+                denied.set(false);
+            }
+        }
+    });
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -9645,6 +10488,9 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                     },
                 }
             }
+            if *scope_denied.read() {
+                {record_unavailable_block()}
+            }
             if let Some(id) = &want {
                 section { class: "ast-card", aria_label: "Asset record",
                     div { class: "ast-detail-head",
@@ -9657,8 +10503,14 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                     }
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
-                        View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! {
+                        View::Fail(error) => {
+                            if record_unavailable(error) {
+                                record_unavailable_block()
+                            } else {
+                                fail_block(error, retry_record)
+                            }
+                        },
+                        View::Ready(Some(detail)) if selected_asset_detail(&want, (*got_record).as_ref()).is_some() => rsx! {
                             {asset_detail_view(detail)}
                             AssignCustodyPanel {
                                 key: "assign-{detail.asset.id}",
@@ -9711,7 +10563,8 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                                 work: false,
                             }
                         },
-                        View::Ready(None) => not_found("Asset not found"),
+                        View::Ready(Some(_)) => rsx! { p { class: "ast-muted", "Loading…" } },
+                        View::Ready(None) => record_unavailable_block(),
                     }
                 }
             }
@@ -9721,13 +10574,36 @@ pub fn AssetList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn AssetRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
+    let scope = port_scope(&holding_slug, &port, &id);
+    rsx! {
+        AssetRecordBodyView {
+            key: "{scope}",
+            port: AssignPort(port),
+            holding_slug,
+            id,
+        }
+    }
+}
+
+#[component]
+fn AssetRecordBodyView(port: AssignPort, holding_slug: String, id: String) -> Element {
+    AssetRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn AssetRecordBody(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let want = id.clone();
     let record = use_resource(move || {
-        let p = first.clone();
+        let p = live_port.peek().clone();
         let want = want.clone();
         async move { p.get_asset_detail(&want).await }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut r = record;
+        r.restart();
+    }
     let assign_port = port.clone();
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -9746,8 +10622,14 @@ pub fn AssetRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) 
                 h2 { class: "ast-h2", "Asset {id}" }
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! {
+                    View::Fail(error) => {
+                        if record_unavailable(error) {
+                            record_unavailable_block()
+                        } else {
+                            fail_block(error, retry)
+                        }
+                    },
+                    View::Ready(Some(detail)) if selected_asset_detail(&Some(id.clone()), (*got).as_ref()).is_some() => rsx! {
                         {asset_detail_view(detail)}
                         SupportIssuePanel {
                             key: "support-issue-{detail.asset.id}-v{detail.version}",
@@ -9807,7 +10689,8 @@ pub fn AssetRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) 
                             work: false,
                         }
                     },
-                    View::Ready(None) => not_found("Asset not found"),
+                    View::Ready(Some(_)) => record_unavailable_block(),
+                    View::Ready(None) => record_unavailable_block(),
                 }
             }
         }
@@ -9821,6 +10704,7 @@ fn DowntimePanel(port: AssignPort, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 fn DowntimeEvidencePanel(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let now_ms = erpx_client::now_ms().unwrap_or(0);
     let mut search_text = use_signal(String::new);
     let mut from_text = use_signal(move || datetime_input_text(downtime_default_from(now_ms)));
@@ -9829,9 +10713,8 @@ fn DowntimeEvidencePanel(port: Arc<dyn AssetsPort>, holding_slug: String) -> Ele
     let mut cursor_stack = use_signal(Vec::<Option<(i64, String)>>::new);
     let mut validation = use_signal(|| None::<String>);
     let mut picked_work = use_signal(|| None::<String>);
-    let load_port = port.clone();
     let evidence = use_resource(move || {
-        let p = load_port.clone();
+        let p = live_port.peek().clone();
         async move {
             match current_query.read().clone() {
                 Some(request) => p.list_downtime(&request).await,
@@ -9842,9 +10725,8 @@ fn DowntimeEvidencePanel(port: Arc<dyn AssetsPort>, holding_slug: String) -> Ele
             }
         }
     });
-    let work_port = port.clone();
     let work_record = use_resource(move || {
-        let p = work_port.clone();
+        let p = live_port.peek().clone();
         async move {
             let want = picked_work.read().clone();
             match want {
@@ -9853,6 +10735,13 @@ fn DowntimeEvidencePanel(port: Arc<dyn AssetsPort>, holding_slug: String) -> Ele
             }
         }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut e = evidence;
+        e.restart();
+        let mut r = work_record;
+        r.restart();
+    }
     let got = evidence.read();
     let (page_items, page_has_next, list_error) = match view((*got).as_ref()) {
         View::Fail(error) => (Vec::new(), false, Some(error.clone())),
@@ -10101,9 +10990,26 @@ fn DowntimeEvidencePanel(port: Arc<dyn AssetsPort>, holding_slug: String) -> Ele
 
 #[allow(non_snake_case)]
 pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
-    let first = port.clone();
+    let scope = port_scope(&holding_slug, &port, "");
+    rsx! {
+        WorkListBodyView {
+            key: "{scope}",
+            port: AssignPort(port),
+            holding_slug,
+        }
+    }
+}
+
+#[component]
+fn WorkListBodyView(port: AssignPort, holding_slug: String) -> Element {
+    WorkListBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn WorkListBody(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let list = use_resource(move || {
-        let p = first.clone();
+        let p = live_port.peek().clone();
         async move { p.list_work().await }
     });
     let mut picked = use_signal(|| None::<String>);
@@ -10111,9 +11017,8 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     let mut term = use_signal(String::new);
     let mut state = use_signal(String::new);
     let mut priority = use_signal(String::new);
-    let second = port.clone();
     let record = use_resource(move || {
-        let p = second.clone();
+        let p = live_port.peek().clone();
         async move {
             let want = picked.read().clone();
             match want {
@@ -10123,11 +11028,19 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
         }
     });
     let open_port = port.clone();
-    let third = port.clone();
     let workspace = use_resource(move || {
-        let p = third.clone();
+        let p = live_port.peek().clone();
         async move { p.get_work_workspace().await }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+        let mut w = workspace;
+        w.restart();
+    }
     let got = list.read();
     let shown_now = *shown.read();
     let term_now = term.read().clone();
@@ -10148,8 +11061,33 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
         };
     let visible = shown_count(filtered_total, shown_now);
     let waiting = (*got).is_none();
-    let want = picked.read().clone();
+    let ready = matches!(view((*got).as_ref()), View::Ready(_));
     let got_record = record.read();
+    let want = work_pick_after_detail(
+        &kept_pick(&picked.read().clone(), &rows, ready),
+        (*got_record).as_ref(),
+    );
+    let mut scope_denied = use_signal(|| false);
+    use_effect(move || {
+        let raw = picked.read().clone();
+        let detail = record.read();
+        let settled = work_pick_after_detail(&raw, (*detail).as_ref());
+        if raw.is_some() && settled.is_none() {
+            let mut current = picked;
+            if current.read().is_some() {
+                current.set(None);
+            }
+            let mut denied = scope_denied;
+            if !*denied.read() {
+                denied.set(true);
+            }
+        } else if settled.is_some() {
+            let mut denied = scope_denied;
+            if *denied.read() {
+                denied.set(false);
+            }
+        }
+    });
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -10297,13 +11235,22 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                     holding_slug: holding_slug.clone(),
                 }
             }
+            if *scope_denied.read() {
+                {record_unavailable_block()}
+            }
             if let Some(id) = &want {
                 section { class: "ast-card", aria_label: "Work record",
                     h2 { class: "ast-h2", "Work {id}" }
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
-                        View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! {
+                        View::Fail(error) => {
+                            if record_unavailable(error) {
+                                record_unavailable_block()
+                            } else {
+                                fail_block(error, retry_record)
+                            }
+                        },
+                        View::Ready(Some(detail)) if selected_work_detail(&want, (*got_record).as_ref()).is_some() => rsx! {
                             {work_detail_view(detail)}
                             WorkActionPanel {
                                 key: "work-actions-{detail.work.id}-v{detail.work.version}",
@@ -10328,6 +11275,7 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                                 work: true,
                             }
                         },
+                        View::Ready(Some(_)) => rsx! { p { class: "ast-muted", "Loading…" } },
                         View::Ready(None) => not_found("Work not found"),
                     }
                 }
@@ -10338,13 +11286,36 @@ pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn WorkRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
+    let scope = port_scope(&holding_slug, &port, &id);
+    rsx! {
+        WorkRecordBodyView {
+            key: "{scope}",
+            port: AssignPort(port),
+            holding_slug,
+            id,
+        }
+    }
+}
+
+#[component]
+fn WorkRecordBodyView(port: AssignPort, holding_slug: String, id: String) -> Element {
+    WorkRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn WorkRecordBody(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let want = id.clone();
     let record = use_resource(move || {
-        let p = first.clone();
+        let p = live_port.peek().clone();
         let want = want.clone();
         async move { p.get_work_detail(&want).await }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut r = record;
+        r.restart();
+    }
     let assign_port = port.clone();
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -10362,8 +11333,14 @@ pub fn WorkRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -
             section { class: "ast-card", aria_label: "Work record",
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! {
+                    View::Fail(error) => {
+                        if record_unavailable(error) {
+                            record_unavailable_block()
+                        } else {
+                            fail_block(error, retry)
+                        }
+                    },
+                    View::Ready(Some(detail)) if selected_work_detail(&Some(id.clone()), (*got).as_ref()).is_some() => rsx! {
                         {work_detail_view(detail)}
                         WorkActionPanel {
                             key: "work-actions-{detail.work.id}-v{detail.work.version}",
@@ -10388,7 +11365,8 @@ pub fn WorkRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -
                             work: true,
                         }
                     },
-                    View::Ready(None) => not_found("Work not found"),
+                    View::Ready(Some(_)) => record_unavailable_block(),
+                    View::Ready(None) => record_unavailable_block(),
                 }
             }
         }
@@ -10397,19 +11375,36 @@ pub fn WorkRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -
 
 #[allow(non_snake_case)]
 pub fn PlanList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
-    let first = port.clone();
+    let scope = port_scope(&holding_slug, &port, "");
+    rsx! {
+        PlanListBodyView {
+            key: "{scope}",
+            port: AssignPort(port),
+            holding_slug,
+        }
+    }
+}
+
+#[component]
+fn PlanListBodyView(port: AssignPort, holding_slug: String) -> Element {
+    PlanListBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn PlanListBody(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let list = use_resource(move || {
-        let p = first.clone();
+        let p = live_port.peek().clone();
         async move { p.list_plans().await }
     });
     let mut picked = use_signal(|| None::<String>);
+    let mut open = use_signal(|| None::<String>);
     let mut shown = use_signal(|| LIST_PAGE_SIZE);
     let mut term = use_signal(String::new);
     let mut state = use_signal(String::new);
     let mut priority = use_signal(String::new);
-    let second = port.clone();
     let record = use_resource(move || {
-        let p = second.clone();
+        let p = live_port.peek().clone();
         async move {
             let want = picked.read().clone();
             match want {
@@ -10419,11 +11414,19 @@ pub fn PlanList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
         }
     });
     let create_port = port.clone();
-    let third = port.clone();
     let workspace = use_resource(move || {
-        let p = third.clone();
+        let p = live_port.peek().clone();
         async move { p.get_work_workspace().await }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+        let mut w = workspace;
+        w.restart();
+    }
     let got = list.read();
     let shown_now = *shown.read();
     let term_now = term.read().clone();
@@ -10444,8 +11447,38 @@ pub fn PlanList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
         };
     let visible = shown_count(filtered_total, shown_now);
     let waiting = (*got).is_none();
-    let want = picked.read().clone();
+    let ready = matches!(view((*got).as_ref()), View::Ready(_));
     let got_record = record.read();
+    let want = plan_pick_after_detail(
+        &kept_pick(&picked.read().clone(), &rows, ready),
+        (*got_record).as_ref(),
+    );
+    let mut scope_denied = use_signal(|| false);
+    use_effect(move || {
+        let raw = picked.read().clone();
+        let detail = record.read();
+        let settled = plan_pick_after_detail(&raw, (*detail).as_ref());
+        if raw.is_some() && settled.is_none() {
+            let mut current = picked;
+            if current.read().is_some() {
+                current.set(None);
+            }
+            let mut current_open = open;
+            if current_open.read().is_some() {
+                current_open.set(None);
+            }
+            let mut denied = scope_denied;
+            if !*denied.read() {
+                denied.set(true);
+            }
+        } else if settled.is_some() {
+            let mut denied = scope_denied;
+            if *denied.read() {
+                denied.set(false);
+            }
+        }
+    });
+    let overlay_id = plan_overlay_id(&want, &open.read().clone());
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -10547,9 +11580,14 @@ pub fn PlanList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                     for row in rows.clone() {
                         button {
                             key: "{row.id}",
+                            id: plan_row_dom_id(&row.id),
                             class: if want.as_ref() == Some(&row.id) { "ast-row ast-row-active" } else { "ast-row" },
                             aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
-                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            aria_haspopup: "dialog",
+                            onclick: move |_| {
+                                picked.set(Some(row.id.clone()));
+                                open.set(Some(row.id.clone()));
+                            },
                             span {
                                 span { class: "ast-row-title", "{row.title}" }
                                 span { class: "ast-row-sub", "{row.sub}" }
@@ -10586,13 +11624,68 @@ pub fn PlanList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                     },
                 }
             }
-            if let Some(id) = &want {
-                section { class: "ast-card", aria_label: "Preventive plan record",
-                    h2 { class: "ast-h2", "Plan {id}" }
+            if *scope_denied.read() {
+                {record_unavailable_block()}
+            }
+            if let Some(id) = &overlay_id {
+                button {
+                    class: "ast-plan-scrim",
+                    type: "button",
+                    aria_label: "Close preventive plan record",
+                    onclick: move |_| {
+                        let target = plan_focus_after_close(&picked.read().clone(), &open.read().clone());
+                        open.set(None);
+                        if let Some(target) = target {
+                            focus_plan_row(&target);
+                        }
+                    },
+                    onkeydown: move |event| {
+                        if event.key() == Key::Named(NamedKey::Escape) {
+                            let target = plan_focus_after_close(&picked.read().clone(), &open.read().clone());
+                            open.set(None);
+                            if let Some(target) = target {
+                                focus_plan_row(&target);
+                            }
+                        }
+                    },
+                }
+                section { class: "ast-plan-overlay ast-card", role: "dialog", aria_modal: "true", aria_label: "Preventive plan record",
+                    onkeydown: move |event| {
+                        if event.key() == Key::Named(NamedKey::Escape) {
+                            let target = plan_focus_after_close(&picked.read().clone(), &open.read().clone());
+                            open.set(None);
+                            if let Some(target) = target {
+                                focus_plan_row(&target);
+                            }
+                        }
+                    },
+                    style { "{PLAN_OVERLAY_CSS}" }
+                    div { class: "ast-detail-head",
+                        h2 { class: "ast-h2", "Plan {id}" }
+                        button {
+                            class: "ast-btn ast-btn-ghost ast-clear",
+                            type: "button",
+                            autofocus: true,
+                            onclick: move |_| {
+                                let target = plan_focus_after_close(&picked.read().clone(), &open.read().clone());
+                                open.set(None);
+                                if let Some(target) = target {
+                                    focus_plan_row(&target);
+                                }
+                            },
+                            "Close"
+                        }
+                    }
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
-                        View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! {
+                        View::Fail(error) => {
+                            if record_unavailable(error) {
+                                record_unavailable_block()
+                            } else {
+                                fail_block(error, retry_record)
+                            }
+                        },
+                        View::Ready(Some(detail)) if selected_plan_detail(&overlay_id, (*got_record).as_ref()).is_some() => rsx! {
                             {plan_detail_view(detail)}
                             RevisePlanPanel {
                                 key: "plan-revise-{detail.plan.id}-v{detail.plan.version}",
@@ -10614,6 +11707,7 @@ pub fn PlanList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                                 on_saved: refresh_record,
                             }
                         },
+                        View::Ready(Some(_)) => rsx! { p { class: "ast-muted", "Loading…" } },
                         View::Ready(None) => not_found("Preventive plan not found"),
                     }
                 }
@@ -10624,13 +11718,36 @@ pub fn PlanList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn PlanRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
+    let scope = port_scope(&holding_slug, &port, &id);
+    rsx! {
+        PlanRecordBodyView {
+            key: "{scope}",
+            port: AssignPort(port),
+            holding_slug,
+            id,
+        }
+    }
+}
+
+#[component]
+fn PlanRecordBodyView(port: AssignPort, holding_slug: String, id: String) -> Element {
+    PlanRecordBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn PlanRecordBody(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -> Element {
+    let mut live_port = use_signal(|| port.clone());
     let want = id.clone();
     let record = use_resource(move || {
-        let p = first.clone();
+        let p = live_port.peek().clone();
         let want = want.clone();
         async move { p.get_plan_detail(&want).await }
     });
+    if !Arc::ptr_eq(&live_port.peek(), &port) {
+        live_port.set(port.clone());
+        let mut r = record;
+        r.restart();
+    }
     let assign_port = port.clone();
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -10648,8 +11765,14 @@ pub fn PlanRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -
             section { class: "ast-card", aria_label: "Preventive plan record",
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
-                    View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! {
+                    View::Fail(error) => {
+                        if record_unavailable(error) {
+                            record_unavailable_block()
+                        } else {
+                            fail_block(error, retry)
+                        }
+                    },
+                    View::Ready(Some(detail)) if selected_plan_detail(&Some(id.clone()), (*got).as_ref()).is_some() => rsx! {
                         {plan_detail_view(detail)}
                         RevisePlanPanel {
                             key: "plan-revise-{detail.plan.id}-v{detail.plan.version}",
@@ -10671,7 +11794,8 @@ pub fn PlanRecord(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -
                             on_saved: refresh_record,
                         }
                     },
-                    View::Ready(None) => not_found("Preventive plan not found"),
+                    View::Ready(Some(_)) => record_unavailable_block(),
+                    View::Ready(None) => record_unavailable_block(),
                 }
             }
         }
@@ -10762,6 +11886,67 @@ mod record_drawer_tests {
             RECORD_UNAVAILABLE_TEXT,
             "This record is unavailable in your current work scope."
         );
+    }
+}
+
+#[cfg(test)]
+mod plan_record_overlay_tests {
+    use super::*;
+
+    fn pick(id: Option<&str>) -> Option<String> {
+        id.map(str::to_owned)
+    }
+
+    #[test]
+    fn plan_record_overlay_shows_only_open_current_pick() {
+        assert_eq!(
+            plan_overlay_id(&pick(Some("p1")), &pick(Some("p1"))),
+            pick(Some("p1"))
+        );
+        assert_eq!(plan_overlay_id(&pick(Some("p1")), &pick(None)), None);
+        assert_eq!(plan_overlay_id(&pick(Some("p1")), &pick(Some("p2"))), None);
+        assert_eq!(plan_overlay_id(&pick(None), &pick(Some("p1"))), None);
+        assert_eq!(plan_overlay_id(&pick(None), &pick(None)), None);
+    }
+
+    #[test]
+    fn plan_record_overlay_close_restores_prior_selection() {
+        assert_eq!(
+            plan_focus_after_close(&pick(Some("p1")), &pick(Some("p1"))),
+            pick(Some("p1"))
+        );
+        assert_eq!(
+            plan_focus_after_close(&pick(Some("p1")), &pick(None)),
+            pick(Some("p1"))
+        );
+        assert_eq!(
+            plan_focus_after_close(&pick(Some("p1")), &pick(Some("p2"))),
+            pick(Some("p1"))
+        );
+        assert_eq!(plan_focus_after_close(&pick(None), &pick(Some("p1"))), None);
+        assert_eq!(plan_focus_after_close(&pick(None), &pick(None)), None);
+    }
+
+    #[test]
+    fn plan_record_overlay_row_focus_script_targets_row() {
+        assert_eq!(plan_row_dom_id("p1"), "ast-plan-row-p1");
+        assert_eq!(
+            plan_focus_script("p1"),
+            "document.getElementById(\"ast-plan-row-p1\")?.focus();"
+        );
+        assert_eq!(
+            plan_focus_script("a\"b"),
+            "document.getElementById(\"ast-plan-row-a\\\"b\")?.focus();"
+        );
+    }
+
+    #[test]
+    fn plan_record_overlay_css_covers_reduced_motion() {
+        assert!(PLAN_OVERLAY_CSS.contains("@media (prefers-reduced-motion:reduce)"));
+        assert!(PLAN_OVERLAY_CSS.contains("transition:none!important"));
+        assert!(PLAN_OVERLAY_CSS.contains("animation:none!important"));
+        assert!(PLAN_OVERLAY_CSS.contains(".ast-plan-overlay"));
+        assert!(PLAN_OVERLAY_CSS.contains("position:fixed"));
     }
 }
 
@@ -11700,5 +12885,671 @@ mod support_issue_screen_tests {
         assert_eq!(support_issue_href("acme", "/support?x=1#frag"), None);
         assert_eq!(support_issue_href("acme", "/support?x=1 2"), None);
         assert_eq!(support_issue_href("acme", "/support?x=\"1\""), None);
+    }
+}
+
+#[cfg(test)]
+mod pick_screen_tests {
+    use crate::port::{FinancialDetail, WorkDetail};
+
+    use super::*;
+
+    fn row(id: &str) -> Row {
+        Row {
+            id: id.to_owned(),
+            title: id.to_owned(),
+            sub: String::new(),
+            amount: String::new(),
+        }
+    }
+
+    #[test]
+    fn kept_pick_drops_pick_outside_visible_rows() {
+        let rows = vec![row("1"), row("2")];
+        assert_eq!(
+            kept_pick(&Some("2".to_owned()), &rows, true),
+            Some("2".to_owned())
+        );
+        assert_eq!(kept_pick(&Some("9".to_owned()), &rows, true), None);
+        assert_eq!(kept_pick(&None, &rows, true), None);
+        assert_eq!(kept_pick(&Some("9".to_owned()), &[], true), None);
+    }
+
+    #[test]
+    fn kept_pick_preserves_pick_until_list_ready() {
+        assert_eq!(
+            kept_pick(&Some("9".to_owned()), &[], false),
+            Some("9".to_owned())
+        );
+        assert_eq!(kept_pick(&None, &[], false), None);
+    }
+
+    #[test]
+    fn kept_pick_follows_paging_window() {
+        let all: Vec<Row> = (0..LIST_PAGE_SIZE + 5)
+            .map(|index| row(&index.to_string()))
+            .collect();
+        let later = (LIST_PAGE_SIZE + 4).to_string();
+        let first: Vec<Row> = all.iter().take(shown_count(all.len(), 0)).cloned().collect();
+        assert_eq!(kept_pick(&Some(later.clone()), &first, true), None);
+        let grown: Vec<Row> = all
+            .iter()
+            .take(next_shown(all.len(), 0))
+            .cloned()
+            .collect();
+        assert_eq!(
+            kept_pick(&Some(later.clone()), &grown, true),
+            Some(later)
+        );
+    }
+
+    fn detail(id: &str) -> AssetDetailView {
+        AssetDetailView {
+            asset: Asset {
+                id: id.to_owned(),
+                code: "AST-1".to_owned(),
+                name: "Pump".to_owned(),
+                category: "pump".to_owned(),
+                cost_minor: 1000,
+                currency: "THB".to_owned(),
+                condition: "good".to_owned(),
+                state: "in_service".to_owned(),
+                placement: String::new(),
+                custodian: String::new(),
+            },
+            version: 1,
+            custodian_id: String::new(),
+            can_create: false,
+            register_settle_existing: None,
+            can_review: false,
+            can_link_finance: false,
+            finance_asset_id: String::new(),
+            finance_asset_version: None,
+            finance_options: Vec::new(),
+            people: Vec::new(),
+            actor_id: String::new(),
+            retire_requester: String::new(),
+            history: Vec::new(),
+            maintenance: Vec::new(),
+            linked_finance: None,
+        }
+    }
+
+    #[test]
+    fn asset_pick_after_detail_clears_denied_scope_and_missing_detail() {
+        let picked = Some("1".to_owned());
+        let denied = Err(AssetsError::Forbidden);
+        assert_eq!(asset_pick_after_detail(&picked, Some(&denied)), None);
+        let missing_err = Err(AssetsError::NotFound);
+        assert_eq!(asset_pick_after_detail(&picked, Some(&missing_err)), None);
+        let missing = Ok(None);
+        assert_eq!(asset_pick_after_detail(&picked, Some(&missing)), None);
+        assert_eq!(asset_pick_after_detail(&None, Some(&missing)), None);
+    }
+
+    #[test]
+    fn asset_pick_after_detail_keeps_pick_for_loading_and_retryable_errors() {
+        let picked = Some("1".to_owned());
+        assert_eq!(asset_pick_after_detail(&picked, None), picked);
+        for error in [
+            AssetsError::Unauthorized,
+            AssetsError::Conflict("x".to_owned()),
+            AssetsError::Unavailable("x".to_owned()),
+            AssetsError::Invalid("x".to_owned()),
+        ] {
+            let failed = Err(error);
+            assert_eq!(asset_pick_after_detail(&picked, Some(&failed)), picked);
+        }
+        let ready = Ok(Some(detail("1")));
+        assert_eq!(asset_pick_after_detail(&picked, Some(&ready)), picked);
+        assert_eq!(asset_pick_after_detail(&None, Some(&ready)), None);
+    }
+
+    #[test]
+    fn selected_asset_detail_hides_stale_record_after_failed_refresh() {
+        let picked = Some("2".to_owned());
+        let stale = Ok(Some(detail("1")));
+        assert!(selected_asset_detail(&picked, Some(&stale)).is_none());
+        let denied = Err(AssetsError::Forbidden);
+        assert!(selected_asset_detail(&picked, Some(&denied)).is_none());
+        let missing_err = Err(AssetsError::NotFound);
+        assert!(selected_asset_detail(&picked, Some(&missing_err)).is_none());
+        let missing = Ok(None);
+        assert!(selected_asset_detail(&picked, Some(&missing)).is_none());
+        assert!(selected_asset_detail(&picked, None).is_none());
+        let current = Ok(Some(detail("2")));
+        assert_eq!(
+            selected_asset_detail(&picked, Some(&current)).map(|view| view.asset.id.as_str()),
+            Some("2")
+        );
+    }
+
+    fn financial_detail(id: &str) -> FinancialDetailView {
+        FinancialDetailView {
+            detail: FinancialDetail {
+                id: id.to_owned(),
+                asset_number: "FIN-1".to_owned(),
+                name: "Pump".to_owned(),
+                status: "in_service".to_owned(),
+                version: 1,
+                currency: "THB".to_owned(),
+                cost_minor: 1000,
+                book_value_minor: 1000,
+                chart_id: String::new(),
+                account_id: String::new(),
+                depreciation_account_id: None,
+                depreciation_expense_account_id: None,
+                residual_minor: 0,
+                useful_life_months: 36,
+                in_service_date: String::new(),
+                accumulated_depreciation_minor: 0,
+                activation_journal_id: None,
+                can_edit: false,
+                can_cancel: false,
+                can_recognize: false,
+                can_prepare_disposal: false,
+            },
+            context_key: None,
+            can_register_physical: false,
+            disposals: Vec::new(),
+            events: Vec::new(),
+            depreciations: Vec::new(),
+            physical_links: Vec::new(),
+            accounts: Vec::new(),
+            periods: Vec::new(),
+            dimensions: Vec::new(),
+            dimension_values: Vec::new(),
+            prerequisites: FinancialPrerequisites {
+                available: false,
+                context_key: None,
+                unavailable_reason: None,
+                can_create_chart: false,
+                can_create_account: false,
+                can_create_period: false,
+                can_confirm_rate: false,
+                charts: Vec::new(),
+                accounts: Vec::new(),
+                periods: Vec::new(),
+                rates: Vec::new(),
+            },
+        }
+    }
+
+    fn work_detail(id: &str) -> WorkDetailView {
+        WorkDetailView {
+            work: WorkDetail {
+                id: id.to_owned(),
+                title: "Fix pump".to_owned(),
+                asset_id: "ast1".to_owned(),
+                asset_code: "AST-1".to_owned(),
+                asset_name: "Pump".to_owned(),
+                priority: "normal".to_owned(),
+                state: "open".to_owned(),
+                owner: String::new(),
+                owner_id: String::new(),
+                scheduled_at: None,
+                version: 1,
+                owner_eligible: false,
+                can_review: false,
+            },
+            can_create: false,
+            maintenance_settle_existing: None,
+            people: Vec::new(),
+            assets: Vec::new(),
+            actor_id: String::new(),
+            history: Vec::new(),
+            stock: Vec::new(),
+            lots: Vec::new(),
+            consumptions: Vec::new(),
+        }
+    }
+
+    fn plan_detail(id: &str) -> PlanDetailView {
+        PlanDetailView {
+            plan: Plan {
+                id: id.to_owned(),
+                title: "Inspect pump".to_owned(),
+                asset_id: "ast1".to_owned(),
+                asset_code: "AST-1".to_owned(),
+                asset_name: "Pump".to_owned(),
+                priority: "normal".to_owned(),
+                owner: String::new(),
+                owner_id: String::new(),
+                interval_days: 30,
+                time_zone: "Asia/Bangkok".to_owned(),
+                first_due_local: String::new(),
+                next_due_local: String::new(),
+                next_due_at: 0,
+                lead_days: 7,
+                state: "active".to_owned(),
+                version: 1,
+                created_by: String::new(),
+                edited_by: String::new(),
+                owner_eligible: false,
+            },
+            can_write: false,
+            can_review: false,
+            asset_version: None,
+            people: Vec::new(),
+            actor_id: String::new(),
+            history: Vec::new(),
+            occurrences: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn selected_financial_detail_hides_stale_record_after_pick_switch() {
+        let picked = Some("2".to_owned());
+        let stale = Ok(Some(financial_detail("1")));
+        assert!(selected_financial_detail(&picked, Some(&stale)).is_none());
+        let denied = Err(AssetsError::Forbidden);
+        assert!(selected_financial_detail(&picked, Some(&denied)).is_none());
+        let missing = Ok(None);
+        assert!(selected_financial_detail(&picked, Some(&missing)).is_none());
+        assert!(selected_financial_detail(&picked, None).is_none());
+        let current = Ok(Some(financial_detail("2")));
+        assert_eq!(
+            selected_financial_detail(&picked, Some(&current))
+                .map(|view| view.detail.id.as_str()),
+            Some("2")
+        );
+    }
+
+    #[test]
+    fn financial_pick_after_detail_clears_denied_selection() {
+        let picked = Some("2".to_owned());
+        let denied = Err(AssetsError::Forbidden);
+        assert_eq!(financial_pick_after_detail(&picked, Some(&denied)), None);
+        let missing_scope = Err(AssetsError::NotFound);
+        assert_eq!(financial_pick_after_detail(&picked, Some(&missing_scope)), None);
+        let missing = Ok(None);
+        assert_eq!(financial_pick_after_detail(&picked, Some(&missing)), None);
+        let sign_in = Err(AssetsError::Unauthorized);
+        assert_eq!(
+            financial_pick_after_detail(&picked, Some(&sign_in)),
+            picked.clone()
+        );
+        let conflict = Err(AssetsError::Conflict("changed".to_owned()));
+        assert_eq!(
+            financial_pick_after_detail(&picked, Some(&conflict)),
+            picked.clone()
+        );
+        let current = Ok(Some(financial_detail("2")));
+        assert_eq!(
+            financial_pick_after_detail(&picked, Some(&current)),
+            picked.clone()
+        );
+        assert_eq!(financial_pick_after_detail(&picked, None), picked);
+    }
+
+    #[test]
+    fn work_pick_after_detail_clears_denied_selection() {
+        let picked = Some("2".to_owned());
+        let denied = Err(AssetsError::Forbidden);
+        assert_eq!(work_pick_after_detail(&picked, Some(&denied)), None);
+        let missing_scope = Err(AssetsError::NotFound);
+        assert_eq!(work_pick_after_detail(&picked, Some(&missing_scope)), None);
+        let missing = Ok(None);
+        assert_eq!(work_pick_after_detail(&picked, Some(&missing)), None);
+        let sign_in = Err(AssetsError::Unauthorized);
+        assert_eq!(
+            work_pick_after_detail(&picked, Some(&sign_in)),
+            picked.clone()
+        );
+        let conflict = Err(AssetsError::Conflict("changed".to_owned()));
+        assert_eq!(
+            work_pick_after_detail(&picked, Some(&conflict)),
+            picked.clone()
+        );
+        let current = Ok(Some(work_detail("2")));
+        assert_eq!(work_pick_after_detail(&picked, Some(&current)), picked.clone());
+        assert_eq!(work_pick_after_detail(&picked, None), picked);
+    }
+
+    #[test]
+    fn plan_pick_after_detail_clears_denied_selection() {
+        let picked = Some("2".to_owned());
+        let denied = Err(AssetsError::Forbidden);
+        assert_eq!(plan_pick_after_detail(&picked, Some(&denied)), None);
+        let missing_scope = Err(AssetsError::NotFound);
+        assert_eq!(plan_pick_after_detail(&picked, Some(&missing_scope)), None);
+        let missing = Ok(None);
+        assert_eq!(plan_pick_after_detail(&picked, Some(&missing)), None);
+        let sign_in = Err(AssetsError::Unauthorized);
+        assert_eq!(
+            plan_pick_after_detail(&picked, Some(&sign_in)),
+            picked.clone()
+        );
+        let conflict = Err(AssetsError::Conflict("changed".to_owned()));
+        assert_eq!(
+            plan_pick_after_detail(&picked, Some(&conflict)),
+            picked.clone()
+        );
+        let current = Ok(Some(plan_detail("2")));
+        assert_eq!(plan_pick_after_detail(&picked, Some(&current)), picked.clone());
+        assert_eq!(plan_pick_after_detail(&picked, None), picked);
+    }
+
+    #[test]
+    fn selected_work_detail_hides_stale_record_after_pick_switch() {
+        let picked = Some("2".to_owned());
+        let stale = Ok(Some(work_detail("1")));
+        assert!(selected_work_detail(&picked, Some(&stale)).is_none());
+        let denied = Err(AssetsError::Forbidden);
+        assert!(selected_work_detail(&picked, Some(&denied)).is_none());
+        let missing = Ok(None);
+        assert!(selected_work_detail(&picked, Some(&missing)).is_none());
+        assert!(selected_work_detail(&picked, None).is_none());
+        let current = Ok(Some(work_detail("2")));
+        assert_eq!(
+            selected_work_detail(&picked, Some(&current)).map(|view| view.work.id.as_str()),
+            Some("2")
+        );
+    }
+
+    #[test]
+    fn selected_plan_detail_hides_stale_record_after_pick_switch() {
+        let picked = Some("2".to_owned());
+        let stale = Ok(Some(plan_detail("1")));
+        assert!(selected_plan_detail(&picked, Some(&stale)).is_none());
+        let denied = Err(AssetsError::Forbidden);
+        assert!(selected_plan_detail(&picked, Some(&denied)).is_none());
+        let missing = Ok(None);
+        assert!(selected_plan_detail(&picked, Some(&missing)).is_none());
+        assert!(selected_plan_detail(&picked, None).is_none());
+        let current = Ok(Some(plan_detail("2")));
+        assert_eq!(
+            selected_plan_detail(&picked, Some(&current)).map(|view| view.plan.id.as_str()),
+            Some("2")
+        );
+    }
+
+    #[test]
+    fn ctx_scope_changes_on_switch() {
+        let base = ctx_scope("acme", 0x1000, "a1");
+        assert_eq!(base, ctx_scope("acme", 0x1000, "a1"));
+        assert_ne!(base, ctx_scope("northstar", 0x1000, "a1"));
+        assert_ne!(base, ctx_scope("acme", 0x2000, "a1"));
+        assert_ne!(base, ctx_scope("acme", 0x1000, "a2"));
+        let stamped = scoped_key("acme", "co1|u-1", "a1");
+        assert_eq!(stamped, scoped_key("acme", "co1|u-1", "a1"));
+        assert_ne!(stamped, scoped_key("acme", "co1|u-2", "a1"));
+        assert_ne!(stamped, scoped_key("acme", "co2|u-1", "a1"));
+        assert_ne!(stamped, scoped_key("acme", "co1|u-1", "a2"));
+    }
+}
+
+#[cfg(test)]
+mod physical_register_screen_tests {
+    use crate::port::FinancialDetail;
+
+    use super::*;
+
+    fn link(id: &str) -> FinancialLink {
+        FinancialLink {
+            id: id.to_owned(),
+            code: "AST-1".to_owned(),
+            name: "Pump".to_owned(),
+            status: "in_service".to_owned(),
+            version: 2,
+        }
+    }
+
+    fn fin_view(status: &str, links: Vec<FinancialLink>) -> FinancialDetailView {
+        FinancialDetailView {
+            detail: FinancialDetail {
+                id: "fa1".to_owned(),
+                asset_number: "FIN-1".to_owned(),
+                name: "Pump".to_owned(),
+                status: status.to_owned(),
+                version: 1,
+                currency: "THB".to_owned(),
+                cost_minor: 1000,
+                book_value_minor: 1000,
+                chart_id: String::new(),
+                account_id: String::new(),
+                depreciation_account_id: None,
+                depreciation_expense_account_id: None,
+                residual_minor: 0,
+                useful_life_months: 36,
+                in_service_date: String::new(),
+                accumulated_depreciation_minor: 0,
+                activation_journal_id: None,
+                can_edit: false,
+                can_cancel: false,
+                can_recognize: false,
+                can_prepare_disposal: false,
+            },
+            context_key: None,
+            can_register_physical: false,
+            disposals: Vec::new(),
+            events: Vec::new(),
+            depreciations: Vec::new(),
+            physical_links: links,
+            accounts: Vec::new(),
+            periods: Vec::new(),
+            dimensions: Vec::new(),
+            dimension_values: Vec::new(),
+            prerequisites: FinancialPrerequisites {
+                available: false,
+                context_key: None,
+                unavailable_reason: None,
+                can_create_chart: false,
+                can_create_account: false,
+                can_create_period: false,
+                can_confirm_rate: false,
+                charts: Vec::new(),
+                accounts: Vec::new(),
+                periods: Vec::new(),
+                rates: Vec::new(),
+            },
+        }
+    }
+
+    fn fin_page(ctx: Option<&str>, available: bool, can: bool) -> FinancialPage {
+        FinancialPage {
+            available,
+            context_key: ctx.map(str::to_owned),
+            unavailable_reason: None,
+            can_create: false,
+            can_read_physical_register: false,
+            can_register_physical: can,
+            items: Vec::new(),
+            accounts: Vec::new(),
+            periods: Vec::new(),
+            dimensions: Vec::new(),
+            dimension_values: Vec::new(),
+            prerequisites: FinancialPrerequisites {
+                available: false,
+                context_key: None,
+                unavailable_reason: None,
+                can_create_chart: false,
+                can_create_account: false,
+                can_create_period: false,
+                can_confirm_rate: false,
+                charts: Vec::new(),
+                accounts: Vec::new(),
+                periods: Vec::new(),
+                rates: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn register_href_builds_list_and_record_paths() {
+        assert_eq!(
+            register_href("acme", None),
+            Some("/holdings/acme/services/assets/register".to_owned())
+        );
+        assert_eq!(
+            register_href(" acme-1_a ", Some(" ast-1 ")),
+            Some("/holdings/acme-1_a/services/assets/register/ast-1".to_owned())
+        );
+        assert_eq!(
+            register_href("acme", Some("a_2.5:x")),
+            Some("/holdings/acme/services/assets/register/a_2%2E5%3Ax".to_owned())
+        );
+        assert_eq!(
+            register_href("acme", Some("...")),
+            Some("/holdings/acme/services/assets/register/%2E%2E%2E".to_owned())
+        );
+    }
+
+    #[test]
+    fn register_href_rejects_unsafe_slug_and_id() {
+        assert_eq!(register_href("", None), None);
+        assert_eq!(register_href("  ", None), None);
+        assert_eq!(register_href("a/b", None), None);
+        assert_eq!(register_href("a.b", None), None);
+        assert_eq!(register_href("a b", None), None);
+        assert_eq!(register_href(&"x".repeat(181), None), None);
+        assert_eq!(register_href("acme", Some("")), None);
+        assert_eq!(register_href("acme", Some("   ")), None);
+        assert_eq!(register_href("acme", Some("a/b")), None);
+        assert_eq!(register_href("acme", Some("a?b")), None);
+        assert_eq!(register_href("acme", Some("a#b")), None);
+        assert_eq!(register_href("acme", Some("a b")), None);
+        assert_eq!(register_href("acme", Some(&"x".repeat(181))), None);
+        assert_eq!(register_href("acme", Some(".")), None);
+        assert_eq!(register_href("acme", Some("..")), None);
+        assert_eq!(register_href("acme", Some(" .. ")), None);
+    }
+
+    #[test]
+    fn linked_register_rows_link_valid_records_and_keep_invalid_visible() {
+        let rows = linked_register_rows(
+            "acme",
+            &[link("ast-1"), link("bad/id"), link("ast-2")],
+        );
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].id, "ast-1");
+        assert_eq!(rows[0].title, "AST-1 · Pump · in_service");
+        assert_eq!(rows[0].sub, "v2");
+        assert_eq!(
+            rows[0].amount,
+            "/holdings/acme/services/assets/register/ast-1"
+        );
+        assert_eq!(rows[1].id, "bad/id");
+        assert_eq!(rows[1].amount, "");
+        assert_eq!(
+            rows[2].amount,
+            "/holdings/acme/services/assets/register/ast-2"
+        );
+        assert!(linked_register_rows("", &[link("ast-1")])[0].amount.is_empty());
+        assert!(linked_register_rows("acme", &[]).is_empty());
+    }
+
+    #[test]
+    fn register_prompt_visible_needs_flag_in_service_and_no_links() {
+        assert!(register_prompt_visible(
+            true,
+            &fin_view("in_service", Vec::new())
+        ));
+        assert!(!register_prompt_visible(
+            false,
+            &fin_view("in_service", Vec::new())
+        ));
+        assert!(!register_prompt_visible(
+            true,
+            &fin_view("draft", Vec::new())
+        ));
+        assert!(!register_prompt_visible(
+            true,
+            &fin_view("in_service", vec![link("ast-1")])
+        ));
+    }
+
+    #[test]
+    fn register_prompt_trusted_denies_mismatch_and_missing_context() {
+        let sized = |ctx: Option<&str>| {
+            let mut sized = fin_view("in_service", Vec::new());
+            sized.context_key = ctx.map(str::to_owned);
+            sized.can_register_physical = true;
+            sized
+        };
+        let view = sized(Some("ctx-a"));
+        assert!(register_prompt_trusted(
+            Some(&fin_page(Some("ctx-a"), true, true)),
+            &view
+        ));
+        assert!(register_prompt_trusted(
+            Some(&fin_page(Some(" ctx-a "), true, true)),
+            &view
+        ));
+        assert!(!register_prompt_trusted(
+            Some(&fin_page(Some("ctx-b"), true, true)),
+            &view
+        ));
+        assert!(!register_prompt_trusted(None, &view));
+        assert!(!register_prompt_trusted(
+            Some(&fin_page(None, true, true)),
+            &view
+        ));
+        assert!(!register_prompt_trusted(
+            Some(&fin_page(Some("ctx-a"), true, true)),
+            &sized(None)
+        ));
+        assert!(!register_prompt_trusted(
+            Some(&fin_page(None, true, true)),
+            &sized(None)
+        ));
+        assert!(!register_prompt_trusted(
+            Some(&fin_page(Some(""), true, true)),
+            &sized(Some(""))
+        ));
+        assert!(!register_prompt_trusted(
+            Some(&fin_page(Some("ctx-a"), false, true)),
+            &view
+        ));
+        assert!(!register_prompt_trusted(
+            Some(&fin_page(Some("ctx-a"), true, false)),
+            &view
+        ));
+        let mut unflagged = sized(Some("ctx-a"));
+        unflagged.can_register_physical = false;
+        assert!(!register_prompt_trusted(
+            Some(&fin_page(Some("ctx-a"), true, true)),
+            &unflagged
+        ));
+        let mut draft = fin_view("draft", Vec::new());
+        draft.context_key = Some("ctx-a".to_owned());
+        draft.can_register_physical = true;
+        assert!(!register_prompt_trusted(
+            Some(&fin_page(Some("ctx-a"), true, true)),
+            &draft
+        ));
+        let mut linked = fin_view("in_service", vec![link("ast-1")]);
+        linked.context_key = Some("ctx-a".to_owned());
+        linked.can_register_physical = true;
+        assert!(!register_prompt_trusted(
+            Some(&fin_page(Some("ctx-a"), true, true)),
+            &linked
+        ));
+    }
+
+    #[test]
+    fn register_prompt_detail_uses_view_flag_and_retains_conditions() {
+        let mut ready = fin_view("in_service", Vec::new());
+        assert!(!register_prompt_detail(&ready));
+        ready.can_register_physical = true;
+        assert!(register_prompt_detail(&ready));
+        let mut draft = fin_view("draft", Vec::new());
+        draft.can_register_physical = true;
+        assert!(!register_prompt_detail(&draft));
+        let mut linked = fin_view("in_service", vec![link("ast-1")]);
+        linked.can_register_physical = true;
+        assert!(!register_prompt_detail(&linked));
+    }
+
+    #[test]
+    fn retry_after_reject_allows_confirmed_rejections_only() {
+        assert!(retry_after_reject(&AssetsError::Invalid("x".to_owned())));
+        assert!(retry_after_reject(&AssetsError::Conflict("x".to_owned())));
+        assert!(retry_after_reject(&AssetsError::Forbidden));
+        assert!(retry_after_reject(&AssetsError::Unauthorized));
+        assert!(retry_after_reject(&AssetsError::NotFound));
+        assert!(!retry_after_reject(&AssetsError::Unavailable(
+            "x".to_owned()
+        )));
     }
 }

@@ -21,14 +21,18 @@ use erpx_service_product_ui::screens::{
     account_choices, actions_for, agreement_actions, agreement_assets, agreement_branches,
     agreement_create_open, agreement_currency_of, agreement_departments, agreement_draft_ok,
     agreement_minor_of, agreement_review_draft_ok, agreement_review_open, agreement_row,
-    card_actions, card_row, customer_create_open, customer_draft_ok, customer_terms_of,
+    card_actions, card_row, card_source_href, CompleteDraft, CompleteSubmit, complete_replay_held,
+    complete_submit_of, completion_draft_ok, completion_draft_survives_reload, completion_open,
+    customer_create_open, customer_draft_ok,
+    customer_terms_of,
     customer_unavailable_text, error_line, exception_actions_for, exception_rows,
     existing_draft_ok, initial_action_ok, initial_actions, initial_allocation_ok,
     initial_assign_ok, initial_assign_open, initial_attachment_ids, initial_lot_total,
     initial_prepare_ok, initial_prepare_open, initial_selection_reviewed, initial_unavailable_text,
     job_rows, minor_label, parts_configure_open, parts_confirm_open, parts_draft_ok,
     parts_unavailable_text, quantity_milli_of, relation_row, request_draft_ok, request_open,
-    request_scheduled_of, reserve_draft_ok, reserve_open, retryable, spare_choices, stamp,
+    request_scheduled_of, reserve_draft_ok, reserve_open, retryable, scope_key, spare_choices,
+    stamp,
     warranty_bps_of,
 };
 
@@ -657,6 +661,34 @@ impl ServicePort for Mock {
                     lots: Vec::new(),
                     billing: None,
                 })),
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn complete_visit<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        _labor_minutes: i64,
+        _evidence: &'a str,
+        _customer_confirmation: &'a str,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, Job> {
+        let found = self.jobs.iter().find(|job| job.id == id).cloned();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => match found {
+                    Some(mut job) => {
+                        job.status = "completed".to_owned();
+                        job.version = expected_version + 1;
+                        Ok(job)
+                    }
+                    None => Err(ServiceError::NotFound),
+                },
             }
         })
     }
@@ -2717,6 +2749,241 @@ fn window_contexts_stay_independent() {
 }
 
 #[test]
+fn cross_window_invalid_authority_sends_zero_requests() {
+    let body = r#"{"data":{"agreements":[],"orders":[],"customers":[],"assets":[],"tickets":[],"people":[],"nodes":[],"referenceScope":{},"workspaceKey":"k","canWrite":true,"canCreateAgreement":false,"canCreateOrder":false,"canUseParts":false,"canUseAssetReferences":false},"context":{}}"#;
+    let rec_bad = Rec::new(200, body);
+    assert!(
+        Context::new(
+            "co-b",
+            "asg-b",
+            1,
+            1,
+            Some("CNX".to_owned()),
+            None,
+        )
+        .is_none(),
+        "invalid branch slug must not build a window context"
+    );
+    let port_bad = HttpServicePort::new(
+        "http://127.0.0.1:4100",
+        "",
+        vec![],
+        rec_bad.clone(),
+    )
+    .with_context(
+        Context::new(
+            "co-b",
+            "asg-b",
+            1,
+            1,
+            Some("cnx".to_owned()),
+            None,
+        )
+        .expect("context b"),
+    );
+    assert!(matches!(
+        run(port_bad.list_jobs())
+            .expect_err("invalid window must fail closed"),
+        ServiceError::Invalid(_)
+    ));
+    assert!(rec_bad.calls().is_empty());
+    let rec_ok = Rec::new(200, body);
+    let port_ok = HttpServicePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("x-erpx-context-company".to_owned(), "stale-co".to_owned()),
+            (
+                "x-erpx-workspace-branch".to_owned(),
+                "stale-branch".to_owned(),
+            ),
+        ],
+        rec_ok.clone(),
+    )
+    .with_context(
+        Context::new(
+            "co-a",
+            "asg-dispatch",
+            4,
+            2,
+            Some("bkk".to_owned()),
+            Some("field_ops".to_owned()),
+        )
+        .expect("context a"),
+    )
+    .with_context_user("tech-a");
+    run(port_ok.list_jobs()).expect("page a");
+    assert!(rec_bad.calls().is_empty());
+    let calls = rec_ok.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co-a"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment"),
+        Some("asg-dispatch")
+    );
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-user"),
+        Some("tech-a")
+    );
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-workspace-branch"),
+        Some("bkk")
+    );
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-workspace-department"),
+        Some("field_ops")
+    );
+}
+
+#[test]
+fn http_mixed_case_stale_actor_never_sent_without_valid_user() {
+    fn user_headers(headers: &[(String, String)]) -> Vec<&str> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    fn stale_headers() -> Vec<(String, String)> {
+        vec![
+            ("X-ErPx-CoNtExT-UsEr".to_owned(), "stale-user".to_owned()),
+            ("x-erpx-context-USER".to_owned(), "second-stale".to_owned()),
+            ("x-erpx-context-company".to_owned(), "stale".to_owned()),
+        ]
+    }
+    let list_body = r#"{"data":{"agreements":[],"orders":[],"customers":[],"assets":[],"tickets":[],"people":[],"nodes":[],"referenceScope":{},"workspaceKey":"k","canWrite":true,"canCreateAgreement":false,"canCreateOrder":false,"canUseParts":false,"canUseAssetReferences":false},"context":{}}"#;
+    let post_body = r#"{"data":{},"context":{}}"#;
+    let detail_body = r#"{"data":{"order":{"id":"job1","version":4,"status":"dispatched","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null},"context":{}}"#;
+    let invalid: Vec<Option<String>> = vec![
+        None,
+        Some(String::new()),
+        Some("bad\r\nuser".to_owned()),
+        Some("bad\tuser".to_owned()),
+        Some("usér".to_owned()),
+        Some("a".repeat(257)),
+    ];
+    for replacement in &invalid {
+        let rec = Rec::new(200, list_body);
+        let mut port = HttpServicePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale_headers(),
+            rec.clone(),
+        )
+        .with_context(ctx());
+        if let Some(user) = replacement {
+            port = port.with_context_user(user.clone());
+        }
+        run(port.list_jobs()).expect("page");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+        assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+        let seq = Seq::new(&[(200, post_body), (200, detail_body)]);
+        let mut port = HttpServicePort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            stale_headers(),
+            seq.clone(),
+        )
+        .with_context(ctx());
+        if let Some(user) = replacement {
+            port = port.with_context_user(user.clone());
+        }
+        run(port.visit_action(
+            "job1",
+            DispatchAction::Dispatch,
+            3,
+            None,
+            None,
+            "Ready now",
+            "key-stale-actor",
+        ))
+        .expect("job");
+        let calls = seq.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+        assert_eq!(user_headers(&calls[1].2), Vec::<&str>::new());
+        assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+        assert_eq!(header(&calls[1].2, "x-erpx-context-company"), Some("co1"));
+    }
+    let rec = Rec::new(200, list_body);
+    let port = HttpServicePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        stale_headers(),
+        rec.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("fresh-user");
+    run(port.list_jobs()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(user_headers(&calls[0].2), vec!["fresh-user"]);
+    let seq = Seq::new(&[(200, post_body), (200, detail_body)]);
+    let port = HttpServicePort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        stale_headers(),
+        seq.clone(),
+    )
+    .with_context(ctx())
+    .with_context_user("fresh-user");
+    run(port.visit_action(
+        "job1",
+        DispatchAction::Dispatch,
+        3,
+        None,
+        None,
+        "Ready now",
+        "key-fresh-actor",
+    ))
+    .expect("job");
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(user_headers(&calls[0].2), vec!["fresh-user"]);
+    assert_eq!(user_headers(&calls[1].2), vec!["fresh-user"]);
+}
+
+#[test]
+fn http_user_switch_invalid_then_valid_same_builder() {
+    fn user_headers(headers: &[(String, String)]) -> Vec<&str> {
+        headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+    let list_body = r#"{"data":{"agreements":[],"orders":[],"customers":[],"assets":[],"tickets":[],"people":[],"nodes":[],"referenceScope":{},"workspaceKey":"k","canWrite":true,"canCreateAgreement":false,"canCreateOrder":false,"canUseParts":false,"canUseAssetReferences":false},"context":{}}"#;
+    let rec = Rec::new(200, list_body);
+    let mut port = HttpServicePort::new("http://127.0.0.1:4100", "acme", vec![], rec.clone())
+        .with_context(ctx())
+        .with_context_user("actor-a")
+        .with_context_user("bad\r\nuser");
+    run(port.list_jobs()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(user_headers(&calls[0].2), Vec::<&str>::new());
+    assert!(
+        !calls[0]
+            .2
+            .iter()
+            .any(|(_, value)| value == "actor-a" || value == "bad\r\nuser")
+    );
+    port = port.with_context_user("actor-c");
+    run(port.list_jobs()).expect("page");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(user_headers(&calls[1].2), vec!["actor-c"]);
+    assert!(
+        !calls[1]
+            .2
+            .iter()
+            .any(|(_, value)| value == "actor-a")
+    );
+}
+
+#[test]
 fn post_carries_context_headers_and_idempotency_key() {
     let seq = Seq::new(&[
         (200, r#"{"data":{},"context":{}}"#),
@@ -4690,6 +4957,68 @@ fn rendered_job_record_detail_from_fake_port() {
 }
 
 #[test]
+fn rendered_job_record_retains_completion_draft_after_denied_close() {
+    let mut mock = Mock::sample();
+    mock.jobs[0].status = "in_visit".to_owned();
+    let job = mock.jobs[0].clone();
+    assert!(completion_open(&job));
+    let (_, all) = rendered(job_record_root, record_props(arc_port(mock), &job.id));
+    has(&all, "Complete visit");
+    has(&all, "Labor minutes");
+    has(&all, "Evidence");
+    has(&all, "Customer confirmation");
+    let evidence = "Photo of repaired compressor";
+    let confirmation = "Site manager confirmed by phone";
+    let reason = "Work finished and tested";
+    assert!(completion_draft_ok("90", evidence, confirmation, reason));
+    let draft = CompleteDraft {
+        id: job.id.clone(),
+        expected_version: job.version,
+        labor_minutes: 90,
+        evidence: evidence.to_owned(),
+        customer_confirmation: confirmation.to_owned(),
+        reason: reason.to_owned(),
+        key: "kcomplete-denied-1".to_owned(),
+    };
+    let mut denied = Mock::sample();
+    denied.jobs[0].status = "in_visit".to_owned();
+    denied.fail = Some(ServiceError::Forbidden);
+    let err = run(denied.complete_visit(
+        &draft.id,
+        draft.expected_version,
+        draft.labor_minutes,
+        &draft.evidence,
+        &draft.customer_confirmation,
+        &draft.reason,
+        &draft.key,
+    ))
+    .expect_err("denied close must fail");
+    assert_eq!(err, ServiceError::Forbidden);
+    assert!(completion_draft_survives_reload(&err));
+    assert!(!complete_replay_held(Some(&draft), &job.id, Some(&err)));
+    assert_eq!(
+        complete_submit_of(Some(&draft), &job.id, Some(&err), false),
+        CompleteSubmit::Fresh
+    );
+    let lost = ServiceError::Unavailable("saved but unread".to_owned());
+    assert!(complete_replay_held(Some(&draft), &job.id, Some(&lost)));
+    assert_eq!(
+        complete_submit_of(Some(&draft), &job.id, Some(&lost), false),
+        CompleteSubmit::Replay
+    );
+    assert!(!complete_replay_held(Some(&draft), "job2", Some(&lost)));
+    assert_eq!(
+        complete_submit_of(Some(&draft), "job2", Some(&lost), false),
+        CompleteSubmit::Fresh
+    );
+    let mut reloaded = Mock::sample();
+    reloaded.jobs[0].status = "in_visit".to_owned();
+    let (_, all) = rendered(job_record_root, record_props(arc_port(reloaded), &job.id));
+    has(&all, "Complete visit");
+    has(&all, "Labor minutes");
+}
+
+#[test]
 fn rendered_job_record_not_found() {
     let (_, all) = rendered(
         job_record_root,
@@ -6431,7 +6760,7 @@ fn agreement_draft_validation_matrix() {
     assert!(!agreement_review_draft_ok(&"a".repeat(3001)));
 }
 
-const AGREEMENT_WORKSPACE_OK: &str = r#"{"data":{"agreements":[{"id":"agr-draft","title":"Annual compressor cover","status":"draft","version":1,"customer_id":"party-existing","customer_name":"Existing Co","branch_id":"br1","department_id":null,"asset_id":null,"asset_code":null,"start_date":"2026-01-01","end_date":"2026-12-31","currency":"THB","visit_rate_minor":150000,"warranty_discount_bps":500,"can_review":1,"can_activate":1,"can_reject":0,"can_retire":0,"can_request":0}],"orders":[],"customers":[{"id":"party-existing","name":"Existing Co","currency":"THB"}],"assets":[{"id":"asset1","code":"CMP-1","name":"Compressor","version":3,"branch_id":"br1","department_id":null}],"tickets":[],"people":[],"nodes":[{"id":"br1","kind":"branch","display_name":"Bangkok","branch_id":"br1"},{"id":"dept1","kind":"department","display_name":"Field Team","branch_id":"br1"}],"referenceScope":{"branchId":"br1","departmentId":null},"workspaceKey":"wk1","canWrite":true,"canCreateAgreement":true,"canCreateOrder":true,"canUseParts":true,"canUseAssetReferences":true},"context":{}}"#;
+const AGREEMENT_WORKSPACE_OK: &str = r#"{"data":{"agreements":[{"id":"agr-draft","title":"Annual compressor cover","status":"draft","version":1,"customer_id":"party-existing","customer_name":"Existing Co","branch_id":"br1","department_id":null,"asset_id":null,"asset_code":null,"start_date":"2026-01-01","end_date":"2026-12-31","currency":"THB","visit_rate_minor":150000,"warranty_discount_bps":500,"can_review":1,"can_activate":1,"can_reject":0,"can_retire":0,"can_request":0}],"orders":[],"customers":[{"id":"party-existing","name":"Existing Co","currency":"THB"}],"assets":[{"id":"asset1","code":"CMP-1","name":"Compressor","version":3,"branch_id":"br1","department_id":null}],"tickets":[],"people":[],"nodes":[{"id":"br1","kind":"branch","display_name":"Bangkok","branch_id":"br1"},{"id":"dept1","kind":"department","display_name":"Field Team","branch_id":"br1"}],"referenceScope":{"branchId":"br1","departmentId":null},"workspaceKey":"wk1","canWrite":true,"canCreateAgreement":true,"canCreateOrder":true,"canUseParts":true,"canUseAssetReferences":true},"context":{"companyId":"co1","assignmentId":"asg1","assignmentVersion":3,"revision":7,"branchSlug":"bkk","branchId":"br1","departmentId":null,"departmentSlug":null,"userId":"user1","holdingId":"holding1","role":"worker","assignmentScopeKind":"branch","modules":["field_service"],"permissions":["records.read"],"expiresAt":1800000000000}}"#;
 
 #[test]
 fn http_agreement_workspace_parse_and_malformed() {
@@ -6468,6 +6797,43 @@ fn http_agreement_workspace_parse_and_malformed() {
         run(denied.get_agreement_workspace()).expect_err("denied workspace must fail"),
         ServiceError::Forbidden
     );
+}
+
+#[test]
+fn http_agreement_workspace_stale_envelope_fails_closed() {
+    let matching = AGREEMENT_WORKSPACE_OK.to_owned();
+    let rec = Rec::new(200, &matching);
+    let workspace =
+        run(http(rec.clone()).get_agreement_workspace()).expect("matching workspace");
+    assert_eq!(workspace.scope_branch_id.as_deref(), Some("br1"));
+    assert_eq!(workspace.scope_department_id, None);
+    assert_eq!(rec.calls().len(), 1);
+    for stale in [
+        matching.replace(r#""companyId":"co1""#, r#""companyId":"co2""#),
+        matching.replace(r#""assignmentId":"asg1""#, r#""assignmentId":"asg2""#),
+        matching.replace(r#""revision":7"#, r#""revision":8"#),
+        matching.replace(r#""branchSlug":"bkk""#, r#""branchSlug":"hn""#),
+        matching.replace(
+            r#""departmentSlug":null"#,
+            r#""departmentSlug":"field""#,
+        ),
+        matching.replace(
+            r#""branchSlug":"bkk","branchId":"br1""#,
+            r#""branchSlug":"bkk","branchId":"br2""#,
+        ),
+        matching.replace(
+            r#""branchSlug":"bkk","branchId":"br1","departmentId":null"#,
+            r#""branchSlug":"bkk","branchId":"br1","departmentId":"dept1""#,
+        ),
+    ] {
+        let rec = Rec::new(200, &stale);
+        assert_eq!(
+            run(http(rec.clone()).get_agreement_workspace())
+                .expect_err("stale envelope must fail"),
+            ServiceError::Unavailable("malformed agreement workspace".to_owned())
+        );
+        assert_eq!(rec.calls().len(), 1);
+    }
 }
 
 const AGREEMENT_CREATE_OK: &str =
@@ -6975,4 +7341,49 @@ fn request_draft_gates_on_can_request_and_text() {
     assert!(request_scheduled_of("2026-01-02T03:04")
         .is_some_and(|value| value.is_some_and(|ms| ms > 0)));
     assert_eq!(request_scheduled_of("not-a-time"), None);
+}
+
+#[test]
+fn scope_key_restores_same_window_only() {
+    let port = arc_port(Mock::sample());
+    let foreign = arc_port(Mock::sample());
+    let home = scope_key("acme", &port);
+    assert_eq!(scope_key("acme", &port.clone()), home);
+    assert_ne!(scope_key("northstar", &port), home);
+    assert_ne!(scope_key("acme", &foreign), home);
+}
+
+#[test]
+fn card_source_href_rejects_backslash_bare_and_trims_padding() {
+    let base = Mock::sample().cards[0].clone();
+    let mut backslash = base.clone();
+    backslash.source_href = "/field-service/job\\1".to_owned();
+    assert_eq!(card_source_href(&backslash), None);
+    let mut bare = base.clone();
+    bare.source_href = "/field-service".to_owned();
+    assert_eq!(card_source_href(&bare), None);
+    let mut padded = base;
+    padded.source_href = "  /field-service/job1  ".to_owned();
+    assert_eq!(card_source_href(&padded), Some("/field-service/job1"));
+}
+
+#[test]
+fn collab_wire_href_identity_gates_card_source_link() {
+    let encoded = COLLAB_BODY.replace(
+        "\"source_id\":\"job1\",\"source_title\":\"Compressor fault\",\"source_href\":\"/field-service/job1\"",
+        "\"source_id\":\"job/1\",\"source_title\":\"Compressor fault\",\"source_href\":\"/field-service/job%2F1\"",
+    );
+    let page = run(http(Rec::new(200, &encoded)).list_collaboration()).expect("page");
+    assert_eq!(page.cards[0].source_id, "job/1");
+    assert_eq!(
+        card_source_href(&page.cards[0]),
+        Some("/field-service/job%2F1")
+    );
+    let foreign = COLLAB_BODY.replace(
+        "\"source_href\":\"/field-service/job1\"",
+        "\"source_href\":\"/field-service/job2\"",
+    );
+    let err = run(http(Rec::new(200, &foreign)).list_collaboration())
+        .expect_err("foreign href must fail closed");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
 }

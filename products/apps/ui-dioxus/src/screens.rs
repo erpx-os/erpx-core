@@ -16,7 +16,7 @@ use crate::port::{
     AppsError, AppsPort, CommentPage, MenuFieldDef, MenuFieldKind, Notice,
     NoticeAudience, NoticePage, Notification, NotificationCategory, NotificationPage,
     NotificationView, Post, PostComment, PostPage, PublishedMenu, PublishedMenuPage,
-    PublishedMenuSummary,
+    PublishedMenuSummary, SubmittedMenu,
 };
 use crate::staff::StaffTaskList;
 
@@ -216,7 +216,7 @@ pub fn parse_field(field: &MenuFieldDef, raw: &str) -> Result<Option<Value>, Str
 pub const FIELD_BLOCKED: &str =
     "This form includes a field that is not available for your account. Submission is blocked.";
 
-pub const UNCERTAIN_LINE: &str = "Result unknown — this submission may already have been recorded. Try again resends exactly these entries under the same reference, so it cannot record a duplicate. Entries are locked until this resolves; opening another form or reloading discards the held reference.";
+pub const UNCERTAIN_LINE: &str = "Result unknown — this submission may already have been recorded. Try again resends exactly these entries under the same reference, so it cannot record a duplicate. Entries are locked until this resolves; another form cannot be opened until then.";
 
 fn collect_values(
     menu: &PublishedMenu,
@@ -882,40 +882,56 @@ fn HomeComments(port: AppsPortRef, holding_slug: String, post_id: String) -> Ele
 
 #[allow(non_snake_case)]
 pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
-    let first = port.clone();
     let mut want_posts = use_signal(|| 1usize);
-    let posts: Resource<Result<PostPage, AppsError>> = use_resource(move || {
-        let p = first.clone();
-        async move {
-            let want = *want_posts.read();
-            let mut got: Vec<PostPage> = Vec::new();
-            let mut cursor: Option<String> = None;
-            for _ in 0..want {
-                let page = p.list_posts(cursor.as_deref()).await?;
-                let next = posts_cursor(cursor.as_deref(), &page);
-                let done = next.is_none();
-                got.push(page);
-                cursor = next;
-                if done {
-                    break;
+    let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
+    let mut live_port = use_signal(|| port.clone());
+    let mut key_stamp = use_signal(|| stamp_now.clone());
+    let mut applied_stamp = use_signal(|| stamp_now.clone());
+    if !Arc::ptr_eq(&live_port.read(), &port) {
+        live_port.set(port.clone());
+    }
+    let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    if *key_stamp.read() != current_stamp {
+        key_stamp.set(current_stamp.clone());
+    }
+    let posts: Resource<(String, Result<PostPage, AppsError>)> = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = key_stamp.read().clone();
+        let want = *want_posts.read();
+        let mut got: Vec<PostPage> = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..want {
+            match p.list_posts(cursor.as_deref()).await {
+                Ok(page) => {
+                    let next = posts_cursor(cursor.as_deref(), &page);
+                    let done = next.is_none();
+                    got.push(page);
+                    cursor = next;
+                    if done {
+                        break;
+                    }
                 }
+                Err(error) => return (stamp, Err(error)),
             }
-            let mut joined = join_posts(got);
-            joined.next_cursor = cursor;
-            Ok(joined)
         }
+        let mut joined = join_posts(got);
+        joined.next_cursor = cursor;
+        (stamp, Ok(joined))
     });
-    let mut shown_posts = use_signal(|| None::<PostPage>);
+    let mut shown_posts = use_signal(|| None::<(String, PostPage)>);
     use_effect(move || {
-        let got = posts.read();
-        if let Some(Ok(page)) = &*got {
-            shown_posts.set(Some(page.clone()));
+        let got = posts.read().clone();
+        if let Some((stamp, Ok(page))) = got {
+            if stamp == *key_stamp.read() {
+                shown_posts.set(Some((stamp, page)));
+            }
         }
     });
-    let second = port.clone();
-    let notices = use_resource(move || {
-        let p = second.clone();
-        async move { p.list_notices().await }
+    let notices = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = key_stamp.read().clone();
+        let result = p.list_notices().await;
+        (stamp, result)
     });
     let notice_stamp_home = menu_stamp(&holding_slug, &port.scope_stamp());
     let notice_stamp_home_key = notice_stamp_home.clone();
@@ -945,14 +961,15 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         next.restart();
     });
     use_effect(move || {
-        let got_posts = posts.read();
-        let got_notices = notices.read();
-        let post_error = match (*got_posts).as_ref() {
-            Some(Err(error)) => Some(error.clone()),
+        let current = key_stamp.read().clone();
+        let got_posts = posts.read().clone();
+        let got_notices = notices.read().clone();
+        let post_error = match &got_posts {
+            Some((stamp, Err(error))) if *stamp == current => Some(error.clone()),
             _ => None,
         };
-        let notice_error = match (*got_notices).as_ref() {
-            Some(Err(error)) => Some(error.clone()),
+        let notice_error = match &got_notices {
+            Some((stamp, Err(error))) if *stamp == current => Some(error.clone()),
             _ => None,
         };
         if list_cleared(post_error.as_ref()) || list_cleared(notice_error.as_ref()) {
@@ -970,77 +987,115 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             }
         }
     });
-    let third = port.clone();
-    let post_record = use_resource(move || {
-        let p = third.clone();
-        async move {
-            match opened.read().clone() {
-                Some(Launch::Post(id)) => p.get_post(&id).await,
-                _ => Ok(None),
-            }
-        }
+    let post_record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let key = (key_stamp.read().clone(), opened.read().clone());
+        let result = match &key.1 {
+            Some(Launch::Post(id)) => p.get_post(id).await,
+            _ => Ok(None),
+        };
+        (key, result)
     });
-    let fourth = port.clone();
-    let notice_record = use_resource(move || {
-        let p = fourth.clone();
-        async move {
-            match opened.read().clone() {
-                Some(Launch::Notice(id)) => p.get_notice(&id).await,
-                _ => Ok(None),
-            }
-        }
+    let notice_record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let key = (key_stamp.read().clone(), opened.read().clone());
+        let result = match &key.1 {
+            Some(Launch::Notice(id)) => p.get_notice(id).await,
+            _ => Ok(None),
+        };
+        (key, result)
     });
-    let got_posts = posts.read();
-    let post_error_now = match (*got_posts).as_ref() {
+    use_effect(move || {
+        let current = key_stamp.read().clone();
+        if *applied_stamp.read() == current {
+            return;
+        }
+        applied_stamp.set(current);
+        shown_posts.set(None);
+        opened.set(None);
+        query.set(String::new());
+        scope.set(Scope::All);
+        want_posts.set(1);
+        let mut next = posts;
+        next.restart();
+        let mut again = notices;
+        again.restart();
+        let mut rec = post_record;
+        rec.restart();
+        let mut rec_notice = notice_record;
+        rec_notice.restart();
+    });
+    let got_posts = posts.read().clone();
+    let posts_fresh: Option<Result<PostPage, AppsError>> = match &got_posts {
+        Some((stamp, result)) if *stamp == current_stamp => Some(result.clone()),
+        _ => None,
+    };
+    let post_error_now = match &posts_fresh {
         Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
     let shown_posts_now = if list_cleared(post_error_now.as_ref()) {
         None
     } else {
-        shown_posts.read().clone()
+        shown_posts
+            .read()
+            .clone()
+            .and_then(|(stamp, page)| if stamp == current_stamp { Some(page) } else { None })
     };
     let (post_value, post_caption) = match &shown_posts_now {
         Some(page) => tile(View::Ready(page), |page: &PostPage| {
             (page.items.len(), page.next_cursor.is_some())
         }),
-        None => tile(view((*got_posts).as_ref()), |page: &PostPage| {
+        None => tile(view(posts_fresh.as_ref()), |page: &PostPage| {
             (page.items.len(), page.next_cursor.is_some())
         }),
     };
-    let posts_busy = (*got_posts).is_none();
+    let posts_busy = posts_fresh.is_none();
     let posts_more = shown_posts_now
         .as_ref()
         .map(|page| page.next_cursor.is_some())
         .unwrap_or(false);
-    let got_notices = notices.read();
+    let got_notices = notices.read().clone();
+    let notices_fresh: Option<Result<NoticePage, AppsError>> = match &got_notices {
+        Some((stamp, result)) if *stamp == current_stamp => Some(result.clone()),
+        _ => None,
+    };
     let (notice_value, notice_caption) =
-        tile(view((*got_notices).as_ref()), |page: &NoticePage| {
+        tile(view(notices_fresh.as_ref()), |page: &NoticePage| {
             (page.items.len(), false)
         });
-    let post_page = shown_posts_now.as_ref().or(match (*got_posts).as_ref() {
+    let post_page = shown_posts_now.as_ref().or(match &posts_fresh {
         Some(Ok(page)) => Some(page),
         _ => None,
     });
-    let post_error = match (*got_posts).as_ref() {
-        Some(Err(error)) => Some(error.clone()),
-        _ => None,
-    };
-    let notice_page = match (*got_notices).as_ref() {
+    let post_error = post_error_now.clone();
+    let notice_page = match &notices_fresh {
         Some(Ok(page)) => Some(page),
         _ => None,
     };
-    let notice_error = match (*got_notices).as_ref() {
+    let notice_error = match &notices_fresh {
         Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
-    let waiting = (shown_posts_now.is_none() && (*got_posts).is_none()) || (*got_notices).is_none();
+    let waiting = (shown_posts_now.is_none() && posts_fresh.is_none()) || notices_fresh.is_none();
     let query_text = query.read().clone();
     let scope_now = *scope.read();
     let hits = discover(post_page, notice_page, &query_text, scope_now);
     let opened_now = opened.read().clone();
-    let got_post_record = post_record.read();
-    let got_notice_record = notice_record.read();
+    let got_post_record = post_record.read().clone();
+    let post_record_now: Option<Result<Option<Post>, AppsError>> = match &got_post_record {
+        Some((key, result)) if *key == (current_stamp.clone(), opened_now.clone()) => {
+            Some(result.clone())
+        }
+        _ => None,
+    };
+    let got_notice_record = notice_record.read().clone();
+    let notice_record_now: Option<Result<Option<Notice>, AppsError>> = match &got_notice_record {
+        Some((key, result)) if *key == (current_stamp.clone(), opened_now.clone()) => {
+            Some(result.clone())
+        }
+        _ => None,
+    };
     let retry_posts = Callback::new(move |_: ()| {
         let mut r = posts;
         r.restart();
@@ -1072,7 +1127,7 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         .map(|launch| format!("{} {}", launch.tag(), launch.id()))
         .unwrap_or_default();
     let detail = match &opened_now {
-        Some(Launch::Post(_)) => match view((*got_post_record).as_ref()) {
+        Some(Launch::Post(_)) => match view(post_record_now.as_ref()) {
             View::Wait => rsx! { p { class: "app-muted", "Loading…" } },
             View::Fail(error) => fail_block(error, retry_post_record),
             View::Ready(Some(post)) => rsx! {
@@ -1081,7 +1136,7 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             },
             View::Ready(None) => not_found("Post not found"),
         },
-        Some(Launch::Notice(_)) => match view((*got_notice_record).as_ref()) {
+        Some(Launch::Notice(_)) => match view(notice_record_now.as_ref()) {
             View::Wait => rsx! { p { class: "app-muted", "Loading…" } },
             View::Fail(error) => fail_block(error, retry_notice_record),
             View::Ready(Some(notice)) => notice_detail(notice),
@@ -1115,7 +1170,7 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         _ => None,
     };
     let post_detail_ready = opened_post_id.is_some()
-        && matches!(view((*got_post_record).as_ref()), View::Ready(Some(_)));
+        && matches!(view(post_record_now.as_ref()), View::Ready(Some(_)));
     let status_text =
         if list_cleared(post_error.as_ref()) || list_cleared(notice_error.as_ref()) {
             String::new()
@@ -1262,34 +1317,49 @@ pub fn AppsHome(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn PostList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
-    let first = port.clone();
     let mut want_posts = use_signal(|| 1usize);
-    let list: Resource<Result<PostPage, AppsError>> = use_resource(move || {
-        let p = first.clone();
-        async move {
-            let want = *want_posts.read();
-            let mut got: Vec<PostPage> = Vec::new();
-            let mut cursor: Option<String> = None;
-            for _ in 0..want {
-                let page = p.list_posts(cursor.as_deref()).await?;
-                let next = posts_cursor(cursor.as_deref(), &page);
-                let done = next.is_none();
-                got.push(page);
-                cursor = next;
-                if done {
-                    break;
+    let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
+    let mut live_port = use_signal(|| port.clone());
+    let mut key_stamp = use_signal(|| stamp_now.clone());
+    let mut applied_stamp = use_signal(|| stamp_now.clone());
+    if !Arc::ptr_eq(&live_port.read(), &port) {
+        live_port.set(port.clone());
+    }
+    let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    if *key_stamp.read() != current_stamp {
+        key_stamp.set(current_stamp.clone());
+    }
+    let list: Resource<(String, Result<PostPage, AppsError>)> = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = key_stamp.read().clone();
+        let want = *want_posts.read();
+        let mut got: Vec<PostPage> = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..want {
+            match p.list_posts(cursor.as_deref()).await {
+                Ok(page) => {
+                    let next = posts_cursor(cursor.as_deref(), &page);
+                    let done = next.is_none();
+                    got.push(page);
+                    cursor = next;
+                    if done {
+                        break;
+                    }
                 }
+                Err(error) => return (stamp, Err(error)),
             }
-            let mut joined = join_posts(got);
-            joined.next_cursor = cursor;
-            Ok(joined)
         }
+        let mut joined = join_posts(got);
+        joined.next_cursor = cursor;
+        (stamp, Ok(joined))
     });
-    let mut shown_posts = use_signal(|| None::<PostPage>);
+    let mut shown_posts = use_signal(|| None::<(String, PostPage)>);
     use_effect(move || {
-        let got = list.read();
-        if let Some(Ok(page)) = &*got {
-            shown_posts.set(Some(page.clone()));
+        let got = list.read().clone();
+        if let Some((stamp, Ok(page))) = got {
+            if stamp == *key_stamp.read() {
+                shown_posts.set(Some((stamp, page)));
+            }
         }
     });
     let mut picked = use_signal(|| None::<String>);
@@ -1307,9 +1377,10 @@ pub fn PostList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         next.restart();
     });
     use_effect(move || {
-        let got = list.read();
-        let error = match (*got).as_ref() {
-            Some(Err(error)) => Some(error.clone()),
+        let current = key_stamp.read().clone();
+        let got = list.read().clone();
+        let error = match &got {
+            Some((stamp, Err(error))) if *stamp == current => Some(error.clone()),
             _ => None,
         };
         if list_cleared(error.as_ref()) {
@@ -1324,43 +1395,57 @@ pub fn PostList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             }
         }
     });
-    let second = port.clone();
-    let record = use_resource(move || {
-        let p = second.clone();
-        async move {
-            let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_post(&id).await,
-                None => Ok(None),
-            }
-        }
+    let record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let key = (key_stamp.read().clone(), picked.read().clone());
+        let result = match &key.1 {
+            Some(id) => p.get_post(id).await,
+            None => Ok(None),
+        };
+        (key, result)
     });
-    let got = list.read();
-    let list_error_now = match (*got).as_ref() {
+    use_effect(move || {
+        let current = key_stamp.read().clone();
+        if *applied_stamp.read() == current {
+            return;
+        }
+        applied_stamp.set(current);
+        shown_posts.set(None);
+        picked.set(None);
+        query.set(String::new());
+        want_posts.set(1);
+        let mut next = list;
+        next.restart();
+        let mut again = record;
+        again.restart();
+    });
+    let got = list.read().clone();
+    let list_fresh: Option<Result<PostPage, AppsError>> = match &got {
+        Some((stamp, result)) if *stamp == current_stamp => Some(result.clone()),
+        _ => None,
+    };
+    let list_error_now = match &list_fresh {
         Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
     let shown_now = if list_cleared(list_error_now.as_ref()) {
         None
     } else {
-        shown_posts.read().clone()
+        shown_posts
+            .read()
+            .clone()
+            .and_then(|(stamp, page)| if stamp == current_stamp { Some(page) } else { None })
     };
     let (rows, list_error) = match &shown_now {
-        Some(page) => (
-            post_rows(page),
-            match (*got).as_ref() {
-                Some(Err(error)) => Some(error.clone()),
-                _ => None,
-            },
-        ),
-        None => match view((*got).as_ref()) {
+        Some(page) => (post_rows(page), list_error_now.clone()),
+        None => match view(list_fresh.as_ref()) {
             View::Ready(page) => (post_rows(page), None),
             View::Fail(error) => (Vec::new(), Some(error.clone())),
             View::Wait => (Vec::new(), None),
         },
     };
-    let waiting = shown_now.is_none() && (*got).is_none();
-    let busy = (*got).is_none();
+    let waiting = shown_now.is_none() && list_fresh.is_none();
+    let busy = list_fresh.is_none();
     let loaded_posts = shown_now.as_ref().map(|page| page.items.len()).unwrap_or(0);
     let posts_more = shown_now
         .as_ref()
@@ -1387,7 +1472,13 @@ pub fn PostList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         && !query_text.trim().is_empty()
         && hits.is_empty()
         && list_error.is_none();
-    let got_record = record.read();
+    let got_record = record.read().clone();
+    let record_now: Option<Result<Option<Post>, AppsError>> = match &got_record {
+        Some((key, result)) if *key == (current_stamp.clone(), want.clone()) => {
+            Some(result.clone())
+        }
+        _ => None,
+    };
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -1494,7 +1585,7 @@ pub fn PostList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             if let Some(id) = &want {
                 section { class: "app-card", aria_label: "Post record",
                     h2 { class: "app-h2", "Post {id}" }
-                    match view((*got_record).as_ref()) {
+                    match view(record_now.as_ref()) {
                         View::Wait => rsx! { p { class: "app-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(post)) => rsx! {
@@ -1503,7 +1594,7 @@ pub fn PostList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                         },
                         View::Ready(None) => not_found("Post not found"),
                     }
-                    if matches!(view((*got_record).as_ref()), View::Ready(Some(_))) {
+                    if matches!(view(record_now.as_ref()), View::Ready(Some(_))) {
                         { PostComments(port.clone(), holding_slug.clone(), id.clone(), "list") }
                     }
                     button {
@@ -1519,12 +1610,30 @@ pub fn PostList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn PostRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
-    let want = id.clone();
-    let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move { p.get_post(&want).await }
+    let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
+    let mut live_port = use_signal(|| port.clone());
+    let mut wanted = use_signal(|| Some(id.clone()));
+    let mut key_sync = use_signal(|| (id.clone(), stamp_now.clone()));
+    let mut applied = use_signal(|| (id.clone(), stamp_now.clone()));
+    if !Arc::ptr_eq(&live_port.read(), &port) {
+        live_port.set(port.clone());
+    }
+    let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    let current_key = (id.clone(), current_stamp.clone());
+    if *key_sync.read() != current_key {
+        key_sync.set(current_key.clone());
+    }
+    if wanted.read().as_ref() != Some(&id) {
+        wanted.set(Some(id.clone()));
+    }
+    let record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let key = key_sync.read().clone();
+        let result = match wanted.read().clone() {
+            Some(want) => p.get_post(&want).await,
+            None => Ok(None),
+        };
+        (key, result)
     });
     let rev_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
     let rev_key = format!("{rev_stamp}\u{1f}{id}");
@@ -1539,7 +1648,20 @@ pub fn PostRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String) -> 
         let mut next = record;
         next.restart();
     });
-    let got = record.read();
+    use_effect(move || {
+        let current = key_sync.read().clone();
+        if *applied.read() == current {
+            return;
+        }
+        applied.set(current);
+        let mut next = record;
+        next.restart();
+    });
+    let got = record.read().clone();
+    let record_now: Option<Result<Option<Post>, AppsError>> = match &got {
+        Some((key, result)) if *key == current_key => Some(result.clone()),
+        _ => None,
+    };
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -1549,7 +1671,7 @@ pub fn PostRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String) -> 
             style { "{CSS}" }
             {head("Post", &holding_slug)}
             section { class: "app-card", aria_label: "Post record",
-                match view((*got).as_ref()) {
+                match view(record_now.as_ref()) {
                     View::Wait => rsx! { p { class: "app-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(post)) => rsx! {
@@ -1559,7 +1681,7 @@ pub fn PostRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String) -> 
                     },
                     View::Ready(None) => not_found("Post not found"),
                 }
-                if matches!(view((*got).as_ref()), View::Ready(Some(_))) {
+                if matches!(view(record_now.as_ref()), View::Ready(Some(_))) {
                     { PostComments(port.clone(), holding_slug.clone(), id.clone(), "record") }
                     { PostRevisionList(port.clone(), holding_slug.clone(), id.clone()) }
                     { ReportForm(port.clone(), holding_slug.clone(), id.clone(), "record") }
@@ -1854,33 +1976,42 @@ pub fn PostComments(
     if wanted.read().as_ref() != Some(&post_id) {
         wanted.set(Some(post_id.clone()));
     }
-    let comments: Resource<Result<CommentPage, AppsError>> = use_resource(move || async move {
-        let p = live_port.read().clone();
-        match wanted.read().clone() {
-            Some(id) => {
-                let want = *want_pages.read();
-                let mut got: Vec<CommentPage> = Vec::new();
-                let mut cursor: Option<String> = None;
-                for _ in 0..want {
-                    let page = p.list_post_comments(&id, cursor.as_deref()).await?;
-                    let next = comments_cursor(cursor.as_deref(), &page);
-                    let done = next.is_none();
-                    got.push(page);
-                    cursor = next;
-                    if done {
-                        break;
+    let comments: Resource<((String, String), Result<CommentPage, AppsError>)> =
+        use_resource(move || async move {
+            let p = live_port.read().clone();
+            let key = key_sync.read().clone();
+            match wanted.read().clone() {
+                Some(id) => {
+                    let want = *want_pages.read();
+                    let mut got: Vec<CommentPage> = Vec::new();
+                    let mut cursor: Option<String> = None;
+                    for _ in 0..want {
+                        match p.list_post_comments(&id, cursor.as_deref()).await {
+                            Ok(page) => {
+                                let next = comments_cursor(cursor.as_deref(), &page);
+                                let done = next.is_none();
+                                got.push(page);
+                                cursor = next;
+                                if done {
+                                    break;
+                                }
+                            }
+                            Err(error) => return (key, Err(error)),
+                        }
                     }
+                    let mut joined = join_comments(got);
+                    joined.next_cursor = cursor;
+                    (key, Ok(joined))
                 }
-                let mut joined = join_comments(got);
-                joined.next_cursor = cursor;
-                Ok(joined)
+                None => (
+                    key,
+                    Ok(CommentPage {
+                        items: Vec::new(),
+                        next_cursor: None,
+                    }),
+                ),
             }
-            None => Ok(CommentPage {
-                items: Vec::new(),
-                next_cursor: None,
-            }),
-        }
-    });
+        });
     let publish = use_resource(move || async move {
         let p = live_port.read().clone();
         match intent.read().clone() {
@@ -1899,11 +2030,10 @@ pub fn PostComments(
         }
     });
     use_effect(move || {
-        let got = comments.read();
-        if let Some(Ok(page)) = (*got).as_ref() {
-            let key = key_sync.read().clone();
-            if wanted.read().as_ref() == Some(&key.0) {
-                shown.set(Some((key, page.clone())));
+        let got = comments.read().clone();
+        if let Some((key, Ok(page))) = got {
+            if key == *key_sync.read() && wanted.read().as_ref() == Some(&key.0) {
+                shown.set(Some((key, page)));
             }
         }
     });
@@ -1981,9 +2111,10 @@ pub fn PostComments(
         next.restart();
     });
     use_effect(move || {
-        let got = comments.read();
-        let list_error = match (*got).as_ref() {
-            Some(Err(error)) => Some(error.clone()),
+        let current = key_sync.read().clone();
+        let got = comments.read().clone();
+        let list_error = match &got {
+            Some((key, Err(error))) if *key == current => Some(error.clone()),
             _ => None,
         };
         let got_publish = publish.read();
@@ -2028,8 +2159,12 @@ pub fn PostComments(
             }
         }
     });
-    let got_comments = comments.read();
+    let got_comments = comments.read().clone();
     let key_now = (post_id.clone(), current_stamp.clone());
+    let comments_fresh: Option<Result<CommentPage, AppsError>> = match &got_comments {
+        Some((key, result)) if *key == key_now => Some(result.clone()),
+        _ => None,
+    };
     let shown_page = shown
         .read()
         .clone()
@@ -2038,13 +2173,13 @@ pub fn PostComments(
         Some(page) => (
             comment_rows(page),
             page.items.clone(),
-            match (*got_comments).as_ref() {
+            match &comments_fresh {
                 Some(Err(error)) => Some(error.clone()),
                 _ => None,
             },
             true,
         ),
-        None => match view((*got_comments).as_ref()) {
+        None => match view(comments_fresh.as_ref()) {
             View::Ready(page) => {
                 if wanted.read().as_ref() == Some(&post_id) {
                     (comment_rows(page), page.items.clone(), None, true)
@@ -2056,7 +2191,10 @@ pub fn PostComments(
             View::Wait => (Vec::new(), Vec::new(), None, false),
         },
     };
-    let busy = (*got_comments).is_none();
+    let busy = match &got_comments {
+        Some((key, _)) => *key != key_now,
+        None => true,
+    };
     let waiting = shown_page.is_none() && busy;
     let loaded_comments = shown_page
         .as_ref()
@@ -2417,6 +2555,25 @@ pub fn notice_draft(title: &str, body: &str) -> Result<(String, String), String>
     Ok((title.to_owned(), body.to_owned()))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeErrorField {
+    Title,
+    Body,
+    Form,
+}
+
+pub fn notice_error_field(message: &str) -> NoticeErrorField {
+    match message {
+        "Write a notice title first." | "Keep notice titles under 160 characters." => {
+            NoticeErrorField::Title
+        }
+        "Write a notice body first." | "Keep notice bodies under 5,000 characters." => {
+            NoticeErrorField::Body
+        }
+        _ => NoticeErrorField::Form,
+    }
+}
+
 pub fn default_notice_audience(
     company: Option<&str>,
     branch: Option<&str>,
@@ -2715,6 +2872,21 @@ pub fn NoticeCompose(
     };
     let title_id = format!("app-notice-{surface}-title");
     let body_id = format!("app-notice-{surface}-body");
+    let title_error_id = format!("{title_id}-error");
+    let body_error_id = format!("{body_id}-error");
+    let notice_field = notice_error_field(&validation_now);
+    let title_invalid = matches!(notice_field, NoticeErrorField::Title);
+    let body_invalid = matches!(notice_field, NoticeErrorField::Body);
+    let title_described = if title_invalid {
+        title_error_id.clone()
+    } else {
+        String::new()
+    };
+    let body_described = if body_invalid {
+        body_error_id.clone()
+    } else {
+        String::new()
+    };
     let is_invalid = matches!(&publish_error, Some(AppsError::Invalid(_)));
     let is_forbidden = matches!(&publish_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     rsx! {
@@ -2756,12 +2928,15 @@ pub fn NoticeCompose(
                     placeholder: "Road closure",
                     value: "{title_now}",
                     disabled: submitting || locked,
+                    aria_invalid: title_invalid,
+                    aria_describedby: "{title_described}",
                     oninput: move |evt| {
                         if submitting || locked {
                             return;
                         }
                         title.set(evt.value());
                         held_key.set(String::new());
+                        validation.set(String::new());
                         sent_notice.set(String::new());
                     },
                 }
@@ -2775,17 +2950,26 @@ pub fn NoticeCompose(
                     placeholder: "Share the details with your team",
                     value: "{body_now}",
                     disabled: submitting || locked,
+                    aria_invalid: body_invalid,
+                    aria_describedby: "{body_described}",
                     oninput: move |evt| {
                         if submitting || locked {
                             return;
                         }
                         body.set(evt.value());
                         held_key.set(String::new());
+                        validation.set(String::new());
                         sent_notice.set(String::new());
                     },
                 }
             }
-            if !validation_now.is_empty() {
+            if title_invalid {
+                p { class: "app-error", role: "alert", id: "{title_error_id}", "{validation_now}" }
+            }
+            if body_invalid {
+                p { class: "app-error", role: "alert", id: "{body_error_id}", "{validation_now}" }
+            }
+            if !validation_now.is_empty() && !title_invalid && !body_invalid {
                 p { class: "app-error", role: "alert", "{validation_now}" }
             }
             if !sent_now.is_empty() {
@@ -2819,10 +3003,22 @@ pub fn NoticeCompose(
 
 #[allow(non_snake_case)]
 pub fn NoticeList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
-    let first = port.clone();
-    let list = use_resource(move || {
-        let p = first.clone();
-        async move { p.list_notices().await }
+    let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
+    let mut live_port = use_signal(|| port.clone());
+    let mut key_stamp = use_signal(|| stamp_now.clone());
+    let mut applied_stamp = use_signal(|| stamp_now.clone());
+    if !Arc::ptr_eq(&live_port.read(), &port) {
+        live_port.set(port.clone());
+    }
+    let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    if *key_stamp.read() != current_stamp {
+        key_stamp.set(current_stamp.clone());
+    }
+    let list = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = key_stamp.read().clone();
+        let result = p.list_notices().await;
+        (stamp, result)
     });
     let notice_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
     let notice_stamp_key = notice_stamp.clone();
@@ -2838,21 +3034,33 @@ pub fn NoticeList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     });
     let mut picked = use_signal(|| None::<String>);
     let mut query = use_signal(|| String::new());
-    let second = port.clone();
-    let record = use_resource(move || {
-        let p = second.clone();
-        async move {
-            let want = picked.read().clone();
-            match want {
-                Some(id) => p.get_notice(&id).await,
-                None => Ok(None),
-            }
-        }
+    let record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let key = (key_stamp.read().clone(), picked.read().clone());
+        let result = match &key.1 {
+            Some(id) => p.get_notice(id).await,
+            None => Ok(None),
+        };
+        (key, result)
     });
     use_effect(move || {
-        let got = list.read();
-        let error = match (*got).as_ref() {
-            Some(Err(error)) => Some(error.clone()),
+        let current = key_stamp.read().clone();
+        if *applied_stamp.read() == current {
+            return;
+        }
+        applied_stamp.set(current);
+        picked.set(None);
+        query.set(String::new());
+        let mut next = list;
+        next.restart();
+        let mut again = record;
+        again.restart();
+    });
+    use_effect(move || {
+        let current = key_stamp.read().clone();
+        let got = list.read().clone();
+        let error = match &got {
+            Some((stamp, Err(error))) if *stamp == current => Some(error.clone()),
             _ => None,
         };
         if list_cleared(error.as_ref()) {
@@ -2864,19 +3072,23 @@ pub fn NoticeList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             }
         }
     });
-    let got = list.read();
-    let (rows, list_error) = match view((*got).as_ref()) {
+    let got = list.read().clone();
+    let list_fresh: Option<Result<NoticePage, AppsError>> = match &got {
+        Some((stamp, result)) if *stamp == current_stamp => Some(result.clone()),
+        _ => None,
+    };
+    let (rows, list_error) = match view(list_fresh.as_ref()) {
         View::Ready(page) => (notice_rows(page), None),
         View::Fail(error) => (Vec::new(), Some(error.clone())),
         View::Wait => (Vec::new(), None),
     };
-    let waiting = (*got).is_none();
+    let waiting = list_fresh.is_none();
     let want = if list_cleared(list_error.as_ref()) {
         None
     } else {
         picked.read().clone()
     };
-    let ready = matches!((*got).as_ref(), Some(Ok(_)));
+    let ready = matches!(&list_fresh, Some(Ok(_)));
     let loaded_notices = rows.len();
     let query_text = query.read().clone();
     let hits = filter_rows(rows.clone(), &query_text);
@@ -2894,7 +3106,14 @@ pub fn NoticeList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     };
     let no_matches =
         ready && !query_text.trim().is_empty() && hits.is_empty() && list_error.is_none();
-    let got_record = record.read();
+    let got_record = record.read().clone();
+    let picked_now = picked.read().clone();
+    let record_now: Option<Result<Option<Notice>, AppsError>> = match &got_record {
+        Some((key, result)) if *key == (current_stamp.clone(), picked_now.clone()) => {
+            Some(result.clone())
+        }
+        _ => None,
+    };
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
@@ -2984,7 +3203,7 @@ pub fn NoticeList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             if let Some(id) = &want {
                 section { class: "app-card", aria_label: "Notice record",
                     h2 { class: "app-h2", "Notice {id}" }
-                    match view((*got_record).as_ref()) {
+                    match view(record_now.as_ref()) {
                         View::Wait => rsx! { p { class: "app-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(notice)) => notice_detail(notice),
@@ -3003,14 +3222,45 @@ pub fn NoticeList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn NoticeRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String) -> Element {
-    let first = port.clone();
-    let want = id.clone();
-    let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
-        async move { p.get_notice(&want).await }
+    let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
+    let mut live_port = use_signal(|| port.clone());
+    let mut wanted = use_signal(|| Some(id.clone()));
+    let mut key_sync = use_signal(|| (id.clone(), stamp_now.clone()));
+    let mut applied = use_signal(|| (id.clone(), stamp_now.clone()));
+    if !Arc::ptr_eq(&live_port.read(), &port) {
+        live_port.set(port.clone());
+    }
+    let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    let current_key = (id.clone(), current_stamp.clone());
+    if *key_sync.read() != current_key {
+        key_sync.set(current_key.clone());
+    }
+    if wanted.read().as_ref() != Some(&id) {
+        wanted.set(Some(id.clone()));
+    }
+    let record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let key = key_sync.read().clone();
+        let result = match wanted.read().clone() {
+            Some(want) => p.get_notice(&want).await,
+            None => Ok(None),
+        };
+        (key, result)
     });
-    let got = record.read();
+    use_effect(move || {
+        let current = key_sync.read().clone();
+        if *applied.read() == current {
+            return;
+        }
+        applied.set(current);
+        let mut next = record;
+        next.restart();
+    });
+    let got = record.read().clone();
+    let record_now: Option<Result<Option<Notice>, AppsError>> = match &got {
+        Some((key, result)) if *key == current_key => Some(result.clone()),
+        _ => None,
+    };
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -3020,7 +3270,7 @@ pub fn NoticeRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String) -
             style { "{CSS}" }
             {head("Notice", &holding_slug)}
             section { class: "app-card", aria_label: "Notice record",
-                match view((*got).as_ref()) {
+                match view(record_now.as_ref()) {
                     View::Wait => rsx! { p { class: "app-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(notice)) => notice_detail(notice),
@@ -3128,7 +3378,7 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
             Some((key, Ok(page))) if key == current => {
                 shown.set(Some((key, page)));
             }
-            Some((_, Err(error))) if list_cleared(Some(&error)) => {
+            Some((key, Err(error))) if key == current && list_cleared(Some(&error)) => {
                 if shown.read().is_some() {
                     shown.set(None);
                 }
@@ -3602,6 +3852,18 @@ pub fn menu_stamp(slug: &str, port_stamp: &str) -> String {
     stamp
 }
 
+pub type SchemaKey = (String, Option<String>);
+
+pub fn schema_fresh<'a>(
+    got: Option<&'a (SchemaKey, Result<Option<PublishedMenu>, AppsError>)>,
+    current: &SchemaKey,
+) -> Option<&'a Result<Option<PublishedMenu>, AppsError>> {
+    match got {
+        Some((key, result)) if key == current => Some(result),
+        _ => None,
+    }
+}
+
 pub fn menu_entry(menu: &PublishedMenu, scope: &str) -> MenuEntry {
     MenuEntry {
         id: menu.id.clone(),
@@ -3763,6 +4025,7 @@ fn menu_field_row(
     mut texts: Signal<BTreeMap<String, String>>,
     mut flags: Signal<BTreeMap<String, bool>>,
     mut held_key: Signal<String>,
+    mut done: Signal<Option<SubmittedMenu>>,
 ) -> Element {
     let name = field.name.clone();
     let input_id = format!("menu-field-{name}");
@@ -3800,6 +4063,7 @@ fn menu_field_row(
                             next.insert(name.clone(), evt.value() == "true");
                             flags.set(next);
                             held_key.set(String::new());
+                            done.set(None);
                         },
                     }
                     "{field.label}"
@@ -3836,6 +4100,7 @@ fn menu_field_row(
                         next.insert(name.clone(), evt.value());
                         texts.set(next);
                         held_key.set(String::new());
+                        done.set(None);
                     },
                 }
                 {error_node}
@@ -3864,6 +4129,7 @@ fn menu_field_row(
                         next.insert(name.clone(), evt.value());
                         texts.set(next);
                         held_key.set(String::new());
+                        done.set(None);
                     },
                 }
                 {error_node}
@@ -3889,6 +4155,7 @@ fn menu_field_row(
                     next.insert(name.clone(), evt.value());
                     texts.set(next);
                     held_key.set(String::new());
+                    done.set(None);
                 },
             }
             {error_node}
@@ -3923,6 +4190,16 @@ pub fn held_uncertain(
         && (latched || matches!(error, Some(AppsError::Unavailable(_))))
 }
 
+pub fn menu_switch_blocked(
+    submitting: bool,
+    held: Option<&MenuIntent>,
+    key: &str,
+    error: Option<&AppsError>,
+    latched: bool,
+) -> bool {
+    submitting || held_uncertain(held, key, error, latched)
+}
+
 pub fn latch_after(previous: bool, error: Option<&AppsError>, success: bool) -> bool {
     if success {
         return false;
@@ -3938,6 +4215,22 @@ pub fn latch_after(previous: bool, error: Option<&AppsError>, success: bool) -> 
         ) => false,
         _ => previous,
     }
+}
+
+pub fn seed_preserves_held(
+    held: Option<&MenuIntent>,
+    key: &str,
+    latched: bool,
+    menu_id: &str,
+    version: i64,
+) -> bool {
+    latched
+        && !key.is_empty()
+        && matches!(held, Some(want) if want.menu_id == menu_id && want.version == version)
+}
+
+pub fn menu_done_blocks_submit(done: Option<&SubmittedMenu>) -> bool {
+    done.is_some()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4011,6 +4304,7 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     let mut held_key = use_signal(String::new);
     let mut validation = use_signal(|| None::<Vec<(String, String)>>);
     let mut latched = use_signal(|| false);
+    let mut done = use_signal(|| None::<SubmittedMenu>);
     let mut seen = use_signal(Vec::<MenuEntry>::new);
     let mut menu_query = use_signal(String::new);
     let mut want_pages = use_signal(|| 1usize);
@@ -4031,10 +4325,12 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     }
     let schema = use_resource(move || async move {
         let p = live_port.read().clone();
-        match wanted.read().clone() {
-            Some(id) => p.get_published_menu(&id).await,
+        let key = (wanted_stamp.read().clone(), wanted.read().clone());
+        let result = match &key.1 {
+            Some(id) => p.get_published_menu(id).await,
             None => Ok(None),
-        }
+        };
+        (key, result)
     });
     let submit = use_resource(move || async move {
         let p = live_port.read().clone();
@@ -4107,7 +4403,8 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     });
     use_effect(move || {
         let got = schema.read();
-        if let Some(Ok(Some(menu))) = (*got).as_ref() {
+        let current_key = (wanted_stamp.read().clone(), wanted.read().clone());
+        if let Some(Ok(Some(menu))) = schema_fresh((*got).as_ref(), &current_key) {
             let current = seen.read().clone();
             let next_seen = seen_menus(current.clone(), menu_entry(menu, &wanted_stamp.read()));
             if next_seen != current {
@@ -4116,22 +4413,33 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             let stamp = (menu.id.clone(), menu.version);
             if seeded.read().as_ref() != Some(&stamp) {
                 seeded.set(Some(stamp));
-                texts.set(
-                    menu.visible_fields()
-                        .into_iter()
-                        .map(|field| (field.name.clone(), field_text(field)))
-                        .collect(),
-                );
-                flags.set(
-                    menu.visible_fields()
-                        .into_iter()
-                        .map(|field| (field.name.clone(), field_flag(field)))
-                        .collect(),
-                );
-                intent.set(None);
-                held_key.set(String::new());
-                validation.set(None);
-                latched.set(false);
+                let held = intent.read().clone();
+                let key = held_key.read().clone();
+                if !seed_preserves_held(
+                    held.as_ref(),
+                    &key,
+                    *latched.read(),
+                    &menu.id,
+                    menu.version,
+                ) {
+                    texts.set(
+                        menu.visible_fields()
+                            .into_iter()
+                            .map(|field| (field.name.clone(), field_text(field)))
+                            .collect(),
+                    );
+                    flags.set(
+                        menu.visible_fields()
+                            .into_iter()
+                            .map(|field| (field.name.clone(), field_flag(field)))
+                            .collect(),
+                    );
+                    intent.set(None);
+                    held_key.set(String::new());
+                    validation.set(None);
+                    latched.set(false);
+                    done.set(None);
+                }
             }
         }
     });
@@ -4140,14 +4448,22 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         if intent.read().is_none() {
             return;
         }
-        let was = *latched.read();
-        let next = match (*got).as_ref() {
-            Some(Ok(Some(_))) => latch_after(was, None, true),
-            Some(Err(error)) => latch_after(was, Some(error), false),
-            _ => was,
-        };
-        if next != was {
-            latched.set(next);
+        match (*got).as_ref() {
+            Some(Ok(Some(receipt))) => {
+                done.set(Some(receipt.clone()));
+                intent.set(None);
+                held_key.set(String::new());
+                validation.set(None);
+                latched.set(false);
+            }
+            Some(Err(error)) => {
+                let was = *latched.read();
+                let next = latch_after(was, Some(error), false);
+                if next != was {
+                    latched.set(next);
+                }
+            }
+            _ => {}
         }
     });
     use_effect(move || {
@@ -4170,6 +4486,7 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         held_key.set(String::new());
         validation.set(None);
         latched.set(false);
+        done.set(None);
         let mut next = schema;
         next.restart();
         let mut again = submit;
@@ -4180,12 +4497,13 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     use_effect(move || {
         let schema_got = schema.read();
         let submit_got = submit.read();
-        let schema_error = match (*schema_got).as_ref() {
+        let current_key = (wanted_stamp.read().clone(), wanted.read().clone());
+        let schema_error = match schema_fresh((*schema_got).as_ref(), &current_key) {
             Some(Err(error)) => Some(error.clone()),
             _ => None,
         };
-        let submit_error_now = match (*submit_got).as_ref() {
-            Some(Err(error)) => Some(error.clone()),
+        let submit_error_now = match ((*submit_got).as_ref(), intent.read().as_ref()) {
+            (Some(Err(error)), Some(_)) => Some(error.clone()),
             _ => None,
         };
         if list_cleared(schema_error.as_ref()) || browse_cleared(submit_error_now.as_ref()) {
@@ -4204,9 +4522,6 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             if seeded.read().is_some() {
                 seeded.set(None);
             }
-            if *latched.read() {
-                latched.set(false);
-            }
         }
     });
     use_effect(move || {
@@ -4214,7 +4529,8 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         let Some(id) = wanted.read().clone() else {
             return;
         };
-        let gone = match (*got).as_ref() {
+        let current_key = (wanted_stamp.read().clone(), Some(id.clone()));
+        let gone = match schema_fresh((*got).as_ref(), &current_key) {
             Some(Ok(None)) => true,
             Some(Err(AppsError::NotFound)) => true,
             _ => false,
@@ -4233,24 +4549,31 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         }
     });
     let got_schema = schema.read();
-    let (menu_now, schema_error) = match wanted.read().clone() {
-        None => (None, None),
-        Some(_) => match (*got_schema).as_ref() {
-            Some(Ok(found)) => (found.clone(), None),
-            Some(Err(error)) => (None, Some(error.clone())),
-            None => (None, None),
-        },
-    };
-    let schema_waiting = wanted.read().is_some() && (*got_schema).is_none();
-    let got_submit = submit.read();
-    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+    let current_schema_key = (current_stamp.clone(), wanted.read().clone());
+    let schema_now = schema_fresh((*got_schema).as_ref(), &current_schema_key);
+    let (menu_now, schema_error) = match schema_now {
+        Some(Ok(found)) => (found.clone(), None),
+        Some(Err(error)) => (None, Some(error.clone())),
         _ => (None, None),
     };
+    let schema_waiting = wanted.read().is_some() && schema_now.is_none();
+    let got_submit = submit.read();
+    let submit_error = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Err(error)), Some(_)) => Some(error.clone()),
+        _ => None,
+    };
+    let done_now = done.read().clone();
+    let done_blocks = menu_done_blocks_submit(done_now.as_ref());
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let intent_now = intent.read().clone();
     let locked = held_uncertain(
+        intent_now.as_ref(),
+        &held_key.read(),
+        submit_error.as_ref(),
+        *latched.read(),
+    );
+    let nav_blocked = menu_switch_blocked(
+        submitting,
         intent_now.as_ref(),
         &held_key.read(),
         submit_error.as_ref(),
@@ -4315,10 +4638,27 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         && hits_now.is_empty()
         && found_hits_now.is_empty();
     let open_menu = Callback::new(move |id: String| {
+        let got = submit.read().clone();
+        let held = intent.read().clone();
+        let error = match (&got, &held) {
+            (Some(Err(error)), Some(_)) => Some(error.clone()),
+            _ => None,
+        };
+        let pending = held.is_some() && got.is_none();
+        if menu_switch_blocked(
+            pending,
+            held.as_ref(),
+            &held_key.read(),
+            error.as_ref(),
+            *latched.read(),
+        ) {
+            return;
+        }
         validation.set(None);
         intent.set(None);
         held_key.set(String::new());
         latched.set(false);
+        done.set(None);
         seeded.set(None);
         wanted.set(Some(id));
         let mut next = schema;
@@ -4379,9 +4719,27 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         })
     };
     let forget_menu = Callback::new(move |id: String| {
+        let is_open = wanted.read().as_deref() == Some(id.as_str());
+        if is_open {
+            let got = submit.read().clone();
+            let held = intent.read().clone();
+            let error = match (&got, &held) {
+                (Some(Err(error)), Some(_)) => Some(error.clone()),
+                _ => None,
+            };
+            let pending = held.is_some() && got.is_none();
+            if menu_switch_blocked(
+                pending,
+                held.as_ref(),
+                &held_key.read(),
+                error.as_ref(),
+                *latched.read(),
+            ) {
+                return;
+            }
+        }
         let next_seen = without_menu(seen.read().clone(), &id);
         seen.set(next_seen);
-        let is_open = wanted.read().as_deref() == Some(id.as_str());
         if is_open {
             wanted.set(None);
             seeded.set(None);
@@ -4389,13 +4747,31 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             held_key.set(String::new());
             validation.set(None);
             latched.set(false);
+            done.set(None);
         }
     });
     let reload_schema = Callback::new(move |_: ()| {
+        let got = submit.read().clone();
+        let held = intent.read().clone();
+        let error = match (&got, &held) {
+            (Some(Err(error)), Some(_)) => Some(error.clone()),
+            _ => None,
+        };
+        let pending = held.is_some() && got.is_none();
+        if menu_switch_blocked(
+            pending,
+            held.as_ref(),
+            &held_key.read(),
+            error.as_ref(),
+            *latched.read(),
+        ) {
+            return;
+        }
         validation.set(None);
         intent.set(None);
         held_key.set(String::new());
         latched.set(false);
+        done.set(None);
         seeded.set(None);
         let mut next = schema;
         next.restart();
@@ -4404,8 +4780,9 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         let menu_for_submit = menu_now.clone();
         let locked_now = locked;
         let busy_now = submitting;
+        let done_now = done_blocks;
         Callback::new(move |_: ()| {
-            if busy_now {
+            if busy_now || done_now {
                 return;
             }
             if locked_now {
@@ -4494,7 +4871,7 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                     }
                     button {
                         class: "app-btn",
-                        disabled: schema_waiting || ref_now.trim().is_empty(),
+                        disabled: schema_waiting || ref_now.trim().is_empty() || nav_blocked,
                         onclick: move |_| load_menu.call(()),
                         if schema_waiting { "Loading…" }
                         if !schema_waiting { "Load published form" }
@@ -4576,6 +4953,7 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                                 button {
                                     class: if wanted_now.as_ref() == Some(&choice.id) { "app-row app-row-active" } else { "app-row" },
                                     aria_pressed: if wanted_now.as_ref() == Some(&choice.id) { "true" } else { "false" },
+                                    disabled: nav_blocked,
                                     onclick: move |_| open_choice.call(open_id.clone()),
                                     span {
                                         span { class: "app-tag", "Form" }
@@ -4605,6 +4983,7 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                                 button {
                                     class: if wanted_now.as_ref() == Some(&entry.id) { "app-row app-row-active" } else { "app-row" },
                                     aria_pressed: if wanted_now.as_ref() == Some(&entry.id) { "true" } else { "false" },
+                                    disabled: nav_blocked,
                                     onclick: move |_| open_entry.call(open_id.clone()),
                                     span {
                                         span { class: "app-tag", "Form" }
@@ -4616,6 +4995,7 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                                 button {
                                     class: "app-btn app-btn-ghost",
                                     aria_label: "Remove {entry.title}",
+                                    disabled: nav_blocked && wanted_now.as_ref() == Some(&forget_id),
                                     onclick: move |_| forget_menu.call(forget_id.clone()),
                                     "Remove"
                                 }
@@ -4645,7 +5025,7 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                     "Submitting writes to the {menu.collection} collection at version {menu.version}."
                 }
                 for (field, field_error) in field_rows {
-                    {menu_field_row(field, texts_now.clone(), flags_now.clone(), field_error, input_locked, texts, flags, held_key)}
+                    {menu_field_row(field, texts_now.clone(), flags_now.clone(), field_error, input_locked, texts, flags, held_key, done)}
                 }
                 if menu.submit_blocked() {
                     p { class: "app-muted", role: "alert", "{FIELD_BLOCKED}" }
@@ -4672,19 +5052,20 @@ pub fn MenuForm(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                         p { class: "app-muted", "This form changed since it was loaded. Reload the published form, check your entries against the new version, and submit again. Your entries above are kept until you reload." }
                         button {
                             class: "app-btn app-btn-ghost",
+                            disabled: nav_blocked,
                             onclick: move |_| reload_schema.call(()),
                             "Reload published form"
                         }
                     }
                 }
-                if let Some(done) = &receipt {
+                if let Some(submitted) = &done_now {
                     p { class: "app-muted", role: "status",
-                        "Submitted against {done.collection} at version {done.version}."
+                        "Submitted against {submitted.collection} at version {submitted.version}. Change an entry to submit again."
                     }
                 }
                 button {
                     class: "app-btn",
-                    disabled: submitting || menu.submit_blocked(),
+                    disabled: submitting || menu.submit_blocked() || done_blocks,
                     onclick: move |_| do_submit.call(()),
                     if submitting { "Submitting…" }
                     if !submitting { "Submit form" }
@@ -4913,6 +5294,37 @@ mod menu_form_tests {
     }
 
     #[test]
+    fn stale_schema_completion_rejected_for_data_and_error() {
+        let form = menu();
+        let stamp = menu_stamp("acme", "actor-1\u{1f}company-1");
+        let current: SchemaKey = (stamp.clone(), Some(form.id.clone()));
+        let prior_stamp: SchemaKey = (
+            menu_stamp("acme", "actor-0\u{1f}company-0"),
+            Some(form.id.clone()),
+        );
+        let prior_id: SchemaKey = (stamp.clone(), Some("leave-record".to_owned()));
+        let done: Result<Option<PublishedMenu>, AppsError> = Ok(Some(form.clone()));
+        assert_eq!(
+            schema_fresh(Some(&(current.clone(), done.clone())), &current),
+            Some(&done)
+        );
+        assert_eq!(schema_fresh(Some(&(prior_stamp, done.clone())), &current), None);
+        assert_eq!(schema_fresh(Some(&(prior_id, done)), &current), None);
+        let failed: Result<Option<PublishedMenu>, AppsError> =
+            Err(AppsError::Forbidden("no".to_owned()));
+        let prior_stamp: SchemaKey = (
+            menu_stamp("acme", "actor-0\u{1f}company-0"),
+            Some(form.id.clone()),
+        );
+        assert_eq!(schema_fresh(Some(&(prior_stamp, failed.clone())), &current), None);
+        assert_eq!(
+            schema_fresh(Some(&(current.clone(), failed.clone())), &current),
+            Some(&failed)
+        );
+        assert_eq!(schema_fresh(None, &current), None);
+    }
+
+    #[test]
     fn choice_pages_join_dedupe_and_stay_in_scope() {
         let first = PublishedMenuPage {
             items: vec![
@@ -5028,6 +5440,17 @@ mod menu_form_tests {
             false
         ));
         assert!(latch_after(true, Some(&AppsError::Unauthorized), false));
+        let mut latched_now = latch_after(false, Some(&down), false);
+        assert!(latched_now);
+        assert!(browse_cleared(Some(&AppsError::Unauthorized)));
+        latched_now = latch_after(latched_now, Some(&AppsError::Unauthorized), false);
+        assert!(latched_now);
+        assert!(held_uncertain(
+            Some(&held),
+            "key-00000001",
+            Some(&AppsError::Unauthorized),
+            latched_now
+        ));
         assert!(!latch_after(true, None, true));
         assert!(same_menu_intent(&held, "shift-record", 2, &BTreeMap::new()));
         assert!(!same_menu_intent(
@@ -5135,6 +5558,140 @@ mod menu_form_tests {
             form_fault_line(&offline, false),
             form_fault_line(&offline, true)
         );
+    }
+
+    #[test]
+    fn menu_switch_blocked_while_pending_or_uncertain() {
+        let held = MenuIntent {
+            menu_id: "form-a".to_owned(),
+            version: 1,
+            values: BTreeMap::new(),
+        };
+        assert!(menu_switch_blocked(true, None, "", None, false));
+        assert!(menu_switch_blocked(true, Some(&held), "key-1", None, false));
+        let unknown = AppsError::Unavailable("timed out".to_owned());
+        assert!(menu_switch_blocked(
+            false,
+            Some(&held),
+            "key-1",
+            Some(&unknown),
+            false
+        ));
+        let rejected = AppsError::Invalid("bad entries".to_owned());
+        assert!(menu_switch_blocked(
+            false,
+            Some(&held),
+            "key-1",
+            Some(&rejected),
+            true
+        ));
+        assert!(!menu_switch_blocked(
+            false,
+            Some(&held),
+            "key-1",
+            Some(&rejected),
+            false
+        ));
+        let conflict = AppsError::Conflict("version moved".to_owned());
+        assert!(!menu_switch_blocked(
+            false,
+            Some(&held),
+            "key-1",
+            Some(&conflict),
+            false
+        ));
+        assert!(!menu_switch_blocked(false, None, "", None, false));
+        assert!(!menu_switch_blocked(false, Some(&held), "key-1", None, false));
+        let denied_latched = latch_after(
+            latch_after(false, Some(&unknown), false),
+            Some(&AppsError::Unauthorized),
+            false,
+        );
+        assert!(menu_switch_blocked(
+            false,
+            Some(&held),
+            "key-1",
+            Some(&AppsError::Unauthorized),
+            denied_latched
+        ));
+    }
+
+    #[test]
+    fn seed_preserves_only_latched_matching_held_intent() {
+        let held = MenuIntent {
+            menu_id: "shift-record".to_owned(),
+            version: 2,
+            values: BTreeMap::new(),
+        };
+        let down = AppsError::Unavailable("lost response".to_owned());
+        let mut latched_now = latch_after(false, Some(&down), false);
+        assert!(latched_now);
+        assert!(browse_cleared(Some(&AppsError::Unauthorized)));
+        latched_now = latch_after(latched_now, Some(&AppsError::Unauthorized), false);
+        assert!(latched_now);
+        assert!(seed_preserves_held(
+            Some(&held),
+            "key-00000001",
+            latched_now,
+            "shift-record",
+            2
+        ));
+        assert!(!seed_preserves_held(
+            Some(&held),
+            "key-00000001",
+            latched_now,
+            "shift-record",
+            3
+        ));
+        assert!(!seed_preserves_held(
+            Some(&held),
+            "key-00000001",
+            latched_now,
+            "leave-record",
+            2
+        ));
+        assert!(!seed_preserves_held(
+            Some(&held),
+            "key-00000001",
+            false,
+            "shift-record",
+            2
+        ));
+        assert!(!seed_preserves_held(
+            Some(&held),
+            "",
+            latched_now,
+            "shift-record",
+            2
+        ));
+        assert!(!seed_preserves_held(
+            None,
+            "key-00000001",
+            latched_now,
+            "shift-record",
+            2
+        ));
+        let settled = latch_after(latched_now, None, true);
+        assert!(!settled);
+        assert!(!seed_preserves_held(
+            Some(&held),
+            "key-00000001",
+            settled,
+            "shift-record",
+            2
+        ));
+    }
+
+    #[test]
+    fn settled_receipt_blocks_only_an_unchanged_resubmit() {
+        let submitted = SubmittedMenu {
+            menu_id: "shift-record".to_owned(),
+            company_id: "acme".to_owned(),
+            version: 2,
+            collection: "ext_shift_records".to_owned(),
+        };
+        assert!(menu_done_blocks_submit(Some(&submitted)));
+        assert!(!menu_done_blocks_submit(None));
     }
 }
 
@@ -5393,5 +5950,40 @@ mod comment_tests {
             "Notification archived."
         );
         assert_eq!(notification_state_line(Some(false), None), "Notification updated.");
+    }
+
+    #[test]
+    fn notice_error_field_maps_draft_messages_to_their_field() {
+        assert_eq!(
+            notice_error_field("Write a notice title first."),
+            NoticeErrorField::Title
+        );
+        assert_eq!(
+            notice_error_field("Keep notice titles under 160 characters."),
+            NoticeErrorField::Title
+        );
+        assert_eq!(
+            notice_error_field("Write a notice body first."),
+            NoticeErrorField::Body
+        );
+        assert_eq!(
+            notice_error_field("Keep notice bodies under 5,000 characters."),
+            NoticeErrorField::Body
+        );
+        assert_eq!(
+            notice_error_field(
+                "Broadcast needs a company, branch or department in your work context."
+            ),
+            NoticeErrorField::Form
+        );
+        assert_eq!(notice_error_field(""), NoticeErrorField::Form);
+        assert_eq!(
+            notice_error_field(&notice_draft("", "body").unwrap_err()),
+            NoticeErrorField::Title
+        );
+        assert_eq!(
+            notice_error_field(&notice_draft("title", "").unwrap_err()),
+            NoticeErrorField::Body
+        );
     }
 }

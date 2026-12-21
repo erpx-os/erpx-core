@@ -245,13 +245,19 @@ type Calls = Vec<(String, String, Vec<(String, String)>)>;
 struct RouteRec {
     log: Arc<Mutex<Calls>>,
     body_text: String,
+    status: u16,
 }
 
 impl RouteRec {
     fn new(body_text: &str) -> Self {
+        Self::new_status(body_text, 200)
+    }
+
+    fn new_status(body_text: &str, status: u16) -> Self {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
             body_text: body_text.to_owned(),
+            status,
         }
     }
 
@@ -268,7 +274,7 @@ impl Transport for RouteRec {
             headers.to_vec(),
         ));
         Ok(TransportResponse {
-            status: 200,
+            status: self.status,
             body: self.body_text.clone(),
         })
     }
@@ -285,7 +291,7 @@ impl Transport for RouteRec {
             headers.to_vec(),
         ));
         Ok(TransportResponse {
-            status: 200,
+            status: self.status,
             body: r#"{"data":{"ok":true},"context":{}}"#.to_owned(),
         })
     }
@@ -365,4 +371,72 @@ fn http_list_refunds_reads_snapshot_rows() {
     assert_eq!(list[1].guest_account_id, "ga2");
     let calls = rec.calls();
     assert!(calls[0].1.contains("guest-accounts"), "{}", calls[0].1);
+}
+
+#[test]
+fn http_booking_refund_detail_rejects_counter_and_foreign_rows() {
+    let matching = RouteRec::new(&refund_detail_body());
+    let port = http(matching.clone());
+    let approve = intent(SectionAction::RefundApprove {
+        refund_id: "rf1".to_owned(),
+    });
+    run(port.section_action(&approve)).expect("matching approve");
+    let calls = matching.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].1.contains("view=detail&id=rf1"), "{}", calls[0].1);
+    assert!(calls[1].0.contains(r#""operation":"refund.approve""#), "{}", calls[1].0);
+    assert!(calls[1].0.contains(r#""id":"rf1""#), "{}", calls[1].0);
+    let counter = refund_detail_body()
+        .replace("\"id\":\"rf1\"", "\"id\":\"rf-counter\"")
+        .replace(
+            "\"guestAccountId\":\"ga1\",\"amount\":300",
+            "\"guestAccountId\":\"ga-counter\",\"amount\":300",
+        );
+    assert!(counter.contains("rf-counter") && counter.contains("ga-counter"));
+    let foreign = refund_detail_body().replace(
+        r#"{"id":"rf1","kind":"refund","version":2,"updatedAt":100,"data":{"guestAccountId":"ga1","amount":300,"pocket":"advance","reason":"Guest left early","state":"requested","requestedBy":"u2","approvedBy":""}}"#,
+        r#"{"id":"rf1","kind":"reservation","version":2,"updatedAt":100,"data":{"guestId":"g9","state":"confirmed"}}"#,
+    );
+    assert!(foreign.contains("\"kind\":\"reservation\""));
+    for body in [counter, foreign] {
+        let rec = RouteRec::new(&body);
+        let port = http(rec.clone());
+        let approve = intent(SectionAction::RefundApprove {
+            refund_id: "rf1".to_owned(),
+        });
+        let err = run(port.section_action(&approve)).expect_err("mismatched detail must deny");
+        assert!(matches!(err, PmsError::Unavailable(_)), "{err:?}");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0].1.contains("view=detail&id=rf1"), "{}", calls[0].1);
+    }
+}
+
+#[test]
+fn http_booking_refund_detail_denied_never_posts() {
+    let actions = [
+        intent(SectionAction::RefundApprove {
+            refund_id: "rf1".to_owned(),
+        }),
+        intent(SectionAction::RefundPay {
+            refund_id: "rf1".to_owned(),
+            method: "cash".to_owned(),
+            reference: String::new(),
+            shift_id: "sh1".to_owned(),
+        }),
+    ];
+    for action in actions {
+        let rec = RouteRec::new_status(
+            r#"{"error":{"code":"PMS_FORBIDDEN","message":"denied"}}"#,
+            403,
+        );
+        let port = http(rec.clone());
+        let err = run(port.section_action(&action)).expect_err("denied detail must deny");
+        assert!(matches!(err, PmsError::Forbidden), "{err:?}");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0].1.contains("view=detail&id=rf1"), "{}", calls[0].1);
+    }
 }

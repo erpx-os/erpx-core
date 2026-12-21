@@ -32,12 +32,13 @@ use erpx_pms_product_ui::port::{
 use erpx_pms_product_ui::screens::{
     Pick, account_due_line, active_maintenance, block_row, can_open_shift, can_resume_night,
     can_start_night, night_controls_ready,
-    channel_row, error_line, filter_tasks, find_guest, find_item, find_room, find_shift, find_stay,
+    channel_row, error_line, filter_tasks, find_guest, find_item, find_refund, find_room, find_shift, find_stay,
     folio_due_line, group_blocks, guest_rows, item_counts_line, item_rows, linked_stays, lost_rows,
     money,
     next_intent, next_section_intent, occupancy_line, open_requests, own_open_shift, pace_line,
     pick_account, pick_guest, pick_item, pick_night, pick_reservation, pick_room, pick_shift,
-    pick_stay, pick_task, property_rows, rates_for_type, readiness_line, report_day_row,
+    pick_stay, pick_task, picked_refund, property_rows, rates_for_type, readiness_line,
+    refunds_for_account, report_day_row,
     report_entry_row, request_state_label, reservation_rows, retryable, room_label, room_rows,
     route_account_label, setup_counts_line,
     route_account_options, section_terms_changed, shift_rows, shift_state_label, staff_label,
@@ -1171,6 +1172,38 @@ fn http_list_rooms_request_shape() {
 }
 
 #[test]
+fn http_stale_context_user_dropped_without_valid_replacement() {
+    let body = r#"{"data":{"properties":[],"snapshot":null,"defaultDate":"2026-01-01","readiness":[],"permissions":[],"userId":"u1"},"context":{}}"#;
+    let stale = vec![
+        ("X-ErpX-ConText-User".to_owned(), "stale-user".to_owned()),
+        ("x-ERPX-context-USER".to_owned(), "stale-user-2".to_owned()),
+    ];
+    for replacement in [None, Some(""), Some("üser-1"), Some("user-1")] {
+        let rec = Rec::new(200, body);
+        let mut port =
+            HttpPmsPort::new("http://127.0.0.1:4100", "acme", stale.clone(), rec.clone())
+                .with_context(ctx());
+        if let Some(user) = replacement {
+            port = port.with_context_user(user);
+        }
+        run(port.list_rooms(None)).expect("page");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        let sent: Vec<&str> = calls[0]
+            .2
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-user"))
+            .map(|(_, value)| value.as_str())
+            .collect();
+        if replacement == Some("user-1") {
+            assert_eq!(sent, vec!["user-1"]);
+        } else {
+            assert!(sent.is_empty(), "{replacement:?} transmitted {sent:?}");
+        }
+    }
+}
+
+#[test]
 fn http_list_rooms_parse_page() {
     let rec = Rec::new(
         200,
@@ -1400,6 +1433,81 @@ fn http_validation_errors_stay_local() {
         PmsError::Invalid("invalid page cursor".to_owned())
     );
     assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_window_switch_replaces_company_scope() {
+    let second = Context::new("co2", "asg2", 11, 5, None, Some("ops".to_owned()))
+        .expect("second context");
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"properties":[],"snapshot":null,"defaultDate":"2026-01-01","readiness":[],"permissions":[],"userId":"u1"},"context":{}}"#,
+    );
+    let port = HttpPmsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("x-erpx-context-company".to_owned(), "co1".to_owned()),
+            (
+                "X-ERPX-CONTEXT-ASSIGNMENT".to_owned(),
+                "asg1".to_owned(),
+            ),
+            ("x-erpx-workspace-branch".to_owned(), "bkk".to_owned()),
+            (
+                "x-erpx-workspace-department".to_owned(),
+                "front-office".to_owned(),
+            ),
+        ],
+        rec.clone(),
+    )
+    .with_context(ctx());
+    let page = run(port.list_rooms(None)).expect("first page");
+    assert!(page.items.is_empty());
+    let port = port.with_context(second);
+    let page = run(port.list_rooms(None)).expect("second page");
+    assert!(page.items.is_empty());
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms/rooms"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(
+        header(&calls[0].2, "x-erpx-context-assignment"),
+        Some("asg1")
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-branch"), Some("bkk"));
+    assert_eq!(header(&calls[0].2, "x-erpx-workspace-department"), None);
+    assert_eq!(calls[1].1, calls[0].1);
+    assert_eq!(header(&calls[1].2, "x-erpx-context-company"), Some("co2"));
+    assert_eq!(
+        header(&calls[1].2, "x-erpx-context-assignment"),
+        Some("asg2")
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-context-revision"), Some("11"));
+    assert_eq!(
+        header(&calls[1].2, "x-erpx-context-assignment-version"),
+        Some("5")
+    );
+    assert_eq!(header(&calls[1].2, "x-erpx-workspace-branch"), None);
+    assert_eq!(
+        header(&calls[1].2, "x-erpx-workspace-department"),
+        Some("ops")
+    );
+    assert!(Context::new("co2", "asg2", 11, 0, None, None).is_none());
+    assert!(
+        Context::new(
+            "co2",
+            "asg2",
+            11,
+            5,
+            Some("Bad Branch".to_owned()),
+            None,
+        )
+        .is_none()
+    );
+    assert!(Context::new("co2", "asg2", 9_007_199_254_740_992, 5, None, None).is_none());
 }
 
 fn board(records: &str, meta: &str) -> String {
@@ -1963,20 +2071,35 @@ fn css_uses_horizon_pulse_tokens() {
     ] {
         assert!(css.contains(token), "missing token {token}");
     }
-    for hex in [
-        "#17202b", "#62748a", "#d8e0ea", "#e6ecf2", "#b9cbdf", "#1d5fb8", "#b3261e",
-        "#137333", "#eef4fc",
+    for (token, value) in [
+        ("--ui-ink-strong", "#17202b"),
+        ("--ui-muted", "#62748a"),
+        ("--ui-line", "#d8e0ea"),
+        ("--ui-line", "#e6ecf2"),
+        ("--ui-line-strong", "#b9cbdf"),
+        ("--ui-brand", "#1d5fb8"),
+        ("--ui-red", "#b3261e"),
+        ("--ui-green", "#137333"),
+        ("--ui-brand-soft", "#eef4fc"),
     ] {
-        assert!(css.contains("var(--ui-"), "hex {hex} has no token context");
-        assert!(!css.contains(&format!(":{hex}")), "bare hex {hex} after colon");
-        assert!(!css.contains(&format!(" {hex}")), "bare hex {hex} after space");
+        assert!(
+            css.contains(&format!("var({token},{value})")),
+            "token {token} value {value} missing"
+        );
+        assert!(!css.contains(&format!(":{value}")), "bare hex {value} after colon");
+        assert!(!css.contains(&format!(" {value}")), "bare hex {value} after space");
     }
     assert!(!css.contains("cursor:pointer}\n.pms-tile"), "tile must not look clickable");
     assert!(!css.contains(".pms-tile{cursor"), "tile must not look clickable");
-    assert!(
-        css.contains(".pms-tile{text-align:left;background:var(--ui-card,#fff);border:1px solid var(--ui-line,#d8e0ea);border-radius:var(--ui-radius-lg,12px);padding:16px}"),
-        "tile rule shape changed"
-    );
+    let tile = css
+        .split(".pms-tile{")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .expect("tile rule missing");
+    for token in ["var(--ui-card", "var(--ui-line", "var(--ui-radius-lg"] {
+        assert!(tile.contains(token), "tile rule missing token {token}: {tile}");
+    }
+    assert!(!tile.contains("cursor"), "tile must not look clickable: {tile}");
 }
 
 #[test]
@@ -3196,6 +3319,37 @@ fn cashier_rows_and_pick_use_page_facts() {
     assert_eq!(pick_shift(&page, "gone"), Pick::Missing("gone".to_owned()));
     assert!(find_shift(&page, "sh1").is_some());
     assert!(find_shift(&page, "gone").is_none());
+}
+
+#[test]
+fn cashier_stale_scope_pick_never_resolves_other_scope_shift() {
+    let here = cashier_page(
+        vec![cashier_shift("sh1", "u1", "open")],
+        vec!["pms.cashier".to_owned()],
+        "u1",
+    );
+    let there = cashier_page(
+        vec![cashier_shift("sh9", "u2", "closed")],
+        vec!["pms.cashier".to_owned()],
+        "u1",
+    );
+    assert_eq!(pick_shift(&here, "sh1"), Pick::Show("sh1".to_owned()));
+    assert_eq!(pick_shift(&there, "sh1"), Pick::Missing("sh1".to_owned()));
+    assert_eq!(pick_shift(&there, "sh9"), Pick::Show("sh9".to_owned()));
+    assert!(find_shift(&there, "sh1").is_none());
+    assert!(shift_rows(&there).iter().all(|row| row.id == "sh9"));
+    let mock = Mock::sample();
+    let live = run(mock.get_shift("sh1")).expect("shift");
+    let fetched_stale: (Option<String>, Result<Option<Shift>, PmsError>) =
+        (Some("sh1".to_owned()), Ok(live));
+    assert!(fresh_record(Some("sh9"), Some(&fetched_stale)).is_none());
+    assert!(fresh_record(Some("sh1"), Some(&fetched_stale)).is_some());
+    assert!(fresh_record(None, Some(&fetched_stale)).is_none());
+    let fetched_missing = (Some("sh9".to_owned()), Ok::<Option<Shift>, PmsError>(None));
+    assert!(matches!(
+        fresh_record(Some("sh9"), Some(&fetched_missing)),
+        Some(Ok(None))
+    ));
 }
 
 #[test]
@@ -5614,9 +5768,11 @@ fn rendered_inventory_rows() {
 use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 use dioxus::prelude::{Element, VirtualDom};
 use erpx_pms_product_ui::screens::{
-    Cashier, DocumentRecord, GuestAccounts, Guests, Housekeeping, Inventory, NightAudit, PmsHome,
-    Reports, ReservationRecord, Reservations, RoomList, RoomRecord, Settings, StayList,
-    StayRecord, Today, night_scope_key, picked_night, picked_record, record_fresh,
+    Cashier, DocumentRecord, FRONT_CUSTOMIZE_DENIED_TEXT, FRONT_ERP_DENIED_TEXT,
+    FrontAccess as FrontScreen, FrontCompanyChoice, GuestAccounts, Guests, Housekeeping,
+    Inventory, NightAudit, PmsHome, PmsRefundRecord, Reports, ReservationRecord, Reservations,
+    RoomList, RoomRecord, Settings, StayList, StayRecord, Today, authorized_front_companies,
+    fresh_record, night_scope_key, picked_night, picked_record, record_fresh,
 };
 
 #[derive(Clone)]
@@ -5874,6 +6030,117 @@ fn rendered_cashier_shifts() {
     assert!(text.contains("Cashier shifts"), "title missing:\n{text}");
     assert!(text.contains("Morning shift"), "shift row missing:\n{text}");
     assert!(text.contains("125.00 THB"), "shift cash missing:\n{text}");
+}
+
+#[test]
+fn rendered_cashier_shifts_stay_in_bound_scope() {
+    let mut other = Mock::sample();
+    other.shifts[0].name = "Northstar till".to_owned();
+    let text = screen_text(Cashier, other);
+    assert!(text.contains("Northstar till"), "bound shift missing:\n{text}");
+    assert!(!text.contains("Morning shift"), "other scope leaked:\n{text}");
+}
+
+#[derive(Clone)]
+struct FrontProps {
+    choices: Vec<FrontCompanyChoice>,
+    remembered: Option<String>,
+    locations: Vec<String>,
+    choose: bool,
+    fail: Option<PmsError>,
+}
+
+fn front_root(props: FrontProps) -> Element {
+    FrontScreen(
+        props.choices,
+        props.remembered,
+        props.locations,
+        props.choose,
+        props.fail,
+    )
+}
+
+fn front_text(
+    choices: Vec<FrontCompanyChoice>,
+    remembered: Option<String>,
+    choose: bool,
+    fail: Option<PmsError>,
+) -> String {
+    render_text(VirtualDom::new_with_props(
+        front_root,
+        FrontProps {
+            choices,
+            remembered,
+            locations: vec!["branches/main".to_owned()],
+            choose,
+            fail,
+        },
+    ))
+}
+
+fn front_choice(id: &str, label: &str, slug: &str) -> FrontCompanyChoice {
+    FrontCompanyChoice {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        holding: "acme".to_owned(),
+        slug: slug.to_owned(),
+    }
+}
+
+#[test]
+fn rendered_front_access_choose_picker_and_error_never_redirect() {
+    let all = vec![
+        front_choice("company:acme:north", "North", "north"),
+        front_choice("company:acme:south", "South", "south"),
+    ];
+    let scoped = authorized_front_companies(
+        &all,
+        &[
+            "company:acme:north".to_owned(),
+            "company:acme:south".to_owned(),
+        ],
+    );
+    let picked = front_text(
+        scoped.clone(),
+        Some("/acme/north/branches/main/".to_owned()),
+        true,
+        None,
+    );
+    assert!(picked.contains("North"), "choose picker north missing:\n{picked}");
+    assert!(picked.contains("South"), "choose picker south missing:\n{picked}");
+    assert!(picked.contains("/acme/north"), "north href missing:\n{picked}");
+    assert!(picked.contains("/acme/south"), "south href missing:\n{picked}");
+    assert!(
+        picked.contains(FRONT_CUSTOMIZE_DENIED_TEXT),
+        "customize denial missing:\n{picked}"
+    );
+    assert!(
+        picked.contains(FRONT_ERP_DENIED_TEXT),
+        "erp denial missing:\n{picked}"
+    );
+    assert!(
+        !picked.contains("Continue to"),
+        "choose must not redirect:\n{picked}"
+    );
+    let failed = front_text(
+        scoped,
+        Some("/acme/north/branches/main/".to_owned()),
+        false,
+        Some(PmsError::Forbidden),
+    );
+    assert!(failed.contains("Access denied"), "error block missing:\n{failed}");
+    assert!(
+        !failed.contains("Continue to"),
+        "error must not redirect:\n{failed}"
+    );
+    assert!(
+        !failed.contains("/acme/north/branches/main/"),
+        "error leaked remembered workspace:\n{failed}"
+    );
+    assert!(
+        !failed.contains("North"),
+        "error leaked picker label:\n{failed}"
+    );
 }
 
 #[test]
@@ -6209,6 +6476,23 @@ fn http_get_document_and_postings_parse() {
     );
 }
 
+#[test]
+fn http_get_document_foreign_reply_denied() {
+    let foreign = document_body().replace(r#""id":"doc1""#, r#""id":"doc-other""#);
+    let rec = Rec::new(200, &foreign);
+    let port = http(rec.clone());
+    assert_eq!(
+        unavailable(run(port.get_document("doc1"))),
+        PmsError::Unavailable("mismatched document id in PMS response".to_owned())
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pms/native-documents/document?id=doc1"
+    );
+}
+
 struct Bare;
 
 impl PmsPort for Bare {
@@ -6343,6 +6627,47 @@ fn rendered_document_record_detail() {
     assert!(text.contains("finance-1"), "finance link missing:\n{text}");
     assert!(text.contains("journal-1"), "posting missing:\n{text}");
     assert!(text.contains("Related postings"), "postings missing:\n{text}");
+}
+
+#[test]
+fn rendered_document_record_bill_foreign_and_empty_navigation() {
+    let snapshot = r##"{"property":{"name":"Harbor Suites","currency":"THB"},"guest":{"name":"Ben","email":"ben@example.test"},"guestAccount":{"name":"Ben — room 202","due":1800},"amount":5900,"businessDate":"2026-01-02","entries":[{"id":"e-room","data":{"date":"2026-01-02","description":"Room night","kind":"charge","guestAccountId":"ga1","net":4600,"service":500,"tax":800,"total":5900}},{"id":"e-card","data":{"date":"2026-01-02","description":"Card payment","kind":"payment","guestAccountId":"ga1","net":5900,"service":0,"tax":0,"total":5900}}]}"##;
+    let mut mock = Mock::sample();
+    mock.document = Some(Document {
+        id: "doc1".to_owned(),
+        property_id: "prop1".to_owned(),
+        guest_account_id: "ga1".to_owned(),
+        kind: "invoice".to_owned(),
+        finance_id: Some("finance-1".to_owned()),
+        snapshot_json: snapshot.to_owned(),
+        created_at: 1_767_225_600_000,
+    });
+    let text = record_text(DocumentRecord, mock, "doc1");
+    assert!(text.contains("Invoice / expense summary"), "title missing:\n{text}");
+    assert!(text.contains("Harbor Suites"), "property missing:\n{text}");
+    assert!(text.contains("Ben"), "guest missing:\n{text}");
+    assert!(text.contains("ben@example.test"), "contact missing:\n{text}");
+    assert!(text.contains("Ben — room 202"), "account missing:\n{text}");
+    assert!(text.contains("59.00 THB"), "total missing:\n{text}");
+    assert!(text.contains("18.00 THB"), "due missing:\n{text}");
+    assert!(text.contains("Room night"), "charge entry missing:\n{text}");
+    assert!(text.contains("Net 46.00 THB"), "net missing:\n{text}");
+    assert!(text.contains("Service 5.00 THB"), "service missing:\n{text}");
+    assert!(text.contains("Tax 8.00 THB"), "tax missing:\n{text}");
+    assert!(!text.contains("Card payment"), "payment leaked into invoice:\n{text}");
+    let foreign = record_text(DocumentRecord, Mock::sample(), "doc-other");
+    assert!(foreign.contains("Document not found"), "foreign not denied:\n{foreign}");
+    assert!(
+        foreign.contains("another workspace"),
+        "foreign reason missing:\n{foreign}"
+    );
+    assert!(!foreign.contains("finance-1"), "foreign leak:\n{foreign}");
+    assert!(!foreign.contains("journal-1"), "foreign posting leak:\n{foreign}");
+    let mut denied = Mock::sample();
+    denied.fail = Some(PmsError::Forbidden);
+    let empty = record_text(DocumentRecord, denied, "");
+    assert!(empty.contains("Document not found"), "empty id not cleared:\n{empty}");
+    assert!(!empty.contains("Access denied"), "empty id fetched:\n{empty}");
 }
 
 fn full_accounts() -> Vec<(String, String)> {
@@ -7825,4 +8150,101 @@ fn rendered_housekeeping_rooms_forbidden() {
     assert!(!text.contains("Clear do-not-disturb"), "dnd must stay closed:\n{text}");
     assert!(!text.contains("Looks occupied"), "observe must stay closed:\n{text}");
     assert!(!text.contains("Looks vacant"), "observe must stay closed:\n{text}");
+}
+
+#[test]
+fn http_refund_record_detail_retrieval_isolates_accounts() {
+    let body = r#"{"data":{"properties":[],"snapshot":{"property":{"id":"prop1","companyId":"co1","branchId":"b1","name":"Hotel","businessDate":"2026-01-01","state":"open","version":1,"config":{"currency":"THB"}},"records":[{"id":"ga1","kind":"guest_account","version":3,"updatedAt":100,"data":{"name":"Ada bill","guestId":"g1","reservationId":"res1","state":"open","due":1500,"advance":500,"deposit":200}},{"id":"rf1","kind":"refund","version":2,"updatedAt":100,"data":{"guestAccountId":"ga1","amount":300,"pocket":"advance","reason":"Guest left early","state":"requested","requestedBy":"u2","approvedBy":""}},{"id":"rf2","kind":"refund","version":2,"updatedAt":100,"data":{"guestAccountId":"ga2","amount":100,"pocket":"deposit","reason":"Other bill","state":"approved","requestedBy":"u2","approvedBy":"u3"}},{"id":"rf1","kind":"refund","version":3,"updatedAt":101,"data":{"guestAccountId":"ga2","amount":999,"pocket":"deposit","reason":"Duplicate row","state":"paid","requestedBy":"u9","approvedBy":"u8"}},{"id":"rf3","kind":"refund","version":2,"updatedAt":102,"data":{"guestAccountId":"ga1","amount":150,"pocket":"advance","reason":"Second on same bill","state":"rejected","requestedBy":"u2","approvedBy":"u3"}}]},"defaultDate":"2026-01-01","permissions":["pms.cashier","pms.approve"],"userId":"u1"},"context":{}}"#;
+    let rec = Rec::new(200, body);
+    let port = http(rec.clone());
+    let refunds = run(port.list_refunds()).expect("refund read");
+    assert_eq!(refunds.len(), 4);
+    assert_eq!(
+        refunds.iter().filter(|refund| refund.id == "rf1").count(),
+        2
+    );
+    let detail = |want: &str| {
+        if want.is_empty() {
+            return None;
+        }
+        let list = run(port.list_refunds()).expect("refund read");
+        picked_refund(want, find_refund(&list, want)).cloned()
+    };
+    let first = detail("rf1").expect("rf1 detail");
+    assert_eq!(first.guest_account_id, "ga1");
+    assert_eq!(first.amount_minor, 300);
+    assert_eq!(first.pocket, "advance");
+    assert_eq!(first.state, "requested");
+    assert_eq!(first.requested_by, "u2");
+    assert_eq!(first.approved_by, "");
+    let other = detail("rf2").expect("rf2 detail");
+    assert_eq!(other.guest_account_id, "ga2");
+    assert_eq!(other.amount_minor, 100);
+    assert_eq!(other.pocket, "deposit");
+    assert_eq!(other.state, "approved");
+    let calls_before_empty = rec.calls().len();
+    assert!(detail("").is_none());
+    assert_eq!(rec.calls().len(), calls_before_empty);
+    assert_eq!(calls_before_empty, 3);
+    assert!(detail("rf9").is_none());
+    assert!(detail("RF1").is_none());
+    let account_ids = |account_id: &str| {
+        refunds_for_account(&refunds, account_id)
+            .iter()
+            .map(|refund| refund.id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        account_ids("ga1"),
+        vec!["rf1".to_owned(), "rf3".to_owned()]
+    );
+    assert_eq!(
+        account_ids("ga2"),
+        vec!["rf2".to_owned(), "rf1".to_owned()]
+    );
+    assert!(account_ids("ga9").is_empty());
+    assert_ne!(other.guest_account_id, first.guest_account_id);
+    assert!(
+        rec.calls()
+            .iter()
+            .all(|call| call.0 == "GET" && call.1.contains("guest-accounts"))
+    );
+    let render = |id: &str| {
+        render_text(VirtualDom::new_with_props(
+            root_record,
+            RecordProps {
+                port: Arc::new(http(rec.clone())),
+                slug: "acme".to_owned(),
+                id: id.to_owned(),
+                screen: PmsRefundRecord,
+            },
+        ))
+    };
+    let text = render("rf1");
+    assert!(text.contains("Requested"), "state missing:\n{text}");
+    assert!(text.contains("advance"), "pocket missing:\n{text}");
+    assert!(text.contains("3.00"), "amount missing:\n{text}");
+    assert!(text.contains("ga1"), "account missing:\n{text}");
+    assert!(text.contains("Guest left early"), "reason missing:\n{text}");
+    assert!(!text.contains("9.99"), "duplicate amount leaked:\n{text}");
+    assert!(
+        !text.contains("Duplicate row"),
+        "duplicate reason leaked:\n{text}"
+    );
+    let missing = render("rf9");
+    assert!(
+        missing.contains("Refund not found"),
+        "foreign refund not denied:\n{missing}"
+    );
+    assert!(
+        !missing.contains("Guest left early") && !missing.contains("Other bill"),
+        "foreign refund leaked:\n{missing}"
+    );
+    let calls_before_render_empty = rec.calls().len();
+    let empty = render("");
+    assert!(
+        empty.contains("Refund not found"),
+        "empty id not cleared:\n{empty}"
+    );
+    assert_eq!(rec.calls().len(), calls_before_render_empty);
 }

@@ -89,6 +89,29 @@ pub fn candidate_view<'a>(
     }
 }
 
+pub fn candidate_privacy_view<'a>(
+    pending: bool,
+    value: Option<&'a Result<Option<CandidatePrivacy>, RecruitError>>,
+    want: Option<&str>,
+) -> View<'a, Option<CandidatePrivacy>> {
+    if pending {
+        return View::Wait;
+    }
+    match view(value) {
+        View::Ready(option) => {
+            let stale = option
+                .as_ref()
+                .is_some_and(|privacy| want != Some(privacy.id.as_str()));
+            if stale {
+                View::Wait
+            } else {
+                View::Ready(option)
+            }
+        }
+        other => other,
+    }
+}
+
 pub fn application_view<'a>(
     pending: bool,
     value: Option<&'a Result<Option<ApplicationDetail>, RecruitError>>,
@@ -110,6 +133,56 @@ pub fn application_view<'a>(
         }
         other => other,
     }
+}
+
+pub fn hire_workspace_view<'a>(
+    pending: bool,
+    value: Option<&'a Result<Option<HireWorkspace>, RecruitError>>,
+    want: Option<&str>,
+) -> View<'a, Option<HireWorkspace>> {
+    if pending {
+        return View::Wait;
+    }
+    match view(value) {
+        View::Ready(option) => {
+            let stale = option
+                .as_ref()
+                .is_some_and(|workspace| want != Some(workspace.handoff.id.as_str()));
+            if stale {
+                View::Wait
+            } else {
+                View::Ready(option)
+            }
+        }
+        other => other,
+    }
+}
+
+pub fn requisition_view<'a>(
+    pending: bool,
+    value: Option<&'a Result<Option<Requisition>, RecruitError>>,
+    want: Option<&str>,
+) -> View<'a, Option<Requisition>> {
+    if pending {
+        return View::Wait;
+    }
+    match view(value) {
+        View::Ready(option) => {
+            let stale = option
+                .as_ref()
+                .is_some_and(|req| want != Some(req.id.as_str()));
+            if stale {
+                View::Wait
+            } else {
+                View::Ready(option)
+            }
+        }
+        other => other,
+    }
+}
+
+pub fn embedded_handoff_denied(error: Option<&RecruitError>) -> bool {
+    matches!(error, Some(RecruitError::Forbidden))
 }
 
 pub fn error_line(error: &RecruitError) -> String {
@@ -144,6 +217,60 @@ pub fn conflict_blocked(error: Option<&RecruitError>) -> bool {
 
 pub fn held_without_error(held: bool, error: Option<&RecruitError>) -> bool {
     held && error.is_none()
+}
+
+pub fn hide_pending<T>(pending: bool, value: Option<T>) -> Option<T> {
+    if pending { None } else { value }
+}
+
+pub fn offer_saved_for(
+    detail: Option<&ApplicationDetail>,
+    draft: Option<&OfferCreateDraft>,
+    receipt: &OfferReceipt,
+) -> Option<OfferReceipt> {
+    let detail = detail?;
+    let draft = draft?;
+    (draft.application_id == detail.application.id
+        && receipt.id == format!("talent-offer-{}", draft.key))
+        .then(|| receipt.clone())
+}
+
+pub fn offer_error_for(
+    detail: Option<&ApplicationDetail>,
+    draft: Option<&OfferCreateDraft>,
+    error: &RecruitError,
+) -> Option<RecruitError> {
+    let detail = detail?;
+    let draft = draft?;
+    (draft.application_id == detail.application.id).then(|| error.clone())
+}
+
+pub fn offer_change_saved_for(
+    detail: Option<&ApplicationDetail>,
+    draft: Option<&OfferChangeDraft>,
+    receipt: &OfferReceipt,
+) -> Option<OfferReceipt> {
+    let detail = detail?;
+    let draft = draft?;
+    let current = detail
+        .offer
+        .as_ref()
+        .is_some_and(|offer| draft.offer_id == offer.id);
+    (current && receipt.id == draft.offer_id).then(|| receipt.clone())
+}
+
+pub fn offer_change_error_for(
+    detail: Option<&ApplicationDetail>,
+    draft: Option<&OfferChangeDraft>,
+    error: &RecruitError,
+) -> Option<RecruitError> {
+    let detail = detail?;
+    let draft = draft?;
+    let current = detail
+        .offer
+        .as_ref()
+        .is_some_and(|offer| draft.offer_id == offer.id);
+    current.then(|| error.clone())
 }
 
 pub fn requisition_row(req: &Requisition) -> Row {
@@ -783,6 +910,38 @@ pub fn privacy_ok(reason: &str) -> bool {
     (8..=2000).contains(&reason.trim().chars().count())
 }
 
+fn civil_from_days(days_in: i64) -> (i64, i64, i64) {
+    let shifted = days_in + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let doe = shifted - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+pub fn privacy_time_label(ms: i64) -> String {
+    if ms < 0 {
+        return ms.to_string();
+    }
+    let days = ms.div_euclid(86_400_000);
+    let rest = ms.rem_euclid(86_400_000);
+    let (year, month, day) = civil_from_days(days);
+    if !(1970..=9999).contains(&year) {
+        return ms.to_string();
+    }
+    let hour = rest / 3_600_000;
+    let minute = (rest % 3_600_000) / 60_000;
+    let second = (rest % 60_000) / 1_000;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{:03}Z",
+        rest % 1_000
+    )
+}
+
 pub fn privacy_event_line(event: &PrivacyEvent) -> String {
     let label = match privacy_action_of(&event.action) {
         Some(action) => privacy_action_label(action).to_owned(),
@@ -791,7 +950,9 @@ pub fn privacy_event_line(event: &PrivacyEvent) -> String {
     };
     format!(
         "Revision {} · {} · {}",
-        event.candidate_version, label, event.created_at
+        event.candidate_version,
+        label,
+        privacy_time_label(event.created_at)
     )
 }
 
@@ -822,6 +983,14 @@ pub fn handoff_line(handoff: &HireHandoff) -> String {
         handoff.source_offer_version,
         handoff_status_label(&handoff.status)
     )
+}
+
+pub fn application_handoff_id(detail: &ApplicationDetail) -> Option<&str> {
+    detail
+        .handoff
+        .as_ref()
+        .map(|handoff| handoff.id.as_str())
+        .filter(|id| !id.trim().is_empty())
 }
 
 pub fn hire_handoff_consumed_label(consumed: bool) -> &'static str {
@@ -984,6 +1153,25 @@ pub fn candidate_row(candidate: &Candidate) -> Row {
 
 pub fn candidate_rows(candidates: &[Candidate]) -> Vec<Row> {
     candidates.iter().map(candidate_row).collect()
+}
+
+pub fn home_application_candidate(app: &Application) -> String {
+    if app.candidate == ERASED_CANDIDATE_LABEL {
+        return ERASED_CANDIDATE_LABEL.to_owned();
+    }
+    app.candidate.clone()
+}
+
+pub fn home_application_rows(page: &ApplicationPage) -> Vec<Row> {
+    page.items
+        .iter()
+        .map(|app| Row {
+            id: app.id.clone(),
+            title: app.title.clone(),
+            sub: home_application_candidate(app),
+            amount: stage_label(&app.state),
+        })
+        .collect()
 }
 
 pub fn can_manage_offer_documents(
@@ -1856,6 +2044,19 @@ fn candidate_detail(candidate: &Candidate) -> Element {
     }
 }
 
+fn home_application_detail(app: &Application) -> Element {
+    rsx! {
+        dl { class: "rec-fields",
+            div { class: "rec-field", dt { "Job title" } dd { "{app.title}" } }
+            div { class: "rec-field", dt { "Candidate" } dd { "{home_application_candidate(app)}" } }
+            div { class: "rec-field", dt { "Stage" } dd { "{stage_label(&app.state)}" } }
+            if let Some(step) = next_step(&app.state) {
+                div { class: "rec-field", dt { "Next step" } dd { "{step}" } }
+            }
+        }
+    }
+}
+
 fn candidate_privacy_detail(view: &CandidatePrivacy) -> Element {
     rsx! {
         if view.status == "erased" {
@@ -1920,6 +2121,7 @@ fn privacy_change_view(
     action: Option<PrivacyAction>,
     reason: &str,
     saving: bool,
+    uncertain: bool,
     saved: Option<&PrivacyReceipt>,
     error: Option<&RecruitError>,
     h: PrivacyChangeHandlers,
@@ -1996,8 +2198,15 @@ fn privacy_change_view(
                         "Privacy decision"
                     }
                 }
-                if saving {
+                if saving && !uncertain {
                     span { class: "rec-muted", role: "status", "Saving…" }
+                }
+                if uncertain {
+                    button {
+                        class: "rec-btn rec-btn-ghost",
+                        onclick: move |_| h.retry.call(()),
+                        "Retry submitted privacy action"
+                    }
                 }
             }
         }
@@ -2112,6 +2321,14 @@ fn application_change_view(
         };
     }
     let ready_ok = action.is_some_and(|act| change_ok(act, reason, owner, &detail.owners));
+    let reason_bad = action.is_some()
+        && !reason.trim().is_empty()
+        && !(3..=3000).contains(&reason.trim().chars().count());
+    let reason_by = if reason_bad {
+        "rec-change-reason-hint rec-change-reason-error"
+    } else {
+        "rec-change-reason-hint"
+    };
     rsx! {
         div { class: "rec-actions",
             h3 { class: "rec-h3", "Change application" }
@@ -2161,8 +2378,14 @@ fn application_change_view(
                             r#type: "text",
                             placeholder: "Why is this change being made?",
                             value: "{reason}",
+                            aria_invalid: if reason_bad { "true" } else { "false" },
+                            aria_describedby: "{reason_by}",
                             disabled: saving,
                             oninput: move |event| h.reason.call(event.value()),
+                        }
+                        p { id: "rec-change-reason-hint", class: "rec-muted", "A reason of 3 to 3,000 characters is required." }
+                        if reason_bad {
+                            p { id: "rec-change-reason-error", class: "rec-error", role: "alert", "Use 3 to 3,000 characters." }
                         }
                     }
                 }
@@ -3283,9 +3506,68 @@ fn not_found(title: &str) -> Element {
     }
 }
 
+#[derive(Clone)]
+struct RecPort(Arc<dyn RecruitPort>);
+
+impl PartialEq for RecPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) && self.0.scope_stamp() == other.0.scope_stamp()
+    }
+}
+
+pub fn flight_stamp(port: &Arc<dyn RecruitPort>) -> String {
+    let ptr = Arc::as_ptr(port) as *const () as usize;
+    format!("{ptr:x}\u{1f}{}", port.scope_stamp())
+}
+
+pub fn stamp_guard<T>(
+    started: &str,
+    now: &str,
+    outcome: Result<T, RecruitError>,
+) -> Result<T, RecruitError> {
+    if started != now {
+        Err(RecruitError::Unavailable(
+            "This result belongs to a previous selection. Reload to continue.".into(),
+        ))
+    } else {
+        outcome
+    }
+}
+
+pub fn scope_key(holding_slug: &str, port: &Arc<dyn RecruitPort>) -> String {
+    format!("{holding_slug}\u{1f}{}", flight_stamp(port))
+}
+
 #[allow(non_snake_case)]
 #[allow(non_snake_case)]
 pub fn DocumentSection(
+    port: Arc<dyn RecruitPort>,
+    kind: DocumentKind,
+    target_id: String,
+    expected_version: i64,
+    editable: bool,
+    visible: bool,
+) -> Element {
+    let scope = format!("{}\u{1f}{kind:?}\u{1f}{target_id}", scope_key("", &port));
+    rsx! {
+        DocumentSectionBodyView { key: "{scope}", port: RecPort(port), kind: kind, target_id: target_id, expected_version: expected_version, editable: editable, visible: visible }
+    }
+}
+
+#[component]
+fn DocumentSectionBodyView(
+    port: RecPort,
+    kind: DocumentKind,
+    target_id: String,
+    expected_version: i64,
+    editable: bool,
+    visible: bool,
+) -> Element {
+    document_section_body(port.0, kind, target_id, expected_version, editable, visible)
+}
+
+#[allow(non_snake_case)]
+fn document_section_body(
     port: Arc<dyn RecruitPort>,
     kind: DocumentKind,
     target_id: String,
@@ -3324,6 +3606,7 @@ pub fn DocumentSection(
         let p = list_port.clone();
         let target = want_target.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let purpose = if is_candidate {
                 let picked = purpose_pick.read().clone();
                 if CANDIDATE_DOCUMENT_LABELS
@@ -3343,14 +3626,14 @@ pub fn DocumentSection(
             {
                 return Ok(None);
             }
-            let page = if is_candidate {
+            let outcome = if is_candidate {
                 p.list_candidate_documents(target.trim(), &purpose, expected_version)
-                    .await?
+                    .await
             } else {
                 p.list_offer_documents(target.trim(), expected_version)
-                    .await?
+                    .await
             };
-            Ok(Some(page))
+            stamp_guard(&stamp, &flight_stamp(&p), outcome.map(Some))
         }
     });
     let mut doc_picked = use_signal(|| None::<dioxus::html::FileData>);
@@ -3360,11 +3643,13 @@ pub fn DocumentSection(
     let doc_available = use_resource(move || {
         let p = available_port.clone();
         async move {
-            if editable {
+            let stamp = flight_stamp(&p);
+            let outcome = if editable {
                 p.document_upload_available().await
             } else {
                 Ok(false)
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let doc_pick_read = use_resource(move || {
@@ -3399,8 +3684,9 @@ pub fn DocumentSection(
     let doc_add = use_resource(move || {
         let p = add_port.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let current = doc_add_draft.read().clone();
-            match current {
+            let outcome = match current {
                 Some(want) => {
                     let page = if is_candidate {
                         p.add_candidate_document(
@@ -3410,7 +3696,7 @@ pub fn DocumentSection(
                             want.expected_version,
                             &want.key,
                         )
-                        .await?
+                        .await
                     } else {
                         p.add_offer_document(
                             &want.file,
@@ -3418,20 +3704,22 @@ pub fn DocumentSection(
                             want.expected_version,
                             &want.key,
                         )
-                        .await?
+                        .await
                     };
-                    Ok(Some(page))
+                    page.map(Some)
                 }
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let bind_port = port.clone();
     let doc_bind = use_resource(move || {
         let p = bind_port.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let current = doc_bind_draft.read().clone();
-            match current {
+            let outcome = match current {
                 Some(want) => {
                     let page = if is_candidate {
                         p.bind_candidate_documents(
@@ -3441,7 +3729,7 @@ pub fn DocumentSection(
                             want.expected_version,
                             &want.key,
                         )
-                        .await?
+                        .await
                     } else {
                         p.bind_offer_documents(
                             &want.set_id,
@@ -3449,24 +3737,32 @@ pub fn DocumentSection(
                             want.expected_version,
                             &want.key,
                         )
-                        .await?
+                        .await
                     };
-                    Ok(Some(page))
+                    page.map(Some)
                 }
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
+    let docs_pending = *docs.state().read() == UseResourceState::Pending;
     let got_docs = docs.read();
-    let docs_page = match view((*got_docs).as_ref()) {
-        View::Ready(Some(page)) => Some(page.clone()),
-        _ => None,
-    };
-    let docs_error = match view((*got_docs).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
-    let docs_waiting = visible && (*got_docs).is_none() && docs_page.is_none();
+    let docs_page = hide_pending(
+        docs_pending,
+        match view((*got_docs).as_ref()) {
+            View::Ready(Some(page)) => Some(page.clone()),
+            _ => None,
+        },
+    );
+    let docs_error = hide_pending(
+        docs_pending,
+        match view((*got_docs).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        },
+    );
+    let docs_waiting = visible && (docs_pending || (*got_docs).is_none()) && docs_page.is_none();
     let retry_docs = Callback::new(move |_: ()| {
         let mut d = docs;
         d.restart();
@@ -3481,24 +3777,38 @@ pub fn DocumentSection(
         Some(Err(message)) => Some(message.clone()),
         _ => None,
     };
+    let add_pending = *doc_add.state().read() == UseResourceState::Pending;
     let got_add = doc_add.read();
-    let add_saved = match view((*got_add).as_ref()) {
-        View::Ready(Some(page)) => Some(page.clone()),
-        _ => None,
-    };
-    let add_error = match view((*got_add).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
+    let add_saved = hide_pending(
+        add_pending,
+        match view((*got_add).as_ref()) {
+            View::Ready(Some(page)) => Some(page.clone()),
+            _ => None,
+        },
+    );
+    let add_error = hide_pending(
+        add_pending,
+        match view((*got_add).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        },
+    );
+    let bind_pending = *doc_bind.state().read() == UseResourceState::Pending;
     let got_bind = doc_bind.read();
-    let bind_saved = match view((*got_bind).as_ref()) {
-        View::Ready(Some(page)) => Some(page.clone()),
-        _ => None,
-    };
-    let bind_error = match view((*got_bind).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
+    let bind_saved = hide_pending(
+        bind_pending,
+        match view((*got_bind).as_ref()) {
+            View::Ready(Some(page)) => Some(page.clone()),
+            _ => None,
+        },
+    );
+    let bind_error = hide_pending(
+        bind_pending,
+        match view((*got_bind).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        },
+    );
     let effective_page = bind_saved
         .clone()
         .or_else(|| add_saved.clone())
@@ -3506,8 +3816,8 @@ pub fn DocumentSection(
     let write_error = bind_error.clone().or_else(|| add_error.clone());
     let held = held_uncertain(doc_add_draft.read().is_some(), add_error.as_ref())
         || held_uncertain(doc_bind_draft.read().is_some(), bind_error.as_ref());
-    let busy = (doc_add_draft.read().is_some() && (*got_add).is_none())
-        || (doc_bind_draft.read().is_some() && (*got_bind).is_none());
+    let busy = (doc_add_draft.read().is_some() && add_pending)
+        || (doc_bind_draft.read().is_some() && bind_pending);
     let bindable_set = effective_page.as_ref().and_then(can_bind_document_set);
     let retry_add_error = add_error.clone();
     let retry_bind_error = bind_error.clone();
@@ -3774,28 +4084,59 @@ pub fn DocumentSection(
     }
 }
 
+#[allow(non_snake_case)]
 pub fn RecruitHome(port: Arc<dyn RecruitPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port);
+    rsx! {
+        RecruitHomeBodyView { key: "{scope}", port: RecPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn RecruitHomeBodyView(port: RecPort, holding_slug: String) -> Element {
+    recruit_home_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn recruit_home_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let requisitions = use_resource(move || {
         let p = first.clone();
-        async move { p.list_requisitions().await }
+        async move {
+            let stamp = flight_stamp(&p);
+            let outcome = p.list_requisitions().await;
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
+        }
     });
     let second = port.clone();
     let applications = use_resource(move || {
         let p = second.clone();
-        async move { p.list_applications().await }
+        async move {
+            let stamp = flight_stamp(&p);
+            let outcome = p.list_applications().await;
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
+        }
     });
     let third = port.clone();
     let workspace = use_resource(move || {
         let p = third.clone();
-        async move { p.get_workspace().await }
+        async move {
+            let stamp = flight_stamp(&p);
+            let outcome = p.get_workspace().await;
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
+        }
     });
     let fourth = port.clone();
     let handoffs = use_resource(move || {
         let p = fourth.clone();
-        async move { p.list_hire_handoffs().await }
+        async move {
+            let stamp = flight_stamp(&p);
+            let outcome = p.list_hire_handoffs().await;
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
+        }
     });
     let mut picked_candidate = use_signal(|| None::<String>);
+    let mut picked_application = use_signal(|| None::<String>);
     let mut picked_handoff = use_signal(|| None::<String>);
     let got_reqs = requisitions.read();
     let (req_value, req_caption) = tile(view((*got_reqs).as_ref()), |page: &RequisitionPage| {
@@ -3817,6 +4158,18 @@ pub fn RecruitHome(port: Arc<dyn RecruitPort>, holding_slug: String) -> Element 
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
+    let applications_now: Vec<Application> = match view((*got_apps).as_ref()) {
+        View::Ready(page) => page.items.clone(),
+        _ => Vec::new(),
+    };
+    let applications_error = match view((*got_apps).as_ref()) {
+        View::Fail(error) => Some(error.clone()),
+        _ => None,
+    };
+    let application_rows_now: Vec<Row> = match view((*got_apps).as_ref()) {
+        View::Ready(page) => home_application_rows(page),
+        _ => Vec::new(),
+    };
     let got_handoffs = handoffs.read();
     let handoff_rows_now = match view((*got_handoffs).as_ref()) {
         View::Ready(rows) => rows.clone(),
@@ -3831,6 +4184,7 @@ pub fn RecruitHome(port: Arc<dyn RecruitPort>, holding_slug: String) -> Element 
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
+    let handoffs_denied = embedded_handoff_denied(handoffs_error.as_ref());
     let retry_workspace = Callback::new(move |_: ()| {
         let mut r = workspace;
         r.restart();
@@ -3839,11 +4193,20 @@ pub fn RecruitHome(port: Arc<dyn RecruitPort>, holding_slug: String) -> Element 
         let mut r = handoffs;
         r.restart();
     });
+    let retry_applications = Callback::new(move |_: ()| {
+        let mut r = applications;
+        r.restart();
+    });
     let want_candidate = picked_candidate.read().clone();
+    let want_application = picked_application.read().clone();
     let want_handoff = picked_handoff.read().clone();
     let picked_candidate_detail = candidates_now
         .iter()
         .find(|candidate| Some(&candidate.id) == want_candidate.as_ref())
+        .cloned();
+    let picked_application_detail = applications_now
+        .iter()
+        .find(|app| Some(&app.id) == want_application.as_ref())
         .cloned();
     rsx! {
         div { class: "rec-root",
@@ -3899,13 +4262,51 @@ pub fn RecruitHome(port: Arc<dyn RecruitPort>, holding_slug: String) -> Element 
                     { candidate_detail(candidate) }
                 }
             }
+            section { class: "rec-card", aria_label: "Applications",
+                h2 { class: "rec-h2", "Applications" }
+                if (*got_apps).is_none() {
+                    p { class: "rec-muted", "Loading…" }
+                }
+                if let Some(error) = &applications_error {
+                    {fail_block(error, retry_applications)}
+                }
+                if applications_error.is_none() && applications_now.is_empty() && (*got_apps).is_some() {
+                    div { class: "rec-empty",
+                        p { class: "rec-empty-title", "No applications yet" }
+                        p { class: "rec-muted", "Applications appear here once a candidate is assigned to a requisition." }
+                    }
+                }
+                div { class: "rec-rows",
+                    for row in application_rows_now.clone() {
+                        button {
+                            key: "{row.id}",
+                            class: if want_application.as_ref() == Some(&row.id) { "rec-row rec-row-active" } else { "rec-row" },
+                            aria_pressed: if want_application.as_ref() == Some(&row.id) { "true" } else { "false" },
+                            onclick: move |_| picked_application.set(Some(row.id.clone())),
+                            span {
+                                span { class: "rec-row-title", "{row.title}" }
+                                span { class: "rec-row-sub", "{row.sub}" }
+                            }
+                            span { class: "rec-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+                if let Some(app) = &picked_application_detail {
+                    { home_application_detail(app) }
+                }
+            }
             section { class: "rec-card", aria_label: "Consume accepted offers",
                 h2 { class: "rec-h2", "Consume accepted offers into HR onboarding" }
                 if (*got_handoffs).is_none() {
                     p { class: "rec-muted", "Loading…" }
                 }
+                if handoffs_denied {
+                    p { class: "rec-muted", "HR onboarding handoffs require People access. Your Talent workspace above is unaffected." }
+                }
                 if let Some(error) = &handoffs_error {
-                    {fail_block(error, retry_handoffs)}
+                    if !handoffs_denied {
+                        {fail_block(error, retry_handoffs)}
+                    }
                 }
                 if handoffs_error.is_none() && pending_handoffs.is_empty() && (*got_handoffs).is_some() {
                     div { class: "rec-empty",
@@ -3929,7 +4330,9 @@ pub fn RecruitHome(port: Arc<dyn RecruitPort>, holding_slug: String) -> Element 
                     }
                 }
                 if let Some(id) = &want_handoff {
-                    { HireWorkspaceActions(port.clone(), id.clone()) }
+                    if !handoffs_denied {
+                        { HireWorkspaceActions(port.clone(), id.clone()) }
+                    }
                 }
             }
         }
@@ -3938,21 +4341,40 @@ pub fn RecruitHome(port: Arc<dyn RecruitPort>, holding_slug: String) -> Element 
 
 #[allow(non_snake_case)]
 pub fn RequisitionList(port: Arc<dyn RecruitPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port);
+    rsx! {
+        RequisitionListBodyView { key: "{scope}", port: RecPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn RequisitionListBodyView(port: RecPort, holding_slug: String) -> Element {
+    requisition_list_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn requisition_list_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
-        async move { p.list_requisitions().await }
+        async move {
+            let stamp = flight_stamp(&p);
+            let outcome = p.list_requisitions().await;
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let want = picked.read().clone();
-            match want {
+            let outcome = match want {
                 Some(id) => p.get_requisition(&id).await,
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let got = list.read();
@@ -3963,6 +4385,7 @@ pub fn RequisitionList(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elem
     };
     let waiting = (*got).is_none();
     let want = picked.read().clone();
+    let record_pending = *record.state().read() == UseResourceState::Pending;
     let got_record = record.read();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
@@ -3979,8 +4402,9 @@ pub fn RequisitionList(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elem
     let req_change = use_resource(move || {
         let p = req_change_port.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let current = req_change_draft.read().clone();
-            match current {
+            let outcome = match current {
                 Some(want) => p
                     .change_requisition(
                         &want.id,
@@ -3992,7 +4416,8 @@ pub fn RequisitionList(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elem
                     .await
                     .map(Some),
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let mut req_title = use_signal(String::new);
@@ -4004,8 +4429,9 @@ pub fn RequisitionList(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elem
     let create = use_resource(move || {
         let p = create_port.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let current = req_draft.read().clone();
-            match current {
+            let outcome = match current {
                 Some(want) => p
                     .create_requisition(
                         &want.title,
@@ -4017,7 +4443,8 @@ pub fn RequisitionList(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elem
                     .await
                     .map(Some),
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let req_title_now = req_title.read().clone();
@@ -4025,21 +4452,28 @@ pub fn RequisitionList(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elem
     let req_starts_now = req_starts.read().clone();
     let req_description_now = req_description.read().clone();
     let req_draft_now = req_draft.read().clone();
+    let create_pending = *create.state().read() == UseResourceState::Pending;
     let got_create = create.read();
-    let create_saved = match view((*got_create).as_ref()) {
-        View::Ready(Some(receipt)) => req_draft_now
-            .as_ref()
-            .filter(|draft| receipt.id == format!("talent-req-{}", draft.key))
-            .map(|_| receipt.clone()),
-        _ => None,
-    };
-    let create_error = match view((*got_create).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
+    let create_saved = hide_pending(
+        create_pending,
+        match view((*got_create).as_ref()) {
+            View::Ready(Some(receipt)) => req_draft_now
+                .as_ref()
+                .filter(|draft| receipt.id == format!("talent-req-{}", draft.key))
+                .map(|_| receipt.clone()),
+            _ => None,
+        },
+    );
+    let create_error = hide_pending(
+        create_pending,
+        match view((*got_create).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        },
+    );
     let create_saving = held_locked(
         req_draft_now.is_some(),
-        (*got_create).is_none(),
+        create_pending,
         create_error.as_ref(),
     );
     let retry_create = Callback::new(move |_: ()| {
@@ -4113,26 +4547,34 @@ pub fn RequisitionList(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elem
         retry: retry_create,
         refresh: refresh_create,
     };
-    let req_now = match view((*got_record).as_ref()) {
-        View::Ready(Some(req)) => Some(req.clone()),
-        _ => None,
-    };
+    let req_now =
+        match requisition_view(record_pending, (*got_record).as_ref(), want.as_deref()) {
+            View::Ready(Some(req)) => Some(req.clone()),
+            _ => None,
+        };
     let req_change_draft_now = req_change_draft.read().clone();
+    let req_change_pending = *req_change.state().read() == UseResourceState::Pending;
     let got_req_change = req_change.read();
-    let req_change_saved = match view((*got_req_change).as_ref()) {
-        View::Ready(Some(receipt)) => req_change_draft_now
-            .as_ref()
-            .filter(|draft| receipt.id == draft.id)
-            .map(|_| receipt.clone()),
-        _ => None,
-    };
-    let req_change_error = match view((*got_req_change).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
+    let req_change_saved = hide_pending(
+        req_change_pending,
+        match view((*got_req_change).as_ref()) {
+            View::Ready(Some(receipt)) => req_change_draft_now
+                .as_ref()
+                .filter(|draft| receipt.id == draft.id)
+                .map(|_| receipt.clone()),
+            _ => None,
+        },
+    );
+    let req_change_error = hide_pending(
+        req_change_pending,
+        match view((*got_req_change).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        },
+    );
     let req_change_saving = held_locked(
         req_change_draft_now.is_some(),
-        (*got_req_change).is_none(),
+        req_change_pending,
         req_change_error.as_ref(),
     );
     let req_legal_now = req_now
@@ -4255,7 +4697,7 @@ pub fn RequisitionList(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elem
             if let Some(id) = &want {
                 section { class: "rec-card", aria_label: "Requisition record",
                     h2 { class: "rec-h2", "Requisition {id}" }
-                    match view((*got_record).as_ref()) {
+                    match requisition_view(record_pending, (*got_record).as_ref(), want.as_deref()) {
                         View::Wait => rsx! { p { class: "rec-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(req)) => rsx! {
@@ -4272,17 +4714,32 @@ pub fn RequisitionList(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elem
 
 #[allow(non_snake_case)]
 pub fn RequisitionRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!("{}\u{1f}{id}", scope_key(&holding_slug, &port));
+    rsx! {
+        RequisitionRecordBodyView { key: "{scope}", port: RecPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn RequisitionRecordBodyView(port: RecPort, holding_slug: String, id: String) -> Element {
+    requisition_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn requisition_record_body(port: Arc<dyn RecruitPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.clone();
         async move {
-            if want.is_empty() {
+            let stamp = flight_stamp(&p);
+            let outcome = if want.is_empty() {
                 Ok(None)
             } else {
                 p.get_requisition_detail(&want).await
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let got = record.read();
@@ -4297,8 +4754,9 @@ pub fn RequisitionRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
     let change = use_resource(move || {
         let p = change_port.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let current = change_draft.read().clone();
-            match current {
+            let outcome = match current {
                 Some(want) => p
                     .change_requisition(
                         &want.id,
@@ -4310,7 +4768,8 @@ pub fn RequisitionRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
                     .await
                     .map(Some),
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let req_now = match view((*got).as_ref()) {
@@ -4318,21 +4777,28 @@ pub fn RequisitionRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
         _ => None,
     };
     let change_draft_now = change_draft.read().clone();
+    let change_pending = *change.state().read() == UseResourceState::Pending;
     let got_change = change.read();
-    let change_saved = match view((*got_change).as_ref()) {
-        View::Ready(Some(receipt)) => change_draft_now
-            .as_ref()
-            .filter(|draft| receipt.id == draft.id)
-            .map(|_| receipt.clone()),
-        _ => None,
-    };
-    let change_error = match view((*got_change).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
+    let change_saved = hide_pending(
+        change_pending,
+        match view((*got_change).as_ref()) {
+            View::Ready(Some(receipt)) => change_draft_now
+                .as_ref()
+                .filter(|draft| receipt.id == draft.id)
+                .map(|_| receipt.clone()),
+            _ => None,
+        },
+    );
+    let change_error = hide_pending(
+        change_pending,
+        match view((*got_change).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        },
+    );
     let change_saving = held_locked(
         change_draft_now.is_some(),
-        (*got_change).is_none(),
+        change_pending,
         change_error.as_ref(),
     );
     let legal_now = req_now
@@ -4489,10 +4955,27 @@ pub fn RequisitionRecordPaneSection(
 
 #[allow(non_snake_case)]
 pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port);
+    rsx! {
+        CandidatePipelineBodyView { key: "{scope}", port: RecPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn CandidatePipelineBodyView(port: RecPort, holding_slug: String) -> Element {
+    candidate_pipeline_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn candidate_pipeline_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
-        async move { p.list_applications().await }
+        async move {
+            let stamp = flight_stamp(&p);
+            let outcome = p.list_applications().await;
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let mut stage_pick = use_signal(|| None::<String>);
@@ -4502,21 +4985,25 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
     let record = use_resource(move || {
         let p = second.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let want = picked.read().clone();
-            match want {
+            let outcome = match want {
                 Some(id) => p.get_application_detail(&id).await,
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let doc_port = port.clone();
     let doc_context = use_resource(move || {
         let p = doc_port.clone();
         async move {
-            match picked.read().clone() {
+            let stamp = flight_stamp(&p);
+            let outcome = match picked.read().clone() {
                 Some(id) => p.get_application_document_context(&id).await,
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let mut action_pick = use_signal(|| None::<ApplicationAction>);
@@ -4544,8 +5031,9 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
     let change = use_resource(move || {
         let p = change_port.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let current = draft.read().clone();
-            match current {
+            let outcome = match current {
                 Some(want) => p
                     .change_application(
                         &want.id,
@@ -4559,15 +5047,17 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
                     .await
                     .map(Some),
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let prop_port = port.clone();
     let prop_create = use_resource(move || {
         let p = prop_port.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let current = prop_draft.read().clone();
-            match current {
+            let outcome = match current {
                 Some(want) => p
                     .create_proposal(
                         &want.application_id,
@@ -4580,15 +5070,17 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
                     .await
                     .map(Some),
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let review_port = port.clone();
     let prop_review = use_resource(move || {
         let p = review_port.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let current = review_draft.read().clone();
-            match current {
+            let outcome = match current {
                 Some(want) => p
                     .change_proposal(
                         &want.proposal_id,
@@ -4600,15 +5092,17 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
                     .await
                     .map(Some),
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let offer_port = port.clone();
     let offer_create = use_resource(move || {
         let p = offer_port.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let current = offer_draft.read().clone();
-            match current {
+            let outcome = match current {
                 Some(want) => p
                     .create_offer(
                         &want.application_id,
@@ -4623,15 +5117,17 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
                     .await
                     .map(Some),
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let offer_change_port = port.clone();
     let offer_change = use_resource(move || {
         let p = offer_change_port.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let current = offer_change_draft.read().clone();
-            match current {
+            let outcome = match current {
                 Some(want) => p
                     .change_offer(
                         &want.offer_id,
@@ -4644,7 +5140,8 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
                     .await
                     .map(Some),
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let mut cand_name = use_signal(String::new);
@@ -4660,14 +5157,19 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
     let workspace_port = port.clone();
     let workspace = use_resource(move || {
         let p = workspace_port.clone();
-        async move { p.get_workspace().await }
+        async move {
+            let stamp = flight_stamp(&p);
+            let outcome = p.get_workspace().await;
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
+        }
     });
     let cand_port = port.clone();
     let cand_create = use_resource(move || {
         let p = cand_port.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let current = cand_draft.read().clone();
-            match current {
+            let outcome = match current {
                 Some(want) => p
                     .create_candidate(
                         &want.legal_name,
@@ -4680,15 +5182,17 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
                     .await
                     .map(Some),
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let app_create_port = port.clone();
     let app_create = use_resource(move || {
         let p = app_create_port.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let current = app_draft.read().clone();
-            match current {
+            let outcome = match current {
                 Some(want) => p
                     .create_application(
                         &want.requisition_id,
@@ -4700,7 +5204,8 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
                     .await
                     .map(Some),
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let got = list.read();
@@ -4728,33 +5233,43 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
         }
     }
     let want = picked.read().clone();
+    let record_pending = *record.state().read() == UseResourceState::Pending;
+    let doc_pending = *doc_context.state().read() == UseResourceState::Pending;
     let got_record = record.read();
-    let detail_now = match view((*got_record).as_ref()) {
-        View::Ready(Some(detail)) => Some(detail.clone()),
-        _ => None,
-    };
+    let detail_now =
+        match application_view(record_pending, (*got_record).as_ref(), want.as_deref()) {
+            View::Ready(Some(detail)) => Some(detail.clone()),
+            _ => None,
+        };
     let got_doc_context = doc_context.read();
-    let document_context = match view((*got_doc_context).as_ref()) {
-        View::Ready(Some(ctx)) => Some(ctx.clone()),
-        _ => None,
+    let document_context = if record_pending || doc_pending {
+        None
+    } else {
+        match view((*got_doc_context).as_ref()) {
+            View::Ready(Some(ctx)) => Some(ctx.clone()),
+            _ => None,
+        }
     };
+    let change_pending = *change.state().read() == UseResourceState::Pending;
     let got_change = change.read();
-    let saved = match view((*got_change).as_ref()) {
-        View::Ready(Some(receipt)) => detail_now
-            .as_ref()
-            .filter(|detail| detail.application.id == receipt.id)
-            .map(|_| receipt.clone()),
-        _ => None,
-    };
-    let change_error = match view((*got_change).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
-    let saving = held_locked(
-        draft.read().is_some(),
-        (*got_change).is_none(),
-        change_error.as_ref(),
+    let saved = hide_pending(
+        change_pending,
+        match view((*got_change).as_ref()) {
+            View::Ready(Some(receipt)) => detail_now
+                .as_ref()
+                .filter(|detail| detail.application.id == receipt.id)
+                .map(|_| receipt.clone()),
+            _ => None,
+        },
     );
+    let change_error = hide_pending(
+        change_pending,
+        match view((*got_change).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        },
+    );
+    let saving = held_locked(draft.read().is_some(), change_pending, change_error.as_ref());
     let actions_now = detail_now
         .as_ref()
         .map(legal_actions_for)
@@ -4772,40 +5287,48 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
     let review_reason_now = review_reason_pick.read().clone();
     let prop_draft_now = prop_draft.read().clone();
     let review_draft_now = review_draft.read().clone();
+    let proposal_pending = *prop_create.state().read() == UseResourceState::Pending;
     let got_proposal = prop_create.read();
-    let proposal_saved = match view((*got_proposal).as_ref()) {
-        View::Ready(Some(receipt)) => prop_draft_now
-            .as_ref()
-            .filter(|draft| receipt.id == format!("talent-proposal-{}", draft.key))
-            .map(|_| receipt.clone()),
-        _ => None,
-    };
-    let proposal_error = match view((*got_proposal).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
-    let proposal_saving = held_locked(
-        prop_draft_now.is_some(),
-        (*got_proposal).is_none(),
-        proposal_error.as_ref(),
+    let proposal_saved = hide_pending(
+        proposal_pending,
+        match view((*got_proposal).as_ref()) {
+            View::Ready(Some(receipt)) => prop_draft_now
+                .as_ref()
+                .filter(|draft| receipt.id == format!("talent-proposal-{}", draft.key))
+                .map(|_| receipt.clone()),
+            _ => None,
+        },
     );
+    let proposal_error = hide_pending(
+        proposal_pending,
+        match view((*got_proposal).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        },
+    );
+    let proposal_saving =
+        held_locked(prop_draft_now.is_some(), proposal_pending, proposal_error.as_ref());
+    let review_pending = *prop_review.state().read() == UseResourceState::Pending;
     let got_review = prop_review.read();
-    let review_saved = match view((*got_review).as_ref()) {
-        View::Ready(Some(receipt)) => review_draft_now
-            .as_ref()
-            .filter(|draft| receipt.id == draft.proposal_id)
-            .map(|_| receipt.clone()),
-        _ => None,
-    };
-    let review_error = match view((*got_review).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
-    let review_saving = held_locked(
-        review_draft_now.is_some(),
-        (*got_review).is_none(),
-        review_error.as_ref(),
+    let review_saved = hide_pending(
+        review_pending,
+        match view((*got_review).as_ref()) {
+            View::Ready(Some(receipt)) => review_draft_now
+                .as_ref()
+                .filter(|draft| receipt.id == draft.proposal_id)
+                .map(|_| receipt.clone()),
+            _ => None,
+        },
     );
+    let review_error = hide_pending(
+        review_pending,
+        match view((*got_review).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        },
+    );
+    let review_saving =
+        held_locked(review_draft_now.is_some(), review_pending, review_error.as_ref());
     let review_action_now = detail_now
         .as_ref()
         .is_some_and(can_review_proposal)
@@ -4819,38 +5342,54 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
     let offer_evidence_now = offer_evidence.read().clone();
     let offer_draft_now = offer_draft.read().clone();
     let offer_change_draft_now = offer_change_draft.read().clone();
+    let offer_pending = *offer_create.state().read() == UseResourceState::Pending;
     let got_offer = offer_create.read();
-    let offer_saved = match view((*got_offer).as_ref()) {
-        View::Ready(Some(receipt)) => offer_draft_now
-            .as_ref()
-            .filter(|draft| receipt.id == format!("talent-offer-{}", draft.key))
-            .map(|_| receipt.clone()),
-        _ => None,
-    };
-    let offer_error = match view((*got_offer).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
-    let offer_saving = held_locked(
-        offer_draft_now.is_some(),
-        (*got_offer).is_none(),
-        offer_error.as_ref(),
+    let offer_saved = hide_pending(
+        offer_pending,
+        match view((*got_offer).as_ref()) {
+            View::Ready(Some(receipt)) => {
+                offer_saved_for(detail_now.as_ref(), offer_draft_now.as_ref(), receipt)
+            }
+            _ => None,
+        },
     );
+    let offer_error = hide_pending(
+        offer_pending,
+        match view((*got_offer).as_ref()) {
+            View::Fail(error) => {
+                offer_error_for(detail_now.as_ref(), offer_draft_now.as_ref(), error)
+            }
+            _ => None,
+        },
+    );
+    let offer_saving = held_locked(offer_draft_now.is_some(), offer_pending, offer_error.as_ref());
+    let offer_change_pending = *offer_change.state().read() == UseResourceState::Pending;
     let got_offer_change = offer_change.read();
-    let offer_change_saved = match view((*got_offer_change).as_ref()) {
-        View::Ready(Some(receipt)) => offer_change_draft_now
-            .as_ref()
-            .filter(|draft| receipt.id == draft.offer_id)
-            .map(|_| receipt.clone()),
-        _ => None,
-    };
-    let offer_change_error = match view((*got_offer_change).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
+    let offer_change_saved = hide_pending(
+        offer_change_pending,
+        match view((*got_offer_change).as_ref()) {
+            View::Ready(Some(receipt)) => offer_change_saved_for(
+                detail_now.as_ref(),
+                offer_change_draft_now.as_ref(),
+                receipt,
+            ),
+            _ => None,
+        },
+    );
+    let offer_change_error = hide_pending(
+        offer_change_pending,
+        match view((*got_offer_change).as_ref()) {
+            View::Fail(error) => offer_change_error_for(
+                detail_now.as_ref(),
+                offer_change_draft_now.as_ref(),
+                error,
+            ),
+            _ => None,
+        },
+    );
     let offer_change_saving = held_locked(
         offer_change_draft_now.is_some(),
-        (*got_offer_change).is_none(),
+        offer_change_pending,
         offer_change_error.as_ref(),
     );
     let offer_legal_now = detail_now
@@ -5308,46 +5847,52 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
         _ => None,
     };
     let cand_draft_now = cand_draft.read().clone();
+    let cand_pending = *cand_create.state().read() == UseResourceState::Pending;
     let got_cand_create = cand_create.read();
-    let cand_saved = match view((*got_cand_create).as_ref()) {
-        View::Ready(Some(receipt)) => cand_draft_now
-            .as_ref()
-            .filter(|draft| receipt.id == format!("talent-candidate-{}", draft.key))
-            .map(|_| receipt.clone()),
-        _ => None,
-    };
-    let cand_error = match view((*got_cand_create).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
-    let cand_saving = held_locked(
-        cand_draft_now.is_some(),
-        (*got_cand_create).is_none(),
-        cand_error.as_ref(),
+    let cand_saved = hide_pending(
+        cand_pending,
+        match view((*got_cand_create).as_ref()) {
+            View::Ready(Some(receipt)) => cand_draft_now
+                .as_ref()
+                .filter(|draft| receipt.id == format!("talent-candidate-{}", draft.key))
+                .map(|_| receipt.clone()),
+            _ => None,
+        },
     );
+    let cand_error = hide_pending(
+        cand_pending,
+        match view((*got_cand_create).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        },
+    );
+    let cand_saving = held_locked(cand_draft_now.is_some(), cand_pending, cand_error.as_ref());
     let cand_name_now = cand_name.read().clone();
     let cand_email_now = cand_email.read().clone();
     let cand_phone_now = cand_phone.read().clone();
     let cand_consent_now = cand_consent.read().clone();
     let cand_retention_now = cand_retention.read().clone();
     let app_draft_now = app_draft.read().clone();
+    let app_pending = *app_create.state().read() == UseResourceState::Pending;
     let got_app_create = app_create.read();
-    let app_saved = match view((*got_app_create).as_ref()) {
-        View::Ready(Some(receipt)) => app_draft_now
-            .as_ref()
-            .filter(|draft| receipt.id == format!("talent-application-{}", draft.key))
-            .map(|_| receipt.clone()),
-        _ => None,
-    };
-    let app_error = match view((*got_app_create).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
-    let app_saving = held_locked(
-        app_draft_now.is_some(),
-        (*got_app_create).is_none(),
-        app_error.as_ref(),
+    let app_saved = hide_pending(
+        app_pending,
+        match view((*got_app_create).as_ref()) {
+            View::Ready(Some(receipt)) => app_draft_now
+                .as_ref()
+                .filter(|draft| receipt.id == format!("talent-application-{}", draft.key))
+                .map(|_| receipt.clone()),
+            _ => None,
+        },
     );
+    let app_error = hide_pending(
+        app_pending,
+        match view((*got_app_create).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        },
+    );
+    let app_saving = held_locked(app_draft_now.is_some(), app_pending, app_error.as_ref());
     let app_req_now = workspace_now.as_ref().map(|workspace| {
         let pick = app_req_pick.read().clone();
         open_requisitions(workspace)
@@ -5497,6 +6042,16 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
         app_cand_pick.set(String::new());
         app_owner_pick.set(String::new());
         if let Some(id) = &app_saved_id_now {
+            offer_draft.set(None);
+            offer_change_draft.set(None);
+            offer_currency.set(String::new());
+            offer_amount.set(String::new());
+            offer_start.set(String::new());
+            offer_expires.set(String::new());
+            offer_terms.set(String::new());
+            offer_pick.set(None);
+            offer_reason.set(String::new());
+            offer_evidence.set(String::new());
             picked.set(Some(id.clone()));
         }
     });
@@ -5769,7 +6324,7 @@ pub fn CandidatePipeline(port: Arc<dyn RecruitPort>, holding_slug: String) -> El
                             "Close"
                         }
                     }
-                    match view((*got_record).as_ref()) {
+                    match application_view(record_pending, (*got_record).as_ref(), want.as_deref()) {
                         View::Wait => rsx! { p { class: "rec-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) => rsx! {
@@ -5816,6 +6371,19 @@ pub fn ApplicationList(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elem
 
 #[allow(non_snake_case)]
 pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!("{}\u{1f}{id}", scope_key(&holding_slug, &port));
+    rsx! {
+        ApplicationRecordBodyView { key: "{scope}", port: RecPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn ApplicationRecordBodyView(port: RecPort, holding_slug: String, id: String) -> Element {
+    application_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn application_record_body(port: Arc<dyn RecruitPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let mut want_pick = use_signal(|| id.clone());
     if want_pick.read().as_str() != id.as_str() {
@@ -5824,24 +6392,28 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
     let record = use_resource(move || {
         let p = first.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let want = want_pick.read().clone();
-            if want.is_empty() {
+            let outcome = if want.is_empty() {
                 Ok(None)
             } else {
                 p.get_application_detail(&want).await
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let doc_port = port.clone();
     let doc_context = use_resource(move || {
         let p = doc_port.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let want = want_pick.read().clone();
-            if want.is_empty() {
+            let outcome = if want.is_empty() {
                 Ok(None)
             } else {
                 p.get_application_document_context(&want).await
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let mut action_pick = use_signal(|| None::<ApplicationAction>);
@@ -5869,8 +6441,9 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
     let change = use_resource(move || {
         let p = change_port.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let current = draft.read().clone();
-            match current {
+            let outcome = match current {
                 Some(want) => p
                     .change_application(
                         &want.id,
@@ -5884,15 +6457,17 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
                     .await
                     .map(Some),
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let prop_port = port.clone();
     let prop_create = use_resource(move || {
         let p = prop_port.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let current = prop_draft.read().clone();
-            match current {
+            let outcome = match current {
                 Some(want) => p
                     .create_proposal(
                         &want.application_id,
@@ -5905,15 +6480,17 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
                     .await
                     .map(Some),
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let review_port = port.clone();
     let prop_review = use_resource(move || {
         let p = review_port.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let current = review_draft.read().clone();
-            match current {
+            let outcome = match current {
                 Some(want) => p
                     .change_proposal(
                         &want.proposal_id,
@@ -5925,15 +6502,17 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
                     .await
                     .map(Some),
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let offer_port = port.clone();
     let offer_create = use_resource(move || {
         let p = offer_port.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let current = offer_draft.read().clone();
-            match current {
+            let outcome = match current {
                 Some(want) => p
                     .create_offer(
                         &want.application_id,
@@ -5948,15 +6527,17 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
                     .await
                     .map(Some),
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let offer_change_port = port.clone();
     let offer_change = use_resource(move || {
         let p = offer_change_port.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let current = offer_change_draft.read().clone();
-            match current {
+            let outcome = match current {
                 Some(want) => p
                     .change_offer(
                         &want.offer_id,
@@ -5969,7 +6550,8 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
                     .await
                     .map(Some),
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let record_pending = *record.state().read() == UseResourceState::Pending;
@@ -5994,23 +6576,26 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
             _ => None,
         }
     };
+    let change_pending = *change.state().read() == UseResourceState::Pending;
     let got_change = change.read();
-    let saved = match view((*got_change).as_ref()) {
-        View::Ready(Some(receipt)) => detail_now
-            .as_ref()
-            .filter(|detail| detail.application.id == receipt.id)
-            .map(|_| receipt.clone()),
-        _ => None,
-    };
-    let change_error = match view((*got_change).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
-    let saving = held_locked(
-        draft.read().is_some(),
-        (*got_change).is_none(),
-        change_error.as_ref(),
+    let saved = hide_pending(
+        change_pending,
+        match view((*got_change).as_ref()) {
+            View::Ready(Some(receipt)) => detail_now
+                .as_ref()
+                .filter(|detail| detail.application.id == receipt.id)
+                .map(|_| receipt.clone()),
+            _ => None,
+        },
     );
+    let change_error = hide_pending(
+        change_pending,
+        match view((*got_change).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        },
+    );
+    let saving = held_locked(draft.read().is_some(), change_pending, change_error.as_ref());
     let actions_now = detail_now
         .as_ref()
         .map(legal_actions_for)
@@ -6028,40 +6613,48 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
     let review_reason_now = review_reason_pick.read().clone();
     let prop_draft_now = prop_draft.read().clone();
     let review_draft_now = review_draft.read().clone();
+    let proposal_pending = *prop_create.state().read() == UseResourceState::Pending;
     let got_proposal = prop_create.read();
-    let proposal_saved = match view((*got_proposal).as_ref()) {
-        View::Ready(Some(receipt)) => prop_draft_now
-            .as_ref()
-            .filter(|draft| receipt.id == format!("talent-proposal-{}", draft.key))
-            .map(|_| receipt.clone()),
-        _ => None,
-    };
-    let proposal_error = match view((*got_proposal).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
-    let proposal_saving = held_locked(
-        prop_draft_now.is_some(),
-        (*got_proposal).is_none(),
-        proposal_error.as_ref(),
+    let proposal_saved = hide_pending(
+        proposal_pending,
+        match view((*got_proposal).as_ref()) {
+            View::Ready(Some(receipt)) => prop_draft_now
+                .as_ref()
+                .filter(|draft| receipt.id == format!("talent-proposal-{}", draft.key))
+                .map(|_| receipt.clone()),
+            _ => None,
+        },
     );
+    let proposal_error = hide_pending(
+        proposal_pending,
+        match view((*got_proposal).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        },
+    );
+    let proposal_saving =
+        held_locked(prop_draft_now.is_some(), proposal_pending, proposal_error.as_ref());
+    let review_pending = *prop_review.state().read() == UseResourceState::Pending;
     let got_review = prop_review.read();
-    let review_saved = match view((*got_review).as_ref()) {
-        View::Ready(Some(receipt)) => review_draft_now
-            .as_ref()
-            .filter(|draft| receipt.id == draft.proposal_id)
-            .map(|_| receipt.clone()),
-        _ => None,
-    };
-    let review_error = match view((*got_review).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
-    let review_saving = held_locked(
-        review_draft_now.is_some(),
-        (*got_review).is_none(),
-        review_error.as_ref(),
+    let review_saved = hide_pending(
+        review_pending,
+        match view((*got_review).as_ref()) {
+            View::Ready(Some(receipt)) => review_draft_now
+                .as_ref()
+                .filter(|draft| receipt.id == draft.proposal_id)
+                .map(|_| receipt.clone()),
+            _ => None,
+        },
     );
+    let review_error = hide_pending(
+        review_pending,
+        match view((*got_review).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        },
+    );
+    let review_saving =
+        held_locked(review_draft_now.is_some(), review_pending, review_error.as_ref());
     let review_action_now = detail_now
         .as_ref()
         .is_some_and(can_review_proposal)
@@ -6075,38 +6668,54 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
     let offer_evidence_now = offer_evidence.read().clone();
     let offer_draft_now = offer_draft.read().clone();
     let offer_change_draft_now = offer_change_draft.read().clone();
+    let offer_pending = *offer_create.state().read() == UseResourceState::Pending;
     let got_offer = offer_create.read();
-    let offer_saved = match view((*got_offer).as_ref()) {
-        View::Ready(Some(receipt)) => offer_draft_now
-            .as_ref()
-            .filter(|draft| receipt.id == format!("talent-offer-{}", draft.key))
-            .map(|_| receipt.clone()),
-        _ => None,
-    };
-    let offer_error = match view((*got_offer).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
-    let offer_saving = held_locked(
-        offer_draft_now.is_some(),
-        (*got_offer).is_none(),
-        offer_error.as_ref(),
+    let offer_saved = hide_pending(
+        offer_pending,
+        match view((*got_offer).as_ref()) {
+            View::Ready(Some(receipt)) => {
+                offer_saved_for(detail_now.as_ref(), offer_draft_now.as_ref(), receipt)
+            }
+            _ => None,
+        },
     );
+    let offer_error = hide_pending(
+        offer_pending,
+        match view((*got_offer).as_ref()) {
+            View::Fail(error) => {
+                offer_error_for(detail_now.as_ref(), offer_draft_now.as_ref(), error)
+            }
+            _ => None,
+        },
+    );
+    let offer_saving = held_locked(offer_draft_now.is_some(), offer_pending, offer_error.as_ref());
+    let offer_change_pending = *offer_change.state().read() == UseResourceState::Pending;
     let got_offer_change = offer_change.read();
-    let offer_change_saved = match view((*got_offer_change).as_ref()) {
-        View::Ready(Some(receipt)) => offer_change_draft_now
-            .as_ref()
-            .filter(|draft| receipt.id == draft.offer_id)
-            .map(|_| receipt.clone()),
-        _ => None,
-    };
-    let offer_change_error = match view((*got_offer_change).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
+    let offer_change_saved = hide_pending(
+        offer_change_pending,
+        match view((*got_offer_change).as_ref()) {
+            View::Ready(Some(receipt)) => offer_change_saved_for(
+                detail_now.as_ref(),
+                offer_change_draft_now.as_ref(),
+                receipt,
+            ),
+            _ => None,
+        },
+    );
+    let offer_change_error = hide_pending(
+        offer_change_pending,
+        match view((*got_offer_change).as_ref()) {
+            View::Fail(error) => offer_change_error_for(
+                detail_now.as_ref(),
+                offer_change_draft_now.as_ref(),
+                error,
+            ),
+            _ => None,
+        },
+    );
     let offer_change_saving = held_locked(
         offer_change_draft_now.is_some(),
-        (*got_offer_change).is_none(),
+        offer_change_pending,
         offer_change_error.as_ref(),
     );
     let offer_legal_now = detail_now
@@ -6586,6 +7195,11 @@ pub fn ApplicationRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
                                 }
                             }
                         }
+                        if let Some(handoff_id) = application_handoff_id(detail) {
+                            div { key: "rec-handoff-{handoff_id}",
+                                { HireWorkspaceActions(port.clone(), handoff_id.to_owned()) }
+                            }
+                        }
                     },
                     View::Ready(None) => not_found("Application not found"),
                 }
@@ -6651,6 +7265,19 @@ pub fn ApplicationRecordPaneSection(
 
 #[allow(non_snake_case)]
 pub fn CandidateRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!("{}\u{1f}{id}", scope_key(&holding_slug, &port));
+    rsx! {
+        CandidateRecordBodyView { key: "{scope}", port: RecPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn CandidateRecordBodyView(port: RecPort, holding_slug: String, id: String) -> Element {
+    candidate_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn candidate_record_body(port: Arc<dyn RecruitPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let mut want_pick = use_signal(|| id.clone());
     if want_pick.read().as_str() != id.as_str() {
@@ -6659,12 +7286,14 @@ pub fn CandidateRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: Str
     let record = use_resource(move || {
         let p = first.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let want = want_pick.read().clone();
-            if want.is_empty() {
+            let outcome = if want.is_empty() {
                 Ok(None)
             } else {
                 p.get_candidate(&want).await
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let record_pending = *record.state().read() == UseResourceState::Pending;
@@ -6749,17 +7378,35 @@ pub fn CandidateRecordPaneSection(
 
 #[allow(non_snake_case)]
 pub fn CandidatePrivacyRecord(port: Arc<dyn RecruitPort>, holding_slug: String, candidate_id: String) -> Element {
+    let scope = format!("{}\u{1f}{candidate_id}", scope_key(&holding_slug, &port));
+    rsx! {
+        CandidatePrivacyRecordBodyView { key: "{scope}", port: RecPort(port), holding_slug: holding_slug, candidate_id: candidate_id }
+    }
+}
+
+#[component]
+fn CandidatePrivacyRecordBodyView(port: RecPort, holding_slug: String, candidate_id: String) -> Element {
+    candidate_privacy_record_body(port.0, holding_slug, candidate_id)
+}
+
+#[allow(non_snake_case)]
+fn candidate_privacy_record_body(port: Arc<dyn RecruitPort>, holding_slug: String, candidate_id: String) -> Element {
     let first = port.clone();
-    let want = candidate_id.clone();
+    let mut want_pick = use_signal(|| candidate_id.clone());
+    if want_pick.read().as_str() != candidate_id.as_str() {
+        want_pick.set(candidate_id.clone());
+    }
     let record = use_resource(move || {
         let p = first.clone();
-        let want = want.clone();
         async move {
-            if want.is_empty() {
+            let stamp = flight_stamp(&p);
+            let want = want_pick.read().clone();
+            let outcome = if want.is_empty() {
                 Ok(None)
             } else {
                 p.get_candidate_privacy(&want).await
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let mut action_pick = use_signal(|| None::<PrivacyAction>);
@@ -6769,8 +7416,9 @@ pub fn CandidatePrivacyRecord(port: Arc<dyn RecruitPort>, holding_slug: String, 
     let change = use_resource(move || {
         let p = change_port.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let current = draft.read().clone();
-            match current {
+            let outcome = match current {
                 Some(want) => p
                     .change_candidate_privacy(
                         &want.id,
@@ -6782,36 +7430,51 @@ pub fn CandidatePrivacyRecord(port: Arc<dyn RecruitPort>, holding_slug: String, 
                     .await
                     .map(Some),
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
+    let record_pending = *record.state().read() == UseResourceState::Pending;
+    let want_now = want_pick.read().clone();
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
     });
-    let view_now = match view((*got).as_ref()) {
+    let view_now = match candidate_privacy_view(
+        record_pending,
+        (*got).as_ref(),
+        Some(want_now.as_str()),
+    ) {
         View::Ready(Some(privacy)) => Some(privacy.clone()),
         _ => None,
     };
     let draft_now = draft.read().clone();
+    let change_pending = *change.state().read() == UseResourceState::Pending;
     let got_change = change.read();
-    let saved = match view((*got_change).as_ref()) {
-        View::Ready(Some(receipt)) => draft_now
-            .as_ref()
-            .filter(|draft| receipt.id == draft.id)
-            .map(|_| receipt.clone()),
-        _ => None,
-    };
-    let change_error = match view((*got_change).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
+    let saved = hide_pending(
+        change_pending,
+        match view((*got_change).as_ref()) {
+            View::Ready(Some(receipt)) => draft_now
+                .as_ref()
+                .filter(|draft| receipt.id == draft.id)
+                .map(|_| receipt.clone()),
+            _ => None,
+        },
+    );
+    let change_error = hide_pending(
+        change_pending,
+        match view((*got_change).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        },
+    );
     let saving = held_locked(
         draft_now.is_some(),
-        (*got_change).is_none(),
+        change_pending,
         change_error.as_ref(),
     );
+    let uncertain_now = held_uncertain(draft_now.is_some(), change_error.as_ref());
     let actions_now = view_now
         .as_ref()
         .map(legal_privacy_actions)
@@ -6893,12 +7556,12 @@ pub fn CandidatePrivacyRecord(port: Arc<dyn RecruitPort>, holding_slug: String, 
             style { "{CSS}" }
             {head("Candidate privacy", &holding_slug)}
             section { class: "rec-card", aria_label: "Candidate privacy",
-                match view((*got).as_ref()) {
+                match candidate_privacy_view(record_pending, (*got).as_ref(), Some(want_now.as_str())) {
                     View::Wait => rsx! { p { class: "rec-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(privacy)) => rsx! {
                         {candidate_privacy_detail(privacy)}
-                        {privacy_change_view(privacy, action_now, &reason_now, saving, saved.as_ref(), change_error.as_ref(), change_handlers)}
+                        {privacy_change_view(privacy, action_now, &reason_now, saving, uncertain_now, saved.as_ref(), change_error.as_ref(), change_handlers)}
                     },
                     View::Ready(None) => not_found("Candidate not found"),
                 }
@@ -6996,17 +7659,32 @@ fn hire_workspace_detail(workspace: &HireWorkspace) -> Element {
 
 #[allow(non_snake_case)]
 pub fn HireWorkspaceActions(port: Arc<dyn RecruitPort>, id: String) -> Element {
+    let scope = format!("{}\u{1f}{id}", scope_key("", &port));
+    rsx! {
+        HireWorkspaceActionsBodyView { key: "{scope}", port: RecPort(port), id: id }
+    }
+}
+
+#[component]
+fn HireWorkspaceActionsBodyView(port: RecPort, id: String) -> Element {
+    hire_workspace_actions_body(port.0, id)
+}
+
+#[allow(non_snake_case)]
+fn hire_workspace_actions_body(port: Arc<dyn RecruitPort>, id: String) -> Element {
     let want = id.clone();
     let ws_port = port.clone();
     let workspace = use_resource(move || {
         let p = ws_port.clone();
         let want = want.clone();
         async move {
-            if want.trim().is_empty() {
+            let stamp = flight_stamp(&p);
+            let outcome = if want.trim().is_empty() {
                 Ok(None)
             } else {
                 p.get_hire_workspace(&want).await
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let mut pg_name = use_signal(String::new);
@@ -7021,11 +7699,13 @@ pub fn HireWorkspaceActions(port: Arc<dyn RecruitPort>, id: String) -> Element {
     let pg_create = use_resource(move || {
         let p = pg_port.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let current = pg_draft.read().clone();
-            match current {
+            let outcome = match current {
                 Some(draft) => p.create_hire_pay_group(&draft.req, &draft.key).await.map(Some),
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let mut cs_group = use_signal(String::new);
@@ -7037,11 +7717,13 @@ pub fn HireWorkspaceActions(port: Arc<dyn RecruitPort>, id: String) -> Element {
     let cs_create = use_resource(move || {
         let p = cs_port.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let current = cs_draft.read().clone();
-            match current {
+            let outcome = match current {
                 Some(draft) => p.consume_hire_handoff(&draft.req, &draft.key).await.map(Some),
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let retry_workspace = Callback::new(move |_: ()| {
@@ -7066,47 +7748,55 @@ pub fn HireWorkspaceActions(port: Arc<dyn RecruitPort>, id: String) -> Element {
         let mut r = cs_create;
         r.restart();
     });
+    let workspace_pending = *workspace.state().read() == UseResourceState::Pending;
     let got = workspace.read();
-    let ws_now = match view((*got).as_ref()) {
-        View::Ready(Some(found)) => Some(found.clone()),
-        _ => None,
-    };
+    let ws_now =
+        match hire_workspace_view(workspace_pending, (*got).as_ref(), Some(id.trim())) {
+            View::Ready(Some(found)) => Some(found.clone()),
+            _ => None,
+        };
     let pg_draft_now = pg_draft.read().clone();
+    let pg_pending = *pg_create.state().read() == UseResourceState::Pending;
     let got_pg = pg_create.read();
-    let pg_saved = match view((*got_pg).as_ref()) {
-        View::Ready(Some(receipt)) => pg_draft_now
-            .as_ref()
-            .filter(|draft| receipt.handoff_id == draft.req.handoff_id)
-            .map(|_| receipt.clone()),
-        _ => None,
-    };
-    let pg_error = match view((*got_pg).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
-    let pg_saving = held_locked(
-        pg_draft_now.is_some(),
-        (*got_pg).is_none(),
-        pg_error.as_ref(),
+    let pg_saved = hide_pending(
+        pg_pending,
+        match view((*got_pg).as_ref()) {
+            View::Ready(Some(receipt)) => pg_draft_now
+                .as_ref()
+                .filter(|draft| receipt.handoff_id == draft.req.handoff_id)
+                .map(|_| receipt.clone()),
+            _ => None,
+        },
     );
+    let pg_error = hide_pending(
+        pg_pending,
+        match view((*got_pg).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        },
+    );
+    let pg_saving = held_locked(pg_draft_now.is_some(), pg_pending, pg_error.as_ref());
     let cs_draft_now = cs_draft.read().clone();
+    let cs_pending = *cs_create.state().read() == UseResourceState::Pending;
     let got_cs = cs_create.read();
-    let cs_saved = match view((*got_cs).as_ref()) {
-        View::Ready(Some(receipt)) => cs_draft_now
-            .as_ref()
-            .filter(|draft| receipt.handoff_id == draft.req.handoff_id)
-            .map(|_| receipt.clone()),
-        _ => None,
-    };
-    let cs_error = match view((*got_cs).as_ref()) {
-        View::Fail(error) => Some(error.clone()),
-        _ => None,
-    };
-    let cs_saving = held_locked(
-        cs_draft_now.is_some(),
-        (*got_cs).is_none(),
-        cs_error.as_ref(),
+    let cs_saved = hide_pending(
+        cs_pending,
+        match view((*got_cs).as_ref()) {
+            View::Ready(Some(receipt)) => cs_draft_now
+                .as_ref()
+                .filter(|draft| receipt.handoff_id == draft.req.handoff_id)
+                .map(|_| receipt.clone()),
+            _ => None,
+        },
     );
+    let cs_error = hide_pending(
+        cs_pending,
+        match view((*got_cs).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        },
+    );
+    let cs_saving = held_locked(cs_draft_now.is_some(), cs_pending, cs_error.as_ref());
     let submit_pay_group = {
         let ws_for_submit = ws_now.clone();
         let pg_error_for_submit = pg_error.clone();
@@ -7190,7 +7880,7 @@ pub fn HireWorkspaceActions(port: Arc<dyn RecruitPort>, id: String) -> Element {
     rsx! {
         section { class: "rec-actions", aria_label: "HR onboarding",
             h3 { class: "rec-h3", "HR onboarding" }
-            match view((*got).as_ref()) {
+            match hire_workspace_view(workspace_pending, (*got).as_ref(), Some(id.trim())) {
                 View::Wait => rsx! { p { class: "rec-muted", "Loading hire workspace…" } },
                 View::Fail(error) => fail_block(error, retry_workspace),
                 View::Ready(None) => rsx! {},
@@ -7438,21 +8128,40 @@ pub fn HireWorkspaceActions(port: Arc<dyn RecruitPort>, id: String) -> Element {
 
 #[allow(non_snake_case)]
 pub fn HireHandoffQueue(port: Arc<dyn RecruitPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port);
+    rsx! {
+        HireHandoffQueueBodyView { key: "{scope}", port: RecPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn HireHandoffQueueBodyView(port: RecPort, holding_slug: String) -> Element {
+    hire_handoff_queue_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn hire_handoff_queue_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> Element {
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
-        async move { p.list_hire_handoffs().await }
+        async move {
+            let stamp = flight_stamp(&p);
+            let outcome = p.list_hire_handoffs().await;
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let want = picked.read().clone();
-            match want {
+            let outcome = match want {
                 Some(id) => p.get_hire_handoff(&id).await,
                 None => Ok(None),
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let got = list.read();
@@ -7527,6 +8236,19 @@ pub fn HireHandoffQueue(port: Arc<dyn RecruitPort>, holding_slug: String) -> Ele
 
 #[allow(non_snake_case)]
 pub fn HireHandoffRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: String) -> Element {
+    let scope = format!("{}\u{1f}{id}", scope_key(&holding_slug, &port));
+    rsx! {
+        HireHandoffRecordBodyView { key: "{scope}", port: RecPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn HireHandoffRecordBodyView(port: RecPort, holding_slug: String, id: String) -> Element {
+    hire_handoff_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn hire_handoff_record_body(port: Arc<dyn RecruitPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let mut want_pick = use_signal(|| id.clone());
     if want_pick.read().as_str() != id.as_str() {
@@ -7535,12 +8257,14 @@ pub fn HireHandoffRecord(port: Arc<dyn RecruitPort>, holding_slug: String, id: S
     let record = use_resource(move || {
         let p = first.clone();
         async move {
+            let stamp = flight_stamp(&p);
             let want = want_pick.read().clone();
-            if want.is_empty() {
+            let outcome = if want.is_empty() {
                 Ok(None)
             } else {
                 p.get_hire_handoff(&want).await
-            }
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
         }
     });
     let record_pending = *record.state().read() == UseResourceState::Pending;
@@ -7628,9 +8352,12 @@ pub fn HireHandoffRecordPaneSection(
 mod tests {
     use super::{
         amount_label, amount_minor_of, application_change_key, application_event_line,
+        application_handoff_id,
         can_draft_offer, can_reject,
         can_review_proposal, can_submit_proposal, change_ok, currency_of, date_ok,
-        application_view, candidate_privacy_record_section_ok, candidate_view,
+        application_record_section_ok, application_view, candidate_privacy_record_section_ok,
+        candidate_privacy_view,
+        candidate_view,
         filter_applications, handoff_line,
         handoff_status_label, hire_handoff_consumed_label, hire_handoff_record_section_ok,
         hire_handoff_row, hire_handoff_rows, legal_actions,
@@ -7641,13 +8368,15 @@ mod tests {
         privacy_change_key, privacy_event_line, privacy_ok, privacy_status_label,
         offer_status_label, openings_of, pipeline_jobs, proposal_ok, recommendation_label,
         recommendation_of, requisition_action_label, requisition_change_key, requisition_create_key,
-        requisition_draft_ok, requisition_status_label, review_ok, score_label, score_of,
+        requisition_draft_ok, requisition_status_label, requisition_view, review_ok, score_label, score_of,
         stage_counts, stage_label, can_bind_document_set, can_manage_candidate_documents,
         can_manage_offer_documents, can_read_candidate_documents, can_read_offer_documents,
         can_consume_hire_handoff, can_create_hire_pay_group, candidate_document_description,
         candidate_document_label, candidate_document_visibility, candidate_row, document_active,
         document_add_key, document_bind_key, document_download_ok, document_lines,
-        document_preview_ok, hire_delivery_notice, hire_handoff_view, plan_document_add,
+        document_preview_ok, embedded_handoff_denied, hire_delivery_notice, hire_handoff_view,
+        hire_workspace_view,
+        plan_document_add,
         plan_document_bind, plan_hire_consume, plan_hire_pay_group_create, size_text,
         HireConsumeForm, HirePayGroupForm,
     };
@@ -7893,6 +8622,23 @@ mod tests {
         assert!(!can_review_proposal(&accepted));
     }
 
+    #[test]
+    fn application_handoff_id_only_when_handoff_open() {
+        let mut open = detail("accepted", None, Some(true), Some("user-1"), Some("user-1"));
+        assert_eq!(application_handoff_id(&open), None);
+        open.handoff = Some(HireHandoff {
+            id: "hire1".to_owned(),
+            offer_id: "offer1".to_owned(),
+            candidate_id: "cand1".to_owned(),
+            source_offer_version: 2,
+            status: "open".to_owned(),
+            created_at: 5,
+        });
+        assert_eq!(application_handoff_id(&open), Some("hire1"));
+        open.handoff.as_mut().expect("handoff").id = "  ".to_owned();
+        assert_eq!(application_handoff_id(&open), None);
+    }
+
     fn buy(
         capability: &str,
         new_work: bool,
@@ -8053,6 +8799,42 @@ mod tests {
             assert!(!gate("history"));
             assert!(!gate("Overview"));
             assert!(!gate(" overview"));
+        }
+    }
+
+    #[test]
+    fn application_record_section_allows_overview_only() {
+        assert!(application_record_section_ok(""));
+        assert!(application_record_section_ok("overview"));
+        assert!(!application_record_section_ok("history"));
+        assert!(!application_record_section_ok("documents"));
+        assert!(!application_record_section_ok("profile"));
+        assert!(!application_record_section_ok("Overview"));
+        assert!(!application_record_section_ok(" overview"));
+    }
+
+    #[test]
+    fn application_record_forbidden_fails_closed_without_retry() {
+        use super::View;
+        use crate::port::RecruitError;
+        assert!(application_record_section_ok("overview"));
+        assert!(application_record_section_ok(""));
+        assert!(!application_record_section_ok("history"));
+        let failed = Err(RecruitError::Forbidden);
+        assert!(matches!(
+            application_view(true, Some(&failed), Some("a1")),
+            View::Wait
+        ));
+        match application_view(false, Some(&failed), Some("a1")) {
+            View::Fail(error) => {
+                assert_eq!(*error, RecruitError::Forbidden);
+                let line = super::error_line(error);
+                assert!(line.contains("Access denied"), "{line}");
+                assert!(!line.contains("Sign-in required"), "{line}");
+                assert!(!super::retryable(error));
+            }
+            View::Ready(_) => panic!("forbidden application must not render record"),
+            View::Wait => panic!("settled forbidden application must not wait"),
         }
     }
 
@@ -8402,7 +9184,7 @@ mod tests {
     }
 
     #[test]
-    fn forbidden_is_definite_denial_not_retryable_or_held() {
+    fn forbidden_error_reads_as_denied_but_is_not_retryable_or_held() {
         use crate::port::RecruitError;
         let forbidden = RecruitError::Forbidden;
         assert!(!super::retryable(&forbidden));
@@ -8414,6 +9196,93 @@ mod tests {
         assert_ne!(line, super::error_line(&RecruitError::Unauthorized));
         assert_eq!(forbidden.to_string(), "forbidden");
         assert!(super::retryable(&RecruitError::Unauthorized));
+    }
+
+    #[test]
+    fn embedded_home_handoff_denial_hides_failure_but_dedicated_view_stays_denied() {
+        use super::View;
+        use crate::port::RecruitError;
+        assert!(embedded_handoff_denied(Some(&RecruitError::Forbidden)));
+        assert!(!embedded_handoff_denied(Some(&RecruitError::Unauthorized)));
+        assert!(!embedded_handoff_denied(Some(&RecruitError::Unavailable(
+            "lost".into()
+        ))));
+        assert!(!embedded_handoff_denied(Some(&RecruitError::Conflict(
+            "moved".into()
+        ))));
+        assert!(!embedded_handoff_denied(Some(&RecruitError::Invalid(
+            "bad".into()
+        ))));
+        assert!(!embedded_handoff_denied(None));
+        let failed = Err(RecruitError::Forbidden);
+        assert!(matches!(
+            hire_handoff_view(false, Some(&failed), Some("hand-1")),
+            View::Fail(error) if *error == RecruitError::Forbidden
+        ));
+    }
+
+    #[test]
+    fn home_application_rows_mask_erased_candidates_and_label_stages() {
+        use crate::port::{
+            Application, ApplicationPage, Candidate, ERASED_CANDIDATE_LABEL as LABEL,
+        };
+        let page = ApplicationPage {
+            items: vec![
+                Application {
+                    id: "app1".to_owned(),
+                    title: "Engineer".to_owned(),
+                    candidate: LABEL.to_owned(),
+                    state: "interview".to_owned(),
+                },
+                Application {
+                    id: "app2".to_owned(),
+                    title: "Designer".to_owned(),
+                    candidate: "Jane Doe".to_owned(),
+                    state: "applied".to_owned(),
+                },
+                Application {
+                    id: "app3".to_owned(),
+                    title: "Engineer".to_owned(),
+                    candidate: LABEL.to_owned(),
+                    state: "rejected".to_owned(),
+                },
+            ],
+        };
+        let candidates = vec![
+            Candidate {
+                id: "cand1".to_owned(),
+                name: "Jane Doe".to_owned(),
+                email: "jane.doe@example.com".to_owned(),
+                phone: None,
+                retention_until: "2028-01-01".to_owned(),
+                status: "erased".to_owned(),
+                version: 3,
+                updated_at: 5,
+            },
+            Candidate {
+                id: "cand2".to_owned(),
+                name: "John Smith".to_owned(),
+                email: "john@example.test".to_owned(),
+                phone: None,
+                retention_until: "2028-01-01".to_owned(),
+                status: "active".to_owned(),
+                version: 1,
+                updated_at: 5,
+            },
+        ];
+        assert_eq!(super::candidate_rows(&candidates)[0].title, LABEL);
+        let rows = super::home_application_rows(&page);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].id, "app1");
+        assert_eq!(rows[0].title, "Engineer");
+        assert_eq!(rows[0].sub, LABEL);
+        assert_eq!(rows[0].amount, "Interview");
+        assert_eq!(rows[1].sub, "Jane Doe");
+        assert_eq!(rows[1].amount, "Applied");
+        assert_eq!(rows[2].sub, LABEL);
+        assert_eq!(rows[2].amount, "Rejected");
+        assert_eq!(super::home_application_candidate(&page.items[1]), "Jane Doe");
+        assert_eq!(super::home_application_candidate(&page.items[2]), LABEL);
     }
 
     #[test]
@@ -8449,6 +9318,22 @@ mod tests {
             Some(&RecruitError::Unavailable("lost".into()))
         ));
         assert!(!super::held_without_error(false, None));
+    }
+
+    #[test]
+    fn pending_hides_stale_result_until_settled() {
+        use crate::port::RecruitError;
+        let stale = Some(RecruitError::Forbidden);
+        assert_eq!(super::hide_pending(true, stale.clone()), None);
+        assert_eq!(super::hide_pending(false, stale.clone()), stale);
+        let flight = super::hide_pending(true, Some(RecruitError::Forbidden));
+        assert!(super::held_locked(true, true, flight.as_ref()));
+        assert!(super::held_without_error(true, flight.as_ref()));
+        let settled = super::hide_pending(false, Some(RecruitError::Forbidden));
+        assert!(!super::held_locked(true, false, settled.as_ref()));
+        let lost = super::hide_pending(false, Some(RecruitError::Unavailable("lost".into())));
+        assert!(super::held_locked(true, false, lost.as_ref()));
+        assert!(super::held_uncertain(true, lost.as_ref()));
     }
 
     #[test]
@@ -8625,6 +9510,14 @@ mod tests {
     }
 
     #[test]
+    fn candidate_record_section_ok_accepts_empty_and_overview_only() {
+        assert!(super::candidate_record_section_ok(""));
+        assert!(super::candidate_record_section_ok("overview"));
+        assert!(!super::candidate_record_section_ok("history"));
+        assert!(!super::candidate_record_section_ok("Overview"));
+    }
+
+    #[test]
     fn candidate_view_hides_pending_and_stale_candidate() {
         use super::View;
         use crate::port::RecruitError;
@@ -8665,6 +9558,125 @@ mod tests {
             candidate_view(false, None, Some("cand1")),
             View::Wait
         ));
+        assert!(matches!(
+            candidate_view(true, Some(&matching), None),
+            View::Wait
+        ));
+        assert!(matches!(
+            candidate_view(false, Some(&failed), None),
+            View::Fail(error) if *error == RecruitError::Forbidden
+        ));
+        assert!(matches!(
+            candidate_view(true, Some(&failed), Some("cand1")),
+            View::Wait
+        ));
+    }
+
+    #[test]
+    fn requisition_view_hides_pending_and_stale_requisition() {
+        use super::View;
+        use crate::port::RecruitError;
+        let matching = Ok(Some(req("open", Some(true), Some(true), Some(true), Some(true))));
+        let mut stale_req = req("open", Some(true), Some(true), Some(true), Some(true));
+        stale_req.id = "req2".to_owned();
+        let stale = Ok(Some(stale_req));
+        assert!(matches!(
+            requisition_view(true, Some(&matching), Some("req1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            requisition_view(true, Some(&Ok(None)), Some("req1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            requisition_view(false, Some(&stale), Some("req1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            requisition_view(false, Some(&matching), None),
+            View::Wait
+        ));
+        match requisition_view(false, Some(&matching), Some("req1")) {
+            View::Ready(Some(req)) => assert_eq!(req.id, "req1"),
+            View::Ready(None) => panic!("matching requisition must be ready"),
+            View::Wait => panic!("matching requisition must not wait"),
+            View::Fail(_) => panic!("matching requisition must not fail"),
+        }
+        assert!(matches!(
+            requisition_view(false, Some(&Ok(None)), Some("req9")),
+            View::Ready(None)
+        ));
+        let failed = Err(RecruitError::Forbidden);
+        assert!(matches!(
+            requisition_view(false, Some(&failed), Some("req1")),
+            View::Fail(error) if *error == RecruitError::Forbidden
+        ));
+        assert!(matches!(
+            requisition_view(false, None, Some("req1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            requisition_view(true, Some(&matching), None),
+            View::Wait
+        ));
+        assert!(matches!(
+            requisition_view(false, Some(&failed), None),
+            View::Fail(error) if *error == RecruitError::Forbidden
+        ));
+        assert!(matches!(
+            requisition_view(true, Some(&failed), Some("req1")),
+            View::Wait
+        ));
+    }
+
+    #[test]
+    fn candidate_privacy_view_hides_pending_and_stale_privacy() {
+        use super::View;
+        use crate::port::RecruitError;
+        let all = (Some(true), Some(true), Some(true), Some(true));
+        let matching = Ok(Some(privacy("active", false, all, None)));
+        let mut stale_privacy = privacy("active", false, all, None);
+        stale_privacy.id = "cand2".to_owned();
+        let stale = Ok(Some(stale_privacy));
+        assert!(matches!(
+            candidate_privacy_view(true, Some(&matching), Some("cand1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            candidate_privacy_view(true, Some(&matching), None),
+            View::Wait
+        ));
+        assert!(matches!(
+            candidate_privacy_view(false, Some(&stale), Some("cand1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            candidate_privacy_view(false, Some(&matching), None),
+            View::Wait
+        ));
+        match candidate_privacy_view(false, Some(&matching), Some("cand1")) {
+            View::Ready(Some(privacy)) => assert_eq!(privacy.id, "cand1"),
+            View::Ready(None) => panic!("matching privacy must be ready"),
+            View::Wait => panic!("matching privacy must not wait"),
+            View::Fail(_) => panic!("matching privacy must not fail"),
+        }
+        assert!(matches!(
+            candidate_privacy_view(false, Some(&Ok(None)), Some("cand9")),
+            View::Ready(None)
+        ));
+        let failed = Err(RecruitError::Forbidden);
+        assert!(matches!(
+            candidate_privacy_view(false, Some(&failed), None),
+            View::Fail(error) if *error == RecruitError::Forbidden
+        ));
+        assert!(matches!(
+            candidate_privacy_view(true, Some(&failed), Some("cand1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            candidate_privacy_view(false, None, Some("cand1")),
+            View::Wait
+        ));
     }
 
     #[test]
@@ -8702,6 +9714,120 @@ mod tests {
             application_view(false, Some(&failed), Some("a1")),
             View::Fail(error) if *error == RecruitError::Forbidden
         ));
+        assert!(matches!(
+            application_view(true, Some(&matching), None),
+            View::Wait
+        ));
+        assert!(matches!(
+            application_view(false, Some(&failed), None),
+            View::Fail(error) if *error == RecruitError::Forbidden
+        ));
+        assert!(matches!(
+            application_view(true, Some(&failed), Some("a1")),
+            View::Wait
+        ));
+    }
+
+    #[test]
+    fn offer_state_scoped_to_current_selection() {
+        let current = selected_detail(None);
+        let mut stale = selected_detail(None);
+        stale.application.id = "a2".to_owned();
+        let draft = super::OfferCreateDraft {
+            application_id: "a1".to_owned(),
+            application_version: 4,
+            currency: "THB".to_owned(),
+            base_amount: "45000".to_owned(),
+            start_date: "2027-01-04".to_owned(),
+            expires_on: "2027-01-11".to_owned(),
+            terms: "Twelve-month contract".to_owned(),
+            key: "k1".to_owned(),
+        };
+        let receipt = super::OfferReceipt {
+            id: "talent-offer-k1".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            handoff_id: None,
+        };
+        assert_eq!(
+            super::offer_saved_for(Some(&current), Some(&draft), &receipt),
+            Some(receipt.clone())
+        );
+        assert_eq!(super::offer_saved_for(Some(&stale), Some(&draft), &receipt), None);
+        assert_eq!(super::offer_saved_for(None, Some(&draft), &receipt), None);
+        assert_eq!(
+            super::offer_error_for(
+                Some(&current),
+                Some(&draft),
+                &super::RecruitError::Forbidden
+            ),
+            Some(super::RecruitError::Forbidden)
+        );
+        assert_eq!(
+            super::offer_error_for(
+                Some(&stale),
+                Some(&draft),
+                &super::RecruitError::Forbidden
+            ),
+            None
+        );
+        assert_eq!(
+            super::offer_error_for(None, Some(&draft), &super::RecruitError::Forbidden),
+            None
+        );
+        let with_offer = selected_detail(Some(offer_row("draft", "user-1")));
+        let mut other_offer = selected_detail(Some(offer_row("draft", "user-1")));
+        other_offer.offer.as_mut().unwrap().id = "talent-offer-9".to_owned();
+        let change = super::OfferChangeDraft {
+            offer_id: "talent-offer-1".to_owned(),
+            action: super::OfferAction::Approve,
+            expected_version: 2,
+            reason: "Ready".to_owned(),
+            acceptance_evidence: None,
+            key: "k2".to_owned(),
+        };
+        let change_receipt = super::OfferReceipt {
+            id: "talent-offer-1".to_owned(),
+            status: "approved".to_owned(),
+            version: 3,
+            handoff_id: None,
+        };
+        assert_eq!(
+            super::offer_change_saved_for(Some(&with_offer), Some(&change), &change_receipt),
+            Some(change_receipt.clone())
+        );
+        assert_eq!(
+            super::offer_change_saved_for(Some(&other_offer), Some(&change), &change_receipt),
+            None
+        );
+        assert_eq!(
+            super::offer_change_saved_for(Some(&current), Some(&change), &change_receipt),
+            None
+        );
+        assert_eq!(
+            super::offer_change_error_for(
+                Some(&with_offer),
+                Some(&change),
+                &super::RecruitError::Forbidden
+            ),
+            Some(super::RecruitError::Forbidden)
+        );
+        assert_eq!(
+            super::offer_change_error_for(
+                Some(&other_offer),
+                Some(&change),
+                &super::RecruitError::Forbidden
+            ),
+            None
+        );
+        assert_eq!(
+            super::offer_change_error_for(
+                None,
+                Some(&change),
+                &super::RecruitError::Forbidden
+            ),
+            None
+        );
     }
 
     #[test]
@@ -8838,13 +9964,53 @@ mod tests {
         };
         assert_eq!(
             privacy_event_line(&event),
-            "Revision 2 · Preserve candidate contact · 1760000000000"
+            "Revision 2 · Preserve candidate contact · 2025-10-09T08:53:20.000Z"
         );
         let unknown = PrivacyEvent {
             action: String::new(),
             ..event
         };
         assert!(privacy_event_line(&unknown).contains("Privacy decision"));
+    }
+
+    #[test]
+    fn privacy_event_time_is_iso_utc_milliseconds() {
+        assert_eq!(super::privacy_time_label(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(
+            super::privacy_time_label(1_700_000_000_000),
+            "2023-11-14T22:13:20.000Z"
+        );
+        assert_eq!(
+            super::privacy_time_label(1_760_000_000_123),
+            "2025-10-09T08:53:20.123Z"
+        );
+        assert_eq!(super::privacy_time_label(-1), "-1");
+    }
+
+    #[test]
+    fn privacy_retry_shows_only_when_draft_held_and_error_retryable() {
+        use crate::port::RecruitError;
+        assert!(super::held_uncertain(
+            true,
+            Some(&RecruitError::Unavailable("down".to_owned()))
+        ));
+        assert!(super::held_uncertain(
+            true,
+            Some(&RecruitError::Unauthorized)
+        ));
+        assert!(!super::held_uncertain(
+            true,
+            Some(&RecruitError::Forbidden)
+        ));
+        assert!(!super::held_uncertain(
+            true,
+            Some(&RecruitError::Conflict("stale".to_owned()))
+        ));
+        assert!(!super::held_uncertain(
+            false,
+            Some(&RecruitError::Unavailable("down".to_owned()))
+        ));
+        assert!(!super::held_uncertain(true, None));
     }
 
     fn doc_context() -> ApplicationDocumentContext {
@@ -9032,6 +10198,55 @@ mod tests {
         });
         assert!(!can_create_hire_pay_group(&no_work));
         assert!(!can_consume_hire_handoff(&no_work));
+    }
+
+    #[test]
+    fn hire_workspace_view_hides_pending_and_stale_workspace() {
+        use super::View;
+        use crate::port::RecruitError;
+        let matching = Ok(Some(hire_workspace_fixture(false, true, false)));
+        let mut stale_workspace = hire_workspace_fixture(false, true, false);
+        stale_workspace.handoff.id = "hand-2".to_owned();
+        let stale = Ok(Some(stale_workspace));
+        assert!(matches!(
+            hire_workspace_view(true, Some(&matching), Some("hand-1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            hire_workspace_view(true, Some(&Ok(None)), Some("hand-1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            hire_workspace_view(false, Some(&stale), Some("hand-1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            hire_workspace_view(false, Some(&matching), None),
+            View::Wait
+        ));
+        match hire_workspace_view(false, Some(&matching), Some("hand-1")) {
+            View::Ready(Some(workspace)) => assert_eq!(workspace.handoff.id, "hand-1"),
+            View::Ready(None) => panic!("matching workspace must be ready"),
+            View::Wait => panic!("matching workspace must not wait"),
+            View::Fail(_) => panic!("matching workspace must not fail"),
+        }
+        assert!(matches!(
+            hire_workspace_view(false, Some(&Ok(None)), Some("hand-9")),
+            View::Ready(None)
+        ));
+        let failed = Err(RecruitError::Forbidden);
+        assert!(matches!(
+            hire_workspace_view(false, Some(&failed), Some("hand-1")),
+            View::Fail(error) if *error == RecruitError::Forbidden
+        ));
+        assert!(matches!(
+            hire_workspace_view(true, Some(&failed), Some("hand-1")),
+            View::Wait
+        ));
+        assert!(matches!(
+            hire_workspace_view(false, None, Some("hand-1")),
+            View::Wait
+        ));
     }
 
     #[test]

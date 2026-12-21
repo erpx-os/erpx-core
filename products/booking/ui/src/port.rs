@@ -3,7 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use erpx_client::wire::booking::{date_days, valid_property_id};
-use erpx_client::wire::{command_key, data_envelope, error_fields, escape, text_of};
+use erpx_client::wire::{data_envelope, error_fields, escape, text_of, valid_command_key};
 
 pub use erpx_client::wire::booking::valid_origin;
 pub use erpx_client::wire::booking::valid_token as valid_link;
@@ -495,6 +495,47 @@ fn valid_document_id(value: &str) -> bool {
     !value.is_empty() && value.len() <= 128
 }
 
+fn valid_slug(slug: &str) -> bool {
+    valid_link(slug) && slug != "." && slug != ".."
+}
+
+fn host_of(value: &str) -> Option<String> {
+    let rest = value
+        .split_once("://")
+        .map_or(value, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let host = match authority.rsplit_once(':') {
+        Some((host, port))
+            if !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            host
+        }
+        _ => authority,
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+fn scoped_origin(base: &str, slug: &str, origin: &str) -> bool {
+    if !valid_origin(origin) {
+        return false;
+    }
+    let rest = origin.strip_prefix("https://").unwrap_or_default();
+    let host = rest
+        .rsplit_once(':')
+        .map_or(rest, |(host, _)| host)
+        .to_ascii_lowercase();
+    if matches!(host.as_str(), "localhost" | "127.0.0.1") {
+        return true;
+    }
+    let slug = slug.to_ascii_lowercase();
+    host == slug
+        || host.starts_with(&format!("{slug}."))
+        || host_of(base).is_some_and(|base_host| base_host == host)
+}
+
 fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let shifted = days + 719468;
     let era = if shifted >= 0 { shifted } else { shifted - 146096 } / 146097;
@@ -713,10 +754,18 @@ fn validate_reserve(input: &ReserveIn) -> Result<Guest, BookingError> {
 }
 
 pub fn reserve_key(nonce: &str) -> Option<String> {
-    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some(command_key("booking-reservation-create", &[nonce]))
+    uuid_key(nonce)
+}
+
+fn valid_uuid_key(key: &str) -> bool {
+    key.len() == 36
+        && [8, 13, 18, 23]
+            .iter()
+            .all(|&index| key.as_bytes()[index] == b'-')
+        && key
+            .bytes()
+            .enumerate()
+            .all(|(index, byte)| [8, 13, 18, 23].contains(&index) || byte.is_ascii_hexdigit())
 }
 
 pub fn uuid_key(nonce: &str) -> Option<String> {
@@ -1219,12 +1268,27 @@ fn document_of(data: &Value) -> Result<GuestDocument, BookingError> {
     })
 }
 
-fn quote_grant_of(data: &Value, property_id: &str) -> Result<QuoteGrant, BookingError> {
+fn quote_grant_of(
+    data: &Value,
+    property_id: &str,
+    rooms: &[RoomChoice],
+) -> Result<QuoteGrant, BookingError> {
     let token = text_of(data, "token")
         .filter(|token| !token.is_empty())
         .ok_or_else(bad)?;
     let quote = quote_of(data.get("quote").ok_or_else(bad)?).ok_or_else(bad)?;
-    if quote.property_id != property_id {
+    if quote.property_id != property_id
+        || quote.lines.len() != rooms.len()
+        || quote.lines.iter().zip(rooms).any(|(line, room)| {
+            line.type_id != room.type_id
+                || line.rate_id != room.rate_id
+                || line.arrival != room.arrival
+                || line.departure != room.departure
+                || line.adults != room.adults
+                || line.child_ages != room.child_ages
+                || line.quantity != room.quantity
+        })
+    {
         return Err(bad());
     }
     Ok(QuoteGrant {
@@ -1509,7 +1573,7 @@ pub trait BookingPort: Send + Sync {
     ) -> Fut<'a, ChangeReceipt>;
 }
 
-const BLOCKED_HEADERS: [&str; 11] = [
+const BLOCKED_HEADERS: [&str; 28] = [
     "cookie",
     "authorization",
     "origin",
@@ -1521,6 +1585,23 @@ const BLOCKED_HEADERS: [&str; 11] = [
     "x-erpx-context-assignment-version",
     "x-erpx-workspace-branch",
     "x-erpx-workspace-department",
+    "x-erpx-context-branch",
+    "x-erpx-context-department",
+    "x-erpx-context-module",
+    "x-erpx-context-destination",
+    "x-erpx-context-proof",
+    "x-erpx-context-role",
+    "x-erpx-context-roles",
+    "x-erpx-requested-company",
+    "x-erpx-context-user",
+    "x-erpx-context-permissions",
+    "x-erpx-context-branch-id",
+    "x-erpx-context-department-id",
+    "x-erpx-context-actor",
+    "x-erpx-context-holding",
+    "x-erpx-context-session",
+    "x-erpx-context-expires-at",
+    "x-erpx-context-modules",
 ];
 
 fn map_status(status: u16, body: &str) -> BookingError {
@@ -1605,10 +1686,10 @@ impl<T: Transport> HttpBookingPort<T> {
         if base.is_empty() {
             return Err(invalid("booking base URL is required"));
         }
-        if slug.is_empty() {
+        if !valid_slug(&slug) {
             return Err(invalid("holding slug is required"));
         }
-        if !valid_origin(&origin) {
+        if !scoped_origin(&base, &slug, &origin) {
             return Err(invalid("booking origin is required"));
         }
         Ok(Self {
@@ -1721,11 +1802,11 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
             } else {
                 self.directory_slugs.clone()
             };
+            if slugs.iter().any(|slug| !valid_slug(slug)) {
+                return Err(invalid("holding slug is required"));
+            }
             let mut rows = Vec::new();
             for slug in &slugs {
-                if !valid_link(slug) {
-                    return Err(invalid("holding slug is required"));
-                }
                 let reply = self
                     .transport
                     .get(&self.url_for(slug, "catalog"), &self.public_headers())
@@ -1918,19 +1999,14 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
             let reply = self
                 .post("quote", &body.to_string(), None, None, None)?
                 .ok_or_else(bad)?;
-            quote_grant_of(&data_of(&reply.body)?, property_id)
+            quote_grant_of(&data_of(&reply.body)?, property_id, rooms)
         })
     }
 
     fn reserve<'a>(&'a self, input: &'a ReserveIn, key: &'a str) -> Fut<'a, Receipt> {
         Box::pin(async move {
             let guest = validate_reserve(input)?;
-            if key.is_empty()
-                || key.len() > 200
-                || key
-                    .chars()
-                    .any(|ch| ch.is_whitespace() || ch.is_control())
-            {
+            if !valid_uuid_key(key) {
                 return Err(invalid("a valid reservation key is required"));
             }
             let body = serde_json::json!({
@@ -2012,12 +2088,7 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
             {
                 return Err(invalid("Review a new proposal."));
             }
-            if key.is_empty()
-                || key.len() > 200
-                || key
-                    .chars()
-                    .any(|ch| ch.is_whitespace() || ch.is_control())
-            {
+            if !valid_uuid_key(key) {
                 return Err(invalid("a valid confirmation key is required"));
             }
             if booking_id.is_empty() || booking_number.is_empty() {
@@ -2050,10 +2121,7 @@ impl<T: Transport + Send + Sync> BookingPort for HttpBookingPort<T> {
             if !valid_link(token) {
                 return Err(invalid("Enter the private booking link token."));
             }
-            if key.is_empty()
-                || key.len() > 200
-                || key.chars().any(|ch| ch.is_whitespace() || ch.is_control())
-            {
+            if !valid_command_key(key) {
                 return Err(invalid("a valid cancellation key is required"));
             }
             if version < 1 {
@@ -2324,6 +2392,8 @@ mod tests {
         )
     }
 
+    const KEY: &str = "01234567-89ab-4def-a123-456789abcdef";
+
     fn reserve_in() -> ReserveIn {
         ReserveIn {
             property_id: "hotel-1".to_owned(),
@@ -2349,13 +2419,13 @@ mod tests {
             (422, "PMS_QUOTE_INVALID", "Search again for a fresh quote"),
         ] {
             assert_eq!(
-                run(port(err(status, code, message)).reserve(&reserve_in(), "res-key-1")),
+                run(port(err(status, code, message)).reserve(&reserve_in(), KEY)),
                 Err(BookingError::QuoteRejected(message.to_owned()))
             );
         }
         assert_eq!(
             run(port(err(409, "PMS_QUOTE_INVALID", "Search again for a fresh quote"))
-                .reserve(&reserve_in(), "res-key-1")),
+                .reserve(&reserve_in(), KEY)),
             Err(BookingError::Conflict(
                 "Search again for a fresh quote".to_owned()
             ))
@@ -2366,7 +2436,7 @@ mod tests {
                 "PMS_VERSION_CONFLICT",
                 "Booking changed since this proposal"
             ))
-            .reserve(&reserve_in(), "res-key-1")),
+            .reserve(&reserve_in(), KEY)),
             Err(BookingError::Conflict(
                 "Booking changed since this proposal".to_owned()
             ))
@@ -2386,7 +2456,7 @@ mod tests {
                 ChangeKind::Change,
                 "prop-1.sig",
                 2,
-                "key-1",
+                KEY,
                 "res-1",
                 "BKG-1"
             )),
@@ -2405,7 +2475,7 @@ mod tests {
                 ChangeKind::Cancel,
                 "prop-1.sig",
                 2,
-                "key-1",
+                KEY,
                 "res-1",
                 "BKG-1"
             )),
@@ -2424,7 +2494,7 @@ mod tests {
                 ChangeKind::Change,
                 "prop-1.sig",
                 2,
-                "key-1",
+                KEY,
                 "res-1",
                 "BKG-1"
             )),
@@ -2432,6 +2502,109 @@ mod tests {
                 "Complete the pending change first".to_owned()
             ))
         );
+    }
+
+    #[test]
+    fn mutating_keys_match_owner_uuid_rule() {
+        let key = reserve_key("0123456789abcdef0123456789abcdef").expect("key");
+        assert_eq!(key.len(), 36);
+        assert!(valid_uuid_key(&key));
+        assert_eq!(
+            reserve_key("0123456789abcdef0123456789abcdef"),
+            Some(key.clone())
+        );
+        for bad in [
+            "res-key-1",
+            "key-1",
+            "0123456789abcdef0123456789abcdef",
+            "01234567-89ab-4def-a123-456789abcdeg",
+        ] {
+            let rec = Rec::new(200, "{}");
+            assert!(matches!(
+                run(port(rec.clone()).reserve(&reserve_in(), bad)),
+                Err(BookingError::Invalid(_))
+            ));
+            assert!(matches!(
+                run(port(rec.clone()).change_confirm(
+                    "mgmt-1",
+                    ChangeKind::Change,
+                    "prop-1.sig",
+                    2,
+                    bad,
+                    "res-1",
+                    "BKG-1"
+                )),
+                Err(BookingError::Invalid(_))
+            ));
+            assert!(rec.calls().is_empty(), "{bad}");
+        }
+        let denied = err(403, "FORBIDDEN", "no");
+        assert_eq!(
+            run(port(denied.clone()).cancel_booking("mgmt-1", "cancel-key-1", 2, "res-1", "BKG-1")),
+            Err(BookingError::Unauthorized)
+        );
+        assert_eq!(denied.calls().len(), 1);
+        let short = Rec::new(200, "{}");
+        assert!(matches!(
+            run(port(short.clone()).cancel_booking("mgmt-1", "key-1", 2, "res-1", "BKG-1")),
+            Err(BookingError::Invalid(_))
+        ));
+        assert!(short.calls().is_empty());
+    }
+
+    #[test]
+    fn quote_grant_pins_lines_to_requested_rooms() {
+        let room = RoomChoice {
+            type_id: "deluxe".to_owned(),
+            rate_id: "flex".to_owned(),
+            arrival: "2026-11-01".to_owned(),
+            departure: "2026-11-03".to_owned(),
+            adults: 2,
+            child_ages: vec![7],
+            quantity: 1,
+        };
+        let mut second = room.clone();
+        second.type_id = "suite".to_owned();
+        second.rate_id = "saver".to_owned();
+        second.quantity = 2;
+        let grant = |value: Value| data(serde_json::json!({ "token": "qt-1.sig", "quote": value }));
+        let bad = || BookingError::Unavailable("invalid booking response".to_owned());
+        let ok = run(
+            port(Rec::new(200, &grant(quote("hotel-1")))).quote("hotel-1", &[room.clone()]),
+        )
+        .expect("matching quote");
+        assert_eq!(ok.quote.lines.len(), 1);
+        let mut extra = quote("hotel-1");
+        let first = extra["lines"][0].clone();
+        extra["lines"].as_array_mut().expect("lines").push(first);
+        assert_eq!(
+            run(port(Rec::new(200, &grant(extra))).quote("hotel-1", &[room.clone()])),
+            Err(bad())
+        );
+        let mut shifted = quote("hotel-1");
+        shifted["lines"][0]["arrival"] = json!("2026-11-02");
+        assert_eq!(
+            run(port(Rec::new(200, &grant(shifted))).quote("hotel-1", &[room.clone()])),
+            Err(bad())
+        );
+        assert_eq!(
+            run(
+                port(Rec::new(200, &grant(quote("hotel-1"))))
+                    .quote("hotel-1", &[room.clone(), second.clone()])
+            ),
+            Err(bad())
+        );
+        let mut pair = quote("hotel-1");
+        let mut line = pair["lines"][0].clone();
+        line["typeId"] = json!("suite");
+        line["rateId"] = json!("saver");
+        line["quantity"] = json!(2);
+        pair["lines"].as_array_mut().expect("lines").push(line);
+        let ok = run(port(Rec::new(200, &grant(pair))).quote("hotel-1", &[room, second]))
+            .expect("matching pair quote");
+        assert_eq!(ok.quote.lines.len(), 2);
+        assert_eq!(ok.quote.lines[1].type_id, "suite");
+        assert_eq!(ok.quote.lines[1].quantity, 2);
     }
 
     #[test]
@@ -2521,6 +2694,214 @@ mod tests {
         assert_eq!(
             run(port(missing).directory()),
             Err(BookingError::NotFound)
+        );
+    }
+
+    #[test]
+    fn stale_identity_headers_never_reach_transport() {
+        let stale = |name: &str| (name.to_owned(), "stale".to_owned());
+        let headers = vec![
+            stale("cookie"),
+            stale("authorization"),
+            stale("x-erpx-context-company"),
+            stale("X-ERPX-Context-Company"),
+            stale("x-erpx-context-assignment"),
+            stale("x-erpx-context-revision"),
+            stale("x-erpx-context-assignment-version"),
+            stale("x-erpx-workspace-branch"),
+            stale("x-erpx-workspace-department"),
+            stale("x-erpx-context-branch"),
+            stale("x-erpx-context-department"),
+            stale("x-erpx-context-module"),
+            stale("x-erpx-context-destination"),
+            stale("x-erpx-context-proof"),
+            stale("x-erpx-context-role"),
+            stale("x-erpx-context-roles"),
+            stale("x-erpx-requested-company"),
+            stale("x-erpx-context-user"),
+            stale("x-erpx-context-permissions"),
+            stale("x-erpx-context-branch-id"),
+            stale("x-erpx-context-department-id"),
+            stale("x-erpx-context-actor"),
+            stale("x-erpx-context-holding"),
+            stale("x-erpx-context-session"),
+            stale("x-erpx-context-expires-at"),
+            stale("x-erpx-context-record"),
+            stale("X-ERPX-Context-Record"),
+            stale("x-erpx-context-modules"),
+            ("x-custom".to_owned(), "keep".to_owned()),
+        ];
+        let blocked = [
+            "cookie",
+            "x-erpx-context-company",
+            "x-erpx-context-assignment",
+            "x-erpx-context-revision",
+            "x-erpx-context-assignment-version",
+            "x-erpx-workspace-branch",
+            "x-erpx-workspace-department",
+            "x-erpx-context-branch",
+            "x-erpx-context-department",
+            "x-erpx-context-module",
+            "x-erpx-context-destination",
+            "x-erpx-context-proof",
+            "x-erpx-context-role",
+            "x-erpx-context-roles",
+            "x-erpx-requested-company",
+            "x-erpx-context-user",
+            "x-erpx-context-permissions",
+            "x-erpx-context-branch-id",
+            "x-erpx-context-department-id",
+            "x-erpx-context-actor",
+            "x-erpx-context-holding",
+            "x-erpx-context-session",
+            "x-erpx-context-expires-at",
+            "x-erpx-context-record",
+            "x-erpx-context-modules",
+        ];
+        let count = |sent: &[(String, String)], name: &str| {
+            sent.iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .count()
+        };
+        let denied = err(403, "FORBIDDEN", "no");
+        let denied_port = HttpBookingPort::new(
+            "https://acme.example",
+            "acme",
+            "https://acme.example",
+            headers.clone(),
+            denied.clone(),
+        )
+        .expect("port");
+        assert_eq!(
+            run(denied_port.document("mgmt-1", "doc-1")),
+            Err(BookingError::Unauthorized)
+        );
+        let denied_calls = denied.calls();
+        let sent = &denied_calls[0].2;
+        for name in blocked {
+            assert_eq!(count(sent, name), 0, "{name}");
+        }
+        let auth: Vec<&str> = sent
+            .iter()
+            .filter(|(seen, _)| seen.eq_ignore_ascii_case("authorization"))
+            .map(|(_, value)| value.as_str())
+            .collect();
+        assert_eq!(auth, vec!["Bearer mgmt-1"]);
+        assert_eq!(header(sent, "x-custom"), Some("keep"));
+        assert_eq!(header(sent, "accept"), Some("application/json"));
+        assert_eq!(header(sent, "origin"), Some("https://acme.example"));
+        assert_eq!(header(sent, "content-type"), Some("application/json"));
+        let listed = Rec::new(200, &data(serde_json::json!([hotel("hotel-1")])));
+        let listed_port = HttpBookingPort::new(
+            "https://acme.example",
+            "acme",
+            "https://acme.example",
+            headers,
+            listed.clone(),
+        )
+        .expect("port");
+        assert_eq!(run(listed_port.catalog()).expect("catalog").len(), 1);
+        let listed_calls = listed.calls();
+        let sent = &listed_calls[0].2;
+        for name in blocked {
+            assert_eq!(count(sent, name), 0, "{name}");
+        }
+        assert_eq!(count(sent, "authorization"), 0);
+        assert_eq!(header(sent, "x-custom"), Some("keep"));
+    }
+
+    #[test]
+    fn stale_context_record_never_reaches_directory_or_payment_gets() {
+        let headers = vec![
+            ("x-erpx-context-record".to_owned(), "stale-1".to_owned()),
+            ("X-ERPX-CONTEXT-RECORD".to_owned(), "stale-2".to_owned()),
+            ("X-ErPx-CoNtExT-ReCoRd".to_owned(), "stale-3".to_owned()),
+            ("authorization".to_owned(), "Bearer stale".to_owned()),
+            ("x-custom".to_owned(), "keep".to_owned()),
+        ];
+        let count = |sent: &[(String, String)], name: &str| {
+            sent.iter()
+                .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+                .count()
+        };
+        let listed = Rec::new(200, &data(serde_json::json!([hotel("hotel-1")])));
+        let listed_port = HttpBookingPort::new(
+            "https://acme.example",
+            "acme",
+            "https://acme.example",
+            headers.clone(),
+            listed.clone(),
+        )
+        .expect("port");
+        assert_eq!(run(listed_port.directory()).expect("directory").len(), 1);
+        let listed_calls = listed.calls();
+        assert_eq!(listed_calls[0].0, "GET");
+        let sent = &listed_calls[0].2;
+        assert_eq!(count(sent, "x-erpx-context-record"), 0);
+        assert_eq!(count(sent, "authorization"), 0);
+        assert_eq!(header(sent, "x-custom"), Some("keep"));
+        let missing = err(404, "PMS_PAYMENT_NOT_FOUND", "no");
+        let missing_port = HttpBookingPort::new(
+            "https://acme.example",
+            "acme",
+            "https://acme.example",
+            headers,
+            missing.clone(),
+        )
+        .expect("port");
+        assert_eq!(run(missing_port.payment_status("attempt-1", None)), Ok(None));
+        let missing_calls = missing.calls();
+        assert_eq!(missing_calls[0].0, "GET");
+        let sent = &missing_calls[0].2;
+        assert_eq!(count(sent, "x-erpx-context-record"), 0);
+        assert_eq!(count(sent, "authorization"), 0);
+        assert_eq!(header(sent, "x-custom"), Some("keep"));
+    }
+
+    #[test]
+    fn constructor_rejects_cross_origin_and_traversal_slug() {
+        let rec = Rec::new(200, "{}");
+        for (slug, origin) in [
+            ("acme", "https://evil.example"),
+            ("acme", "https://globex.example"),
+            ("..", "https://acme.example"),
+            (".", "https://acme.example"),
+            ("has space", "https://acme.example"),
+        ] {
+            assert!(
+                matches!(
+                    HttpBookingPort::new(
+                        "https://acme.example",
+                        slug,
+                        origin,
+                        vec![],
+                        rec.clone()
+                    ),
+                    Err(BookingError::Invalid(_))
+                ),
+                "{slug} {origin}"
+            );
+        }
+        assert!(rec.calls().is_empty());
+        assert!(
+            HttpBookingPort::new(
+                "https://api.example.test",
+                "acme",
+                "https://acme.example.test",
+                vec![],
+                rec.clone()
+            )
+            .is_ok()
+        );
+        assert!(
+            HttpBookingPort::new(
+                "https://acme.example",
+                "acme",
+                "https://localhost:3100",
+                vec![],
+                rec
+            )
+            .is_ok()
         );
     }
 }

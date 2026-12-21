@@ -263,10 +263,9 @@ impl Db {
                         .collect()
                 })
                 .unwrap_or_default();
-            let next = self.journals.len() + 1;
             let row = JRow {
-                id: format!("jrn-live-{next}"),
-                number: format!("JV-LIVE-{next:04}"),
+                id: format!("journal-{key}"),
+                number: format!("J-{key}"),
                 memo: parsed["memo"].as_str().unwrap_or_default().to_owned(),
                 currency: parsed["currency"].as_str().unwrap_or("THB").to_owned(),
                 status: "draft".to_owned(),
@@ -533,8 +532,8 @@ fn live_create_replay_list_get_round_trip() {
     assert_eq!(receipt.debit_minor, 10000);
     assert_eq!(receipt.credit_minor, 10000);
     assert_eq!(receipt.base_currency, "THB");
-    assert_eq!(receipt.id, "jrn-live-1");
-    assert_eq!(receipt.number, "JV-LIVE-0001");
+    assert_eq!(receipt.id, format!("journal-{key}"));
+    assert_eq!(receipt.number, format!("J-{key}"));
     let replay = run(allowed.create_journal(&input(), "THB", key)).expect("replay");
     assert_eq!(replay, receipt);
     let page = run(allowed.list_journals(None)).expect("list");
