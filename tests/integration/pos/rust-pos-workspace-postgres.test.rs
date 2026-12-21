@@ -808,7 +808,7 @@ fn split_workspace_read_without_pms_tables_uses_no_legacy_sql() {
     with_database(|pool| {
         Box::pin(async move {
             setup(&pool).await;
-            sqlx::raw_sql("INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,version,created_by,updated_at) VALUES('prop-1','company','branch','Split Hotel','2027-01-15','open','{}',1,'cashier',1700000000000); UPDATE pos_registers SET property_id='prop-1' WHERE id='register';").execute(pool.raw()).await.unwrap();
+            sqlx::raw_sql("INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,version,created_by,updated_at) VALUES('prop-1','company','branch','Split Hotel','2027-01-15','open','{}',1,'cashier',1700000000000); UPDATE pos_registers SET mode='restaurant',property_id='prop-1' WHERE id='register';").execute(pool.raw()).await.unwrap();
             sqlx::raw_sql("DO $drop$ DECLARE names text[]; t text; BEGIN SELECT array_agg(tablename) INTO names FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'pms_%'; FOREACH t IN ARRAY names LOOP EXECUTE format('DROP TABLE IF EXISTS %I CASCADE',t); END LOOP; END $drop$;").execute(pool.raw()).await.unwrap();
             let absent: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'pms_%'").fetch_one(pool.raw()).await.unwrap();
             assert_eq!(absent, 0);
