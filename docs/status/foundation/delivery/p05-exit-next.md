@@ -12,6 +12,8 @@ Headline result: 1681 legacy cases are registered, 0 are verified, and 0 are sig
 
 ## 1. Counts by app and owner, with the queries used
 
+Recount (2026-12-21, `P05-EXIT-NEXT-MAP.02`): §§1.1–1.5 below preserve the `c0a5b0f8…` snapshot (1,681 cases). Current measured totals are in §1.6 (2,950 cases at HEAD `7afcd40a92054ab4961eef18e9685cbd0799831c`, working tree). Where §1.6 and §§1.1–1.5 differ, §1.6 governs current counts; §§2–8 keep their dated snapshots. File presence on disk is counted as presence only and never as route retirement.
+
 ### 1.1 Register totals
 
 | Register | Rows counted | Key fields used below |
@@ -116,6 +118,58 @@ Lane splits worth naming because app and owner differ: `legacy_app=admin` (174) 
 ### 1.5 The eight mirrored page files inside the background register
 
 Eight background candidates are `page.tsx` files, not jobs. All eight are `semantic_action=page_view_mirrored_as_route`: four under `apps/projects/.../projects-routines/projects/settings/workers` (with and without `@record`) marked `duplicate_of_route_file_likely_false_positive`, and the same four paths under `modules/projects/ui/...` marked `likely_false_positive_page_file`. They are the sole reason [cases.csv](../trace/cases.csv) counts 1431 `page.tsx` rows overall while the route register and [source.json](../inventory/source.json) count 1423. They are also the only 8 rows with `alias_group_id` set while `is_url_alias=false` (§5, gap G6). Owner review must confirm the duplicate marking per file; this map does not delete or merge them.
+
+### 1.6 Recount at `7afcd40a…` (2026-12-21, checkpoint P05-EXIT-NEXT-MAP.02)
+
+Measured by field filters over the registers below plus a disk census under `apps/*/src/app` (`page.tsx`/`route.ts`/`layout.tsx` presence only; presence never implies retirement). Totals are stable across repeated passes; owner-assignment fields are live WIP and moved during this recount (see below), so re-run the regression queries at the end of this subsection at integration time.
+
+| Register | Rows counted now | Key fields |
+| --- | --- | --- |
+| [cases.csv](../trace/cases.csv) | 2950 | `source_kind`: route 2782, background_candidate 168; `verification_status=not_verified` 2950, `signoff_status`/`permission_status=pending_owner_review` 2950 each (proven still 0) |
+| [routes.csv](../inventory/routes.csv) | 2782 | Identical `source_id` set to route cases (intersection 2782, routes-only 0); `review_lane_hint` equals `review_owner_proposed` on 2782 joined rows (0 mismatches); `assessment=pending_owner_review` 2782; `verified_owner` non-empty 101 (stable across two passes: lanes `it` 55, `customer` 23, `core-review` 13, `account` 10); `permission`/`business_outcome`/`target_path`/`evidence`/`reason_if_retired` empty on 2782 each; `test_id` empty on 1814 (non-empty 968) |
+| [background-candidates.csv](../inventory/background-candidates.csv) | 168 | `assessment`: `owner_reviewed_job` 74, `still_needs_review` 68, `likely_false_positive` 14, `contract_only` 12; `owner` non-empty 52, `test_id` non-empty 49, `delivery_guarantee` empty on 168 |
+| [source.json](../inventory/source.json) | 1513 entry files (stale) | `entry_files` page 1423 + route 49 + layout 41, `background_candidates` 168, `source_app_directories` 21 apps summing 1513, all at `d1f9fee6…`; no longer equals the current registers (skew, §5 G1) |
+| [mounts/inventory.json](../mounts/inventory.json) | 1949 routes + 73 jobs | Regenerated at baseline `8a71c9fd…` (was 1897 + 72 at `d1f9fee6…` in §1.1); still no shared ID with cases |
+| [suite-manifest.json](../../../../tests/catalogue/suite-manifest.json) | 2819 suites | `framework`: vitest 1281, cargo 885, unset 653; `lane`: unit 1920, integration 759, e2e 107, journeys 17, provider 14, uat 2 |
+| [owners.csv](../inventory/owners.csv) | 40 rows | `server_manifest` non-empty 40, `rust_ui_manifest_exists=false` 40 (was 39 folders in §1.4) |
+
+Arithmetic: 2782 + 168 = 2950. Route `file_kind`: page 2671 + route.ts 63 + layout 48 = 2782. All 2782 route and 168 background `source_path` files exist on disk (0 missing each); disk presence is not retirement evidence. The register now covers app hosts plus mirrors: 1514 cases under `apps/` (the disk census: page 1423, route.ts 50, layout 41) and 1268 under `modules/`, `products/` or `platform/` (including all 29 `workplace` cases under `platform/workplace`, which has no `apps/workplace` directory).
+
+Route cases by `legacy_app` / `file_kind` (disk = `apps/<app>/src/app` census, presence only):
+
+| Legacy app | Total | `page.tsx` | `route.ts` | `layout.tsx` | Disk page/route/layout |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `finance` | 539 | 535 | 2 | 2 | 270/2/2 |
+| `pms` | 455 | 437 | 14 | 4 | 221/8/3 |
+| `admin` | 343 | 335 | 3 | 5 | 169/2/3 |
+| `people` | 214 | 210 | 2 | 2 | 107/2/2 |
+| `sales` | 178 | 174 | 2 | 2 | 89/2/2 |
+| `pos` | 171 | 160 | 8 | 3 | 142/8/3 |
+| `launcher` | 166 | 160 | 4 | 2 | 83/3/2 |
+| `supply` | 155 | 150 | 3 | 2 | 77/2/2 |
+| `legal` | 148 | 144 | 2 | 2 | 74/2/2 |
+| `support` | 62 | 58 | 2 | 2 | 31/2/2 |
+| `manufacturing` | 53 | 49 | 2 | 2 | 27/2/2 |
+| `assets` | 50 | 45 | 3 | 2 | 24/2/2 |
+| `learn` | 42 | 38 | 2 | 2 | 21/2/2 |
+| `service` | 40 | 36 | 2 | 2 | 20/2/2 |
+| `recruit` | 38 | 34 | 2 | 2 | 19/2/2 |
+| `account` | 33 | 26 | 5 | 2 | 13/3/1 |
+| `projects` | 30 | 26 | 2 | 2 | 17/2/2 |
+| `workplace` | 29 | 27 | 0 | 2 | 0/0/0 |
+| `booking` | 11 | 8 | 0 | 3 | 5/0/2 |
+| `portal` | 11 | 9 | 1 | 1 | 6/1/1 |
+| `legal-portal` | 9 | 6 | 2 | 1 | 5/1/1 |
+| `forms` | 5 | 4 | 0 | 1 | 3/0/1 |
+| **Total** | **2782** | **2671** | **63** | **48** | **1423/50/41** |
+
+Handler facts: the 63 `route.ts` cases carry `semantic_action=api_route_handler` (63). Largest holders: `pms` 14, `pos` 8, `account` 5, `launcher` 4; `booking`, `forms` and `workplace` hold 0. Route `semantic_action`: `detail_view` 1762, `list_or_index_view` 783, `settings_view` 114, `api_route_handler` 63, `layout_shell` 48, `create_view` 12 (sum 2782). Link facts (2950 cases): `is_url_alias=true` 2758; `alias_group_id` non-empty 2766 (both 2758, group-only 8, flag-only 0); `is_parallel_view=true` 593 = `parallel_slot` non-empty 593; `mirror_group_id` non-empty 109 (4 also parallel, 105 neither); `canonical_url_path` empty on 0 route cases and 160 background candidates.
+
+Background recount: by-`review_owner_proposed` counts are unchanged from §1.3 (21 values, total 168, top `people-payroll` 55). `semantic_action` is unchanged (118 + 35 + 8 + 4 + 3 = 168). `candidate_disposition` now uses the §8 vocabulary: `owner_reviewed_job` 74, `still_needs_review` 68, `likely_false_positive` 14, `contract_only` 12 (sum 168). The §1.5 mirrored eight are still 8 `page.tsx` rows (all now `likely_false_positive`; cases count 2679 `page.tsx` overall vs 2671 route rows) and remain the 8 group-only alias rows.
+
+Owner/crate aggregates: `rust_crates_proposed=unassigned_pending_review` stood at 253 in the §1.4 snapshot and fell through 30, 26 and 24 to **18 at the last recount pass** as assignments landed in the working tree (checkpoint .01 pass needs 0; re-run before quoting a breakdown). Multi-crate proposals (`;` in `rust_crates_proposed`): 537 cases — `people` 214 (`erpx-benefits-server;erpx-people-payroll-server`), `apps` 166 (`erpx-collaboration-server;erpx-operations-server`), `supply` 155 (`erpx-inventory-server;erpx-procurement-server;erpx-quality-server`), `customer` 2 (`erpx-customer-360-server;erpx-customer-authority-server`); single-crate remainder 2395 at last pass (2950 − 18 − 537; re-run both counters). Lane splits: `admin` 343 = `core-review` 233 + `it` 110; `sales` 178 = `sales` 166 + `crm` 12; `launcher` 166 = `apps` 166; new `workplace` 29 = `core-review` 29. Sixteen owner folders have 0 cases under their own name (the §1.4 fifteen plus `platform-runtime`).
+
+Regression queries for checkpoint .02 (pass = totals match): row counts and `source_kind` counter on [cases.csv](../trace/cases.csv); `source_id` intersection and `review_lane_hint` mismatches against [routes.csv](../inventory/routes.csv); per-app `file_kind` counters; `semantic_action`/`candidate_disposition` counters; link-flag counters; `assessment`/`owner`/`test_id` non-empty counters on [background-candidates.csv](../inventory/background-candidates.csv) and [routes.csv](../inventory/routes.csv); `unassigned_pending_review` and `;` counters on `rust_crates_proposed`; `entry_files`/`source_app_directories` fields in [source.json](../inventory/source.json); `counts`/`baseline` in [mounts/inventory.json](../mounts/inventory.json); suite `framework`/`lane` counters in [suite-manifest.json](../../../../tests/catalogue/suite-manifest.json); folder counters in [owners.csv](../inventory/owners.csv); `apps/*/src/app` disk census (presence only).
 
 ## 2. Legacy surface to Dioxus/Rust replacement state, grouped
 
