@@ -64,6 +64,8 @@ pub mod flow_http_impl;
 pub mod flow_special;
 pub mod flow_resolution;
 pub mod flow_work;
+pub mod graph;
+pub mod graph_revision;
 pub mod native_lane_32;
 pub mod rfq_command_receipt;
 pub mod routing_attention_http;

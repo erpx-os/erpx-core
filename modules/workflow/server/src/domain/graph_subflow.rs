@@ -1,0 +1,1525 @@
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashSet};
+
+pub const SCHEMA_VERSION: u32 = 1;
+pub const MAX_FRAMES: usize = 16;
+pub const MAX_ID_CHARS: usize = 128;
+pub const MAX_PORTS: usize = 64;
+pub const MAX_BINDINGS: usize = 64;
+pub const MAX_TEXT_CHARS: usize = 1024;
+pub const MAX_JSON_DEPTH: usize = 4;
+pub const MAX_JSON_NODES: usize = 128;
+pub const MAX_JSON_TEXT_CHARS: usize = 1024;
+pub const MAX_JSON_KEY_CHARS: usize = 128;
+
+const SCRIPT_KEYS: [&str; 4] = ["script", "expression", "eval", "code"];
+
+fn invalid_input() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_SUBFLOW_INPUT_INVALID",
+        "Provide a valid subflow invocation with mapped, typed inputs.",
+    )
+}
+
+fn invalid_output() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_SUBFLOW_OUTPUT_INVALID",
+        "Provide subflow outputs that match the pinned output contract.",
+    )
+}
+
+fn unsupported() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_VERSION_UNSUPPORTED",
+        "Provide a supported graph schema version.",
+    )
+}
+
+fn conflict() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "GRAPH_SUBFLOW_REVISION_CONFLICT",
+        "Reload the subflow stack and retry the transition.",
+    )
+}
+
+fn pin_mismatch() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_SUBFLOW_PIN_MISMATCH",
+        "Provide the exact pinned workflow id, version, and digest of the subflow.",
+    )
+}
+
+fn recursive() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_SUBFLOW_RECURSIVE",
+        "A workflow cannot invoke itself directly or indirectly while it is on the stack.",
+    )
+}
+
+fn tenant_mismatch() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_SUBFLOW_TENANT_MISMATCH",
+        "Provide a subflow whose tenant matches the calling stack tenant.",
+    )
+}
+
+fn privilege_increase() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_SUBFLOW_PRIVILEGE_INCREASE",
+        "A subflow cannot run with more privilege than its caller or its contract allows.",
+    )
+}
+
+fn depth_exceeded() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_SUBFLOW_DEPTH_EXCEEDED",
+        "The subflow frame stack is at its maximum depth.",
+    )
+}
+
+fn no_caller() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_SUBFLOW_NO_CALLER",
+        "The root frame has no caller to return outputs to.",
+    )
+}
+
+fn overflow() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_SUBFLOW_OVERFLOW",
+        "The subflow stack revision cannot advance further.",
+    )
+}
+
+fn corrupt() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_SUBFLOW_STATE_INVALID",
+        "Provide a valid persisted subflow stack.",
+    )
+}
+
+fn valid_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= MAX_ID_CHARS
+        && !value.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn valid_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+}
+
+fn check_json(value: &Value) -> Result<(), BusinessError> {
+    let mut budget = MAX_JSON_NODES;
+    check_json_value(value, 0, &mut budget)
+}
+
+fn check_json_value(value: &Value, depth: usize, budget: &mut usize) -> Result<(), BusinessError> {
+    if depth > MAX_JSON_DEPTH || *budget == 0 {
+        return Err(corrupt());
+    }
+    *budget -= 1;
+    match value {
+        Value::Null | Value::Bool(_) => Ok(()),
+        Value::Number(number) => {
+            if number.as_f64().is_some_and(|v| v.is_finite()) {
+                Ok(())
+            } else {
+                Err(corrupt())
+            }
+        }
+        Value::String(text) => {
+            if text.chars().count() <= MAX_JSON_TEXT_CHARS && !text.contains('\0') {
+                Ok(())
+            } else {
+                Err(corrupt())
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                check_json_value(item, depth + 1, budget)?;
+            }
+            Ok(())
+        }
+        Value::Object(fields) => {
+            for (key, item) in fields {
+                if key.is_empty()
+                    || key.chars().count() > MAX_JSON_KEY_CHARS
+                    || SCRIPT_KEYS
+                        .iter()
+                        .any(|blocked| key.trim().eq_ignore_ascii_case(blocked))
+                {
+                    return Err(corrupt());
+                }
+                check_json_value(item, depth + 1, budget)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ValueKind {
+    Text,
+    Integer,
+    Number,
+    Boolean,
+    Json,
+}
+
+fn typed(value: &Value, kind: ValueKind) -> bool {
+    match kind {
+        ValueKind::Text => value.as_str().is_some_and(|text| {
+            text.chars().count() <= MAX_TEXT_CHARS && !text.chars().any(char::is_control)
+        }),
+        ValueKind::Integer => value
+            .as_number()
+            .is_some_and(|number| number.as_i64().is_some() || number.as_u64().is_some()),
+        ValueKind::Number => value
+            .as_number()
+            .is_some_and(|number| number.as_f64().is_some_and(|v| v.is_finite())),
+        ValueKind::Boolean => value.is_boolean(),
+        ValueKind::Json => check_json(value).is_ok(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Privilege {
+    Viewer,
+    Operator,
+    Approver,
+    Administrator,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Port {
+    name: String,
+    kind: ValueKind,
+    required: bool,
+}
+
+impl Port {
+    pub fn new(name: &str, kind: ValueKind, required: bool) -> Result<Self, BusinessError> {
+        if !valid_id(name) {
+            return Err(invalid_input());
+        }
+        Ok(Self {
+            name: name.to_owned(),
+            kind,
+            required,
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn kind(&self) -> ValueKind {
+        self.kind
+    }
+
+    pub fn required(&self) -> bool {
+        self.required
+    }
+}
+
+fn valid_ports(ports: &[Port]) -> bool {
+    if ports.len() > MAX_PORTS {
+        return false;
+    }
+    let mut seen: HashSet<&str> = HashSet::new();
+    ports
+        .iter()
+        .all(|port| valid_id(&port.name) && seen.insert(port.name.as_str()))
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubflowContract {
+    workflow_id: String,
+    version: u32,
+    digest: String,
+    tenant_id: String,
+    max_privilege: Privilege,
+    inputs: Vec<Port>,
+    outputs: Vec<Port>,
+}
+
+impl SubflowContract {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        workflow_id: &str,
+        version: u32,
+        digest: &str,
+        tenant_id: &str,
+        max_privilege: Privilege,
+        inputs: Vec<Port>,
+        outputs: Vec<Port>,
+    ) -> Result<Self, BusinessError> {
+        let contract = Self {
+            workflow_id: workflow_id.to_owned(),
+            version,
+            digest: digest.to_owned(),
+            tenant_id: tenant_id.to_owned(),
+            max_privilege,
+            inputs,
+            outputs,
+        };
+        contract.validate()?;
+        Ok(contract)
+    }
+
+    fn validate(&self) -> Result<(), BusinessError> {
+        if !valid_id(&self.workflow_id)
+            || self.version == 0
+            || !valid_digest(&self.digest)
+            || !valid_id(&self.tenant_id)
+            || !valid_ports(&self.inputs)
+            || !valid_ports(&self.outputs)
+        {
+            return Err(invalid_input());
+        }
+        Ok(())
+    }
+
+    pub fn workflow_id(&self) -> &str {
+        &self.workflow_id
+    }
+
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    pub fn tenant_id(&self) -> &str {
+        &self.tenant_id
+    }
+
+    pub fn max_privilege(&self) -> Privilege {
+        self.max_privilege
+    }
+
+    pub fn inputs(&self) -> &[Port] {
+        &self.inputs
+    }
+
+    pub fn outputs(&self) -> &[Port] {
+        &self.outputs
+    }
+
+    fn input_port(&self, name: &str) -> Option<&Port> {
+        self.inputs.iter().find(|port| port.name == name)
+    }
+
+    fn output_port(&self, name: &str) -> Option<&Port> {
+        self.outputs.iter().find(|port| port.name == name)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InputBinding {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OutputBinding {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubflowInvocation {
+    pub workflow_id: String,
+    pub version: u32,
+    pub digest: String,
+    pub tenant_id: String,
+    pub privilege: Privilege,
+    pub caller_node: String,
+    pub input_bindings: Vec<InputBinding>,
+    pub output_bindings: Vec<OutputBinding>,
+}
+
+fn map_inputs(
+    contract: &SubflowContract,
+    bindings: &[InputBinding],
+    values: &BTreeMap<String, Value>,
+) -> Result<BTreeMap<String, Value>, BusinessError> {
+    if bindings.len() > MAX_BINDINGS {
+        return Err(invalid_input());
+    }
+    let mut mapped: BTreeMap<String, Value> = BTreeMap::new();
+    for binding in bindings {
+        if !valid_id(&binding.from) || !valid_id(&binding.to) {
+            return Err(invalid_input());
+        }
+        let port = contract.input_port(&binding.to).ok_or_else(invalid_input)?;
+        if mapped.contains_key(&binding.to) {
+            return Err(invalid_input());
+        }
+        let value = values.get(&binding.from).ok_or_else(invalid_input)?;
+        if !typed(value, port.kind()) {
+            return Err(invalid_input());
+        }
+        mapped.insert(binding.to.clone(), value.clone());
+    }
+    for port in &contract.inputs {
+        if port.required() && !mapped.contains_key(&port.name) {
+            return Err(invalid_input());
+        }
+    }
+    Ok(mapped)
+}
+
+fn valid_output_bindings(
+    contract: &SubflowContract,
+    bindings: &[OutputBinding],
+) -> Result<(), BusinessError> {
+    if bindings.len() > MAX_BINDINGS {
+        return Err(invalid_input());
+    }
+    let mut from_seen: HashSet<&str> = HashSet::new();
+    let mut to_seen: HashSet<&str> = HashSet::new();
+    for binding in bindings {
+        if !valid_id(&binding.from)
+            || !valid_id(&binding.to)
+            || contract.output_port(&binding.from).is_none()
+            || !from_seen.insert(binding.from.as_str())
+            || !to_seen.insert(binding.to.as_str())
+        {
+            return Err(invalid_input());
+        }
+    }
+    Ok(())
+}
+
+fn map_outputs(
+    contract: &SubflowContract,
+    bindings: &[OutputBinding],
+    outputs: &BTreeMap<String, Value>,
+) -> Result<BTreeMap<String, Value>, BusinessError> {
+    for name in outputs.keys() {
+        if contract.output_port(name).is_none() {
+            return Err(invalid_output());
+        }
+    }
+    let mut mapped: BTreeMap<String, Value> = BTreeMap::new();
+    for binding in bindings {
+        let port = contract.output_port(&binding.from).ok_or_else(invalid_output)?;
+        let value = outputs.get(&binding.from).ok_or_else(invalid_output)?;
+        if !typed(value, port.kind()) {
+            return Err(invalid_output());
+        }
+        mapped.insert(binding.to.clone(), value.clone());
+    }
+    for port in &contract.outputs {
+        if port.required()
+            && !bindings.iter().any(|binding| binding.from == port.name)
+        {
+            return Err(invalid_output());
+        }
+    }
+    Ok(mapped)
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SubflowOperation {
+    Invoke,
+    Complete,
+}
+
+fn valid_bindings(bindings: &[OutputBinding]) -> bool {
+    if bindings.len() > MAX_BINDINGS {
+        return false;
+    }
+    let mut from_seen: HashSet<&str> = HashSet::new();
+    let mut to_seen: HashSet<&str> = HashSet::new();
+    bindings.iter().all(|binding| {
+        valid_id(&binding.from)
+            && valid_id(&binding.to)
+            && from_seen.insert(binding.from.as_str())
+            && to_seen.insert(binding.to.as_str())
+    })
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", try_from = "RawFrame")]
+pub struct Frame {
+    workflow_id: String,
+    version: u32,
+    digest: String,
+    tenant_id: String,
+    privilege: Privilege,
+    caller_node: Option<String>,
+    inputs: BTreeMap<String, Value>,
+    output_bindings: Vec<OutputBinding>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct RawFrame {
+    workflow_id: String,
+    version: u32,
+    digest: String,
+    tenant_id: String,
+    privilege: Privilege,
+    caller_node: Option<String>,
+    inputs: BTreeMap<String, Value>,
+    output_bindings: Vec<OutputBinding>,
+}
+
+impl TryFrom<RawFrame> for Frame {
+    type Error = BusinessError;
+
+    fn try_from(raw: RawFrame) -> Result<Self, BusinessError> {
+        let frame = Self {
+            workflow_id: raw.workflow_id,
+            version: raw.version,
+            digest: raw.digest,
+            tenant_id: raw.tenant_id,
+            privilege: raw.privilege,
+            caller_node: raw.caller_node,
+            inputs: raw.inputs,
+            output_bindings: raw.output_bindings,
+        };
+        frame.validate()?;
+        Ok(frame)
+    }
+}
+
+impl Frame {
+    fn validate(&self) -> Result<(), BusinessError> {
+        if !valid_id(&self.workflow_id)
+            || self.version == 0
+            || !valid_digest(&self.digest)
+            || !valid_id(&self.tenant_id)
+            || self.caller_node.as_deref().is_some_and(|node| !valid_id(node))
+            || !valid_bindings(&self.output_bindings)
+        {
+            return Err(corrupt());
+        }
+        for (name, value) in &self.inputs {
+            if !valid_id(name) || check_json(value).is_err() {
+                return Err(corrupt());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn workflow_id(&self) -> &str {
+        &self.workflow_id
+    }
+
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    pub fn tenant_id(&self) -> &str {
+        &self.tenant_id
+    }
+
+    pub fn privilege(&self) -> Privilege {
+        self.privilege
+    }
+
+    pub fn caller_node(&self) -> Option<&str> {
+        self.caller_node.as_deref()
+    }
+
+    pub fn inputs(&self) -> &BTreeMap<String, Value> {
+        &self.inputs
+    }
+
+    pub fn output_bindings(&self) -> &[OutputBinding] {
+        &self.output_bindings
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", try_from = "RawStack")]
+pub struct SubflowStack {
+    version: u32,
+    tenant_id: String,
+    frames: Vec<Frame>,
+    revision: u64,
+    last_key: Option<String>,
+    last_operation: Option<SubflowOperation>,
+    last_outputs: Option<BTreeMap<String, Value>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct RawStack {
+    version: u32,
+    tenant_id: String,
+    frames: Vec<Frame>,
+    revision: u64,
+    last_key: Option<String>,
+    last_operation: Option<SubflowOperation>,
+    last_outputs: Option<BTreeMap<String, Value>>,
+}
+
+impl TryFrom<RawStack> for SubflowStack {
+    type Error = BusinessError;
+
+    fn try_from(raw: RawStack) -> Result<Self, BusinessError> {
+        let stack = Self {
+            version: raw.version,
+            tenant_id: raw.tenant_id,
+            frames: raw.frames,
+            revision: raw.revision,
+            last_key: raw.last_key,
+            last_operation: raw.last_operation,
+            last_outputs: raw.last_outputs,
+        };
+        stack.resume()
+    }
+}
+
+impl SubflowStack {
+    pub fn new(
+        tenant_id: &str,
+        root_workflow_id: &str,
+        root_version: u32,
+        root_digest: &str,
+        root_privilege: Privilege,
+    ) -> Result<Self, BusinessError> {
+        if !valid_id(tenant_id) || !valid_id(root_workflow_id) {
+            return Err(invalid_input());
+        }
+        if root_version == 0 || !valid_digest(root_digest) {
+            return Err(invalid_input());
+        }
+        Ok(Self {
+            version: SCHEMA_VERSION,
+            tenant_id: tenant_id.to_owned(),
+            frames: vec![Frame {
+                workflow_id: root_workflow_id.to_owned(),
+                version: root_version,
+                digest: root_digest.to_owned(),
+                tenant_id: tenant_id.to_owned(),
+                privilege: root_privilege,
+                caller_node: None,
+                inputs: BTreeMap::new(),
+                output_bindings: Vec::new(),
+            }],
+            revision: 0,
+            last_key: None,
+            last_operation: None,
+            last_outputs: None,
+        })
+    }
+
+    pub fn parse(json: &str) -> Result<Self, BusinessError> {
+        let raw: RawStack = serde_json::from_str(json).map_err(|_| corrupt())?;
+        Self::try_from(raw)
+    }
+
+    pub fn encode(&self) -> Result<String, BusinessError> {
+        self.validate()?;
+        serde_json::to_string(self).map_err(|_| corrupt())
+    }
+
+    pub fn resume(&self) -> Result<Self, BusinessError> {
+        self.validate()?;
+        Ok(self.clone())
+    }
+
+    fn validate(&self) -> Result<(), BusinessError> {
+        if self.version != SCHEMA_VERSION {
+            return Err(unsupported());
+        }
+        let paired = match (
+            self.last_key.as_deref(),
+            self.last_operation,
+            self.last_outputs.as_ref(),
+        ) {
+            (None, None, None) => true,
+            (Some(key), Some(SubflowOperation::Invoke), None) => valid_id(key),
+            (Some(key), Some(SubflowOperation::Complete), Some(outputs)) => {
+                valid_id(key)
+                    && outputs
+                        .iter()
+                        .all(|(name, value)| valid_id(name) && check_json(value).is_ok())
+            }
+            _ => false,
+        };
+        if !paired || !valid_id(&self.tenant_id) || self.frames.is_empty() || self.frames.len() > MAX_FRAMES {
+            return Err(corrupt());
+        }
+        let mut workflows: HashSet<&str> = HashSet::new();
+        let mut previous: Option<Privilege> = None;
+        for (index, frame) in self.frames.iter().enumerate() {
+            frame.validate()?;
+            let caller_ok = if index == 0 {
+                frame.caller_node.is_none()
+            } else {
+                frame.caller_node.is_some()
+            };
+            if frame.tenant_id != self.tenant_id
+                || !caller_ok
+                || !workflows.insert(frame.workflow_id.as_str())
+                || previous.is_some_and(|prior| frame.privilege > prior)
+            {
+                return Err(corrupt());
+            }
+            previous = Some(frame.privilege);
+        }
+        Ok(())
+    }
+
+    pub fn version(&self) -> u32 {
+        self.version
+    }
+
+    pub fn tenant_id(&self) -> &str {
+        &self.tenant_id
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn frames(&self) -> &[Frame] {
+        &self.frames
+    }
+
+    pub fn depth(&self) -> usize {
+        self.frames.len()
+    }
+
+    pub fn top(&self) -> Option<&Frame> {
+        self.frames.last()
+    }
+
+    pub fn last_key(&self) -> Option<&str> {
+        self.last_key.as_deref()
+    }
+
+    pub fn last_operation(&self) -> Option<SubflowOperation> {
+        self.last_operation
+    }
+
+    pub fn last_outputs(&self) -> Option<&BTreeMap<String, Value>> {
+        self.last_outputs.as_ref()
+    }
+
+    fn guard(
+        &self,
+        operation: SubflowOperation,
+        expected_revision: u64,
+        key: &str,
+    ) -> Result<bool, BusinessError> {
+        if !valid_id(key) {
+            return Err(invalid_input());
+        }
+        if self.last_key.as_deref() == Some(key) {
+            return if self.last_operation == Some(operation) {
+                Ok(true)
+            } else {
+                Err(conflict())
+            };
+        }
+        if expected_revision != self.revision {
+            return Err(conflict());
+        }
+        Ok(false)
+    }
+
+    pub fn invoke(
+        &self,
+        expected_revision: u64,
+        key: &str,
+        contract: &SubflowContract,
+        invocation: &SubflowInvocation,
+        values: &BTreeMap<String, Value>,
+    ) -> Result<Self, BusinessError> {
+        let state = self.resume()?;
+        if state.guard(SubflowOperation::Invoke, expected_revision, key)? {
+            return Ok(state);
+        }
+        contract.validate()?;
+        if !valid_id(&invocation.workflow_id)
+            || !valid_id(&invocation.tenant_id)
+            || !valid_id(&invocation.caller_node)
+            || invocation.version == 0
+            || !valid_digest(&invocation.digest)
+        {
+            return Err(invalid_input());
+        }
+        valid_output_bindings(contract, &invocation.output_bindings)?;
+        if invocation.workflow_id != contract.workflow_id()
+            || invocation.version != contract.version()
+            || invocation.digest != contract.digest()
+        {
+            return Err(pin_mismatch());
+        }
+        if invocation.tenant_id != state.tenant_id || contract.tenant_id() != state.tenant_id {
+            return Err(tenant_mismatch());
+        }
+        if state
+            .frames
+            .iter()
+            .any(|frame| frame.workflow_id == contract.workflow_id())
+        {
+            return Err(recursive());
+        }
+        let caller = state.frames.last().ok_or_else(corrupt)?;
+        if invocation.privilege > caller.privilege
+            || invocation.privilege > contract.max_privilege()
+        {
+            return Err(privilege_increase());
+        }
+        if state.frames.len() >= MAX_FRAMES {
+            return Err(depth_exceeded());
+        }
+        let inputs = map_inputs(contract, &invocation.input_bindings, values)?;
+        let revision = state.revision.checked_add(1).ok_or_else(overflow)?;
+        let mut next = state.clone();
+        next.frames.push(Frame {
+            workflow_id: contract.workflow_id().to_owned(),
+            version: contract.version(),
+            digest: contract.digest().to_owned(),
+            tenant_id: state.tenant_id.clone(),
+            privilege: invocation.privilege,
+            caller_node: Some(invocation.caller_node.clone()),
+            inputs,
+            output_bindings: invocation.output_bindings.clone(),
+        });
+        next.revision = revision;
+        next.last_key = Some(key.to_owned());
+        next.last_operation = Some(SubflowOperation::Invoke);
+        next.last_outputs = None;
+        Ok(next)
+    }
+
+    pub fn complete(
+        &self,
+        expected_revision: u64,
+        key: &str,
+        contract: &SubflowContract,
+        outputs: &BTreeMap<String, Value>,
+    ) -> Result<(Self, BTreeMap<String, Value>), BusinessError> {
+        let state = self.resume()?;
+        if state.guard(SubflowOperation::Complete, expected_revision, key)? {
+            let mapped = state.last_outputs.clone().ok_or_else(corrupt)?;
+            return Ok((state, mapped));
+        }
+        contract.validate()?;
+        if state.frames.len() < 2 {
+            return Err(no_caller());
+        }
+        let top = state.frames.last().ok_or_else(corrupt)?;
+        if contract.workflow_id() != top.workflow_id
+            || contract.version() != top.version
+            || contract.digest() != top.digest
+        {
+            return Err(pin_mismatch());
+        }
+        if contract.tenant_id() != state.tenant_id || top.tenant_id != state.tenant_id {
+            return Err(tenant_mismatch());
+        }
+        let mapped = map_outputs(contract, &top.output_bindings, outputs)?;
+        let revision = state.revision.checked_add(1).ok_or_else(overflow)?;
+        let mut next = state.clone();
+        next.frames.pop();
+        next.revision = revision;
+        next.last_key = Some(key.to_owned());
+        next.last_operation = Some(SubflowOperation::Complete);
+        next.last_outputs = Some(mapped.clone());
+        Ok((next, mapped))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn dig(c: char) -> String {
+        c.to_string().repeat(64)
+    }
+
+    fn root() -> SubflowStack {
+        SubflowStack::new("tenant-1", "w-root", 1, &dig('0'), Privilege::Administrator).unwrap()
+    }
+
+    fn port(name: &str, kind: ValueKind, required: bool) -> Port {
+        Port::new(name, kind, required).unwrap()
+    }
+
+    fn contract(workflow_id: &str, max_privilege: Privilege) -> SubflowContract {
+        SubflowContract::new(
+            workflow_id,
+            3,
+            &dig('a'),
+            "tenant-1",
+            max_privilege,
+            vec![
+                port("title", ValueKind::Text, true),
+                port("count", ValueKind::Integer, true),
+                port("note", ValueKind::Text, false),
+            ],
+            vec![
+                port("result", ValueKind::Text, true),
+                port("done", ValueKind::Boolean, true),
+                port("extra", ValueKind::Text, false),
+            ],
+        )
+        .unwrap()
+    }
+
+    fn plain_contract(workflow_id: &str) -> SubflowContract {
+        SubflowContract::new(
+            workflow_id,
+            1,
+            &dig('b'),
+            "tenant-1",
+            Privilege::Administrator,
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap()
+    }
+
+    fn invocation(workflow_id: &str) -> SubflowInvocation {
+        SubflowInvocation {
+            workflow_id: workflow_id.to_owned(),
+            version: 3,
+            digest: dig('a'),
+            tenant_id: "tenant-1".to_owned(),
+            privilege: Privilege::Operator,
+            caller_node: "node-1".to_owned(),
+            input_bindings: vec![
+                InputBinding {
+                    from: "title".to_owned(),
+                    to: "title".to_owned(),
+                },
+                InputBinding {
+                    from: "count".to_owned(),
+                    to: "count".to_owned(),
+                },
+            ],
+            output_bindings: vec![
+                OutputBinding {
+                    from: "result".to_owned(),
+                    to: "outcome".to_owned(),
+                },
+                OutputBinding {
+                    from: "done".to_owned(),
+                    to: "finished".to_owned(),
+                },
+            ],
+        }
+    }
+
+    fn plain_invocation(workflow_id: &str) -> SubflowInvocation {
+        SubflowInvocation {
+            workflow_id: workflow_id.to_owned(),
+            version: 1,
+            digest: dig('b'),
+            tenant_id: "tenant-1".to_owned(),
+            privilege: Privilege::Administrator,
+            caller_node: "node-1".to_owned(),
+            input_bindings: Vec::new(),
+            output_bindings: Vec::new(),
+        }
+    }
+
+    fn values() -> BTreeMap<String, Value> {
+        BTreeMap::from([
+            ("title".to_owned(), json!("hello")),
+            ("count".to_owned(), json!(2)),
+        ])
+    }
+
+    fn outputs() -> BTreeMap<String, Value> {
+        BTreeMap::from([
+            ("result".to_owned(), json!("ok")),
+            ("done".to_owned(), json!(true)),
+        ])
+    }
+
+    fn code(result: Result<SubflowStack, BusinessError>) -> &'static str {
+        result.unwrap_err().code
+    }
+
+    fn code_pair(
+        result: Result<(SubflowStack, BTreeMap<String, Value>), BusinessError>,
+    ) -> &'static str {
+        result.unwrap_err().code
+    }
+
+    fn frame(
+        workflow_id: &str,
+        tenant_id: &str,
+        privilege: Privilege,
+        caller_node: Option<&str>,
+    ) -> Frame {
+        Frame {
+            workflow_id: workflow_id.to_owned(),
+            version: 1,
+            digest: dig('c'),
+            tenant_id: tenant_id.to_owned(),
+            privilege,
+            caller_node: caller_node.map(str::to_owned),
+            inputs: BTreeMap::new(),
+            output_bindings: Vec::new(),
+        }
+    }
+
+    fn buried(state: &SubflowStack) -> &Frame {
+        state.top().unwrap()
+    }
+
+    #[test]
+    fn new_creates_root_frame_only() {
+        let stack = root();
+        assert_eq!(stack.version(), SCHEMA_VERSION);
+        assert_eq!(stack.tenant_id(), "tenant-1");
+        assert_eq!(stack.revision(), 0);
+        assert_eq!(stack.depth(), 1);
+        let top = buried(&stack);
+        assert_eq!(top.workflow_id(), "w-root");
+        assert_eq!(top.version(), 1);
+        assert_eq!(top.digest(), dig('0'));
+        assert_eq!(top.privilege(), Privilege::Administrator);
+        assert_eq!(top.caller_node(), None);
+        assert!(top.inputs().is_empty());
+        assert_eq!(stack.last_key(), None);
+        assert_eq!(stack.last_operation(), None);
+        assert_eq!(stack.last_outputs(), None);
+    }
+
+    #[test]
+    fn new_rejects_invalid_root_identity() {
+        assert_eq!(
+            code(SubflowStack::new(
+                "has space",
+                "w-root",
+                1,
+                &dig('0'),
+                Privilege::Viewer
+            )),
+            "GRAPH_SUBFLOW_INPUT_INVALID"
+        );
+        assert_eq!(
+            code(SubflowStack::new(
+                "tenant-1",
+                "w-root",
+                0,
+                &dig('0'),
+                Privilege::Viewer
+            )),
+            "GRAPH_SUBFLOW_INPUT_INVALID"
+        );
+        assert_eq!(
+            code(SubflowStack::new(
+                "tenant-1",
+                "w-root",
+                1,
+                "not-a-digest",
+                Privilege::Viewer
+            )),
+            "GRAPH_SUBFLOW_INPUT_INVALID"
+        );
+        let upper = "A".repeat(64);
+        assert_eq!(
+            code(SubflowStack::new(
+                "tenant-1",
+                "w-root",
+                1,
+                &upper,
+                Privilege::Viewer
+            )),
+            "GRAPH_SUBFLOW_INPUT_INVALID"
+        );
+    }
+
+    #[test]
+    fn contract_rejects_bad_pin_and_duplicate_ports() {
+        assert_eq!(
+            SubflowContract::new(
+                "w-sub",
+                0,
+                &dig('a'),
+                "tenant-1",
+                Privilege::Viewer,
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap_err()
+            .code,
+            "GRAPH_SUBFLOW_INPUT_INVALID"
+        );
+        assert_eq!(
+            SubflowContract::new(
+                "w-sub",
+                1,
+                "short",
+                "tenant-1",
+                Privilege::Viewer,
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap_err()
+            .code,
+            "GRAPH_SUBFLOW_INPUT_INVALID"
+        );
+        assert_eq!(
+            SubflowContract::new(
+                "w-sub",
+                1,
+                &dig('a'),
+                "tenant-1",
+                Privilege::Viewer,
+                vec![
+                    port("title", ValueKind::Text, true),
+                    port("title", ValueKind::Text, false),
+                ],
+                Vec::new(),
+            )
+            .unwrap_err()
+            .code,
+            "GRAPH_SUBFLOW_INPUT_INVALID"
+        );
+    }
+
+    #[test]
+    fn invoke_pushes_pinned_frame_with_mapped_inputs() {
+        let stack = root().invoke(0, "k1", &contract("w-sub", Privilege::Operator), &invocation("w-sub"), &values()).unwrap();
+        assert_eq!(stack.depth(), 2);
+        assert_eq!(stack.revision(), 1);
+        assert_eq!(stack.last_key(), Some("k1"));
+        assert_eq!(stack.last_operation(), Some(SubflowOperation::Invoke));
+        assert_eq!(stack.last_outputs(), None);
+        let top = buried(&stack);
+        assert_eq!(top.workflow_id(), "w-sub");
+        assert_eq!(top.version(), 3);
+        assert_eq!(top.digest(), dig('a'));
+        assert_eq!(top.tenant_id(), "tenant-1");
+        assert_eq!(top.privilege(), Privilege::Operator);
+        assert_eq!(top.caller_node(), Some("node-1"));
+        assert_eq!(
+            top.inputs(),
+            &BTreeMap::from([
+                ("title".to_owned(), json!("hello")),
+                ("count".to_owned(), json!(2)),
+            ])
+        );
+        assert_eq!(top.output_bindings().len(), 2);
+        assert_eq!(stack.frames()[0].workflow_id(), "w-root");
+    }
+
+    #[test]
+    fn invoke_rejects_pin_mismatch() {
+        let start = root();
+        let target = contract("w-sub", Privilege::Operator);
+        let mut version = invocation("w-sub");
+        version.version = 4;
+        assert_eq!(
+            code(start.invoke(0, "k1", &target, &version, &values())),
+            "GRAPH_SUBFLOW_PIN_MISMATCH"
+        );
+        let mut digest = invocation("w-sub");
+        digest.digest = dig('b');
+        assert_eq!(
+            code(start.invoke(0, "k1", &target, &digest, &values())),
+            "GRAPH_SUBFLOW_PIN_MISMATCH"
+        );
+        assert_eq!(
+            code(start.invoke(0, "k1", &target, &invocation("w-other"), &values())),
+            "GRAPH_SUBFLOW_PIN_MISMATCH"
+        );
+    }
+
+    #[test]
+    fn invoke_rejects_direct_and_indirect_recursion() {
+        let start = root();
+        let self_contract = plain_contract("w-root");
+        let mut self_invocation = plain_invocation("w-root");
+        self_invocation.version = 1;
+        assert_eq!(
+            code(start.invoke(0, "k1", &self_contract, &self_invocation, &BTreeMap::new())),
+            "GRAPH_SUBFLOW_RECURSIVE"
+        );
+        let pushed = start
+            .invoke(0, "k1", &plain_contract("w-a"), &plain_invocation("w-a"), &BTreeMap::new())
+            .unwrap();
+        let nested = pushed
+            .invoke(1, "k2", &plain_contract("w-b"), &plain_invocation("w-b"), &BTreeMap::new())
+            .unwrap();
+        assert_eq!(
+            code(nested.invoke(2, "k3", &plain_contract("w-a"), &plain_invocation("w-a"), &BTreeMap::new())),
+            "GRAPH_SUBFLOW_RECURSIVE"
+        );
+    }
+
+    #[test]
+    fn invoke_rejects_tenant_mismatch() {
+        let start = root();
+        let target = contract("w-sub", Privilege::Operator);
+        let mut foreign = invocation("w-sub");
+        foreign.tenant_id = "tenant-2".to_owned();
+        assert_eq!(
+            code(start.invoke(0, "k1", &target, &foreign, &values())),
+            "GRAPH_SUBFLOW_TENANT_MISMATCH"
+        );
+        let foreign_contract = SubflowContract::new(
+            "w-sub",
+            3,
+            &dig('a'),
+            "tenant-2",
+            Privilege::Operator,
+            vec![
+                port("title", ValueKind::Text, true),
+                port("count", ValueKind::Integer, true),
+            ],
+            vec![
+                port("result", ValueKind::Text, true),
+                port("done", ValueKind::Boolean, true),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            code(start.invoke(0, "k1", &foreign_contract, &invocation("w-sub"), &values())),
+            "GRAPH_SUBFLOW_TENANT_MISMATCH"
+        );
+    }
+
+    #[test]
+    fn invoke_rejects_privilege_increases() {
+        let low_root = SubflowStack::new("tenant-1", "w-root", 1, &dig('0'), Privilege::Viewer).unwrap();
+        assert_eq!(
+            code(low_root.invoke(
+                0,
+                "k1",
+                &contract("w-sub", Privilege::Administrator),
+                &invocation("w-sub"),
+                &values()
+            )),
+            "GRAPH_SUBFLOW_PRIVILEGE_INCREASE"
+        );
+        let mut elevated = invocation("w-sub");
+        elevated.privilege = Privilege::Administrator;
+        assert_eq!(
+            code(root().invoke(0, "k1", &contract("w-sub", Privilege::Operator), &elevated, &values())),
+            "GRAPH_SUBFLOW_PRIVILEGE_INCREASE"
+        );
+        let mut equal = invocation("w-sub");
+        equal.privilege = Privilege::Viewer;
+        assert!(root()
+            .invoke(0, "k1", &contract("w-sub", Privilege::Viewer), &equal, &values())
+            .is_ok());
+    }
+
+    #[test]
+    fn invoke_enforces_max_frames() {
+        let mut stack = root();
+        for i in 1..MAX_FRAMES {
+            let workflow = format!("w-{i}");
+            stack = stack
+                .invoke(
+                    u64::try_from(i - 1).unwrap(),
+                    &format!("k{i}"),
+                    &plain_contract(&workflow),
+                    &plain_invocation(&workflow),
+                    &BTreeMap::new(),
+                )
+                .unwrap();
+        }
+        assert_eq!(stack.depth(), MAX_FRAMES);
+        assert_eq!(
+            code(stack.invoke(
+                u64::try_from(MAX_FRAMES - 1).unwrap(),
+                "k-last",
+                &plain_contract("w-last"),
+                &plain_invocation("w-last"),
+                &BTreeMap::new()
+            )),
+            "GRAPH_SUBFLOW_DEPTH_EXCEEDED"
+        );
+    }
+
+    #[test]
+    fn invoke_rejects_unsafe_input_mapping() {
+        let start = root();
+        let target = contract("w-sub", Privilege::Operator);
+        let mut missing_required = invocation("w-sub");
+        missing_required.input_bindings.pop();
+        assert_eq!(
+            code(start.invoke(0, "k1", &target, &missing_required, &values())),
+            "GRAPH_SUBFLOW_INPUT_INVALID"
+        );
+        let mut unknown_port = invocation("w-sub");
+        unknown_port.input_bindings[1].to = "ghost".to_owned();
+        assert_eq!(
+            code(start.invoke(0, "k1", &target, &unknown_port, &values())),
+            "GRAPH_SUBFLOW_INPUT_INVALID"
+        );
+        let mut duplicate_target = invocation("w-sub");
+        duplicate_target.input_bindings[1].to = "title".to_owned();
+        assert_eq!(
+            code(start.invoke(0, "k1", &target, &duplicate_target, &values())),
+            "GRAPH_SUBFLOW_INPUT_INVALID"
+        );
+        let mut absent_source = invocation("w-sub");
+        absent_source.input_bindings[0].from = "absent".to_owned();
+        assert_eq!(
+            code(start.invoke(0, "k1", &target, &absent_source, &values())),
+            "GRAPH_SUBFLOW_INPUT_INVALID"
+        );
+        let mut wrong_type = values();
+        wrong_type.insert("count".to_owned(), json!("two"));
+        assert_eq!(
+            code(start.invoke(0, "k1", &target, &invocation("w-sub"), &wrong_type)),
+            "GRAPH_SUBFLOW_INPUT_INVALID"
+        );
+        let mut bad_text = values();
+        bad_text.insert("title".to_owned(), json!("bad\ntext"));
+        assert_eq!(
+            code(start.invoke(0, "k1", &target, &invocation("w-sub"), &bad_text)),
+            "GRAPH_SUBFLOW_INPUT_INVALID"
+        );
+        let mut bad_output_binding = invocation("w-sub");
+        bad_output_binding.output_bindings[1].to = "outcome".to_owned();
+        assert_eq!(
+            code(start.invoke(0, "k1", &target, &bad_output_binding, &values())),
+            "GRAPH_SUBFLOW_INPUT_INVALID"
+        );
+    }
+
+    #[test]
+    fn complete_pops_frame_and_maps_outputs_to_caller_names() {
+        let target = contract("w-sub", Privilege::Operator);
+        let pushed = root()
+            .invoke(0, "k1", &target, &invocation("w-sub"), &values())
+            .unwrap();
+        let mut provided = outputs();
+        provided.insert("extra".to_owned(), json!("unbound"));
+        let (stack, mapped) = pushed.complete(1, "k2", &target, &provided).unwrap();
+        assert_eq!(stack.depth(), 1);
+        assert_eq!(stack.revision(), 2);
+        assert_eq!(buried(&stack).workflow_id(), "w-root");
+        assert_eq!(stack.last_operation(), Some(SubflowOperation::Complete));
+        assert_eq!(
+            mapped,
+            BTreeMap::from([
+                ("outcome".to_owned(), json!("ok")),
+                ("finished".to_owned(), json!(true)),
+            ])
+        );
+        assert_eq!(stack.last_outputs(), Some(&mapped));
+    }
+
+    #[test]
+    fn complete_rejects_root_and_pin_drift() {
+        let target = contract("w-sub", Privilege::Operator);
+        assert_eq!(
+            code_pair(root().complete(0, "k1", &target, &outputs())),
+            "GRAPH_SUBFLOW_NO_CALLER"
+        );
+        let pushed = root()
+            .invoke(0, "k1", &target, &invocation("w-sub"), &values())
+            .unwrap();
+        let drifted = SubflowContract::new(
+            "w-sub",
+            4,
+            &dig('a'),
+            "tenant-1",
+            Privilege::Operator,
+            vec![
+                port("title", ValueKind::Text, true),
+                port("count", ValueKind::Integer, true),
+            ],
+            vec![
+                port("result", ValueKind::Text, true),
+                port("done", ValueKind::Boolean, true),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            code_pair(pushed.complete(1, "k2", &drifted, &outputs())),
+            "GRAPH_SUBFLOW_PIN_MISMATCH"
+        );
+    }
+
+    #[test]
+    fn complete_rejects_unsafe_output_mapping() {
+        let target = contract("w-sub", Privilege::Operator);
+        let pushed = root()
+            .invoke(0, "k1", &target, &invocation("w-sub"), &values())
+            .unwrap();
+        assert_eq!(
+            code_pair(pushed.complete(
+                1,
+                "k2",
+                &target,
+                &BTreeMap::from([("result".to_owned(), json!("ok"))])
+            )),
+            "GRAPH_SUBFLOW_OUTPUT_INVALID"
+        );
+        let mut wrong_type = outputs();
+        wrong_type.insert("done".to_owned(), json!("yes"));
+        assert_eq!(
+            code_pair(pushed.complete(1, "k2", &target, &wrong_type)),
+            "GRAPH_SUBFLOW_OUTPUT_INVALID"
+        );
+        let mut unknown = outputs();
+        unknown.insert("ghost".to_owned(), json!(1));
+        assert_eq!(
+            code_pair(pushed.complete(1, "k2", &target, &unknown)),
+            "GRAPH_SUBFLOW_OUTPUT_INVALID"
+        );
+        let mut partial = invocation("w-sub");
+        partial.output_bindings.pop();
+        let pushed_partial = root()
+            .invoke(0, "k1", &target, &partial, &values())
+            .unwrap();
+        assert_eq!(
+            code_pair(pushed_partial.complete(1, "k2", &target, &outputs())),
+            "GRAPH_SUBFLOW_OUTPUT_INVALID"
+        );
+    }
+
+    #[test]
+    fn transitions_replay_idempotently_and_conflict_on_stale_revision() {
+        let target = contract("w-sub", Privilege::Operator);
+        let start = root();
+        assert_eq!(
+            code(start.invoke(9, "k1", &target, &invocation("w-sub"), &values())),
+            "GRAPH_SUBFLOW_REVISION_CONFLICT"
+        );
+        let pushed = start
+            .invoke(0, "k1", &target, &invocation("w-sub"), &values())
+            .unwrap();
+        assert_eq!(
+            pushed.invoke(0, "k1", &target, &invocation("w-sub"), &values()).unwrap(),
+            pushed
+        );
+        assert_eq!(
+            code_pair(pushed.complete(0, "k1", &target, &outputs())),
+            "GRAPH_SUBFLOW_REVISION_CONFLICT"
+        );
+        let (done, mapped) = pushed.complete(1, "k2", &target, &outputs()).unwrap();
+        let (replayed, replayed_mapped) = done.complete(1, "k2", &target, &outputs()).unwrap();
+        assert_eq!(replayed, done);
+        assert_eq!(replayed_mapped, mapped);
+        assert_eq!(
+            code(done.invoke(1, "k2", &target, &invocation("w-sub"), &values())),
+            "GRAPH_SUBFLOW_REVISION_CONFLICT"
+        );
+    }
+
+    #[test]
+    fn completed_workflow_can_be_invoked_again_by_sibling() {
+        let target = contract("w-sub", Privilege::Operator);
+        let pushed = root()
+            .invoke(0, "k1", &target, &invocation("w-sub"), &values())
+            .unwrap();
+        let (done, _) = pushed.complete(1, "k2", &target, &outputs()).unwrap();
+        let again = done
+            .invoke(2, "k3", &target, &invocation("w-sub"), &values())
+            .unwrap();
+        assert_eq!(again.depth(), 2);
+        assert_eq!(buried(&again).workflow_id(), "w-sub");
+    }
+
+    #[test]
+    fn encode_parse_roundtrip_preserves_stack() {
+        let target = contract("w-sub", Privilege::Operator);
+        let pushed = root()
+            .invoke(0, "k1", &target, &invocation("w-sub"), &values())
+            .unwrap();
+        let encoded = pushed.encode().unwrap();
+        assert_eq!(SubflowStack::parse(&encoded).unwrap(), pushed);
+        let (done, _) = pushed.complete(1, "k2", &target, &outputs()).unwrap();
+        assert_eq!(SubflowStack::parse(&done.encode().unwrap()).unwrap(), done);
+        assert_eq!(SubflowStack::parse(&root().encode().unwrap()).unwrap(), root());
+    }
+
+    #[test]
+    fn parse_rejects_forged_corrupt_stacks() {
+        let base = root();
+        let forged = |frames: Vec<Frame>| SubflowStack {
+            version: SCHEMA_VERSION,
+            tenant_id: "tenant-1".to_owned(),
+            frames,
+            revision: 3,
+            last_key: None,
+            last_operation: None,
+            last_outputs: None,
+        };
+        let recursive = forged(vec![
+            frame("w-root", "tenant-1", Privilege::Administrator, None),
+            frame("w-root", "tenant-1", Privilege::Viewer, Some("node-1")),
+        ]);
+        assert_eq!(code(recursive.resume()), "GRAPH_SUBFLOW_STATE_INVALID");
+        let foreign = forged(vec![
+            frame("w-root", "tenant-1", Privilege::Administrator, None),
+            frame("w-a", "tenant-2", Privilege::Viewer, Some("node-1")),
+        ]);
+        assert_eq!(code(foreign.resume()), "GRAPH_SUBFLOW_STATE_INVALID");
+        let elevated = forged(vec![
+            frame("w-root", "tenant-1", Privilege::Viewer, None),
+            frame("w-a", "tenant-1", Privilege::Administrator, Some("node-1")),
+        ]);
+        assert_eq!(code(elevated.resume()), "GRAPH_SUBFLOW_STATE_INVALID");
+        let root_with_caller = forged(vec![frame(
+            "w-root",
+            "tenant-1",
+            Privilege::Viewer,
+            Some("node-1"),
+        )]);
+        assert_eq!(code(root_with_caller.resume()), "GRAPH_SUBFLOW_STATE_INVALID");
+        let mut over_deep_frames: Vec<Frame> = (0..=MAX_FRAMES)
+            .map(|i| {
+                frame(
+                    &format!("w-{i}"),
+                    "tenant-1",
+                    Privilege::Viewer,
+                    if i == 0 { None } else { Some("node-1") },
+                )
+            })
+            .collect();
+        over_deep_frames[0].caller_node = None;
+        assert_eq!(code(forged(over_deep_frames).resume()), "GRAPH_SUBFLOW_STATE_INVALID");
+        let encoded = base.encode().unwrap();
+        let polluted = format!("{{\"surprise\":true,{}", encoded.trim_start_matches('{'));
+        assert_eq!(code(SubflowStack::parse(&polluted)), "GRAPH_SUBFLOW_STATE_INVALID");
+        assert_eq!(code(SubflowStack::parse("not json")), "GRAPH_SUBFLOW_STATE_INVALID");
+    }
+
+    #[test]
+    fn resume_rejects_unsupported_version_and_overflow_is_reported() {
+        let mut stale = root();
+        stale.version = SCHEMA_VERSION + 1;
+        assert_eq!(code(stale.resume()), "GRAPH_VERSION_UNSUPPORTED");
+        let target = plain_contract("w-a");
+        let mut maxed = root();
+        maxed.revision = u64::MAX;
+        assert_eq!(
+            code(maxed.invoke(u64::MAX, "k1", &target, &plain_invocation("w-a"), &BTreeMap::new())),
+            "GRAPH_SUBFLOW_OVERFLOW"
+        );
+    }
+}

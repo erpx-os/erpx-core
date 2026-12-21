@@ -68,6 +68,7 @@ pub struct ConditionLimits {
     pub max_text_length: usize,
     pub max_record_fields: usize,
     pub max_input_bytes: usize,
+    pub max_total_bytes: usize,
 }
 
 impl Default for ConditionLimits {
@@ -80,6 +81,7 @@ impl Default for ConditionLimits {
             max_text_length: 256,
             max_record_fields: 128,
             max_input_bytes: 64 * 1024,
+            max_total_bytes: 512 * 1024,
         }
     }
 }
@@ -702,13 +704,21 @@ fn evaluate_node(
     }
 }
 
+pub fn validate_condition(
+    condition: &GraphCondition,
+    policy: &ConditionFieldPolicy,
+    limits: &ConditionLimits,
+) -> Result<(), GraphConditionError> {
+    validate_condition_tree(condition, Some(policy), limits, 1, &mut 0)
+}
+
 pub fn evaluate_condition(
     condition: &GraphCondition,
     record: &ConditionRecord,
     policy: &ConditionFieldPolicy,
     limits: &ConditionLimits,
 ) -> Result<bool, GraphConditionError> {
-    validate_condition_tree(condition, Some(policy), limits, 1, &mut 0)?;
+    validate_condition(condition, policy, limits)?;
     validate_record(record, limits)?;
     evaluate_node(condition, record)
 }
@@ -1873,6 +1883,101 @@ mod tests {
                 "{\"kind\":\"compare\",\"field\":\"amt\",\"operator\":\"equal\",\"value\":-1}"
             ),
             Ok(compare("amt", ComparisonOperator::Equal, integer(-1)))
+        );
+    }
+
+    #[test]
+    fn validate_checks_policy_without_evaluating() {
+        let limits = ConditionLimits::default();
+        let mismatched = compare("amt", ComparisonOperator::Equal, text("42"));
+        assert_eq!(
+            validate_condition(&mismatched, &base_policy(), &limits),
+            Ok(())
+        );
+        assert_eq!(
+            evaluate(&mismatched),
+            Err(GraphConditionError::TypeMismatch("amt".to_string()))
+        );
+        let absent = compare("note", ComparisonOperator::Equal, integer(1));
+        assert_eq!(validate_condition(&absent, &base_policy(), &limits), Ok(()));
+        assert_eq!(
+            validate_condition(
+                &compare("secret", ComparisonOperator::Equal, integer(1)),
+                &base_policy(),
+                &limits
+            ),
+            Err(denied("secret"))
+        );
+        let hidden = GraphCondition::Or(vec![
+            GraphCondition::Literal(true),
+            GraphCondition::Not(Box::new(compare(
+                "secret",
+                ComparisonOperator::Equal,
+                integer(1),
+            ))),
+        ]);
+        assert_eq!(
+            validate_condition(&hidden, &base_policy(), &limits),
+            Err(denied("secret"))
+        );
+        assert_eq!(
+            validate_condition(
+                &compare("ghost", ComparisonOperator::Equal, integer(1)),
+                &base_policy(),
+                &limits
+            ),
+            Err(denied("ghost"))
+        );
+        let both_policy = ConditionFieldPolicy::new(&["amt"]).with_denied(&["amt"]);
+        assert_eq!(
+            validate_condition(&mismatched, &both_policy, &limits),
+            Err(denied("amt"))
+        );
+        let empty_policy = ConditionFieldPolicy::new(&[]);
+        assert_eq!(
+            validate_condition(&GraphCondition::Literal(true), &empty_policy, &limits),
+            Ok(())
+        );
+        assert_eq!(
+            validate_condition(&mismatched, &empty_policy, &limits),
+            Err(denied("amt"))
+        );
+    }
+
+    #[test]
+    fn validate_enforces_limits_without_record() {
+        let limits = ConditionLimits::default();
+        let mut deep_condition = GraphCondition::Literal(true);
+        for _ in 0..20 {
+            deep_condition = GraphCondition::Not(Box::new(deep_condition));
+        }
+        assert_eq!(
+            validate_condition(&deep_condition, &base_policy(), &limits),
+            Err(GraphConditionError::LimitExceeded("depth"))
+        );
+        let long_text = "x".repeat(257);
+        assert_eq!(
+            validate_condition(
+                &compare("st", ComparisonOperator::Equal, text(&long_text)),
+                &base_policy(),
+                &limits
+            ),
+            Err(GraphConditionError::LimitExceeded("text"))
+        );
+        assert_eq!(
+            validate_condition(&GraphCondition::And(vec![]), &base_policy(), &limits),
+            Err(GraphConditionError::InvalidShape("empty"))
+        );
+        assert_eq!(
+            validate_condition(
+                &GraphCondition::InList {
+                    field: "st".to_string(),
+                    values: vec![],
+                },
+                &base_policy(),
+                &limits
+            ),
+            Err(GraphConditionError::InvalidShape("in"))
         );
     }
 }
