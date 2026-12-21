@@ -88,6 +88,7 @@ pub mod quality_recipients;
 pub mod quality_scrap_approvers;
 pub mod sales_recipient;
 pub mod work_admission;
+pub mod workflow_access;
 
 pub mod effective_authority;
 pub mod field_sharing;
