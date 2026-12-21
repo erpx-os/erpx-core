@@ -1708,7 +1708,7 @@ pub fn CustomerPublicRoute(
     route: PublicRoute,
 ) -> Element {
     let mut cache = use_signal(|| None::<RoutePorts>);
-    let stamp = scoped_stamp(&port);
+    let stamp = port.scope_stamp();
     let tickets_key = match &ports.tickets {
         Some(tickets) => format!("x{}", tickets.scope_stamp()),
         None => "fallback".to_owned(),

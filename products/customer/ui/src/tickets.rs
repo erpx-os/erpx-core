@@ -596,7 +596,7 @@ fn TicketPortal(
     let mut ack_local = use_signal(|| None::<CustomerError>);
     let current_scope = { scope.read().clone() };
     let current_stamp = port.scope_stamp();
-    if !Arc::ptr_eq(&current_scope.0, &port) || current_scope.1 != current_stamp {
+    if current_scope.1 != current_stamp {
         let mut next_scope = scope;
         next_scope.set((port.clone(), current_stamp));
         let mut next_picked = picked;
@@ -626,9 +626,7 @@ fn TicketPortal(
     });
     let got = list.read();
     let fresh_list = match (*got).as_ref() {
-        Some((seen_port, seen_stamp, outcome))
-            if Arc::ptr_eq(seen_port, &port) && *seen_stamp == port.scope_stamp() =>
-        {
+        Some((_seen_port, seen_stamp, outcome)) if *seen_stamp == port.scope_stamp() => {
             Some(outcome)
         }
         _ => None,
@@ -660,10 +658,10 @@ fn TicketPortal(
         let source = list;
         Callback::new(move |_: ()| {
             let snapshot = source.read();
-            let Some((seen_port, seen_stamp, current)) = (*snapshot).as_ref() else {
+            let Some((_seen_port, seen_stamp, current)) = (*snapshot).as_ref() else {
                 return;
             };
-            if !Arc::ptr_eq(seen_port, &port) || *seen_stamp != port.scope_stamp() {
+            if *seen_stamp != port.scope_stamp() {
                 return;
             }
             let Some(current) = current.as_ref().ok().cloned() else {
