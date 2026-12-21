@@ -20,7 +20,7 @@ use erpx_platform_composition::pair_command_transport::{
     PairCommandOwner, PairInstallationIdentity, PairSenderIdentity,
     execute_pair_command_destination, lookup_pair_command_destination,
 };
-use erpx_platform_composition::pair_pms_owner::{PmsPairChargeTarget, PmsPairCommandOwner};
+use erpx_platform_composition::pair_pms_owner::{PmsPairCommandOwner, PmsPairTenant};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, TransactionOptions,
     load_migrations, migrate_database,
@@ -29,14 +29,28 @@ use erpx_pms_server::public::guest_account::PmsGuestAccountActor;
 use erpx_pms_server::public::room_board::PmsBoardActor;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, HoldingId, RecordId, UserId};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 fn revision() -> String {
     "a".repeat(64)
 }
 
+fn peer_key() -> String {
+    "03".repeat(32)
+}
+
 fn fingerprint() -> String {
-    "b".repeat(64)
+    use sha2::{Digest, Sha256};
+    let key = peer_key();
+    let bytes = (0..key.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&key[i..i + 2], 16).unwrap())
+        .collect::<Vec<u8>>();
+    Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn pair_id() -> RecordId {
@@ -88,7 +102,7 @@ fn catalog() -> PermissionCatalog {
         permitted_scopes: None,
         identity_based: false,
     };
-    PermissionCatalog::new(vec![permission("pos.read")]).unwrap()
+    PermissionCatalog::new(vec![permission("pos.sell")]).unwrap()
 }
 
 fn business_code(error: &FieldSharingError) -> &'static str {
@@ -241,7 +255,7 @@ async fn seed_grant(pool: &DatabasePool) {
         changes: vec![AppGrantChange::Upsert {
             package_id: "pos".to_owned(),
             directions: vec![PairDirection::Transact],
-            permission_ids: vec!["pos.read".to_owned()],
+            permission_ids: vec!["pos.sell".to_owned()],
             expected_version: 0,
         }],
         idempotency_key: "cmd-grant-key-0001".to_owned(),
@@ -310,7 +324,11 @@ fn actor() -> PmsGuestAccountActor {
             company_id: "company-1".into(),
             branch_id: Some("north".into()),
             department_id: None,
-            permissions: vec!["pms.read".into(), "pms.cashier".into()],
+            permissions: vec![
+                "pms.read".into(),
+                "pms.cashier".into(),
+                "pms.charge.import_pos".into(),
+            ],
             modules: vec!["pms".into()],
             expires_at: 9_007_199_254_740_991,
         },
@@ -322,17 +340,13 @@ fn actor() -> PmsGuestAccountActor {
 }
 
 fn owner(pool: &DatabasePool) -> Arc<PmsPairCommandOwner> {
-    Arc::new(PmsPairCommandOwner::new(
-        pool.clone(),
-        CompanyId::new("company-1").unwrap(),
-        actor(),
-        PmsPairChargeTarget {
-            property_id: "property-1".into(),
-            account_id: "account-1".into(),
-            stay_id: "stay-1".into(),
-            description: "POS room charge".into(),
-        },
-    ))
+    Arc::new(
+        PmsPairCommandOwner::try_new(BTreeMap::from([(
+            CompanyId::new("company-1").unwrap(),
+            PmsPairTenant::new(pool.clone(), actor(), "POS room charge".into()),
+        )]))
+        .unwrap(),
+    )
 }
 
 fn envelope(command_id: &str, company: &str, amount: i64) -> CommandEnvelope {
@@ -390,8 +404,8 @@ fn envelope_target(
 fn sender() -> PairSenderIdentity {
     PairSenderIdentity {
         installation_id: "install-a".to_owned(),
-        fingerprint: "c".repeat(64),
-        public_key: None,
+        fingerprint: fingerprint(),
+        public_key: Some(peer_key()),
     }
 }
 
@@ -407,7 +421,7 @@ fn local() -> PairInstallationIdentity {
     PairInstallationIdentity {
         installation_id: "install-b".to_owned(),
         fingerprint: fingerprint(),
-        public_key: "d".repeat(64),
+        public_key: peer_key(),
     }
 }
 
@@ -526,7 +540,7 @@ async fn seed_second_folio(pool: &DatabasePool) {
 
 async fn seed_second_property(pool: &DatabasePool) {
     sqlx::query(
-        "INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,version,created_by,updated_at) VALUES('property-2','company-1','north','Hotel property-2','2026-11-04','open',$1,1,'maker',1)",
+        "INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,version,created_by,updated_at) VALUES('property-2','company-1','south','Hotel property-2','2026-11-04','open',$1,1,'maker',1)",
     )
     .bind(config())
     .execute(pool.raw())
@@ -740,7 +754,7 @@ async fn pair_room_charge_executes_once_replays_and_denies() {
         assert_eq!(denied.outcome, ReceiptOutcome::Denied);
         assert_eq!(
             denied.reason.as_deref(),
-            Some("PAIR_CHARGE_TARGET_MISMATCH")
+            Some("PMS_NOT_FOUND")
         );
         assert_eq!(due(&pool).await, 1500);
         assert_eq!(due_of(&pool, "account-9").await, 0);
@@ -860,8 +874,8 @@ async fn pair_room_charge_executes_once_replays_and_denies() {
         assert_eq!(due(&pool).await, 0);
         assert_eq!(entries(&pool, "pair-room-charge-0001").await, 1);
         let (pin_outcome, pin_reason) = owner.execute(&command).await;
-        assert_eq!(pin_outcome, ReceiptOutcome::Conflicted);
-        assert_eq!(pin_reason.as_deref(), Some("PAIR_COMMAND_CONFLICTED"));
+        assert_eq!(pin_outcome, ReceiptOutcome::Confirmed);
+        assert_eq!(pin_reason, None);
         assert_eq!(due(&pool).await, 0);
         assert_eq!(due_of(&pool, "account-2").await, 1500);
         assert_eq!(entries(&pool, "pair-room-charge-0001").await, 1);
