@@ -3,7 +3,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use dioxus::prelude::*;
-use erpx_client::wire::{command_key, error_message, escape, valid_command_key};
+use erpx_client::wire::{command_key, error_code, error_message, escape, valid_command_key};
 use erpx_client::{Context, Transport};
 use serde_json::Value;
 
@@ -339,6 +339,20 @@ pub(crate) fn map_status(status: u16, body: &str) -> ItError {
         401 => ItError::Unauthorized,
         403 => ItError::Denied(message),
         404 => ItError::NotFound,
+        400 | 422
+            if matches!(
+                error_code(body).as_deref(),
+                Some(
+                    "APPROVAL_EVIDENCE_PERMISSION_REQUIRED"
+                        | "APPROVAL_EVIDENCE_SCOPE_FORBIDDEN"
+                        | "APPROVAL_EVIDENCE_SCOPE_REQUIRED"
+                        | "COMPANY_READINESS_ACCESS_REQUIRED"
+                        | "COMPANY_AUTHORITY_REQUIRED"
+                )
+            ) =>
+        {
+            ItError::Denied(message)
+        }
         400 | 422 => ItError::Invalid(message),
         409 => ItError::Conflict(message),
         _ => ItError::Unavailable(message),
@@ -1870,6 +1884,50 @@ mod tests {
             let outcome = run(port.reroute_approval(&input, &key));
             assert_eq!(outcome.unwrap_err(), want, "status {status}");
         }
+    }
+
+    #[test]
+    fn status_422_access_codes_deny_but_other_422_stays_invalid() {
+        let body = |code: &str, message: &str| {
+            serde_json::json!({"error": {"code": code, "message": message}}).to_string()
+        };
+        for code in [
+            "APPROVAL_EVIDENCE_PERMISSION_REQUIRED",
+            "APPROVAL_EVIDENCE_SCOPE_FORBIDDEN",
+            "APPROVAL_EVIDENCE_SCOPE_REQUIRED",
+            "COMPANY_READINESS_ACCESS_REQUIRED",
+            "COMPANY_AUTHORITY_REQUIRED",
+        ] {
+            assert_eq!(
+                map_status(422, &body(code, "no access")),
+                ItError::Denied("no access".to_owned()),
+                "{code}"
+            );
+            assert_eq!(
+                map_status(400, &body(code, "no access")),
+                ItError::Denied("no access".to_owned()),
+                "{code}"
+            );
+        }
+        for code in [
+            "APPROVAL_EVIDENCE_REQUEST_INVALID",
+            "APPROVAL_EVIDENCE_UNAVAILABLE",
+            "APPROVAL_EVIDENCE_SCOPE_REQUIRED_X",
+            "ORGANIZATION_BUSINESS_READINESS_READ_INVALID",
+            "VALIDATION_FAILED",
+            "X",
+        ] {
+            assert_eq!(
+                map_status(422, &body(code, "bad request")),
+                ItError::Invalid("bad request".to_owned()),
+                "{code}"
+            );
+        }
+        assert_eq!(
+            map_status(422, r#"{"error":{"message":"uncoded"}}"#),
+            ItError::Invalid("uncoded".to_owned())
+        );
+        assert_eq!(map_status(422, ""), ItError::Invalid("http 422".to_owned()));
     }
 
     #[test]

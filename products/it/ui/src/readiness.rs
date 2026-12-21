@@ -1771,6 +1771,25 @@ mod tests {
     }
 
     #[test]
+    fn readiness_422_access_code_denies_but_read_invalid_stays_invalid() {
+        let denied = Rec::new(
+            422,
+            r#"{"error":{"code":"COMPANY_READINESS_ACCESS_REQUIRED","message":"no access"}}"#,
+        );
+        let err = run(port(denied).readiness()).expect_err("denied");
+        assert_eq!(err, ItError::Denied("no access".to_owned()));
+        let invalid = Rec::new(
+            422,
+            r#"{"error":{"code":"ORGANIZATION_BUSINESS_READINESS_READ_INVALID","message":"Use one bounded business-readiness read."}}"#,
+        );
+        let err = run(port(invalid).readiness()).expect_err("invalid");
+        assert_eq!(
+            err,
+            ItError::Invalid("Use one bounded business-readiness read.".to_owned())
+        );
+    }
+
+    #[test]
     fn capability_filter_matches_package_scenario_and_text() {
         let cap = Capability {
             id: "pms/rooms".to_owned(),

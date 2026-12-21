@@ -2,7 +2,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use erpx_client::wire::{command_key, cursor_suffix, error_message, escape, valid_command_key};
+use erpx_client::wire::{command_key, cursor_suffix, escape, valid_command_key};
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
 
@@ -11,8 +11,8 @@ use crate::ai_admin::{
     AiSaveReceipt, AiSelectionInput, AiTestReceipt, AiVersionReceipt, HttpAiAdminPort,
 };
 use crate::approvals::{
-    ApprovalEvidence, ApprovalPort, ApprovalQueue, HttpApprovalPort, RerouteInput,
-    RerouteReceipt, evidence_query_ok, parse_evidence, parse_queue,
+    ApprovalEvidence, ApprovalPort, ApprovalQueue, HttpApprovalPort, RerouteInput, RerouteReceipt,
+    evidence_query_ok, map_status, parse_evidence, parse_queue,
 };
 use crate::executive::{
     ExecutiveFut, ExecutiveLibrary, ExecutivePort, HttpExecutivePort, PreviewContextChoice,
@@ -1333,18 +1333,6 @@ impl<T: Transport> HttpItPort<T> {
             return Err(ItError::Invalid("holding slug is required".into()));
         }
         Ok(())
-    }
-}
-
-fn map_status(status: u16, body: &str) -> ItError {
-    let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
-    match status {
-        401 => ItError::Unauthorized,
-        403 => ItError::Denied(message),
-        404 => ItError::NotFound,
-        400 | 422 => ItError::Invalid(message),
-        409 => ItError::Conflict(message),
-        _ => ItError::Unavailable(message),
     }
 }
 
@@ -3348,6 +3336,13 @@ mod revoke_tests {
         assert_eq!(map_status(401, ""), ItError::Unauthorized);
         assert_eq!(
             map_status(403, "{\"error\":{\"message\":\"no access\"}}"),
+            ItError::Denied("no access".to_owned())
+        );
+        assert_eq!(
+            map_status(
+                422,
+                "{\"error\":{\"code\":\"COMPANY_READINESS_ACCESS_REQUIRED\",\"message\":\"no access\"}}"
+            ),
             ItError::Denied("no access".to_owned())
         );
     }

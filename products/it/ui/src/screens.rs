@@ -5646,6 +5646,12 @@ mod suite_tests {
             approval_grant(Some(&Err(ItError::Unavailable("down".to_owned())))),
             Grant::Unknown
         );
+        assert_eq!(
+            approval_grant(Some(&Err(ItError::Invalid("bad".to_owned())))),
+            Grant::Unknown
+        );
+        assert!(tile_open(Grant::Unknown));
+        assert!(!tile_open(Grant::Denied));
         assert_eq!(approval_grant(None), Grant::Pending);
     }
 
@@ -5673,6 +5679,10 @@ mod suite_tests {
         assert_eq!(executive_grant(Some(&Err(down.clone()))), Grant::Unknown);
         assert_eq!(executive_grant(None), Grant::Pending);
         assert_eq!(readiness_grant(Some(&Err(denied.clone()))), Grant::Denied);
+        assert_eq!(
+            readiness_grant(Some(&Err(ItError::Invalid("bad".to_owned())))),
+            Grant::Unknown
+        );
         assert_eq!(readiness_grant(Some(&Err(missing.clone()))), Grant::Denied);
         assert_eq!(readiness_grant(Some(&Err(down.clone()))), Grant::Unknown);
         assert_eq!(readiness_grant(None), Grant::Pending);
