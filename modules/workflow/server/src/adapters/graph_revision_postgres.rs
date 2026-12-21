@@ -10,10 +10,8 @@ type Error = PgTransactionError<BusinessError>;
 const INSERT_REVISION: &str = "INSERT INTO workflow_graph_revisions(company_id,product,workflow,version,schema_version,graph_doc,created_by,created_at) \
  VALUES($1,$2,$3,$4,$5,$6,$7,$8) \
  ON CONFLICT(company_id,product,workflow,version) DO NOTHING";
-const REVISION_BY_KEY: &str = "SELECT company_id,product,workflow,schema_version,graph_doc,created_by,created_at \
+const REVISION_BY_KEY: &str = "SELECT company_id,product,workflow,schema_version,graph_doc::text AS graph_doc,created_by,created_at \
  FROM workflow_graph_revisions WHERE company_id=$1 AND product=$2 AND workflow=$3 AND version=$4";
-const REVISION_EXISTS: &str = "SELECT version FROM workflow_graph_revisions \
- WHERE company_id=$1 AND product=$2 AND workflow=$3 AND version=$4";
 const ACTIVE_BY_KEY: &str = "SELECT company_id,product,workflow,version,pointer_version,created_at,updated_at \
  FROM workflow_graph_active WHERE company_id=$1 AND product=$2 AND workflow=$3";
 const INSERT_ACTIVE: &str = "INSERT INTO workflow_graph_active(company_id,product,workflow,version,pointer_version,created_at,updated_at) \
@@ -155,8 +153,12 @@ impl PgGraphRevisionStore {
     }
 }
 
-fn stored_document(value: &Value) -> Result<GraphDocument, BusinessError> {
-    GraphDocument::parse(&value.to_string()).map_err(|_| source_invalid())
+fn stored_document(text: &str) -> Result<GraphDocument, BusinessError> {
+    GraphDocument::parse(text).map_err(|_| source_invalid())
+}
+
+fn activatable(stored: Option<GraphRevision>) -> Result<GraphRevision, BusinessError> {
+    stored.ok_or_else(not_found)
 }
 
 fn same_revision(stored: &GraphRevision, proposed: &GraphRevision) -> bool {
@@ -174,7 +176,7 @@ fn revision_from_stored(
     stored_product: &str,
     stored_workflow: &str,
     schema_version: i64,
-    stored_doc: &Value,
+    stored_doc: &str,
     created_by: &str,
     created_at: i64,
 ) -> Result<GraphRevision, Error> {
@@ -211,7 +213,7 @@ fn revision_from_row(
     let stored_product: String = row.try_get("product")?;
     let stored_workflow: String = row.try_get("workflow")?;
     let schema_version: i64 = row.try_get("schema_version")?;
-    let stored_doc: Value = row.try_get("graph_doc")?;
+    let stored_doc: String = row.try_get("graph_doc")?;
     let created_by: String = row.try_get("created_by")?;
     let created_at: i64 = row.try_get("created_at")?;
     revision_from_stored(
@@ -404,16 +406,10 @@ impl PgGraphRevisionStore {
         if expected_pointer > 0 {
             next_pointer(expected_pointer)?;
         }
-        let found = sqlx::query_scalar::<_, i64>(REVISION_EXISTS)
-            .bind(company.as_str())
-            .bind(product)
-            .bind(workflow)
-            .bind(target_version)
-            .fetch_optional(&mut *connection)
+        let stored = self
+            .revision(connection, company, product, workflow, target_version)
             .await?;
-        if found.is_none() {
-            return Err(not_found().into());
-        }
+        activatable(stored)?;
         if expected_pointer == 0 {
             let result = sqlx::query(INSERT_ACTIVE)
                 .bind(company.as_str())
@@ -593,6 +589,7 @@ mod tests {
 
     #[test]
     fn stored_revision_maps_exactly() {
+        let doc = serde_json::to_string(&document()).unwrap();
         let stored = revision_from_stored(
             &company(),
             "finance",
@@ -602,7 +599,7 @@ mod tests {
             "finance",
             "approve",
             1,
-            &serde_json::to_value(document()).unwrap(),
+            &doc,
             "user-1",
             100,
         )
@@ -612,7 +609,7 @@ mod tests {
 
     #[test]
     fn stored_revision_from_another_scope_fails_closed() {
-        let doc = serde_json::to_value(document()).unwrap();
+        let doc = serde_json::to_string(&document()).unwrap();
         for (stored_company, stored_product, stored_workflow) in [
             ("company-2", "finance", "approve"),
             ("company-1", "people", "approve"),
@@ -641,17 +638,14 @@ mod tests {
 
     #[test]
     fn stored_revision_with_bad_facts_fails_closed() {
-        let doc = serde_json::to_value(document()).unwrap();
+        let doc = serde_json::to_string(&document()).unwrap();
+        let bad_doc =
+            serde_json::to_string(&json!({"schemaVersion": 1, "nodes": [], "edges": []})).unwrap();
         for (schema_version, created_by, created_at, stored_doc) in [
             (2, "user-1", 100, &doc),
             (1, "", 100, &doc),
             (1, "user-1", 0, &doc),
-            (
-                1,
-                "user-1",
-                100,
-                &json!({"schemaVersion": 1, "nodes": [], "edges": []}),
-            ),
+            (1, "user-1", 100, &bad_doc),
         ] {
             let error = business(
                 revision_from_stored(
@@ -674,6 +668,89 @@ mod tests {
                 "{schema_version} {created_by:?} {created_at}"
             );
         }
+    }
+
+    #[test]
+    fn activate_rejects_invalid_stored_document() {
+        let mut bad = document();
+        bad.edges.pop();
+        let error = business(
+            revision_from_stored(
+                &company(),
+                "finance",
+                "approve",
+                2,
+                "company-1",
+                "finance",
+                "approve",
+                1,
+                &serde_json::to_string(&bad).unwrap(),
+                "user-1",
+                100,
+            )
+            .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_REVISION_SOURCE_INVALID");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    fn document_with_amount(amount: &str) -> String {
+        "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"t\",\"kind\":\"task\",\"config\":{\"amount\":AMOUNT}},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"t\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"t\",\"to\":\"e\",\"kind\":\"next\"}]}"
+            .replace("AMOUNT", amount)
+    }
+
+    #[test]
+    fn stored_revision_rejects_high_precision_amounts() {
+        for amount in ["0.1234567890123456789", "1e-400"] {
+            let doc = document_with_amount(amount);
+            let error = business(
+                revision_from_stored(
+                    &company(),
+                    "finance",
+                    "approve",
+                    2,
+                    "company-1",
+                    "finance",
+                    "approve",
+                    1,
+                    &doc,
+                    "user-1",
+                    100,
+                )
+                .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_REVISION_SOURCE_INVALID", "{amount}");
+            assert_eq!(error.kind, FailureKind::Unavailable, "{amount}");
+        }
+    }
+
+    #[test]
+    fn stored_revision_accepts_exact_amount() {
+        let doc = document_with_amount("0.1234567890123456");
+        let stored = revision_from_stored(
+            &company(),
+            "finance",
+            "approve",
+            2,
+            "company-1",
+            "finance",
+            "approve",
+            1,
+            &doc,
+            "user-1",
+            100,
+        )
+        .unwrap();
+        assert_eq!(stored.version, 2);
+    }
+
+    #[test]
+    fn activate_gate_requires_present_valid_revision() {
+        assert_eq!(activatable(Some(revision())).unwrap(), revision());
+        assert_eq!(
+            activatable(None).unwrap_err().code,
+            "GRAPH_REVISION_NOT_FOUND"
+        );
     }
 
     #[test]
@@ -743,6 +820,10 @@ mod tests {
         assert!(
             REVISION_BY_KEY
                 .contains("WHERE company_id=$1 AND product=$2 AND workflow=$3 AND version=$4"),
+            "{REVISION_BY_KEY}"
+        );
+        assert!(
+            REVISION_BY_KEY.contains("graph_doc::text AS graph_doc"),
             "{REVISION_BY_KEY}"
         );
         assert!(

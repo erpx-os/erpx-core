@@ -274,7 +274,10 @@ async fn require_correct_default_selection_without_writing() {
         assert_eq!(selection.workflow, "approve");
         assert_eq!(selection.version, 3);
         assert_eq!(selection.origin, Origin::Default);
-        assert_eq!(stored_row(&pool).await, ("approve".to_owned(), 3, "default".to_owned()));
+        assert_eq!(
+            stored_row(&pool).await,
+            ("approve".to_owned(), 3, "default".to_owned())
+        );
         assert_eq!(selection_count(&pool).await, 1);
     })
     .await;
@@ -298,7 +301,10 @@ async fn require_correct_published_selection_without_writing() {
         assert_eq!(selection.workflow, "custom");
         assert_eq!(selection.version, 2);
         assert_eq!(selection.origin, Origin::Published);
-        assert_eq!(stored_row(&pool).await, ("custom".to_owned(), 2, "published".to_owned()));
+        assert_eq!(
+            stored_row(&pool).await,
+            ("custom".to_owned(), 2, "published".to_owned())
+        );
         assert_eq!(selection_count(&pool).await, 1);
     })
     .await;
@@ -338,7 +344,10 @@ async fn require_stale_default_selection_denies_without_writing() {
         );
         assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_STALE");
         assert_eq!(error.kind, FailureKind::Unavailable);
-        assert_eq!(stored_row(&pool).await, ("approve".to_owned(), 2, "default".to_owned()));
+        assert_eq!(
+            stored_row(&pool).await,
+            ("approve".to_owned(), 2, "default".to_owned())
+        );
         sqlx::query(
             "UPDATE default_workflow_selections SET workflow='legacy',version=3 \
              WHERE company_id='company-1' AND product='finance'",
@@ -353,14 +362,16 @@ async fn require_stale_default_selection_denies_without_writing() {
         );
         assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_STALE");
         assert_eq!(error.kind, FailureKind::Unavailable);
-        assert_eq!(stored_row(&pool).await, ("legacy".to_owned(), 3, "default".to_owned()));
+        assert_eq!(
+            stored_row(&pool).await,
+            ("legacy".to_owned(), 3, "default".to_owned())
+        );
         assert_eq!(selection_count(&pool).await, 1);
     })
     .await;
 }
 
-const VALID_GRAPH_DOC: &str =
-    "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"start\"}],\"edges\":[]}";
+const VALID_GRAPH_DOC: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"start\"}],\"edges\":[]}";
 
 fn assert_graph_error(error: &sqlx::Error, code: &str, needle: &str) {
     assert_eq!(
@@ -487,13 +498,11 @@ async fn graph_active_row(
 }
 
 async fn graph_revision_count(pool: &DatabasePool, company_id: &str) -> i64 {
-    sqlx::query_scalar(
-        "SELECT count(*) FROM workflow_graph_revisions WHERE company_id=$1",
-    )
-    .bind(company_id)
-    .fetch_one(pool.raw())
-    .await
-    .unwrap()
+    sqlx::query_scalar("SELECT count(*) FROM workflow_graph_revisions WHERE company_id=$1")
+        .bind(company_id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
 }
 
 async fn graph_active_count(pool: &DatabasePool, company_id: &str) -> i64 {
@@ -576,20 +585,18 @@ async fn graph_revision_scope_bound_fk_rejects_cross_scope_pointer() {
             ("company-2", "finance", "approve"),
             ("company-1", "hr", "approve"),
         ] {
-            let error =
-                insert_graph_active(&pool, company_id, product, workflow, 1, 1, 100, 100)
-                    .await
-                    .unwrap_err();
+            let error = insert_graph_active(&pool, company_id, product, workflow, 1, 1, 100, 100)
+                .await
+                .unwrap_err();
             assert_graph_error(&error, "23503", "foreign key");
             assert_eq!(
                 graph_active_row(&pool, company_id, product, workflow).await,
                 None
             );
         }
-        let missing =
-            insert_graph_active(&pool, "company-1", "finance", "ghost", 99, 1, 100, 100)
-                .await
-                .unwrap_err();
+        let missing = insert_graph_active(&pool, "company-1", "finance", "ghost", 99, 1, 100, 100)
+            .await
+            .unwrap_err();
         assert_graph_error(&missing, "23503", "foreign key");
         assert_eq!(
             graph_active_row(&pool, "company-1", "finance", "ghost").await,
@@ -1038,6 +1045,225 @@ async fn graph_revision_store_round_trip() {
     .await;
 }
 
+#[tokio::test]
+async fn graph_revision_legacy_high_precision_activation_rejected_without_write() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let store = PgGraphRevisionStore::new();
+        let tenant = company();
+        let document_with_amount = |amount: &str| {
+            "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"t\",\"kind\":\"task\",\"config\":{\"amount\":AMOUNT}},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"t\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"t\",\"to\":\"e\",\"kind\":\"next\"}]}"
+                .replace("AMOUNT", amount)
+        };
+        for (version, amount) in [(1, "0.1234567890123456789"), (2, "1e-400")] {
+            insert_graph_revision(
+                &pool,
+                "company-1",
+                "finance",
+                "approve",
+                version,
+                1,
+                &document_with_amount(amount),
+                "tester",
+                100,
+            )
+            .await
+            .unwrap();
+            if version == 1 {
+                let raw: String = sqlx::query_scalar(
+                    "SELECT graph_doc::text FROM workflow_graph_revisions \
+                     WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND version=1",
+                )
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+                assert!(raw.contains("0.1234567890123456789"), "{raw}");
+            }
+            {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                let error = business(
+                    store
+                        .revision(&mut *tx, &tenant, "finance", "approve", version)
+                        .await
+                        .unwrap_err(),
+                );
+                assert_eq!(error.code, "GRAPH_REVISION_SOURCE_INVALID", "{amount}");
+                assert_eq!(error.kind, FailureKind::Unavailable, "{amount}");
+                tx.rollback().await.unwrap();
+            }
+            {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut tx = connection.begin().await.unwrap();
+                let error = business(
+                    store
+                        .activate(&mut *tx, &tenant, "finance", "approve", version, 0, 200)
+                        .await
+                        .unwrap_err(),
+                );
+                assert_eq!(error.code, "GRAPH_REVISION_SOURCE_INVALID", "{amount}");
+                assert_eq!(error.kind, FailureKind::Unavailable, "{amount}");
+                tx.rollback().await.unwrap();
+            }
+            assert_eq!(graph_active_count(&pool, "company-1").await, 0);
+            assert_eq!(
+                graph_active_row(&pool, "company-1", "finance", "approve").await,
+                None
+            );
+        }
+        insert_graph_revision(
+            &pool,
+            "company-1",
+            "finance",
+            "approve",
+            3,
+            1,
+            &document_with_amount("0.1234567890123456"),
+            "tester",
+            100,
+        )
+        .await
+        .unwrap();
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            assert_eq!(
+                store
+                    .activate(&mut *tx, &tenant, "finance", "approve", 3, 0, 200)
+                    .await
+                    .unwrap(),
+                GraphActivePointer {
+                    product: "finance".to_owned(),
+                    workflow: "approve".to_owned(),
+                    version: 3,
+                    pointer_version: 1,
+                    created_at: 200,
+                    updated_at: 200,
+                }
+            );
+            tx.commit().await.unwrap();
+        }
+        assert_eq!(
+            graph_active_row(&pool, "company-1", "finance", "approve").await,
+            Some((3, 1, 200, 200))
+        );
+        assert_eq!(graph_revision_count(&pool, "company-1").await, 3);
+        assert_eq!(graph_active_count(&pool, "company-1").await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn graph_revision_legacy_lossy_decimal_round_trip_rejected_without_pointer_write() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let store = PgGraphRevisionStore::new();
+        let tenant = company();
+        let document_with_amount = |amount: &str| {
+            "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"t\",\"kind\":\"task\",\"config\":{\"amount\":AMOUNT}},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"t\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"t\",\"to\":\"e\",\"kind\":\"next\"}]}"
+                .replace("AMOUNT", amount)
+        };
+        insert_graph_revision(
+            &pool,
+            "company-1",
+            "finance",
+            "approve",
+            1,
+            1,
+            &document_with_amount("0.10000000000000001"),
+            "tester",
+            100,
+        )
+        .await
+        .unwrap();
+        let raw: String = sqlx::query_scalar(
+            "SELECT graph_doc::text FROM workflow_graph_revisions \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND version=1",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert!(raw.contains("0.10000000000000001"), "{raw}");
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let error = business(
+                store
+                    .revision(&mut *tx, &tenant, "finance", "approve", 1)
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_REVISION_SOURCE_INVALID");
+            assert_eq!(error.kind, FailureKind::Unavailable);
+            tx.rollback().await.unwrap();
+        }
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let error = business(
+                store
+                    .activate(&mut *tx, &tenant, "finance", "approve", 1, 0, 200)
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_REVISION_SOURCE_INVALID");
+            assert_eq!(error.kind, FailureKind::Unavailable);
+            tx.rollback().await.unwrap();
+        }
+        assert_eq!(graph_active_count(&pool, "company-1").await, 0);
+        assert_eq!(
+            graph_active_row(&pool, "company-1", "finance", "approve").await,
+            None
+        );
+        for (version, source, normalized) in [
+            (2, "1e2", "100"),
+            (3, "1.5e1", "15"),
+            (4, "0.5e2", "50"),
+            (5, "0e5", "0"),
+        ] {
+            insert_graph_revision(
+                &pool,
+                "company-1",
+                "finance",
+                "approve",
+                version,
+                1,
+                &document_with_amount(source),
+                "tester",
+                100,
+            )
+            .await
+            .unwrap();
+            let expected = GraphRevision {
+                company: tenant.clone(),
+                product: "finance".to_owned(),
+                workflow: "approve".to_owned(),
+                version,
+                document: GraphDocument::parse(&document_with_amount(normalized)).unwrap(),
+                created_by: UserId::new("tester").unwrap(),
+                created_at: 100,
+            };
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            assert_eq!(
+                store
+                    .revision(&mut *tx, &tenant, "finance", "approve", version)
+                    .await
+                    .unwrap(),
+                Some(expected)
+            );
+            tx.rollback().await.unwrap();
+        }
+        assert_eq!(graph_active_count(&pool, "company-1").await, 0);
+        assert_eq!(
+            graph_active_row(&pool, "company-1", "finance", "approve").await,
+            None
+        );
+        assert_eq!(graph_revision_count(&pool, "company-1").await, 5);
+    })
+    .await;
+}
+
 type GraphRunRow = (
     i64,
     String,
@@ -1258,10 +1484,9 @@ async fn graph_run_pinned_revision_fk_rejects_wrong_scope() {
             ("company-1", "finance", "approve", "run-ghost", 99),
             ("company-2", "finance", "approve", "run-2", 2),
         ] {
-            let error =
-                insert_pending_run(&pool, company_id, product, workflow, run_key, version)
-                    .await
-                    .unwrap_err();
+            let error = insert_pending_run(&pool, company_id, product, workflow, run_key, version)
+                .await
+                .unwrap_err();
             assert_graph_error(&error, "23503", "foreign key");
             assert_eq!(
                 graph_run_row(&pool, company_id, product, workflow, run_key).await,
@@ -1311,9 +1536,7 @@ async fn graph_run_insert_checks_denied_without_writing() {
             ("pending", None, 0, None, Some(500), 100, 100),
             ("pending", None, 0, None, None, 100, 99),
         ];
-        for (status, cursor_node, cursor_seq, lease_token, lease_until, created, updated) in
-            cases
-        {
+        for (status, cursor_node, cursor_seq, lease_token, lease_until, created, updated) in cases {
             let error = insert_graph_run(
                 &pool,
                 "company-1",
@@ -1334,13 +1557,15 @@ async fn graph_run_insert_checks_denied_without_writing() {
             .await
             .unwrap_err();
             assert_graph_error(&error, "23514", "violates check constraint");
-            assert_eq!(graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await, None);
+            assert_eq!(
+                graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await,
+                None
+            );
             assert_eq!(graph_run_count(&pool, "company-1").await, 0);
         }
-        let empty_key =
-            insert_pending_run(&pool, "company-1", "finance", "approve", "", 1)
-                .await
-                .unwrap_err();
+        let empty_key = insert_pending_run(&pool, "company-1", "finance", "approve", "", 1)
+            .await
+            .unwrap_err();
         assert_graph_error(&empty_key, "23514", "violates check constraint");
         assert_eq!(graph_run_count(&pool, "company-1").await, 0);
         insert_pending_run(&pool, "company-1", "finance", "approve", "run-1", 1)

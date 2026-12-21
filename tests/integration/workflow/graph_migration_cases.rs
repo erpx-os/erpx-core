@@ -1,6 +1,6 @@
 use super::{
     DatabasePool, FailureKind, assert_graph_error, business, db_now, fixture, graph_run_row,
-    graph_run_step_count, migrate,
+    graph_run_step_count, insert_graph_revision, migrate,
 };
 use erpx_platform_shared_server::public::{CompanyId, UserId};
 use erpx_workflow_server::public::graph::GraphDocument;
@@ -12,7 +12,7 @@ use erpx_workflow_server::public::graph_revision::{
     GraphRevision, GraphRevisionInsert, PgGraphRevisionStore,
 };
 use erpx_workflow_server::public::graph_run::{
-    CheckpointState, GraphRunScope, GraphRunStart, PgGraphRunStore,
+    CheckpointScope, CheckpointState, GraphRunScope, GraphRunStart, PgGraphRunStore,
 };
 use serde_json::Value;
 use sqlx::Connection;
@@ -20,6 +20,7 @@ use sqlx::Connection;
 const DOC_V1: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"b\",\"to\":\"e\",\"kind\":\"next\"}]}";
 const DOC_V2_TASK: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"x\",\"kind\":\"task\"},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"x\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"x\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e4\",\"from\":\"b\",\"to\":\"e\",\"kind\":\"next\"}]}";
 const DOC_V2_APPR: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"appr\",\"kind\":\"approval\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"b\",\"to\":\"appr\",\"kind\":\"next\"},{\"id\":\"e4\",\"from\":\"appr\",\"to\":\"e\",\"kind\":\"next\"}]}";
+const DOC_V2_RELAXED: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"appr\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"b\",\"to\":\"appr\",\"kind\":\"next\"},{\"id\":\"e4\",\"from\":\"appr\",\"to\":\"e\",\"kind\":\"next\"}]}";
 const DOC_V3: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"appr\",\"kind\":\"approval\"},{\"id\":\"x\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"b\",\"to\":\"appr\",\"kind\":\"next\"},{\"id\":\"e4\",\"from\":\"appr\",\"to\":\"x\",\"kind\":\"next\"},{\"id\":\"e5\",\"from\":\"x\",\"to\":\"e\",\"kind\":\"next\"}]}";
 const DOC_V2_XTASK: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"x\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"b\",\"to\":\"x\",\"kind\":\"next\"},{\"id\":\"e4\",\"from\":\"x\",\"to\":\"e\",\"kind\":\"next\"}]}";
 const DOC_BAD_KIND: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"approval\"},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"b\",\"to\":\"e\",\"kind\":\"next\"}]}";
@@ -49,6 +50,45 @@ fn run_scope(company_id: &str, run_key: &str) -> GraphRunScope {
 
 fn document(doc: &str) -> GraphDocument {
     GraphDocument::parse(doc).unwrap()
+}
+
+fn with_amount(doc: &str, node: &str, amount: &str) -> String {
+    let from = format!("\"id\":\"{node}\",\"kind\":\"task\"");
+    let to = format!("\"id\":\"{node}\",\"kind\":\"task\",\"config\":{{\"amount\":{amount}}}");
+    let out = doc.replacen(&from, &to, 1);
+    assert_ne!(out, doc);
+    out
+}
+
+async fn insert_raw_pending_run(
+    pool: &DatabasePool,
+    company_id: &str,
+    run_key: &str,
+    checkpoint: &CheckpointState,
+    now: i64,
+) {
+    sqlx::query(
+        "INSERT INTO workflow_graph_runs(company_id,product,workflow,run_key,start_node,version,status,cursor_node,cursor_seq,output,lease_token,lease_fence,lease_until,created_at,updated_at) \
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14,$15)",
+    )
+    .bind(company_id)
+    .bind("finance")
+    .bind("approve")
+    .bind(run_key)
+    .bind("s")
+    .bind(1_i64)
+    .bind("pending")
+    .bind(None::<&str>)
+    .bind(0_i64)
+    .bind(checkpoint.encode().unwrap())
+    .bind(None::<&str>)
+    .bind(0_i64)
+    .bind(None::<i64>)
+    .bind(now)
+    .bind(now)
+    .execute(pool.raw())
+    .await
+    .unwrap();
 }
 
 async fn seed_graph(pool: &DatabasePool, company_id: &str, versions: &[(i64, &str)]) {
@@ -694,6 +734,168 @@ async fn graph_migration_incompatible_refused_without_writes() {
             row_before
         );
         assert_eq!(graph_run_step_count(&pool, "company-1").await, 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn graph_migration_approval_relaxation_refused_without_writes() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let base = db_now(&pool).await;
+        seed_graph(&pool, "company-1", &[(1, DOC_V2_APPR), (2, DOC_V2_RELAXED)]).await;
+        start_run(&pool, "company-1", "run-1", base + 1_000).await;
+        let checkpoint = complete_first_steps(&pool, "company-1", "run-1", base).await;
+        let scope = migration_scope("company-1", "run-1");
+        let row_before = graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await;
+        let refused = plan_migration(
+            &checkpoint,
+            &document(DOC_V2_APPR),
+            &document(DOC_V2_RELAXED),
+            2,
+            "mig-relax",
+        )
+        .unwrap_err();
+        assert_eq!(refused.code, "GRAPH_MIGRATION_INCOMPATIBLE");
+        assert_eq!(refused.kind, FailureKind::InvalidInput);
+        let forged = plan_migration(
+            &checkpoint,
+            &document(DOC_V2_APPR),
+            &document(DOC_V2_APPR),
+            2,
+            "mig-relax",
+        )
+        .unwrap();
+        assert!(forged.added_approvals().is_empty());
+        assert_eq!(
+            migrate_error(&pool, &scope, &forged, base + 20_000).await,
+            (
+                "GRAPH_MIGRATION_INCOMPATIBLE".to_owned(),
+                FailureKind::InvalidInput
+            )
+        );
+        assert_eq!(load_migration(&pool, &scope, "mig-relax").await, None);
+        assert_eq!(effective(&pool, &scope).await, 1);
+        assert_eq!(migration_count(&pool, "company-1", "run-1").await, 0);
+        assert_eq!(
+            graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await,
+            row_before
+        );
+        assert_eq!(graph_run_step_count(&pool, "company-1").await, 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn graph_migration_legacy_high_precision_documents_rejected_without_writes() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let base = db_now(&pool).await;
+        let clean = "0.1234567890123456";
+        let legacy = "0.1234567890123456789";
+        seed_graph(&pool, "company-1", &[(1, DOC_V1)]).await;
+        let checkpoint = start_run(&pool, "company-1", "run-1", base + 1_000).await;
+        insert_graph_revision(
+            &pool,
+            "company-1",
+            "finance",
+            "approve",
+            2,
+            1,
+            &with_amount(DOC_V2_TASK, "x", legacy),
+            "tester",
+            100,
+        )
+        .await
+        .unwrap();
+        let raw_target: String = sqlx::query_scalar(
+            "SELECT graph_doc::text FROM workflow_graph_revisions \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND version=2",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert!(raw_target.contains(legacy), "{raw_target}");
+        let scope = migration_scope("company-1", "run-1");
+        let row_before = graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await;
+        let plan = plan_migration(
+            &checkpoint,
+            &document(DOC_V1),
+            &document(&with_amount(DOC_V2_TASK, "x", clean)),
+            2,
+            "mig-precision-target",
+        )
+        .unwrap();
+        assert_eq!(
+            migrate_error(&pool, &scope, &plan, base + 20_000).await,
+            (
+                "GRAPH_MIGRATION_SOURCE_INVALID".to_owned(),
+                FailureKind::Unavailable
+            )
+        );
+        assert_eq!(load_migration(&pool, &scope, "mig-precision-target").await, None);
+        assert_eq!(effective(&pool, &scope).await, 1);
+        assert_eq!(migration_count(&pool, "company-1", "run-1").await, 0);
+        assert_eq!(
+            graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await,
+            row_before
+        );
+        insert_graph_revision(
+            &pool,
+            "company-2",
+            "finance",
+            "approve",
+            1,
+            1,
+            &with_amount(DOC_V1, "a", legacy),
+            "tester",
+            100,
+        )
+        .await
+        .unwrap();
+        let raw_source: String = sqlx::query_scalar(
+            "SELECT graph_doc::text FROM workflow_graph_revisions \
+             WHERE company_id='company-2' AND product='finance' AND workflow='approve' AND version=1",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert!(raw_source.contains(legacy), "{raw_source}");
+        let source_checkpoint = CheckpointState::for_document(
+            CheckpointScope::new("company-2", "run-1").unwrap(),
+            "approve",
+            1,
+            &document(&with_amount(DOC_V1, "a", clean)),
+            "s",
+        )
+        .unwrap();
+        insert_raw_pending_run(&pool, "company-2", "run-1", &source_checkpoint, base + 1_000)
+            .await;
+        let source_scope = migration_scope("company-2", "run-1");
+        let source_row_before =
+            graph_run_row(&pool, "company-2", "finance", "approve", "run-1").await;
+        let source_plan = plan_migration(
+            &source_checkpoint,
+            &document(&with_amount(DOC_V1, "a", clean)),
+            &document(DOC_V2_TASK),
+            2,
+            "mig-precision-source",
+        )
+        .unwrap();
+        assert_eq!(
+            migrate_error(&pool, &source_scope, &source_plan, base + 20_000).await,
+            (
+                "GRAPH_MIGRATION_SOURCE_INVALID".to_owned(),
+                FailureKind::Unavailable
+            )
+        );
+        assert_eq!(load_migration(&pool, &source_scope, "mig-precision-source").await, None);
+        assert_eq!(effective(&pool, &source_scope).await, 1);
+        assert_eq!(migration_count(&pool, "company-2", "run-1").await, 0);
+        assert_eq!(
+            graph_run_row(&pool, "company-2", "finance", "approve", "run-1").await,
+            source_row_before
+        );
     })
     .await;
 }

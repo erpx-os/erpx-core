@@ -16,7 +16,7 @@ const RUN_VERSION: &str = "SELECT version FROM workflow_graph_runs \
  WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4";
 const STEPS_BY_RUN: &str = "SELECT seq,step_key,node_id,next_node,status,output,lease_fence,created_at \
  FROM workflow_graph_run_steps WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 ORDER BY seq";
-const REVISION_FOR_SHARE: &str = "SELECT company_id,product,workflow,version,schema_version,graph_doc,created_by,created_at \
+const REVISION_FOR_SHARE: &str = "SELECT company_id,product,workflow,version,schema_version,graph_doc::text AS graph_doc,created_by,created_at \
  FROM workflow_graph_revisions WHERE company_id=$1 AND product=$2 AND workflow=$3 AND version=$4 FOR SHARE";
 const MIGRATION_BY_KEY: &str = "SELECT company_id,product,workflow,run_key,migration_key,from_version,to_version,from_schema_version,to_schema_version,base_revision,plan,migrated_output,created_by,created_at \
  FROM workflow_graph_migrations WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND migration_key=$5";
@@ -616,7 +616,7 @@ async fn fetch_revision_document(
     let stored_workflow: String = row.try_get("workflow")?;
     let stored_version: i64 = row.try_get("version")?;
     let schema_version: i64 = row.try_get("schema_version")?;
-    let graph_doc: Value = row.try_get("graph_doc")?;
+    let graph_doc: String = row.try_get("graph_doc")?;
     if stored_company != scope.company.as_str()
         || stored_product != scope.product
         || stored_workflow != scope.workflow
@@ -625,7 +625,7 @@ async fn fetch_revision_document(
     {
         return Err(source_invalid().into());
     }
-    crate::domain::graph_document::GraphDocument::parse(&graph_doc.to_string())
+    crate::domain::graph_document::GraphDocument::parse(&graph_doc)
         .map_err(|_| source_invalid().into())
 }
 

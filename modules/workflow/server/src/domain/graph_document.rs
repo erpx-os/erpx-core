@@ -14,6 +14,8 @@ pub const MAX_CONFIG_DEPTH: usize = 8;
 pub const MAX_CONFIG_NODES: usize = 256;
 pub const MAX_CONFIG_TEXT_CHARS: usize = 1024;
 pub const MAX_CONFIG_KEY_CHARS: usize = 128;
+const MAX_NUMBER_SIGNIFICANT_DIGITS: usize = 17;
+const MAX_EXACT_FLOAT_INTEGER: f64 = 9_007_199_254_740_992.0;
 
 const SCRIPT_KEYS: [&str; 4] = ["script", "expression", "eval", "code"];
 
@@ -56,8 +58,17 @@ fn check_value(value: &Value, depth: usize, budget: &mut usize) -> Result<(), Bu
     match value {
         Value::Null | Value::Bool(_) => Ok(()),
         Value::Number(number) => {
-            if number.as_f64().is_some_and(|v| v.is_finite()) {
+            if number.is_i64() || number.is_u64() {
                 Ok(())
+            } else if let Some(value) = number.as_f64() {
+                if value.is_finite()
+                    && !(value != 0.0 && value.abs() < f64::MIN_POSITIVE)
+                    && !(value.fract() == 0.0 && value.abs() >= MAX_EXACT_FLOAT_INTEGER)
+                {
+                    Ok(())
+                } else {
+                    Err(invalid())
+                }
             } else {
                 Err(invalid())
             }
@@ -97,6 +108,266 @@ fn check_object_config(config: &Value) -> Result<(), BusinessError> {
         return Err(invalid());
     }
     check_config(config)
+}
+
+enum Frame {
+    Array,
+    Object {
+        keys: HashSet<String>,
+        expecting_key: bool,
+    },
+}
+
+fn hex4(bytes: &[u8]) -> Option<u32> {
+    u32::from_str_radix(std::str::from_utf8(bytes.get(..4)?).ok()?, 16).ok()
+}
+
+fn decode_key(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => {
+                index += 1;
+                let escaped = *bytes.get(index)?;
+                index += 1;
+                match escaped {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'b' => out.push('\u{0008}'),
+                    b'f' => out.push('\u{000c}'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let code = hex4(bytes.get(index..index + 4)?)?;
+                        index += 4;
+                        if (0xd800..0xdc00).contains(&code) {
+                            if bytes.get(index) != Some(&b'\\')
+                                || bytes.get(index + 1) != Some(&b'u')
+                            {
+                                return None;
+                            }
+                            let low = hex4(bytes.get(index + 2..index + 6)?)?;
+                            if !(0xdc00..0xe000).contains(&low) {
+                                return None;
+                            }
+                            index += 6;
+                            let combined =
+                                0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                            out.push(char::from_u32(combined)?);
+                        } else if (0xdc00..0xe000).contains(&code) {
+                            return None;
+                        } else {
+                            out.push(char::from_u32(code)?);
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            b'"' => return None,
+            _ => {
+                let ch = raw.get(index..)?.chars().next()?;
+                out.push(ch);
+                index += ch.len_utf8();
+            }
+        }
+    }
+    Some(out)
+}
+
+fn norm(token: &str) -> Option<(bool, String, i64)> {
+    let negative = token.starts_with('-');
+    let unsigned = token.strip_prefix('-').unwrap_or(token);
+    let (mantissa, exponent_part) = match unsigned.find(|c| c == 'e' || c == 'E') {
+        Some(at) => (&unsigned[..at], &unsigned[at + 1..]),
+        None => (unsigned, "0"),
+    };
+    let exponent: i64 = exponent_part.parse().ok()?;
+    let (int_part, frac_part) = match mantissa.split_once('.') {
+        Some((int_part, frac_part)) => (int_part, frac_part),
+        None => (mantissa, ""),
+    };
+    let mut digits = String::with_capacity(int_part.len() + frac_part.len());
+    digits.push_str(int_part);
+    digits.push_str(frac_part);
+    if digits.bytes().all(|byte| byte == b'0') {
+        return Some((false, "0".to_owned(), 0));
+    }
+    let frac_len = i64::try_from(frac_part.len()).ok()?;
+    let mut exp10 = exponent.checked_sub(frac_len)?;
+    let digits = digits.trim_start_matches('0');
+    let trimmed = digits.trim_end_matches('0');
+    let trailing = i64::try_from(digits.len() - trimmed.len()).ok()?;
+    exp10 = exp10.checked_add(trailing)?;
+    Some((negative, trimmed.to_owned(), exp10))
+}
+
+fn check_number_token(token: &str) -> Result<(), BusinessError> {
+    let negative = token.starts_with('-');
+    let unsigned = token.strip_prefix('-').unwrap_or(token);
+    let exponent = unsigned.find(|c| c == 'e' || c == 'E');
+    let mantissa = exponent.map_or(unsigned, |at| &unsigned[..at]);
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let significant = digits.trim_start_matches('0').trim_end_matches('0');
+    if significant.is_empty() {
+        if let Some(at) = exponent {
+            let exponent_value: i64 =
+                unsigned[at + 1..].parse().map_err(|_| invalid())?;
+            let frac_len = mantissa.split_once('.').map_or(0, |(_, frac)| frac.len());
+            if exponent_value >= frac_len as i64 {
+                return Err(invalid());
+            }
+        }
+        return Ok(());
+    }
+    if exponent.is_none() && !mantissa.contains('.') {
+        let limit = if negative {
+            "9223372036854775808"
+        } else {
+            "18446744073709551615"
+        };
+        let normalized = digits.trim_start_matches('0');
+        if normalized.len() > limit.len()
+            || (normalized.len() == limit.len() && normalized > limit)
+        {
+            return Err(invalid());
+        }
+        return Ok(());
+    }
+    if significant.len() > MAX_NUMBER_SIGNIFICANT_DIGITS {
+        return Err(invalid());
+    }
+    let value: f64 = token.parse().map_err(|_| invalid())?;
+    if !value.is_finite()
+        || value.abs() < f64::MIN_POSITIVE
+        || (value.fract() == 0.0 && value.abs() >= MAX_EXACT_FLOAT_INTEGER)
+    {
+        return Err(invalid());
+    }
+    if norm(token) != norm(&value.to_string()) {
+        return Err(invalid());
+    }
+    let mut exponent_value = 0i64;
+    if let Some(at) = exponent {
+        exponent_value = unsigned[at + 1..].parse().map_err(|_| invalid())?;
+    }
+    let frac_len = mantissa.split_once('.').map_or(0, |(_, frac)| frac.len());
+    if exponent_value >= frac_len as i64 {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn check_text(text: &str) -> Result<(), BusinessError> {
+    let bytes = text.as_bytes();
+    let mut index = 0usize;
+    let mut stack: Vec<Frame> = Vec::new();
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if matches!(byte, b'{' | b'[') && stack.len() >= 128 {
+            return Err(invalid());
+        }
+        match byte {
+            b'"' => {
+                let start = index + 1;
+                let mut end = start;
+                loop {
+                    if end >= bytes.len() {
+                        return Err(invalid());
+                    }
+                    match bytes[end] {
+                        b'\\' => end += 2,
+                        b'"' => break,
+                        _ => end += 1,
+                    }
+                }
+                let key = decode_key(&text[start..end]).ok_or_else(invalid)?;
+                if let Some(Frame::Object {
+                    keys,
+                    expecting_key,
+                }) = stack.last_mut()
+                {
+                    if *expecting_key {
+                        if !keys.insert(key) {
+                            return Err(invalid());
+                        }
+                        *expecting_key = false;
+                    }
+                }
+                index = end + 1;
+            }
+            b'{' => {
+                stack.push(Frame::Object {
+                    keys: HashSet::new(),
+                    expecting_key: true,
+                });
+                index += 1;
+            }
+            b'}' => {
+                match stack.pop() {
+                    Some(Frame::Object { .. }) => index += 1,
+                    _ => return Err(invalid()),
+                }
+            }
+            b'[' => {
+                stack.push(Frame::Array);
+                index += 1;
+            }
+            b']' => {
+                match stack.pop() {
+                    Some(Frame::Array) => index += 1,
+                    _ => return Err(invalid()),
+                }
+            }
+            b',' => {
+                if let Some(Frame::Object { expecting_key, .. }) = stack.last_mut() {
+                    *expecting_key = true;
+                }
+                index += 1;
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = index;
+                if byte == b'-' {
+                    index += 1;
+                }
+                if index >= bytes.len() || !bytes[index].is_ascii_digit() {
+                    return Err(invalid());
+                }
+                while index < bytes.len() && bytes[index].is_ascii_digit() {
+                    index += 1;
+                }
+                if index < bytes.len() && bytes[index] == b'.' {
+                    index += 1;
+                    if index >= bytes.len() || !bytes[index].is_ascii_digit() {
+                        return Err(invalid());
+                    }
+                    while index < bytes.len() && bytes[index].is_ascii_digit() {
+                        index += 1;
+                    }
+                }
+                if index < bytes.len() && (bytes[index] == b'e' || bytes[index] == b'E') {
+                    index += 1;
+                    if index < bytes.len() && (bytes[index] == b'+' || bytes[index] == b'-') {
+                        index += 1;
+                    }
+                    if index >= bytes.len() || !bytes[index].is_ascii_digit() {
+                        return Err(invalid());
+                    }
+                    while index < bytes.len() && bytes[index].is_ascii_digit() {
+                        index += 1;
+                    }
+                }
+                check_number_token(&text[start..index])?;
+            }
+            _ => {
+                index += 1;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn check_loop_config(node_id: &str, config: &Value) -> Result<(), BusinessError> {
@@ -199,6 +470,7 @@ impl GraphDocument {
         if value.len() > MAX_BYTES {
             return Err(invalid());
         }
+        check_text(value)?;
         let document: Self = serde_json::from_str(value).map_err(|_| invalid())?;
         document.validate()?;
         Ok(document)
@@ -215,6 +487,19 @@ impl GraphDocument {
 
     pub fn node(&self, id: &str) -> Option<&GraphNode> {
         self.nodes.iter().find(|node| node.id == id)
+    }
+
+    pub fn entry(&self) -> Option<&str> {
+        let mut entry: Option<&str> = None;
+        for node in &self.nodes {
+            if node.kind == NodeKind::Start {
+                if entry.is_some() {
+                    return None;
+                }
+                entry = Some(node.id.as_str());
+            }
+        }
+        entry
     }
 
     pub fn validate(&self) -> Result<(), BusinessError> {
@@ -745,5 +1030,188 @@ mod tests {
         let mut document = valid();
         document.edges[0].config = Some(json!({ "CODE": "x = 1" }));
         assert_eq!(code(&document), "GRAPH_DOCUMENT_INVALID");
+    }
+
+    #[test]
+    fn entry_derives_from_unique_start() {
+        assert_eq!(valid().entry(), Some("s"));
+        let mut document = valid();
+        document.nodes[0].id = "begin".into();
+        document.edges[0].from = "begin".into();
+        assert_eq!(document.entry(), Some("begin"));
+        let encoded = document.encode().unwrap();
+        assert!(encoded.starts_with("{\"schemaVersion\":1,\"nodes\":"));
+        assert!(!encoded.contains("\"entry\""));
+        assert_eq!(
+            GraphDocument::parse(&encoded).unwrap().entry(),
+            Some("begin")
+        );
+        let mut document = valid();
+        document.nodes.push(node("s2", NodeKind::Start));
+        assert_eq!(document.entry(), None);
+        let mut document = valid();
+        document.nodes.retain(|n| n.kind != NodeKind::Start);
+        assert_eq!(document.entry(), None);
+    }
+
+    fn with_amount(token: &str) -> String {
+        let mut configured =
+            String::from("{\"id\":\"t\",\"kind\":\"task\",\"config\":{\"amount\":");
+        configured.push_str(token);
+        configured.push_str("}}");
+        valid()
+            .encode()
+            .unwrap()
+            .replace("{\"id\":\"t\",\"kind\":\"task\"}", &configured)
+    }
+
+    fn amount(document: &GraphDocument) -> &Value {
+        document
+            .node("t")
+            .unwrap()
+            .config
+            .as_ref()
+            .unwrap()
+            .get("amount")
+            .unwrap()
+    }
+
+    #[test]
+    fn bounds_scanner_depth_before_deserialization() {
+        let nested = |n| format!("{}0{}", "[".repeat(n), "]".repeat(n));
+        assert!(check_text(&nested(128)).is_ok());
+        assert!(check_text(&nested(129)).is_err());
+        assert!(check_text(&"{".repeat(512 * 1024)).is_err());
+    }
+
+    #[test]
+    fn rejects_lossy_number_tokens() {
+        for token in [
+            "18446744073709551616",
+            "-9223372036854775809",
+            "0.1234567890123456789",
+            "1e400",
+            "1e-400",
+            "9007199254740992.0",
+            "12345678901234567890.0",
+        ] {
+            let raw = with_amount(token);
+            assert_eq!(
+                GraphDocument::parse(&raw).unwrap_err().code,
+                "GRAPH_DOCUMENT_INVALID"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_exact_number_tokens() {
+        let document = GraphDocument::parse(&with_amount("18446744073709551615")).unwrap();
+        assert_eq!(amount(&document).as_u64(), Some(u64::MAX));
+        let document = GraphDocument::parse(&with_amount("-9223372036854775808")).unwrap();
+        assert_eq!(amount(&document).as_i64(), Some(i64::MIN));
+        let document = GraphDocument::parse(&with_amount("0.1")).unwrap();
+        assert_eq!(amount(&document).as_f64(), Some(0.1));
+        assert_eq!(
+            GraphDocument::parse(&document.encode().unwrap()).unwrap(),
+            document
+        );
+        assert!(GraphDocument::parse(&with_amount("9007199254740991.0")).is_ok());
+        assert!(GraphDocument::parse(&with_amount("0.0")).is_ok());
+        assert!(GraphDocument::parse(&with_amount("1e-2")).is_ok());
+        assert!(GraphDocument::parse(&with_amount("1.50e1")).is_ok());
+        assert!(GraphDocument::parse(&with_amount("120e-1")).is_ok());
+        let raw = valid().encode().unwrap().replace(
+            "{\"id\":\"t\",\"kind\":\"task\"}",
+            "{\"id\":\"t\",\"kind\":\"task\",\"config\":{\"amount\":\"18446744073709551616\"}}",
+        );
+        assert!(GraphDocument::parse(&raw).is_ok());
+    }
+
+    #[test]
+    fn rejects_lossy_config_numbers() {
+        for config in [
+            json!({ "amount": 1e20 }),
+            json!({ "amount": 9007199254740992.0 }),
+        ] {
+            let mut document = valid();
+            document.nodes[2].config = Some(config);
+            assert_eq!(code(&document), "GRAPH_DOCUMENT_INVALID");
+        }
+        let mut amount: serde_json::Map<String, Value> = serde_json::Map::new();
+        amount.insert(
+            "amount".into(),
+            serde_json::Number::from_f64(f64::MIN_POSITIVE / 2.0)
+                .unwrap()
+                .into(),
+        );
+        let mut document = valid();
+        document.nodes[2].config = Some(Value::Object(amount));
+        assert_eq!(code(&document), "GRAPH_DOCUMENT_INVALID");
+        for config in [
+            json!({ "amount": 0.1 }),
+            json!({ "amount": 0.0 }),
+            json!({ "amount": u64::MAX }),
+            json!({ "amount": i64::MIN }),
+        ] {
+            let mut document = valid();
+            document.nodes[2].config = Some(config);
+            assert!(document.validate().is_ok());
+        }
+    }
+
+    #[test]
+    fn rejects_ambiguous_number_tokens() {
+        for token in [
+            "1e2",
+            "1E2",
+            "1.5e1",
+            "0.5e2",
+            "1.0e2",
+            "5e0",
+            "0e5",
+            "0.0e5",
+            "0.10000000000000001",
+            "2.5000000000000001",
+        ] {
+            assert_eq!(
+                GraphDocument::parse(&with_amount(token)).unwrap_err().code,
+                "GRAPH_DOCUMENT_INVALID"
+            );
+        }
+    }
+
+    fn with_config(config: &str) -> String {
+        let mut configured =
+            String::from("{\"id\":\"t\",\"kind\":\"task\",\"config\":");
+        configured.push_str(config);
+        configured.push('}');
+        valid()
+            .encode()
+            .unwrap()
+            .replace("{\"id\":\"t\",\"kind\":\"task\"}", &configured)
+    }
+
+    #[test]
+    fn rejects_duplicate_config_keys() {
+        for config in [
+            r#"{"amount":1,"amount":2}"#,
+            r#"{"amount":1,"am\u006funt":2}"#,
+            r#"{"nested":{"x":1,"x":2}}"#,
+            r#"{"items":[{"x":1,"x":2}]}"#,
+        ] {
+            assert_eq!(
+                GraphDocument::parse(&with_config(config)).unwrap_err().code,
+                "GRAPH_DOCUMENT_INVALID"
+            );
+        }
+        let raw = valid().encode().unwrap().replace(
+            "{\"maxIterations\":3}",
+            "{\"maxIterations\":0,\"maxIterations\":3}",
+        );
+        assert_eq!(
+            GraphDocument::parse(&raw).unwrap_err().code,
+            "GRAPH_DOCUMENT_INVALID"
+        );
+        assert!(GraphDocument::parse(&with_config(r#"{"amount":1,"Amount":2}"#)).is_ok());
     }
 }

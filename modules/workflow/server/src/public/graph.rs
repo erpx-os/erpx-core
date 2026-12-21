@@ -2,7 +2,7 @@ pub use crate::domain::graph_condition::{
     ConditionFieldPolicy, ConditionLimits, GraphCondition, GraphConditionError,
     validate_condition,
 };
-pub use crate::domain::graph_document::{GraphDocument, NodeKind};
+pub use crate::domain::graph_document::{EdgeKind, GraphDocument, GraphEdge, GraphNode, NodeKind};
 use crate::domain::graph_document::MAX_ID_CHARS;
 use erpx_platform_shared_server::public::BusinessError;
 use std::collections::{HashMap, HashSet};
