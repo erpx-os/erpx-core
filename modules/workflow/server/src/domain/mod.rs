@@ -9,6 +9,7 @@ pub mod graph_document;
 pub mod graph_join;
 pub mod graph_loop;
 pub mod graph_migration;
+pub mod graph_recovery;
 pub mod graph_simulation;
 pub mod graph_subflow;
 pub mod graph_template;
