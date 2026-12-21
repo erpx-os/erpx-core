@@ -317,6 +317,22 @@ fn fail_block(error: &FinanceError, retry: Callback<()>) -> Element {
     }
 }
 
+fn period_block_alert(message: &str, retry: Callback<()>, busy: bool) -> Element {
+    rsx! {
+        div { class: "fin-void-fail",
+            p { class: "fin-error", role: "alert", "{message}" }
+            div { class: "fin-void-actions",
+                button {
+                    class: "fin-btn fin-btn-ghost",
+                    disabled: busy,
+                    onclick: move |_| retry.call(()),
+                    "Refresh periods"
+                }
+            }
+        }
+    }
+}
+
 fn invoice_detail(detail: &InvoiceDetail) -> Element {
     let invoice = &detail.invoice;
     let version = if detail.version >= 1 {
@@ -11798,13 +11814,17 @@ fn JournalPostForm(
             return;
         }
         if periods_error.is_some() {
+            let mut r = periods_res;
+            r.restart();
             prep_error.set(Some(
-                "The accounting periods could not be checked, so posting is blocked here. Refresh the periods, then try again."
+                "The accounting periods could not be checked, so posting is blocked here. The periods are being refreshed; try again once the check finishes."
                     .to_owned(),
             ));
             return;
         }
         if let Some(message) = post_period_block(&detail_submit, &periods_now) {
+            let mut r = periods_res;
+            r.restart();
             prep_error.set(Some(message));
             return;
         }
@@ -11874,7 +11894,7 @@ fn JournalPostForm(
                 {fail_block(error, retry_periods)}
             }
             if let Some(message) = &period_block {
-                p { class: "fin-error", role: "alert", "{message}" }
+                {period_block_alert(message, retry_periods, busy)}
             }
             if !asking_now && receipt_now.is_none() {
                 div { class: "fin-void-actions",

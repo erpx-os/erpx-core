@@ -2179,6 +2179,7 @@ fn viewer_journal_post_shows_form_for_writer() {
     let rendered = render(journal_record_root, props(writer, "j1"));
     assert_has(&rendered, "Post journal");
     assert_lacks(&rendered, "cannot post it");
+    assert_lacks(&rendered, "Refresh periods");
 }
 
 #[test]
@@ -2194,6 +2195,7 @@ fn writer_journal_post_blocked_when_period_closed() {
     }
     let rendered = render(journal_record_root, props(writer, "j1"));
     assert_has(&rendered, "covered by a closed or closing period");
+    assert_has(&rendered, "Refresh periods");
     assert_has(&rendered, "Post journal");
 }
 

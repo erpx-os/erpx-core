@@ -2525,6 +2525,22 @@ fn post_period_block_mirrors_owner_closed_period_refusal() {
     assert_eq!(post_period_block(&unknown_date, &closed_own), None);
 }
 
+#[test]
+fn post_period_block_clears_when_refreshed_period_reopens() {
+    fn period(state: &str) -> PeriodRef {
+        PeriodRef {
+            id: "period-1".to_owned(),
+            name: "Period period-1".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-01-31".to_owned(),
+            state: state.to_owned(),
+        }
+    }
+    let detail = journal_detail("draft");
+    assert!(post_period_block(&detail, &[period("closed")]).is_some());
+    assert_eq!(post_period_block(&detail, &[period("open")]), None);
+}
+
 fn bank_txn() -> BankTransaction {
     BankTransaction {
         id: "bt1".to_owned(),
