@@ -2116,6 +2116,14 @@ pub fn admits(
     if !grant.directions.contains(&direction) {
         return Err(app_grant_direction_denied());
     }
+    let defined = pair_app_permission_ids(package_id).ok_or_else(app_permission_unknown)?;
+    if grant
+        .permission_ids
+        .iter()
+        .any(|id| !defined.iter().any(|known| *known == id.as_str()))
+    {
+        return Err(app_permission_unknown());
+    }
     Ok(())
 }
 
@@ -3913,6 +3921,92 @@ mod tests {
             code(&admits(&pair, &grants, "crm", PairDirection::Send, 300).unwrap_err()),
             "PAIR_APP_DIRECTION_DENIED"
         );
+    }
+
+    #[test]
+    fn admits_rejects_grant_with_permissions_outside_the_pilot_registry() {
+        let pair = active();
+        for (package_id, permission_id) in [
+            ("crm", "crm.read"),
+            ("crm", "pos.sell"),
+            ("pos", "pos.charge"),
+            ("pos", "pos.read"),
+        ] {
+            let mut grant = app_grant(
+                package_id,
+                &[PairDirection::Transact],
+                1,
+                PairAppGrantState::Active,
+            );
+            grant.permission_ids = vec![permission_id.to_owned()];
+            assert_eq!(
+                code(
+                    &admits(&pair, &[grant], package_id, PairDirection::Transact, 300).unwrap_err()
+                ),
+                "PAIR_APP_PERMISSION_UNKNOWN"
+            );
+        }
+        let mut mixed = app_grant(
+            "pos",
+            &[PairDirection::Transact],
+            1,
+            PairAppGrantState::Active,
+        );
+        mixed.permission_ids = vec!["pos.sell".to_owned(), "pos.charge".to_owned()];
+        assert_eq!(
+            code(&admits(&pair, &[mixed], "pos", PairDirection::Transact, 300).unwrap_err()),
+            "PAIR_APP_PERMISSION_UNKNOWN"
+        );
+        let unknown_package = app_grant(
+            "finance",
+            &[PairDirection::Transact],
+            1,
+            PairAppGrantState::Active,
+        );
+        assert_eq!(
+            code(
+                &admits(
+                    &pair,
+                    &[unknown_package],
+                    "finance",
+                    PairDirection::Transact,
+                    300
+                )
+                .unwrap_err()
+            ),
+            "PAIR_APP_PERMISSION_UNKNOWN"
+        );
+        let mut empty_registered =
+            app_grant("crm", &[PairDirection::Send], 1, PairAppGrantState::Active);
+        empty_registered.permission_ids = Vec::new();
+        admits(&pair, &[empty_registered], "crm", PairDirection::Send, 300).unwrap();
+        let mut empty_unknown = app_grant(
+            "finance",
+            &[PairDirection::Transact],
+            1,
+            PairAppGrantState::Active,
+        );
+        empty_unknown.permission_ids = Vec::new();
+        assert_eq!(
+            code(
+                &admits(
+                    &pair,
+                    &[empty_unknown],
+                    "finance",
+                    PairDirection::Transact,
+                    300
+                )
+                .unwrap_err()
+            ),
+            "PAIR_APP_PERMISSION_UNKNOWN"
+        );
+        let pilot = app_grant(
+            "pos",
+            &[PairDirection::Transact],
+            1,
+            PairAppGrantState::Active,
+        );
+        admits(&pair, &[pilot], "pos", PairDirection::Transact, 300).unwrap();
     }
 
     #[test]
