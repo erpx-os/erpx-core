@@ -2,10 +2,11 @@ use std::sync::{Arc, Mutex};
 
 use dioxus::prelude::*;
 use erpx_client::{Context, Transport};
+use erpx_client::legal_wire;
 use erpx_client::wire::{escape, valid_command_key};
 use serde_json::Value;
 
-use crate::port::{CustomerError, Fut, command_headers, map_status, scoped_headers, stale_org_error};
+use crate::port::{CustomerError, Fut, command_headers, map_status, stale_org_error};
 use crate::screens::{entropy_error, error_line, mint_key, retryable};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,16 +86,6 @@ pub struct HttpLegalPortalPort<T: Transport> {
     generation: Arc<Mutex<u64>>,
     transport: T,
 }
-
-const SHARE_KEYS: [&str; 7] = [
-    "checksum",
-    "document_id",
-    "expires_at",
-    "id",
-    "name",
-    "user_id",
-    "version",
-];
 
 const DETAIL_KEYS: [&str; 6] = ["billing", "comments", "doc", "envelopes", "kind", "shareId"];
 
@@ -190,11 +181,7 @@ impl<T: Transport> HttpLegalPortalPort<T> {
     }
 
     fn slug_valid(&self) -> bool {
-        !self.slug.is_empty()
-            && self.slug.len() <= 128
-            && self.slug.bytes().all(|byte| {
-                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
-            })
+        erpx_client::slug(&self.slug)
     }
 
     fn check_base(&self) -> Result<(), CustomerError> {
@@ -215,20 +202,15 @@ impl<T: Transport> HttpLegalPortalPort<T> {
     fn base_headers(&self) -> Vec<(String, String)> {
         let context = self.held_context();
         let user_id = self.held_context_user();
-        scoped_headers(&self.headers, context.as_ref(), user_id.as_deref())
+        legal_wire::scoped_headers(&self.headers, context.as_ref(), user_id.as_deref())
     }
 
     fn portal_url(&self, suffix: &str) -> String {
-        format!(
-            "{}/api/legal-portal/{}{}",
-            self.base,
-            escape(&self.slug),
-            suffix
-        )
+        legal_wire::portal_url(&self.base, &self.slug, suffix)
     }
 
     fn enroll_url(&self) -> String {
-        format!("{}/api/legal-portal/enroll", self.base)
+        legal_wire::enroll_url(&self.base)
     }
 
     fn get_url(&self, url: &str) -> Result<String, CustomerError> {
@@ -536,11 +518,7 @@ fn bad_detail() -> CustomerError {
 }
 
 fn data_of(body: &str) -> Result<Value, CustomerError> {
-    let root: Value = serde_json::from_str(body)
-        .map_err(|error| CustomerError::Unavailable(error.to_string()))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| CustomerError::Unavailable("missing data envelope".into()))
+    legal_wire::data_of(body).map_err(CustomerError::Unavailable)
 }
 
 fn text_of(row: &Value, keys: &[&str]) -> String {
@@ -551,118 +529,34 @@ fn text_of(row: &Value, keys: &[&str]) -> String {
 }
 
 fn bounded_text(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 1024 && !value.chars().any(char::is_control)
-}
-
-fn safe_int(value: &Value, min: i64) -> Option<i64> {
-    value
-        .as_i64()
-        .filter(|number| *number >= min && number.abs() <= 9_007_199_254_740_991)
-}
-
-fn exact_keys(row: &Value, want: &[&str]) -> bool {
-    let Some(object) = row.as_object() else {
-        return false;
-    };
-    if object.len() != want.len() {
-        return false;
-    }
-    let mut got: Vec<&str> = object.keys().map(String::as_str).collect();
-    let mut want_sorted: Vec<&str> = want.to_vec();
-    got.sort_unstable();
-    want_sorted.sort_unstable();
-    got == want_sorted
-}
-
-fn share_of(row: &Value) -> Result<LegalShare, CustomerError> {
-    if !exact_keys(row, &SHARE_KEYS) {
-        return Err(bad_shares());
-    }
-    let id = text_of(row, &["id"]);
-    let document_id = text_of(row, &["document_id"]);
-    let name = text_of(row, &["name"]);
-    let checksum = text_of(row, &["checksum"]);
-    let expires_at = row
-        .get("expires_at")
-        .and_then(|value| safe_int(value, 1))
-        .ok_or_else(bad_shares)?;
-    let version = row
-        .get("version")
-        .and_then(|value| safe_int(value, 0))
-        .ok_or_else(bad_shares)?;
-    let user_id = match row.get("user_id") {
-        Some(Value::String(value)) if bounded_text(value) => Some(value.clone()),
-        Some(Value::Null) => None,
-        _ => return Err(bad_shares()),
-    };
-    if !bounded_text(&id)
-        || !bounded_text(&document_id)
-        || !bounded_text(&name)
-        || !bounded_text(&checksum)
-    {
-        return Err(bad_shares());
-    }
-    Ok(LegalShare {
-        id,
-        document_id,
-        expires_at,
-        user_id,
-        name,
-        version,
-        checksum,
-    })
+    legal_wire::bounded_text_value(value, true)
 }
 
 fn shares_of(data: &Value) -> Result<Vec<LegalShare>, CustomerError> {
-    let rows = data.as_array().ok_or_else(bad_shares)?;
-    if rows.len() > 100 {
-        return Err(bad_shares());
-    }
-    let mut shares = Vec::new();
-    for row in rows {
-        let share = share_of(row)?;
-        if shares.iter().any(|seen: &LegalShare| seen.id == share.id) {
+    let wires = legal_wire::shares_wire(data, true).ok_or_else(bad_shares)?;
+    let mut shares = Vec::with_capacity(wires.len());
+    for wire in wires {
+        if shares.iter().any(|seen: &LegalShare| seen.id == wire.id) {
             return Err(bad_shares());
         }
-        shares.push(share);
+        shares.push(LegalShare {
+            id: wire.id,
+            document_id: wire.document_id,
+            expires_at: wire.expires_at,
+            user_id: wire.user_id,
+            name: wire.name,
+            version: wire.version,
+            checksum: wire.checksum,
+        });
     }
     Ok(shares)
 }
 
 fn preference_of(data: &Value) -> Result<LegalPreference, CustomerError> {
-    if !exact_keys(data, &["pinnedIds", "version"]) {
-        return Err(bad_snapshot());
-    }
-    let version = data
-        .get("version")
-        .and_then(|value| safe_int(value, 0))
-        .ok_or_else(bad_snapshot)?;
-    let pinned_ids = match data.get("pinnedIds") {
-        Some(Value::Null) => None,
-        Some(Value::Array(ids)) => {
-            if ids.len() > 6 {
-                return Err(bad_snapshot());
-            }
-            let mut pins: Vec<String> = Vec::new();
-            for id in ids {
-                let Some(pin) = id.as_str() else {
-                    return Err(bad_snapshot());
-                };
-                if pin.is_empty()
-                    || pin.encode_utf16().count() > 240
-                    || pins.iter().any(|seen| seen == pin)
-                {
-                    return Err(bad_snapshot());
-                }
-                pins.push(pin.to_owned());
-            }
-            Some(pins)
-        }
-        _ => return Err(bad_snapshot()),
-    };
+    let wire = legal_wire::preference_wire(data).ok_or_else(bad_snapshot)?;
     Ok(LegalPreference {
-        pinned_ids,
-        version,
+        pinned_ids: wire.pinned_ids,
+        version: wire.version,
     })
 }
 
@@ -708,25 +602,11 @@ fn detail_of(data: &Value, selected: &str) -> Result<LegalDetail, CustomerError>
     let purchase = match data.get("purchase") {
         None => None,
         Some(value) => {
-            if !exact_keys(value, &["history", "revision", "settleExisting"]) {
-                return Err(bad_detail());
-            }
-            let settle_existing = value
-                .get("settleExisting")
-                .and_then(Value::as_bool)
-                .ok_or_else(bad_detail)?;
-            let history = value
-                .get("history")
-                .and_then(Value::as_bool)
-                .ok_or_else(bad_detail)?;
-            let revision = text_of(value, &["revision"]);
-            if !bounded_text(&revision) {
-                return Err(bad_detail());
-            }
+            let wire = legal_wire::purchase_wire(value, true).ok_or_else(bad_detail)?;
             Some(LegalPurchase {
-                settle_existing,
-                history,
-                revision,
+                settle_existing: wire.settle_existing,
+                history: wire.history,
+                revision: wire.revision,
             })
         }
     };
@@ -743,35 +623,7 @@ fn detail_of(data: &Value, selected: &str) -> Result<LegalDetail, CustomerError>
 }
 
 fn snapshot_of(data: &Value, selected: Option<&str>) -> Result<LegalSnapshot, CustomerError> {
-    let Some(object) = data.as_object() else {
-        return Err(bad_snapshot());
-    };
-    let keys: Vec<&str> = object.keys().map(String::as_str).collect();
-    if !keys.iter().all(|key| {
-        matches!(
-            *key,
-            "initial" | "initialDetail" | "preferences" | "commandScope"
-        )
-    }) || !keys.contains(&"initial")
-        || !keys.contains(&"preferences")
-        || !keys.contains(&"commandScope")
-    {
-        return Err(bad_snapshot());
-    }
-    let has_detail = keys.contains(&"initialDetail");
-    match selected {
-        None if has_detail => return Err(bad_snapshot()),
-        Some(_) if !has_detail => return Err(bad_snapshot()),
-        _ => {}
-    }
-    let command_scope = text_of(data, &["commandScope"]);
-    if command_scope.len() != 64
-        || !command_scope
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return Err(bad_snapshot());
-    }
+    let command_scope = legal_wire::snapshot_head(data, selected).ok_or_else(bad_snapshot)?;
     let initial_data = data.get("initial").ok_or_else(bad_snapshot)?;
     let initial = shares_of(initial_data)?;
     let preferences_data = data.get("preferences").ok_or_else(bad_snapshot)?;

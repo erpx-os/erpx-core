@@ -1,4 +1,5 @@
 pub mod http;
+pub mod legal_wire;
 pub mod outbox;
 pub mod wire;
 

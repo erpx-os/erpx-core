@@ -2,6 +2,8 @@ use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+pub mod booking;
+
 const SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'.')
@@ -38,6 +40,32 @@ pub fn escape(value: &str) -> String {
     utf8_percent_encode(value, SET).to_string()
 }
 
+pub fn text_of<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
+    value.get(field).and_then(Value::as_str)
+}
+
+pub fn data_envelope(body: &str) -> Result<Value, String> {
+    let root: Value = serde_json::from_str(body).map_err(|error| error.to_string())?;
+    root.get("data")
+        .cloned()
+        .ok_or_else(|| "missing data envelope".to_owned())
+}
+
+pub fn public_headers(headers: &[(String, String)], blocked: &[&str]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(name, _)| !blocked.iter().any(|seen| seen.eq_ignore_ascii_case(name)))
+        .cloned()
+        .collect();
+    if !out
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
+    {
+        out.push(("accept".to_owned(), "application/json".to_owned()));
+    }
+    out
+}
+
 pub fn cursor_suffix(cursor: Option<&str>) -> String {
     match cursor {
         Some(cursor) if !cursor.is_empty() => format!("?cursor={}", escape(cursor)),
@@ -70,9 +98,10 @@ pub fn error_fields(body: &str) -> (Option<String>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::{
-        command_key, cursor_suffix, error_code, error_fields, error_message, escape,
-        valid_command_key,
+        command_key, cursor_suffix, data_envelope, error_code, error_fields, error_message, escape,
+        public_headers, text_of, valid_command_key,
     };
+    use serde_json::json;
 
     #[test]
     fn escape_keeps_unreserved() {
@@ -210,5 +239,68 @@ mod tests {
         let body = r#"{"error":{"code":"ONLY_CODE"}}"#;
         assert_eq!(error_code(body), Some("ONLY_CODE".to_owned()));
         assert_eq!(error_message(body), None);
+    }
+
+    #[test]
+    fn text_of_reads_only_string_fields() {
+        let value = json!({"id": "hotel-1", "n": 3, "ok": true, "nil": null});
+        assert_eq!(text_of(&value, "id"), Some("hotel-1"));
+        assert_eq!(text_of(&value, "n"), None);
+        assert_eq!(text_of(&value, "ok"), None);
+        assert_eq!(text_of(&value, "nil"), None);
+        assert_eq!(text_of(&value, "missing"), None);
+        assert_eq!(text_of(&json!(["id"]), "id"), None);
+        assert_eq!(text_of(&json!("id"), "id"), None);
+    }
+
+    #[test]
+    fn data_envelope_unwraps_data_field() {
+        assert_eq!(data_envelope(r#"{"data":{"id":1}}"#), Ok(json!({"id": 1})));
+        assert_eq!(data_envelope(r#"{"data":[1,2]}"#), Ok(json!([1, 2])));
+        assert_eq!(data_envelope(r#"{"data":null}"#), Ok(json!(null)));
+        assert_eq!(data_envelope(r#"{"data":"x"}"#), Ok(json!("x")));
+    }
+
+    #[test]
+    fn data_envelope_distinguishes_missing_from_invalid_json() {
+        assert_eq!(data_envelope("{}"), Err("missing data envelope".to_owned()));
+        assert_eq!(
+            data_envelope(r#"{"other":1}"#),
+            Err("missing data envelope".to_owned())
+        );
+        for body in ["", "not json", "{"] {
+            let error = data_envelope(body).expect_err(body);
+            assert_ne!(error, "missing data envelope", "{body}");
+            assert!(!error.is_empty(), "{body}");
+        }
+    }
+
+    #[test]
+    fn public_headers_strips_blocked_case_insensitively() {
+        let headers = vec![
+            ("Authorization".to_owned(), "Bearer x".to_owned()),
+            ("x-custom".to_owned(), "keep".to_owned()),
+            ("COOKIE".to_owned(), "a=b".to_owned()),
+            ("Accept".to_owned(), "text/plain".to_owned()),
+        ];
+        assert_eq!(
+            public_headers(&headers, &["authorization", "cookie"]),
+            vec![
+                ("x-custom".to_owned(), "keep".to_owned()),
+                ("Accept".to_owned(), "text/plain".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn public_headers_adds_accept_only_when_absent() {
+        assert_eq!(
+            public_headers(&[], &["authorization"]),
+            vec![("accept".to_owned(), "application/json".to_owned())]
+        );
+        assert_eq!(
+            public_headers(&[("ACCEPT".to_owned(), "text/html".to_owned())], &[]),
+            vec![("ACCEPT".to_owned(), "text/html".to_owned())]
+        );
     }
 }

@@ -2,7 +2,11 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use erpx_client::wire::{command_key, error_fields, escape};
+use erpx_client::wire::booking::{date_days, valid_property_id};
+use erpx_client::wire::{command_key, data_envelope, error_fields, escape, text_of};
+
+pub use erpx_client::wire::booking::valid_origin;
+pub use erpx_client::wire::booking::valid_token as valid_link;
 use erpx_client::{Transport, TransportResponse};
 use serde_json::Value;
 
@@ -487,99 +491,8 @@ fn invalid(message: &str) -> BookingError {
     BookingError::Invalid(message.into())
 }
 
-pub fn valid_origin(origin: &str) -> bool {
-    let Some(rest) = origin.strip_prefix("https://") else {
-        return false;
-    };
-    if rest.is_empty() || rest.contains(['/', '?', '#', '@']) {
-        return false;
-    }
-    let (host, port) = match rest.rsplit_once(':') {
-        Some((host, port)) => (host, Some(port)),
-        None => (rest, None),
-    };
-    !host.is_empty()
-        && !host
-            .bytes()
-            .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
-        && !host.chars().any(|ch| ch.is_whitespace() || ch.is_control())
-        && port.is_none_or(|port| {
-            (1..=5).contains(&port.len())
-                && port.bytes().all(|byte| byte.is_ascii_digit())
-                && port.parse::<u16>().is_ok_and(|value| value > 0)
-        })
-}
-
-pub fn valid_link(value: &str) -> bool {
-    !value.is_empty()
-        && value.encode_utf16().count() <= 200
-        && !value
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control())
-}
-
-fn valid_property_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.chars().count() <= 128
-        && !value
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control())
-}
-
 fn valid_document_id(value: &str) -> bool {
     !value.is_empty() && value.len() <= 128
-}
-
-fn leap(year: i64) -> bool {
-    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
-}
-
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let shifted = if month <= 2 { year - 1 } else { year };
-    let era = if shifted >= 0 { shifted } else { shifted - 399 } / 400;
-    let year_of_era = shifted - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + doy;
-    era * 146097 + day_of_era - 719468
-}
-
-fn date_days(text: &str) -> Option<i64> {
-    let bytes = text.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return None;
-    }
-    if !bytes
-        .iter()
-        .enumerate()
-        .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
-    {
-        return None;
-    }
-    let year: i64 = text[0..4].parse().ok()?;
-    let month: i64 = text[5..7].parse().ok()?;
-    let day: i64 = text[8..10].parse().ok()?;
-    if !(1..=12).contains(&month) {
-        return None;
-    }
-    let month_days = [
-        31,
-        if leap(year) { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    if day < 1 || day > month_days[(month - 1) as usize] {
-        return None;
-    }
-    Some(days_from_civil(year, month, day))
 }
 
 fn civil_from_days(days: i64) -> (i64, i64, i64) {
@@ -818,10 +731,6 @@ pub fn uuid_key(nonce: &str) -> Option<String> {
         &nonce[17..20],
         &nonce[20..32]
     ))
-}
-
-fn text_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
 }
 
 fn amount_of(value: &Value, key: &str) -> Option<i64> {
@@ -1670,11 +1579,7 @@ fn map_status(status: u16, body: &str) -> BookingError {
 }
 
 fn data_of(body: &str) -> Result<Value, BookingError> {
-    let root: Value =
-        serde_json::from_str(body).map_err(|error| BookingError::Unavailable(error.to_string()))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| BookingError::Unavailable("missing data envelope".into()))
+    data_envelope(body).map_err(BookingError::Unavailable)
 }
 
 pub struct HttpBookingPort<T: Transport> {
@@ -1726,31 +1631,11 @@ impl<T: Transport> HttpBookingPort<T> {
     }
 
     fn url_for(&self, slug: &str, action: &str) -> String {
-        format!(
-            "{}/api/public/booking/{}/{action}",
-            self.base,
-            escape(slug)
-        )
+        erpx_client::wire::booking::url(&self.base, slug, action)
     }
 
     fn public_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !BLOCKED_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
-        }
-        out
+        erpx_client::wire::public_headers(&self.headers, &BLOCKED_HEADERS)
     }
 
     fn get(&self, suffix: &str) -> Result<TransportResponse, BookingError> {

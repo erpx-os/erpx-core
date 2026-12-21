@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use dioxus::prelude::*;
-use erpx_client::wire::{escape, valid_command_key};
+use erpx_client::wire::booking::{date_days, valid_origin, valid_property_id, valid_token};
+use erpx_client::wire::{data_envelope, escape, text_of, valid_command_key};
 use erpx_client::{Transport, TransportResponse};
 use serde_json::Value;
 
@@ -408,10 +409,6 @@ const MAX_NIGHTS: usize = 365;
 const MAX_ROOMS: usize = 200;
 const MAX_CHILD_AGES: usize = 20;
 
-fn text_of<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
-    value.get(field).and_then(Value::as_str)
-}
-
 fn present_text(value: &Value, field: &str, max: usize) -> Option<String> {
     let text = text_of(value, field)?;
     if text.is_empty() || text.len() > max || text.chars().any(char::is_control) {
@@ -461,58 +458,6 @@ pub fn parse_child_ages(text: &str) -> Result<Vec<i64>, CustomerError> {
         return Err(invalid("At most 20 child ages are allowed."));
     }
     Ok(ages)
-}
-
-fn leap(year: i64) -> bool {
-    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
-}
-
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let shifted = if month <= 2 { year - 1 } else { year };
-    let era = if shifted >= 0 { shifted } else { shifted - 399 } / 400;
-    let yoe = shifted - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
-}
-
-fn date_days(text: &str) -> Option<i64> {
-    let bytes = text.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return None;
-    }
-    if !bytes
-        .iter()
-        .enumerate()
-        .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
-    {
-        return None;
-    }
-    let year: i64 = text[0..4].parse().ok()?;
-    let month: i64 = text[5..7].parse().ok()?;
-    let day: i64 = text[8..10].parse().ok()?;
-    if !(1..=12).contains(&month) {
-        return None;
-    }
-    let month_days = [
-        31,
-        if leap(year) { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    if day < 1 || day > month_days[(month - 1) as usize] {
-        return None;
-    }
-    Some(days_from_civil(year, month, day))
 }
 
 pub fn validate_search(search: &SearchInput) -> Result<(), CustomerError> {
@@ -1425,51 +1370,8 @@ pub trait BookingPort: Send + Sync {
     }
 }
 
-fn valid_origin(origin: &str) -> bool {
-    let Some(rest) = origin.strip_prefix("https://") else {
-        return false;
-    };
-    if rest.is_empty() || rest.contains(['/', '?', '#', '@']) {
-        return false;
-    }
-    let (host, port) = match rest.rsplit_once(':') {
-        Some((host, port)) => (host, Some(port)),
-        None => (rest, None),
-    };
-    !host.is_empty()
-        && !host
-            .bytes()
-            .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
-        && !host.chars().any(|ch| ch.is_whitespace() || ch.is_control())
-        && port.is_none_or(|port| {
-            (1..=5).contains(&port.len())
-                && port.bytes().all(|byte| byte.is_ascii_digit())
-                && port.parse::<u16>().is_ok_and(|value| value > 0)
-        })
-}
-
-fn valid_token(token: &str) -> bool {
-    !token.is_empty()
-        && token.encode_utf16().count() <= 200
-        && !token
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control())
-}
-
-fn valid_property_id(property_id: &str) -> bool {
-    !property_id.is_empty()
-        && property_id.chars().count() <= 128
-        && !property_id
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control())
-}
-
 fn data_of(body: &str) -> Result<Value, CustomerError> {
-    let root: Value = serde_json::from_str(body)
-        .map_err(|error| CustomerError::Unavailable(error.to_string()))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| CustomerError::Unavailable("missing data envelope".into()))
+    data_envelope(body).map_err(CustomerError::Unavailable)
 }
 
 pub struct HttpBookingPort<T: Transport> {
@@ -1510,39 +1412,19 @@ impl<T: Transport> HttpBookingPort<T> {
     }
 
     fn url(&self, action: &str) -> String {
-        format!(
-            "{}/api/public/booking/{}/{action}",
-            self.base,
-            escape(&self.slug)
-        )
+        erpx_client::wire::booking::url(&self.base, &self.slug, action)
     }
 
     fn public_headers(&self) -> Vec<(String, String)> {
-        let blocked = [
+        let mut blocked = vec![
             "cookie",
             "authorization",
             "origin",
             "content-type",
             "idempotency-key",
         ];
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !blocked.iter().any(|seen| seen.eq_ignore_ascii_case(name))
-                    && !CTX_HEADERS
-                        .iter()
-                        .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
-        }
-        out
+        blocked.extend(CTX_HEADERS);
+        erpx_client::wire::public_headers(&self.headers, &blocked)
     }
 
     fn get(&self, action: &str) -> Result<TransportResponse, CustomerError> {

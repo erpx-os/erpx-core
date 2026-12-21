@@ -4,6 +4,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
+use erpx_client::legal_wire;
 use erpx_client::wire::{error_code, error_message, escape};
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::{Map, Value};
@@ -333,7 +334,6 @@ const MAX_ENROLL_NAME_UNITS: usize = 100;
 const MIN_ENROLL_PASSWORD_UNITS: usize = 12;
 const MAX_ENROLL_PASSWORD_UNITS: usize = 200;
 const MAX_ENROLL_BODY: usize = 16000;
-const MAX_SHARES: usize = 100;
 const MAX_COMMENTS: usize = 100;
 const MAX_BILLING: usize = 100;
 const MAX_ENVELOPES: usize = 10;
@@ -394,51 +394,15 @@ impl<T: Transport> HttpLegalPortalPort<T> {
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-            .collect();
-        if let Some(context) = &self.context {
-            out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
-            out.push((CTX_HEADERS[1].to_owned(), context.assignment().to_owned()));
-            out.push((CTX_HEADERS[2].to_owned(), context.revision().to_string()));
-            out.push((
-                CTX_HEADERS[3].to_owned(),
-                context.assignment_version().to_string(),
-            ));
-            if let Some(branch) = context.branch() {
-                out.push((CTX_HEADERS[4].to_owned(), branch.to_owned()));
-            }
-            if let Some(department) = context.department() {
-                out.push((CTX_HEADERS[5].to_owned(), department.to_owned()));
-            }
-        }
-        if let Some(user_id) = &self.context_user {
-            out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-user"));
-            out.push(("x-erpx-context-user".to_owned(), user_id.clone()));
-        }
-        if !out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            out.push(("accept".to_owned(), "application/json".to_owned()));
-        }
-        out
+        legal_wire::scoped_headers(
+            &self.headers,
+            self.context.as_ref(),
+            self.context_user.as_deref(),
+        )
     }
 
     fn url(&self, suffix: &str) -> String {
-        format!(
-            "{}/api/legal-portal/{}{}",
-            self.base,
-            escape(&self.slug),
-            suffix
-        )
+        legal_wire::portal_url(&self.base, &self.slug, suffix)
     }
 
     fn send(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
@@ -599,7 +563,7 @@ impl<T: Transport> HttpLegalPortalPort<T> {
         };
         drop(retained);
         let headers = self.enroll_headers(&key, "application/json");
-        let url = format!("{}/api/legal-portal/enroll", self.base);
+        let url = legal_wire::enroll_url(&self.base);
         let reply = match self.transport.post(&url, &headers, &body) {
             Ok(reply) => reply,
             Err(_) => {
@@ -1208,11 +1172,7 @@ fn valid_slug(slug: &str) -> Result<(), FetchError> {
     if slug.is_empty() {
         return Err(FetchError::Invalid("holding slug is required".into()));
     }
-    if slug.len() > 128
-        || !slug.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
-        })
-    {
+    if !erpx_client::slug(slug) {
         return Err(FetchError::Invalid("choose a current Legal portal".into()));
     }
     Ok(())
@@ -1241,11 +1201,7 @@ fn valid_target(value: &str, slug: &str) -> bool {
 }
 
 fn data_of(body: &str) -> Result<Value, LegalPortalError> {
-    let root: Value = serde_json::from_str(body)
-        .map_err(|error| LegalPortalError::Unavailable(error.to_string()))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| LegalPortalError::Unavailable("missing data envelope".into()))
+    legal_wire::data_of(body).map_err(LegalPortalError::Unavailable)
 }
 
 fn text_of(row: &Value, key: &str) -> Option<String> {
@@ -1254,107 +1210,43 @@ fn text_of(row: &Value, key: &str) -> Option<String> {
 
 fn bounded_text(row: &Value, key: &str) -> Option<String> {
     let value = text_of(row, key)?;
-    if value.is_empty() || value.len() > MAX_TEXT_BYTES {
-        return None;
-    }
-    Some(value)
+    legal_wire::bounded_text_value(&value, false).then_some(value)
 }
 
 fn safe_int(row: &Value, key: &str) -> Option<i64> {
-    row.get(key)?
-        .as_i64()
-        .filter(|value| value.abs() <= SAFE_INT)
+    legal_wire::safe_int(row.get(key)?)
 }
 
 fn exact_keys(row: &Value, want: &[&str]) -> bool {
-    let Some(object) = row.as_object() else {
-        return false;
-    };
-    let mut got: Vec<&str> = object.keys().map(String::as_str).collect();
-    got.sort_unstable();
-    let mut want = want.to_vec();
-    want.sort_unstable();
-    got == want
-}
-
-fn share_of(row: &Value) -> Option<Share> {
-    if !exact_keys(
-        row,
-        &[
-            "checksum",
-            "document_id",
-            "expires_at",
-            "id",
-            "name",
-            "user_id",
-            "version",
-        ],
-    ) {
-        return None;
-    }
-    let expires_at = safe_int(row, "expires_at").filter(|value| *value >= 1)?;
-    let version = safe_int(row, "version").filter(|value| *value >= 0)?;
-    let user_id = match row.get("user_id") {
-        Some(Value::Null) => None,
-        Some(_) => Some(bounded_text(row, "user_id")?),
-        None => return None,
-    };
-    Some(Share {
-        id: bounded_text(row, "id")?,
-        document_id: bounded_text(row, "document_id")?,
-        expires_at,
-        user_id,
-        name: bounded_text(row, "name")?,
-        version,
-        checksum: bounded_text(row, "checksum")?,
-    })
+    legal_wire::exact_keys(row, want)
 }
 
 fn shares_of(data: &Value) -> Result<Vec<Share>, LegalPortalError> {
-    let rows = data.as_array().ok_or_else(|| {
-        LegalPortalError::Unavailable("missing shares in Legal portal response".into())
-    })?;
-    if rows.len() > MAX_SHARES {
-        return Err(malformed());
+    if !data.is_array() {
+        return Err(LegalPortalError::Unavailable(
+            "missing shares in Legal portal response".into(),
+        ));
     }
-    rows.iter()
-        .map(share_of)
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(malformed)
+    let wires = legal_wire::shares_wire(data, false).ok_or_else(malformed)?;
+    Ok(wires
+        .into_iter()
+        .map(|wire| Share {
+            id: wire.id,
+            document_id: wire.document_id,
+            expires_at: wire.expires_at,
+            user_id: wire.user_id,
+            name: wire.name,
+            version: wire.version,
+            checksum: wire.checksum,
+        })
+        .collect())
 }
 
 fn preference_of(data: &Value) -> Result<PortalPreference, LegalPortalError> {
-    if !exact_keys(data, &["pinnedIds", "version"]) {
-        return Err(malformed());
-    }
-    let version = safe_int(data, "version")
-        .filter(|value| *value >= 0)
-        .ok_or_else(malformed)?;
-    let pinned_ids = match data.get("pinnedIds") {
-        Some(Value::Null) => None,
-        Some(Value::Array(rows)) => {
-            if rows.len() > MAX_PINS {
-                return Err(malformed());
-            }
-            let mut seen = BTreeSet::new();
-            let mut ids = Vec::with_capacity(rows.len());
-            for row in rows {
-                let Some(id) = row.as_str() else {
-                    return Err(malformed());
-                };
-                let units = id.encode_utf16().count();
-                if units == 0 || units > MAX_PIN_UNITS || !seen.insert(id.to_owned()) {
-                    return Err(malformed());
-                }
-                ids.push(id.to_owned());
-            }
-            Some(ids)
-        }
-        _ => return Err(malformed()),
-    };
+    let wire = legal_wire::preference_wire(data).ok_or_else(malformed)?;
     Ok(PortalPreference {
-        pinned_ids,
-        version,
+        pinned_ids: wire.pinned_ids,
+        version: wire.version,
     })
 }
 
@@ -1444,16 +1336,13 @@ fn billing_of(row: &Value) -> Option<BillingRow> {
 fn purchase_of(row: &Value) -> Option<Option<PortalPurchase>> {
     match row.get("purchase") {
         None => Some(None),
-        Some(value) => {
-            if !exact_keys(value, &["history", "revision", "settleExisting"]) {
-                return None;
-            }
-            Some(Some(PortalPurchase {
-                settle_existing: value.get("settleExisting")?.as_bool()?,
-                history: value.get("history")?.as_bool()?,
-                revision: bounded_text(value, "revision")?,
-            }))
-        }
+        Some(value) => legal_wire::purchase_wire(value, false).map(|wire| {
+            Some(PortalPurchase {
+                settle_existing: wire.settle_existing,
+                history: wire.history,
+                revision: wire.revision,
+            })
+        }),
     }
 }
 
@@ -1535,33 +1424,7 @@ fn detail_of(
 }
 
 fn snapshot_of(data: &Value, selected: Option<&str>) -> Result<Snapshot, LegalPortalError> {
-    let Some(object) = data.as_object() else {
-        return Err(malformed());
-    };
-    let keys: Vec<&str> = object.keys().map(String::as_str).collect();
-    if !keys
-        .iter()
-        .all(|key| ["commandScope", "initial", "initialDetail", "preferences"].contains(key))
-    {
-        return Err(malformed());
-    }
-    for key in ["initial", "preferences", "commandScope"] {
-        if !keys.contains(&key) {
-            return Err(malformed());
-        }
-    }
-    let has_detail = keys.contains(&"initialDetail");
-    if selected.is_some() != has_detail {
-        return Err(malformed());
-    }
-    let scope = text_of(data, "commandScope").ok_or_else(malformed)?;
-    if scope.len() != 64
-        || !scope
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return Err(malformed());
-    }
+    let scope = legal_wire::snapshot_head(data, selected).ok_or_else(malformed)?;
     let shares = shares_of(data.get("initial").ok_or_else(|| {
         LegalPortalError::Unavailable("missing shares in Legal portal response".into())
     })?)?;
@@ -1569,14 +1432,13 @@ fn snapshot_of(data: &Value, selected: Option<&str>) -> Result<Snapshot, LegalPo
         Some(value) => preference_of(value)?,
         None => return Err(malformed()),
     };
-    let detail = match (selected, has_detail) {
-        (Some(want), true) => Some(detail_of(
+    let detail = match selected {
+        Some(want) => Some(detail_of(
             data.get("initialDetail").ok_or_else(malformed)?,
             want,
             true,
         )?),
-        (None, false) => None,
-        _ => return Err(malformed()),
+        None => None,
     };
     Ok(Snapshot {
         shares,
@@ -1624,10 +1486,7 @@ fn units(value: &str) -> usize {
 }
 
 fn valid_scope(scope: &str) -> bool {
-    scope.len() == 64
-        && scope
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    legal_wire::valid_command_scope(scope)
 }
 
 pub fn valid_uuid(value: &str) -> bool {
@@ -2014,7 +1873,7 @@ fn source_json(source: &CommandSource) -> Value {
 }
 
 fn saved_int(value: &Value) -> Option<i64> {
-    value.as_i64().filter(|number| number.abs() <= SAFE_INT)
+    legal_wire::safe_int(value)
 }
 
 fn saved_source(value: &Value) -> Option<CommandSource> {
