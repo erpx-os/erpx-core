@@ -86,6 +86,25 @@ fn mint() -> Option<String> {
     erpx_client::new_intent_nonce()
 }
 
+fn port_stale(live: &Signal<Arc<dyn ManufacturingPort>>, port: &Arc<dyn ManufacturingPort>) -> bool {
+    let cur = live.peek();
+    !Arc::ptr_eq(&*cur, port)
+}
+
+fn pair_stale(
+    live: &Signal<(Arc<dyn ManufacturingPort>, String)>,
+    port: &Arc<dyn ManufacturingPort>,
+    id: &str,
+) -> bool {
+    let cur = live.peek();
+    !Arc::ptr_eq(&cur.0, port) || cur.1.as_str() != id
+}
+
+fn clear<T: 'static>(r: dioxus::hooks::Resource<T>) {
+    let mut r = r;
+    r.clear();
+}
+
 pub fn action_label(action: &str) -> &'static str {
     match action {
         "approve" => "Approve specification",
@@ -2724,31 +2743,46 @@ fn not_found(title: &str) -> Element {
 
 #[allow(non_snake_case)]
 pub fn ManufacturingHome(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
-    let first = port.clone();
+    let mut live_port = use_signal(|| port.clone());
     let specs = use_resource(move || {
-        let p = first.clone();
-        async move { p.list_specs().await }
+        async move {
+            let p = live_port.read().clone();
+            p.list_specs().await
+        }
     });
-    let second = port.clone();
     let scenarios = use_resource(move || {
-        let p = second.clone();
-        async move { p.list_scenarios().await }
+        async move {
+            let p = live_port.read().clone();
+            p.list_scenarios().await
+        }
     });
-    let third = port.clone();
     let recs = use_resource(move || {
-        let p = third.clone();
-        async move { p.list_recommendations().await }
+        async move {
+            let p = live_port.read().clone();
+            p.list_recommendations().await
+        }
     });
-    let fourth = port.clone();
     let orders = use_resource(move || {
-        let p = fourth.clone();
-        async move { p.list_orders().await }
+        async move {
+            let p = live_port.read().clone();
+            p.list_orders().await
+        }
     });
-    let fifth = port.clone();
     let resources = use_resource(move || {
-        let p = fifth.clone();
-        async move { p.list_resources().await }
+        async move {
+            let p = live_port.read().clone();
+            p.list_resources().await
+        }
     });
+    let scope_changed = port_stale(&live_port, &port);
+    if scope_changed {
+        live_port.set(port.clone());
+        clear(specs);
+        clear(scenarios);
+        clear(recs);
+        clear(orders);
+        clear(resources);
+    }
     let got_specs = specs.read();
     let (spec_value, spec_caption) = tile(view((*got_specs).as_ref()), |page: &SpecPage| {
         page.items.len()
@@ -3095,16 +3129,17 @@ fn recommendation_panel(
 
 #[allow(non_snake_case)]
 pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
-    let first = port.clone();
+    let mut live_port = use_signal(|| port.clone());
     let list = use_resource(move || {
-        let p = first.clone();
-        async move { p.list_specs().await }
+        async move {
+            let p = live_port.read().clone();
+            p.list_specs().await
+        }
     });
     let mut picked = use_signal(|| None::<String>);
-    let second = port.clone();
     let record = use_resource(move || {
-        let p = second.clone();
         async move {
+            let p = live_port.read().clone();
             let want = picked.read().clone();
             match want {
                 Some(id) => p.get_spec(&id).await,
@@ -3112,10 +3147,9 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
             }
         }
     });
-    let third = port.clone();
     let detail = use_resource(move || {
-        let p = third.clone();
         async move {
+            let p = live_port.read().clone();
             match picked.read().clone() {
                 Some(id) => Some(p.spec_detail(&id).await),
                 None => None,
@@ -3126,12 +3160,11 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
     let mut review_intent = use_signal(|| None::<ReviewIntent>);
     let mut review_key = use_signal(|| String::new());
     let mut review_problem = use_signal(|| None::<String>);
-    let review_port = port.clone();
     let review_done = use_resource(move || {
-        let p = review_port.clone();
         async move {
             match review_intent.read().clone() {
                 Some(intent) => {
+                    let p = live_port.read().clone();
                     let key = review_key.read().clone();
                     Some(
                         p.review_spec(
@@ -3166,12 +3199,11 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
     let mut create_intent = use_signal(|| None::<CreateSpec>);
     let mut create_key = use_signal(|| String::new());
     let mut create_problem = use_signal(|| None::<String>);
-    let create_port = port.clone();
     let create_done = use_resource(move || {
-        let p = create_port.clone();
         async move {
             match create_intent.read().clone() {
                 Some(draft) => {
+                    let p = live_port.read().clone();
                     let key = create_key.read().clone();
                     Some(p.create_spec(&draft, &key).await)
                 }
@@ -3179,14 +3211,51 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
             }
         }
     });
+    let scope_changed = port_stale(&live_port, &port);
+    if scope_changed {
+        live_port.set(port.clone());
+        clear(list);
+        clear(record);
+        clear(detail);
+        clear(review_done);
+        clear(create_done);
+        picked.set(None);
+        review_reason.set(String::new());
+        review_intent.set(None);
+        review_key.set(String::new());
+        review_problem.set(None);
+        create_intent.set(None);
+        create_key.set(String::new());
+        create_problem.set(None);
+        form_open.set(false);
+        f_name.set(String::new());
+        f_mode.set("bom".to_owned());
+        f_output.set(String::new());
+        f_batch.set(String::new());
+        f_yield.set(String::new());
+        f_line_product.set(String::new());
+        f_line_qty.set(String::new());
+        f_line_group.set(String::new());
+        f_op_resource.set(String::new());
+        f_op_name.set(String::new());
+        f_op_setup.set(String::new());
+        f_op_run.set(String::new());
+        f_extra_lines.set(String::new());
+        f_extra_ops.set(String::new());
+    }
     let got = list.read();
-    let (rows, list_error, list_access) = match view((*got).as_ref()) {
-        View::Ready(page) => (spec_rows(page), None, page.access.clone()),
-        View::Fail(error) => (Vec::new(), Some(error.clone()), Access::none()),
-        View::Wait => (Vec::new(), None, Access::none()),
+    let (rows, list_error, list_access) =
+        match view(if scope_changed { None } else { (*got).as_ref() }) {
+            View::Ready(page) => (spec_rows(page), None, page.access.clone()),
+            View::Fail(error) => (Vec::new(), Some(error.clone()), Access::none()),
+            View::Wait => (Vec::new(), None, Access::none()),
+        };
+    let waiting = scope_changed || (*got).is_none();
+    let want = if scope_changed {
+        None
+    } else {
+        picked.read().clone()
     };
-    let waiting = (*got).is_none();
-    let want = picked.read().clone();
     let got_record = record.read();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
@@ -3199,9 +3268,13 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
         d.restart();
     });
     let mut current = use_signal(|| None::<Spec>);
+    if scope_changed {
+        current.set(None);
+    }
     use_effect(move || {
+        let want = picked.read().clone();
         let next = match (*record.read()).as_ref() {
-            Some(Ok(Some(spec))) => Some(spec.clone()),
+            Some(Ok(Some(spec))) if want.as_ref() == Some(&spec.id) => Some(spec.clone()),
             _ => None,
         };
         current.set(next);
@@ -3329,7 +3402,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                 }
                 }
                 if waiting {
-                    p { class: "mfg-muted", "Loading…" }
+                    p { class: "mfg-muted", { "Loading…" } }
                 }
                 if let Some(error) = &list_error {
                     {fail_block(error, retry_list)}
@@ -3428,6 +3501,10 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                                                         let Some(current) = current.read().clone() else {
                                                             return;
                                                         };
+                                                        let picked_now = picked.read().clone();
+                                                        if picked_now.as_ref() != Some(&current.id) {
+                                                            return;
+                                                        }
                                                         if !reason_ok(&review_reason.read()) {
                                                             review_problem.set(Some(
                                                                 "Give a review reason of at least 3 characters.".to_owned(),
@@ -3771,12 +3848,10 @@ pub fn SpecRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
-    let first = port.clone();
-    let want = id.clone();
+    let mut live = use_signal(|| (port.clone(), id.clone()));
     let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
         async move {
+            let (p, want) = live.read().clone();
             if want.is_empty() {
                 Ok(None)
             } else {
@@ -3784,12 +3859,9 @@ pub fn SpecRecord(
             }
         }
     });
-    let detail_port = port.clone();
-    let detail_want = id.clone();
     let detail = use_resource(move || {
-        let p = detail_port.clone();
-        let want = detail_want.clone();
         async move {
+            let (p, want) = live.read().clone();
             if want.is_empty() {
                 Err(ManufacturingError::Invalid(
                     "specification id is required".to_owned(),
@@ -3800,11 +3872,10 @@ pub fn SpecRecord(
         }
     });
     let access_record = record;
-    let access_port = port.clone();
     let access = use_resource(move || {
-        let p = access_port.clone();
         async move {
             let _seen = (*access_record.read()).clone();
+            let p = live.read().clone().0;
             p.access().await
         }
     });
@@ -3812,12 +3883,11 @@ pub fn SpecRecord(
     let mut review_intent = use_signal(|| None::<ReviewIntent>);
     let mut review_key = use_signal(|| String::new());
     let mut review_problem = use_signal(|| None::<String>);
-    let review_port = port.clone();
     let review_done = use_resource(move || {
-        let p = review_port.clone();
         async move {
             match review_intent.read().clone() {
                 Some(intent) => {
+                    let p = live.read().clone().0;
                     let key = review_key.read().clone();
                     Some(
                         p.review_spec(
@@ -3834,6 +3904,18 @@ pub fn SpecRecord(
             }
         }
     });
+    let scope_changed = pair_stale(&live, &port, &id);
+    if scope_changed {
+        live.set((port.clone(), id.clone()));
+        clear(record);
+        clear(detail);
+        clear(access);
+        clear(review_done);
+        review_reason.set(String::new());
+        review_intent.set(None);
+        review_key.set(String::new());
+        review_problem.set(None);
+    }
     let got = record.read();
     let got_detail = detail.read();
     let retry = Callback::new(move |_: ()| {
@@ -3843,6 +3925,9 @@ pub fn SpecRecord(
         d.restart();
     });
     let mut current = use_signal(|| None::<Spec>);
+    if scope_changed {
+        current.set(None);
+    }
     use_effect(move || {
         let next = match (*record.read()).as_ref() {
             Some(Ok(Some(spec))) => Some(spec.clone()),
@@ -3895,8 +3980,8 @@ pub fn SpecRecord(
             style { "{CSS}" }
             {head("Specification", &holding_slug)}
             section { class: "mfg-card", aria_label: "Specification record",
-                match view((*got).as_ref()) {
-                    View::Wait => rsx! { p { class: "mfg-muted", "Loading…" } },
+                match view(if scope_changed { None } else { (*got).as_ref() }) {
+                    View::Wait => rsx! { p { class: "mfg-muted", { "Loading…" } } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(spec)) => rsx! {
                         {spec_detail(spec)}
@@ -3962,6 +4047,10 @@ pub fn SpecRecord(
                                                     let Some(current) = current.read().clone() else {
                                                         return;
                                                     };
+                                                    let live_now = live.read().clone();
+                                                    if live_now.1 != current.id {
+                                                        return;
+                                                    }
                                                     if !reason_ok(&review_reason.read()) {
                                                         review_problem.set(Some(
                                                             "Give a review reason of at least 3 characters.".to_owned(),
@@ -4018,20 +4107,20 @@ pub fn OrderPanel(
 ) -> Element {
     let mut o_lookup = use_signal(|| initial.clone().unwrap_or_default());
     let mut o_order = use_signal(|| initial.clone());
-    let o_events_port = port.clone();
+    let mut live_port = use_signal(|| port.clone());
+    let mut nav_initial = use_signal(|| initial.clone());
     let o_events = use_resource(move || {
-        let p = o_events_port.clone();
         async move {
+            let p = live_port.read().clone();
             match o_order.read().clone() {
                 Some(id) => Some(p.list_order_events(&id).await),
                 None => None,
             }
         }
     });
-    let o_track_port = port.clone();
     let o_tracking = use_resource(move || {
-        let p = o_track_port.clone();
         async move {
+            let p = live_port.read().clone();
             match o_order.read().clone() {
                 Some(id) => match p.get_order(&id).await.ok().flatten() {
                     Some(order) => {
@@ -4073,12 +4162,11 @@ pub fn OrderPanel(
     let mut o_key = use_signal(|| String::new());
     let mut o_problem = use_signal(|| None::<String>);
     let mut o_c_problem = use_signal(|| None::<String>);
-    let o_cancel_port = port.clone();
     let o_cancel_done = use_resource(move || {
-        let p = o_cancel_port.clone();
         async move {
             match o_intent.read().clone() {
                 Some(intent) => {
+                    let p = live_port.read().clone();
                     let key = o_key.read().clone();
                     Some(
                         p.cancel_order(&intent.id, intent.version, &intent.reason, &key)
@@ -4093,12 +4181,11 @@ pub fn OrderPanel(
     let mut o_s_intent = use_signal(|| None::<OrderScrapIntent>);
     let mut o_s_key = use_signal(|| String::new());
     let mut o_s_problem = use_signal(|| None::<String>);
-    let o_scrap_port = port.clone();
     let o_scrap_done = use_resource(move || {
-        let p = o_scrap_port.clone();
         async move {
             match o_s_intent.read().clone() {
                 Some(intent) => {
+                    let p = live_port.read().clone();
                     let key = o_s_key.read().clone();
                     Some(
                         p.scrap_order(&intent.id, intent.version, &intent.reason, &key)
@@ -4137,12 +4224,11 @@ pub fn OrderPanel(
     let mut x_ev_pass = use_signal(|| String::new());
     let mut x_ev_fail = use_signal(|| String::new());
     let mut x_ev_rework = use_signal(|| String::new());
-    let x_port = port.clone();
     let x_done = use_resource(move || {
-        let p = x_port.clone();
         async move {
             match x_intent.read().clone() {
                 Some(intent) => {
+                    let p = live_port.read().clone();
                     let key = x_key.read().clone();
                     let done = match &intent.kind {
                         ExecKind::Reserve { expires_at } => {
@@ -4237,6 +4323,54 @@ pub fn OrderPanel(
             }
         }
     });
+    let scope_changed = {
+        let cur_initial = nav_initial.peek();
+        port_stale(&live_port, &port) || &*cur_initial != &initial
+    };
+    if scope_changed {
+        live_port.set(port.clone());
+        clear(o_events);
+        clear(o_tracking);
+        clear(o_cancel_done);
+        clear(o_scrap_done);
+        clear(x_done);
+        nav_initial.set(initial.clone());
+        o_lookup.set(initial.clone().unwrap_or_default());
+        o_order.set(initial.clone());
+        o_intent.set(None);
+        o_key.set(String::new());
+        o_reason.set(String::new());
+        o_problem.set(None);
+        o_c_problem.set(None);
+        o_s_intent.set(None);
+        o_s_key.set(String::new());
+        o_s_reason.set(String::new());
+        o_s_problem.set(None);
+        x_intent.set(None);
+        x_key.set(String::new());
+        x_problem.set(None);
+        x_r_reserve.set(String::new());
+        x_r_issue.set(String::new());
+        x_r_report.set(String::new());
+        x_r_pass.set(String::new());
+        x_r_fail.set(String::new());
+        x_r_rework.set(String::new());
+        x_r_complete.set(String::new());
+        x_minutes.set("60".to_owned());
+        x_output.set(String::new());
+        x_scrap.set("0".to_owned());
+        x_labor.set("0".to_owned());
+        x_overhead.set("0".to_owned());
+        x_op_id.set(String::new());
+        x_op_labor.set("0".to_owned());
+        x_op_machine.set("0".to_owned());
+        x_issue_allocs.set(String::new());
+        x_pass_allocs.set(String::new());
+        x_ev_report.set(String::new());
+        x_ev_pass.set(String::new());
+        x_ev_fail.set(String::new());
+        x_ev_rework.set(String::new());
+    }
     let got_o_events = o_events.read();
     let (o_page, o_events_error) = match (*got_o_events).as_ref() {
         Some(Some(Ok(page))) => (Some(page.clone()), None),
@@ -5536,16 +5670,17 @@ pub fn OrderPanel(
 
 #[allow(non_snake_case)]
 pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
-    let first = port.clone();
+    let mut live_port = use_signal(|| port.clone());
     let list = use_resource(move || {
-        let p = first.clone();
-        async move { p.list_scenarios().await }
+        async move {
+            let p = live_port.read().clone();
+            p.list_scenarios().await
+        }
     });
     let mut picked = use_signal(|| None::<String>);
-    let second = port.clone();
     let record = use_resource(move || {
-        let p = second.clone();
         async move {
+            let p = live_port.read().clone();
             let want = picked.read().clone();
             match want {
                 Some(id) => p.get_scenario(&id).await,
@@ -5553,25 +5688,24 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
             }
         }
     });
-    let detail_port = port.clone();
     let detail = use_resource(move || {
-        let p = detail_port.clone();
         async move {
+            let p = live_port.read().clone();
             match picked.read().clone() {
                 Some(id) => Some(p.scenario_detail(&id).await),
                 None => None,
             }
         }
     });
-    let spec_port = port.clone();
     let specs = use_resource(move || {
-        let p = spec_port.clone();
-        async move { p.list_specs().await }
-    });
-    let rec_port = port.clone();
-    let recs = use_resource(move || {
-        let p = rec_port.clone();
         async move {
+            let p = live_port.read().clone();
+            p.list_specs().await
+        }
+    });
+    let recs = use_resource(move || {
+        async move {
+            let p = live_port.read().clone();
             match picked.read().clone() {
                 Some(id) => p.list_scenario_recommendations(&id).await,
                 None => Ok(RecommendationPage {
@@ -5585,12 +5719,11 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let mut rec_intent = use_signal(|| None::<RecIntent>);
     let mut rec_key = use_signal(|| String::new());
     let mut rec_problem = use_signal(|| None::<String>);
-    let rec_review_port = port.clone();
     let rec_done = use_resource(move || {
-        let p = rec_review_port.clone();
         async move {
             match rec_intent.read().clone() {
                 Some(intent) => {
+                    let p = live_port.read().clone();
                     let key = rec_key.read().clone();
                     Some(
                         p.review_recommendation(
@@ -5611,12 +5744,11 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let mut cancel_intent = use_signal(|| None::<CancelIntent>);
     let mut cancel_key = use_signal(|| String::new());
     let mut cancel_problem = use_signal(|| None::<String>);
-    let cancel_port = port.clone();
     let cancel_done = use_resource(move || {
-        let p = cancel_port.clone();
         async move {
             match cancel_intent.read().clone() {
                 Some(intent) => {
+                    let p = live_port.read().clone();
                     let key = cancel_key.read().clone();
                     Some(
                         p.cancel_scenario(&intent.id, intent.version, &intent.reason, &key)
@@ -5637,12 +5769,11 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let mut calc_intent = use_signal(|| None::<CalculateScenario>);
     let mut calc_key = use_signal(|| String::new());
     let mut calc_problem = use_signal(|| None::<String>);
-    let calc_port = port.clone();
     let calc_done = use_resource(move || {
-        let p = calc_port.clone();
         async move {
             match calc_intent.read().clone() {
                 Some(draft) => {
+                    let p = live_port.read().clone();
                     let key = calc_key.read().clone();
                     Some(p.calculate_scenario(&draft, &key).await)
                 }
@@ -5650,6 +5781,37 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
             }
         }
     });
+    let scope_changed = port_stale(&live_port, &port);
+    if scope_changed {
+        live_port.set(port.clone());
+        clear(list);
+        clear(record);
+        clear(detail);
+        clear(specs);
+        clear(recs);
+        clear(rec_done);
+        clear(cancel_done);
+        clear(calc_done);
+        picked.set(None);
+        rec_reason.set(String::new());
+        rec_intent.set(None);
+        rec_key.set(String::new());
+        rec_problem.set(None);
+        cancel_reason.set(String::new());
+        cancel_intent.set(None);
+        cancel_key.set(String::new());
+        cancel_problem.set(None);
+        calc_intent.set(None);
+        calc_key.set(String::new());
+        calc_problem.set(None);
+        form_open.set(false);
+        c_warehouse.set(String::new());
+        c_spec.set(None);
+        c_demand.set(String::new());
+        c_due.set(String::new());
+        c_start.set(String::new());
+        c_capacity.set(String::new());
+    }
     let got = list.read();
     let (rows, list_error, list_access) = match view((*got).as_ref()) {
         View::Ready(page) => (scenario_rows(page), None, page.access.clone()),
@@ -5671,9 +5833,15 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     });
     let got_detail = detail.read();
     let mut current = use_signal(|| None::<Scenario>);
+    if scope_changed {
+        current.set(None);
+    }
     use_effect(move || {
+        let want = picked.read().clone();
         let next = match (*record.read()).as_ref() {
-            Some(Ok(Some(scenario))) => Some(scenario.clone()),
+            Some(Ok(Some(scenario))) if want.as_ref() == Some(&scenario.id) => {
+                Some(scenario.clone())
+            }
             _ => None,
         };
         current.set(next);
@@ -5976,6 +6144,10 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                                     let Some(current) = current.read().clone() else {
                                                         return;
                                                     };
+                                                    let picked_now = picked.read().clone();
+                                                    if picked_now.as_ref() != Some(&current.id) {
+                                                        return;
+                                                    }
                                                     if !reason_ok(&cancel_reason.read()) {
                                                         cancel_problem.set(Some(
                                                             "Give a cancellation reason of at least 3 characters.".to_owned(),
@@ -6257,12 +6429,10 @@ pub fn ScenarioRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
-    let first = port.clone();
-    let want = id.clone();
+    let mut live = use_signal(|| (port.clone(), id.clone()));
     let record = use_resource(move || {
-        let p = first.clone();
-        let want = want.clone();
         async move {
+            let (p, want) = live.read().clone();
             if want.is_empty() {
                 Ok(None)
             } else {
@@ -6270,12 +6440,9 @@ pub fn ScenarioRecord(
             }
         }
     });
-    let detail_port = port.clone();
-    let detail_want = id.clone();
     let detail = use_resource(move || {
-        let p = detail_port.clone();
-        let want = detail_want.clone();
         async move {
+            let (p, want) = live.read().clone();
             if want.is_empty() {
                 Err(ManufacturingError::Invalid(
                     "planning scenario id is required".to_owned(),
@@ -6286,20 +6453,16 @@ pub fn ScenarioRecord(
         }
     });
     let access_record = record;
-    let access_port = port.clone();
     let access = use_resource(move || {
-        let p = access_port.clone();
         async move {
             let _seen = (*access_record.read()).clone();
+            let p = live.read().clone().0;
             p.access().await
         }
     });
-    let rec_port = port.clone();
-    let rec_want = id.clone();
     let recs = use_resource(move || {
-        let p = rec_port.clone();
-        let rec_want = rec_want.clone();
         async move {
+            let (p, rec_want) = live.read().clone();
             if rec_want.is_empty() {
                 Ok(RecommendationPage {
                     items: Vec::new(),
@@ -6314,12 +6477,11 @@ pub fn ScenarioRecord(
     let mut rec_intent = use_signal(|| None::<RecIntent>);
     let mut rec_key = use_signal(|| String::new());
     let mut rec_problem = use_signal(|| None::<String>);
-    let rec_review_port = port.clone();
     let rec_done = use_resource(move || {
-        let p = rec_review_port.clone();
         async move {
             match rec_intent.read().clone() {
                 Some(intent) => {
+                    let p = live.read().clone().0;
                     let key = rec_key.read().clone();
                     Some(
                         p.review_recommendation(
@@ -6340,12 +6502,11 @@ pub fn ScenarioRecord(
     let mut cancel_intent = use_signal(|| None::<CancelIntent>);
     let mut cancel_key = use_signal(|| String::new());
     let mut cancel_problem = use_signal(|| None::<String>);
-    let cancel_port = port.clone();
     let cancel_done = use_resource(move || {
-        let p = cancel_port.clone();
         async move {
             match cancel_intent.read().clone() {
                 Some(intent) => {
+                    let p = live.read().clone().0;
                     let key = cancel_key.read().clone();
                     Some(
                         p.cancel_scenario(&intent.id, intent.version, &intent.reason, &key)
@@ -6356,6 +6517,24 @@ pub fn ScenarioRecord(
             }
         }
     });
+    let scope_changed = pair_stale(&live, &port, &id);
+    if scope_changed {
+        live.set((port.clone(), id.clone()));
+        clear(record);
+        clear(detail);
+        clear(access);
+        clear(recs);
+        clear(rec_done);
+        clear(cancel_done);
+        rec_reason.set(String::new());
+        rec_intent.set(None);
+        rec_key.set(String::new());
+        rec_problem.set(None);
+        cancel_reason.set(String::new());
+        cancel_intent.set(None);
+        cancel_key.set(String::new());
+        cancel_problem.set(None);
+    }
     let got = record.read();
     let got_detail = detail.read();
     let retry = Callback::new(move |_: ()| {
@@ -6365,6 +6544,9 @@ pub fn ScenarioRecord(
         d.restart();
     });
     let mut current = use_signal(|| None::<Scenario>);
+    if scope_changed {
+        current.set(None);
+    }
     use_effect(move || {
         let next = match (*record.read()).as_ref() {
             Some(Ok(Some(scenario))) => Some(scenario.clone()),
@@ -6477,8 +6659,8 @@ pub fn ScenarioRecord(
             style { "{CSS}" }
             {head("Planning scenario", &holding_slug)}
             section { class: "mfg-card", aria_label: "Planning scenario record",
-                match view((*got).as_ref()) {
-                    View::Wait => rsx! { p { class: "mfg-muted", "Loading…" } },
+                match view(if scope_changed { None } else { (*got).as_ref() }) {
+                    View::Wait => rsx! { p { class: "mfg-muted", { "Loading…" } } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(scenario)) => rsx! {
                         {scenario_detail(scenario)}
@@ -6556,6 +6738,10 @@ pub fn ScenarioRecord(
                                                 let Some(current) = current.read().clone() else {
                                                     return;
                                                 };
+                                                let live_now = live.read().clone();
+                                                if live_now.1 != current.id {
+                                                    return;
+                                                }
                                                 if !reason_ok(&cancel_reason.read()) {
                                                     cancel_problem.set(Some(
                                                         "Give a cancellation reason of at least 3 characters.".to_owned(),
@@ -6623,16 +6809,17 @@ pub fn OrderRecord(
 
 #[allow(non_snake_case)]
 pub fn OrderList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
-    let first = port.clone();
+    let mut live_port = use_signal(|| port.clone());
     let list = use_resource(move || {
-        let p = first.clone();
-        async move { p.list_orders().await }
+        async move {
+            let p = live_port.read().clone();
+            p.list_orders().await
+        }
     });
     let mut picked = use_signal(|| None::<String>);
-    let second = port.clone();
     let record = use_resource(move || {
-        let p = second.clone();
         async move {
+            let p = live_port.read().clone();
             let want = picked.read().clone();
             match want {
                 Some(id) => p.get_order(&id).await,
@@ -6640,6 +6827,13 @@ pub fn OrderList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Elem
             }
         }
     });
+    let scope_changed = port_stale(&live_port, &port);
+    if scope_changed {
+        live_port.set(port.clone());
+        clear(list);
+        clear(record);
+        picked.set(None);
+    }
     let got = list.read();
     let (rows, list_error, list_access) = match view((*got).as_ref()) {
         View::Ready(page) => (order_rows(page), None, page.access.clone()),
@@ -6716,10 +6910,12 @@ pub fn ManufacturingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Str
 
 #[allow(non_snake_case)]
 pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
-    let first = port.clone();
+    let mut live_port = use_signal(|| port.clone());
     let setup = use_resource(move || {
-        let p = first.clone();
-        async move { p.posting_view().await }
+        async move {
+            let p = live_port.read().clone();
+            p.posting_view().await
+        }
     });
     let mut f_chart = use_signal(|| String::new());
     let mut f_currency = use_signal(|| String::new());
@@ -6728,10 +6924,9 @@ pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -
     let mut intent = use_signal(|| None::<PostingInput>);
     let mut intent_key = use_signal(|| String::new());
     let mut problem = use_signal(|| None::<String>);
-    let init_port = port.clone();
     let init_done = use_resource(move || {
-        let p = init_port.clone();
         async move {
+            let p = live_port.read().clone();
             match intent.read().clone() {
                 Some(draft) => {
                     let key = intent_key.read().clone();
@@ -6741,6 +6936,19 @@ pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -
             }
         }
     });
+    let scope_changed = port_stale(&live_port, &port);
+    if scope_changed {
+        live_port.set(port.clone());
+        clear(setup);
+        clear(init_done);
+        f_chart.set(String::new());
+        f_currency.set(String::new());
+        f_reason.set(String::new());
+        f_accounts.set(vec![String::new(); POSTING_ROLES.len()]);
+        intent.set(None);
+        intent_key.set(String::new());
+        problem.set(None);
+    }
     let got = setup.read();
     let (page_now, view_error) = match view((*got).as_ref()) {
         View::Ready(page) => (Some(page.clone()), None),
@@ -6954,10 +7162,10 @@ pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -
 #[allow(non_snake_case)]
 pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
     let mut reviewed = use_signal(|| None::<InitialSelection>);
-    let first = port.clone();
+    let mut live_port = use_signal(|| port.clone());
     let source = use_resource(move || {
-        let p = first.clone();
         async move {
+            let p = live_port.read().clone();
             let selection = reviewed.read().clone().unwrap_or_default();
             p.initial_view(&selection).await
         }
@@ -6973,10 +7181,9 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
     let mut prep_intent = use_signal(|| None::<PrepareInitial>);
     let mut prep_key = use_signal(|| String::new());
     let mut prep_problem = use_signal(|| None::<String>);
-    let prep_port = port.clone();
     let prep_done = use_resource(move || {
-        let p = prep_port.clone();
         async move {
+            let p = live_port.read().clone();
             match prep_intent.read().clone() {
                 Some(draft) => {
                     let key = prep_key.read().clone();
@@ -6993,10 +7200,9 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
     let mut wh_intent = use_signal(|| None::<MasterWarehouse>);
     let mut wh_key = use_signal(|| String::new());
     let mut wh_problem = use_signal(|| None::<String>);
-    let wh_port = port.clone();
     let wh_done = use_resource(move || {
-        let p = wh_port.clone();
         async move {
+            let p = live_port.read().clone();
             match wh_intent.read().clone() {
                 Some(draft) => {
                     let key = wh_key.read().clone();
@@ -7016,10 +7222,9 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
     let mut prod_intent = use_signal(|| None::<MasterProduct>);
     let mut prod_key = use_signal(|| String::new());
     let mut prod_problem = use_signal(|| None::<String>);
-    let prod_port = port.clone();
     let prod_done = use_resource(move || {
-        let p = prod_port.clone();
         async move {
+            let p = live_port.read().clone();
             match prod_intent.read().clone() {
                 Some(draft) => {
                     let key = prod_key.read().clone();
@@ -7029,6 +7234,43 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
             }
         }
     });
+    let scope_changed = port_stale(&live_port, &port);
+    if scope_changed {
+        live_port.set(port.clone());
+        clear(source);
+        clear(prep_done);
+        clear(wh_done);
+        clear(prod_done);
+        reviewed.set(None);
+        f_wh_sel.set(String::new());
+        f_prod_sel.set(String::new());
+        f_date_sel.set(String::new());
+        f_reason.set(String::new());
+        f_qty.set(String::new());
+        f_cost.set(String::new());
+        f_lots.set(String::new());
+        review_problem.set(None);
+        prep_intent.set(None);
+        prep_key.set(String::new());
+        prep_problem.set(None);
+        show_wh.set(false);
+        f_wh_code.set(String::new());
+        f_wh_name.set(String::new());
+        f_wh_branch.set(String::new());
+        wh_intent.set(None);
+        wh_key.set(String::new());
+        wh_problem.set(None);
+        show_prod.set(false);
+        f_p_sku.set(String::new());
+        f_p_name.set(String::new());
+        f_p_unit.set(String::new());
+        f_p_price.set(String::new());
+        f_p_track.set("none".to_owned());
+        f_p_tax.set("0".to_owned());
+        prod_intent.set(None);
+        prod_key.set(String::new());
+        prod_problem.set(None);
+    }
     let got = source.read();
     let (page_now, view_error) = match view((*got).as_ref()) {
         View::Ready(page) => (Some(page.clone()), None),
@@ -7602,19 +7844,18 @@ pub fn InitialStockRecord(
     holding_slug: String,
     id: String,
 ) -> Element {
-    let record_id = id.clone();
-    let first = port.clone();
+    let mut live = use_signal(|| (port.clone(), id.clone()));
     let source = use_resource(move || {
-        let p = first.clone();
-        let want = record_id.clone();
-        async move { p.initial_record(&want).await }
+        async move {
+            let (p, want) = live.read().clone();
+            p.initial_record(&want).await
+        }
     });
-    let flow_id = id.clone();
-    let flow_port = port.clone();
     let flow_source = use_resource(move || {
-        let p = flow_port.clone();
-        let want = flow_id.clone();
-        async move { p.initial_flow(&want).await }
+        async move {
+            let (p, want) = live.read().clone();
+            p.initial_flow(&want).await
+        }
     });
     let mut f_action = use_signal(|| String::new());
     let mut f_dec_reason = use_signal(|| String::new());
@@ -7622,14 +7863,11 @@ pub fn InitialStockRecord(
     let mut dec_intent = use_signal(|| None::<DecideDraft>);
     let mut dec_key = use_signal(|| String::new());
     let mut dec_problem = use_signal(|| None::<String>);
-    let dec_port = port.clone();
-    let dec_id = id.clone();
     let dec_done = use_resource(move || {
-        let p = dec_port.clone();
-        let want = dec_id.clone();
         async move {
             match dec_intent.read().clone() {
                 Some(draft) => {
+                    let (p, want) = live.read().clone();
                     let key = dec_key.read().clone();
                     Some(
                         p.decide_initial(
@@ -7653,14 +7891,11 @@ pub fn InitialStockRecord(
     let mut flow_intent = use_signal(|| None::<FlowAssign>);
     let mut flow_key = use_signal(|| String::new());
     let mut flow_problem = use_signal(|| None::<String>);
-    let assign_port = port.clone();
-    let assign_id = id.clone();
     let assign_done = use_resource(move || {
-        let p = assign_port.clone();
-        let want = assign_id.clone();
         async move {
             match flow_intent.read().clone() {
                 Some(draft) => {
+                    let (p, want) = live.read().clone();
                     let key = flow_key.read().clone();
                     Some(p.assign_initial_flow(&want, &draft, &key).await)
                 }
@@ -7668,6 +7903,26 @@ pub fn InitialStockRecord(
             }
         }
     });
+    let scope_changed = pair_stale(&live, &port, &id);
+    if scope_changed {
+        live.set((port.clone(), id.clone()));
+        clear(source);
+        clear(flow_source);
+        clear(dec_done);
+        clear(assign_done);
+        f_action.set(String::new());
+        f_dec_reason.set(String::new());
+        f_attach.set(String::new());
+        dec_intent.set(None);
+        dec_key.set(String::new());
+        dec_problem.set(None);
+        f_step.set(String::new());
+        f_user.set(String::new());
+        f_flow_reason.set(String::new());
+        flow_intent.set(None);
+        flow_key.set(String::new());
+        flow_problem.set(None);
+    }
     let got = source.read();
     let (page_now, view_error) = match view((*got).as_ref()) {
         View::Ready(page) => (Some(page.clone()), None),
@@ -8053,10 +8308,12 @@ fn weekdays_text(days: &[i64]) -> String {
 
 #[allow(non_snake_case)]
 pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
-    let first = port.clone();
+    let mut live_port = use_signal(|| port.clone());
     let list = use_resource(move || {
-        let p = first.clone();
-        async move { p.list_resources().await }
+        async move {
+            let p = live_port.read().clone();
+            p.list_resources().await
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let mut form_open = use_signal(|| false);
@@ -8069,10 +8326,9 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let mut create_intent = use_signal(|| None::<ResourceInput>);
     let mut create_key = use_signal(|| String::new());
     let mut create_problem = use_signal(|| None::<String>);
-    let create_port = port.clone();
     let create_done = use_resource(move || {
-        let p = create_port.clone();
         async move {
+            let p = live_port.read().clone();
             match create_intent.read().clone() {
                 Some(draft) => {
                     let key = create_key.read().clone();
@@ -8090,10 +8346,9 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let mut update_intent = use_signal(|| None::<UpdateIntent>);
     let mut update_key = use_signal(|| String::new());
     let mut update_problem = use_signal(|| None::<String>);
-    let update_port = port.clone();
     let update_done = use_resource(move || {
-        let p = update_port.clone();
         async move {
+            let p = live_port.read().clone();
             match update_intent.read().clone() {
                 Some(intent) => {
                     let key = update_key.read().clone();
@@ -8112,10 +8367,9 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let mut cal_intent = use_signal(|| None::<CalIntent>);
     let mut cal_key = use_signal(|| String::new());
     let mut cal_problem = use_signal(|| None::<String>);
-    let cal_port = port.clone();
     let cal_done = use_resource(move || {
-        let p = cal_port.clone();
         async move {
+            let p = live_port.read().clone();
             match cal_intent.read().clone() {
                 Some(intent) => {
                     let key = cal_key.read().clone();
@@ -8125,6 +8379,39 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
             }
         }
     });
+    let scope_changed = port_stale(&live_port, &port);
+    if scope_changed {
+        live_port.set(port.clone());
+        clear(list);
+        clear(create_done);
+        clear(update_done);
+        clear(cal_done);
+        picked.set(None);
+        form_open.set(false);
+        c_branch.set(String::new());
+        c_code.set(String::new());
+        c_name.set(String::new());
+        c_daily.set(String::new());
+        c_weekdays.set("1,2,3,4,5".to_owned());
+        c_status.set("active".to_owned());
+        create_intent.set(None);
+        create_key.set(String::new());
+        create_problem.set(None);
+        u_code.set(String::new());
+        u_name.set(String::new());
+        u_daily.set(String::new());
+        u_weekdays.set("1,2,3,4,5".to_owned());
+        u_status.set("active".to_owned());
+        update_intent.set(None);
+        update_key.set(String::new());
+        update_problem.set(None);
+        k_date.set(String::new());
+        k_minutes.set(String::new());
+        k_reason.set(String::new());
+        cal_intent.set(None);
+        cal_key.set(String::new());
+        cal_problem.set(None);
+    }
     let got = list.read();
     let (rows, items, list_error, list_access, page_now) = match view((*got).as_ref()) {
         View::Ready(page) => (
@@ -8774,20 +9061,24 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
 
 #[allow(non_snake_case)]
 pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
-    let first = port.clone();
+    let mut live_port = use_signal(|| port.clone());
     let prep_res = use_resource(move || {
-        let p = first.clone();
-        async move { p.prep_view().await }
+        async move {
+            let p = live_port.read().clone();
+            p.prep_view().await
+        }
     });
-    let second = port.clone();
     let prof_res = use_resource(move || {
-        let p = second.clone();
-        async move { p.profiles_view().await }
+        async move {
+            let p = live_port.read().clone();
+            p.profiles_view().await
+        }
     });
-    let third = port.clone();
     let post_res = use_resource(move || {
-        let p = third.clone();
-        async move { p.posting_view().await }
+        async move {
+            let p = live_port.read().clone();
+            p.posting_view().await
+        }
     });
     let mut f_kind = use_signal(|| "charts".to_owned());
     let mut f_name = use_signal(|| String::new());
@@ -8814,10 +9105,9 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
     let mut intent = use_signal(|| None::<PrepIntent>);
     let mut intent_key = use_signal(|| String::new());
     let mut problem = use_signal(|| None::<String>);
-    let done_port = port.clone();
     let done_res = use_resource(move || {
-        let p = done_port.clone();
         async move {
+            let p = live_port.read().clone();
             match intent.read().clone() {
                 Some(claimed) => {
                     let key = intent_key.read().clone();
@@ -8847,6 +9137,39 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
             }
         }
     });
+    let scope_changed = port_stale(&live_port, &port);
+    if scope_changed {
+        live_port.set(port.clone());
+        clear(prep_res);
+        clear(prof_res);
+        clear(post_res);
+        clear(done_res);
+        f_kind.set("charts".to_owned());
+        f_name.set(String::new());
+        f_basis.set(String::new());
+        f_chart.set(String::new());
+        f_code.set(String::new());
+        f_category.set("asset".to_owned());
+        f_currency.set("THB".to_owned());
+        f_control.set("none".to_owned());
+        f_start.set(String::new());
+        f_end.set(String::new());
+        f_date.set(String::new());
+        f_amount.set(String::new());
+        f_note.set(String::new());
+        f_reason.set(String::new());
+        f_action.set("approve".to_owned());
+        f_profile.set(String::new());
+        f_pchart.set(String::new());
+        f_inv.set(String::new());
+        f_wip.set(String::new());
+        f_labor.set(String::new());
+        f_overhead.set(String::new());
+        f_scrap.set(String::new());
+        intent.set(None);
+        intent_key.set(String::new());
+        problem.set(None);
+    }
     let got_prep = prep_res.read();
     let (prep_now, prep_error) = match view((*got_prep).as_ref()) {
         View::Ready(page) => (Some(page.clone()), None),
@@ -9352,19 +9675,20 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
 
 #[allow(non_snake_case)]
 pub fn ExistingPostingSetup(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
-    let first = port.clone();
+    let mut live_port = use_signal(|| port.clone());
     let load = use_resource(move || {
-        let p = first.clone();
-        async move { p.existing_view().await }
+        async move {
+            let p = live_port.read().clone();
+            p.existing_view().await
+        }
     });
     let mut f_reason = use_signal(|| String::new());
     let mut intent = use_signal(|| None::<ExistingConfirmInput>);
     let mut intent_key = use_signal(|| String::new());
     let mut problem = use_signal(|| None::<String>);
-    let done_port = port.clone();
     let done_res = use_resource(move || {
-        let p = done_port.clone();
         async move {
+            let p = live_port.read().clone();
             match intent.read().clone() {
                 Some(draft) => {
                     let key = intent_key.read().clone();
@@ -9374,6 +9698,16 @@ pub fn ExistingPostingSetup(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
             }
         }
     });
+    let scope_changed = port_stale(&live_port, &port);
+    if scope_changed {
+        live_port.set(port.clone());
+        clear(load);
+        clear(done_res);
+        f_reason.set(String::new());
+        intent.set(None);
+        intent_key.set(String::new());
+        problem.set(None);
+    }
     let got = load.read();
     let (page_now, view_error) = match view((*got).as_ref()) {
         View::Ready(page) => (Some(page.clone()), None),

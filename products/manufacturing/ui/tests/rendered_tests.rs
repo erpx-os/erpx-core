@@ -1,18 +1,24 @@
-use std::sync::Arc;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
 
 use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
 use dioxus::prelude::*;
 use erpx_manufacturing_product_ui::port::{
-    Access, FlowAssign, Fut, InitialBranch, InitialDecision, InitialFlow, InitialFlowStep,
-    InitialProduct, InitialReadiness, InitialReceipt, InitialRecord, InitialSelection,
-    InitialView, InitialWarehouse, ManufacturingError, ManufacturingPort, MasterProduct,
-    MasterWarehouse, Order, OrderEvent, OrderEventPage, OrderPage, PostingAccount, PostingChart,
-    PostingCommand, PostingConfig, PostingDefaults, PostingInput, PostingView, PrepareInitial,
-    Recommendation, RecommendationPage, Scenario, ScenarioPage, Spec, SpecPage,
+    Access, ExistingSales, ExistingView, FlowAssign, Fut, InitialBranch, InitialDecision,
+    InitialFlow, InitialFlowStep, InitialProduct, InitialReadiness, InitialReceipt, InitialRecord,
+    InitialSelection, InitialView, InitialWarehouse, ManufacturingError, ManufacturingPort,
+    MasterProduct, MasterWarehouse, Order, OrderEvent, OrderEventPage, OrderPage, PostingAccount,
+    PostingChart, PostingCommand, PostingConfig, PostingDefaults, PostingInput, PostingView,
+    PrepareInitial, PrepRate, PrepView, ProfileView, Recommendation, RecommendationPage, Resource,
+    ResourcePage, Scenario, ScenarioPage, Spec, SpecPage,
 };
 use erpx_manufacturing_product_ui::screens::{
-    InitialStockRecord, InitialStockSettings, ManufacturingHome, ManufacturingSettings, OrderList,
-    OrderPanel, OrderRecord, PostingSettings, ScenarioList, ScenarioRecord, SpecList, SpecRecord,
+    ExistingPostingSetup, InitialStockRecord, InitialStockSettings, ManufacturingHome,
+    ManufacturingSettings, OrderList, OrderPanel, OrderRecord, PostingPreparation, PostingSettings,
+    ResourceList, ScenarioList, ScenarioRecord, SpecList, SpecRecord,
 };
 
 #[derive(Clone)]
@@ -236,8 +242,13 @@ struct Fake {
     posting: PostingView,
     initial: InitialView,
     flow: InitialFlow,
+    resources: Vec<Resource>,
+    prep: PrepView,
+    profiles: ProfileView,
+    existing: ExistingView,
     access: Access,
     fail: Option<ManufacturingError>,
+    latch: Option<Arc<Latch>>,
 }
 
 fn initial_rendered() -> InitialView {
@@ -333,6 +344,135 @@ fn initial_flow_rendered() -> InitialFlow {
             primary_name: Some("Reviewer One".to_owned()),
             blocker: None,
         }],
+    }
+}
+
+fn prep_rendered() -> PrepView {
+    PrepView {
+        company_id: "co1".to_owned(),
+        available: true,
+        configured: Some(false),
+        functional_currency: "THB".to_owned(),
+        context_key: Some("a".repeat(64)),
+        unavailable_reason: None,
+        unsupported_existing_mapping: false,
+        can_create_chart: false,
+        can_create_account: false,
+        can_create_period: false,
+        can_confirm_rate: false,
+        charts: Vec::new(),
+        accounts: Vec::new(),
+        periods: Vec::new(),
+        rates: vec![PrepRate {
+            id: "rate1".to_owned(),
+            currency: "THB".to_owned(),
+            effective_date: "2026-09-01".to_owned(),
+            currency_per_usd: "35.000".to_owned(),
+            confirmed_at: 100,
+        }],
+        access: Access {
+            read: true,
+            write: true,
+            review: false,
+            role: Some("finance".to_owned()),
+        },
+    }
+}
+
+fn profiles_rendered() -> ProfileView {
+    ProfileView {
+        company_id: "co1".to_owned(),
+        available: true,
+        context_key: Some("a".repeat(64)),
+        can_prepare: false,
+        unsupported_existing_mapping: false,
+        currency: Some("THB".to_owned()),
+        chart_id: None,
+        unavailable_reason: None,
+        charts: Vec::new(),
+        accounts: Vec::new(),
+        profiles: Vec::new(),
+        access: Access {
+            read: true,
+            write: true,
+            review: false,
+            role: Some("finance".to_owned()),
+        },
+    }
+}
+
+fn existing_rendered() -> ExistingView {
+    ExistingView {
+        company_id: "co1".to_owned(),
+        available: true,
+        schema_available: true,
+        configured: Some(true),
+        confirmed: Some(false),
+        version: Some(1),
+        can_confirm: true,
+        context_key: Some("a".repeat(64)),
+        configuration: None,
+        preview_chart: None,
+        preview_accounts: Vec::new(),
+        effective_sales: Some(ExistingSales {
+            chart_id: "chart1".to_owned(),
+            currency: "THB".to_owned(),
+            receivable_account_id: "recv-1".to_owned(),
+            revenue_account_id: "rev-1".to_owned(),
+            output_tax_account_id: None,
+        }),
+        expected_sales_defaults: None,
+        unavailable_reason: None,
+        access: Access {
+            read: true,
+            write: true,
+            review: false,
+            role: Some("finance".to_owned()),
+        },
+    }
+}
+
+struct Latch {
+    open: Mutex<bool>,
+    wakers: Mutex<Vec<Waker>>,
+}
+
+struct WaitLatch {
+    latch: Arc<Latch>,
+}
+
+impl Latch {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            open: Mutex::new(false),
+            wakers: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn wait(self: &Arc<Self>) -> WaitLatch {
+        WaitLatch {
+            latch: self.clone(),
+        }
+    }
+
+    fn release(&self) {
+        *self.open.lock().unwrap() = true;
+        let wakers = std::mem::take(&mut *self.wakers.lock().unwrap());
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+}
+
+impl Future for WaitLatch {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if *self.latch.open.lock().unwrap() {
+            return Poll::Ready(());
+        }
+        self.latch.wakers.lock().unwrap().push(cx.waker().clone());
+        Poll::Pending
     }
 }
 
@@ -435,6 +575,19 @@ impl Fake {
             posting: posting_rendered(),
             initial: initial_rendered(),
             flow: initial_flow_rendered(),
+            resources: vec![Resource {
+                id: "res1".to_owned(),
+                branch_id: "br1".to_owned(),
+                code: "MIX1".to_owned(),
+                name: "Mixer one".to_owned(),
+                daily_minutes: 480,
+                work_weekdays: vec![1, 2, 3, 4, 5],
+                status: "active".to_owned(),
+                version: 1,
+            }],
+            prep: prep_rendered(),
+            profiles: profiles_rendered(),
+            existing: existing_rendered(),
             access: Access {
                 read: true,
                 write: true,
@@ -442,6 +595,7 @@ impl Fake {
                 role: Some("planner".to_owned()),
             },
             fail: None,
+            latch: None,
         }
     }
 
@@ -489,7 +643,11 @@ impl Fake {
 
     fn ready<'a, T: Send + 'a>(&'a self, value: T) -> Fut<'a, T> {
         let fail = self.fail.clone();
+        let latch = self.latch.clone();
         Box::pin(async move {
+            if let Some(latch) = latch {
+                latch.wait().await;
+            }
             match fail {
                 Some(error) => Err(error),
                 None => Ok(value),
@@ -692,6 +850,26 @@ impl ManufacturingPort for Fake {
             version: input.expected_version + 1,
             journal_id: None,
         })
+    }
+
+    fn list_resources<'a>(&'a self) -> Fut<'a, ResourcePage> {
+        self.ready(ResourcePage {
+            items: self.resources.clone(),
+            calendar: Vec::new(),
+            access: self.access.clone(),
+        })
+    }
+
+    fn prep_view<'a>(&'a self) -> Fut<'a, PrepView> {
+        self.ready(self.prep.clone())
+    }
+
+    fn profiles_view<'a>(&'a self) -> Fut<'a, ProfileView> {
+        self.ready(self.profiles.clone())
+    }
+
+    fn existing_view<'a>(&'a self) -> Fut<'a, ExistingView> {
+        self.ready(self.existing.clone())
     }
 }
 
@@ -1218,4 +1396,656 @@ fn initial_stock_settings_renders_unavailable_note() {
     let out = render(initial_settings, props(fake, ""));
     assert_has(&out, "current Stock assignment");
     assert_has(&out, "No eligible warehouse exists");
+}
+
+#[derive(Clone)]
+struct SwitchProps {
+    first: Port,
+    second: Port,
+    slug: String,
+    first_id: String,
+    second_id: String,
+    gate: Arc<AtomicBool>,
+}
+
+impl PartialEq for SwitchProps {
+    fn eq(&self, other: &Self) -> bool {
+        self.first == other.first
+            && self.second == other.second
+            && self.slug == other.slug
+            && self.first_id == other.first_id
+            && self.second_id == other.second_id
+            && Arc::ptr_eq(&self.gate, &other.gate)
+    }
+}
+
+fn flipped(props: &SwitchProps) -> bool {
+    props.gate.load(Ordering::Relaxed)
+}
+
+fn spec_switch_root(props: SwitchProps) -> Element {
+    let port = if flipped(&props) {
+        props.second.clone()
+    } else {
+        props.first.clone()
+    };
+    let id = if flipped(&props) {
+        props.second_id.clone()
+    } else {
+        props.first_id.clone()
+    };
+    SpecRecord(port.0, props.slug.clone(), id)
+}
+
+fn spec_list_switch_root(props: SwitchProps) -> Element {
+    let port = if flipped(&props) {
+        props.second.clone()
+    } else {
+        props.first.clone()
+    };
+    SpecList(port.0, props.slug.clone())
+}
+
+fn order_switch_root(props: SwitchProps) -> Element {
+    let port = if flipped(&props) {
+        props.second.clone()
+    } else {
+        props.first.clone()
+    };
+    let id = if flipped(&props) {
+        props.second_id.clone()
+    } else {
+        props.first_id.clone()
+    };
+    OrderRecord(port.0, props.slug.clone(), id)
+}
+
+fn other_specs_fake() -> Fake {
+    let mut fake = Fake::sample();
+    fake.specs[0].name = "Other Workspace Spec".to_owned();
+    fake
+}
+
+fn other_orders_fake() -> Fake {
+    let mut fake = Fake::sample();
+    fake.order_events[0].reason = "other workspace order".to_owned();
+    fake
+}
+
+fn switch_props(first: Fake, second: Fake, first_id: &str, second_id: &str) -> SwitchProps {
+    SwitchProps {
+        first: Port(first.arc()),
+        second: Port(second.arc()),
+        slug: "acme".to_owned(),
+        first_id: first_id.to_owned(),
+        second_id: second_id.to_owned(),
+        gate: Arc::new(AtomicBool::new(false)),
+    }
+}
+
+fn settle(dom: &mut VirtualDom, out: &mut Rendered) {
+    for _ in 0..48 {
+        dom.process_events();
+        let mutations = dom.render_immediate_to_vec();
+        let done = mutations.edits.is_empty();
+        collect(out, &mutations);
+        if done {
+            break;
+        }
+    }
+    let rebuilt = dom.rebuild_to_vec();
+    collect(out, &rebuilt);
+}
+
+fn render_switch(root: fn(SwitchProps) -> Element, props: SwitchProps) -> (Rendered, Rendered) {
+    let gate = props.gate.clone();
+    let mut dom = VirtualDom::new_with_props(root, props);
+    let mut first = Rendered::default();
+    collect(&mut first, &dom.rebuild_to_vec());
+    settle(&mut dom, &mut first);
+    gate.store(true, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    let mut second = Rendered::default();
+    settle(&mut dom, &mut second);
+    (first, second)
+}
+
+#[test]
+fn spec_record_switches_port_in_hosted_mode() {
+    let (first, second) = render_switch(
+        spec_switch_root,
+        switch_props(Fake::sample(), other_specs_fake(), "spec1", "spec1"),
+    );
+    assert_has(&first, "Widget A");
+    assert_lacks(&first, "Other Workspace Spec");
+    assert_has(&second, "Other Workspace Spec");
+    assert_lacks(&second, "Widget A");
+}
+
+#[test]
+fn spec_record_switches_id_without_remount() {
+    let shared = Port(Fake::sample().arc());
+    let (first, second) = render_switch(
+        spec_switch_root,
+        SwitchProps {
+            first: shared.clone(),
+            second: shared,
+            slug: "acme".to_owned(),
+            first_id: "spec1".to_owned(),
+            second_id: "spec2".to_owned(),
+            gate: Arc::new(AtomicBool::new(false)),
+        },
+    );
+    assert_has(&first, "Widget A");
+    assert_lacks(&first, "Widget B");
+    assert_has(&second, "Widget B");
+    assert_lacks(&second, "Widget A");
+}
+
+#[test]
+fn spec_list_switches_port_in_hosted_mode() {
+    let (first, second) = render_switch(
+        spec_list_switch_root,
+        switch_props(Fake::sample(), other_specs_fake(), "", ""),
+    );
+    assert_has(&first, "Widget A");
+    assert_lacks(&first, "Other Workspace Spec");
+    assert_has(&second, "Other Workspace Spec");
+    assert_lacks(&second, "Widget A");
+}
+
+#[test]
+fn order_record_switches_port_in_hosted_mode() {
+    let (first, second) = render_switch(
+        order_switch_root,
+        switch_props(Fake::sample(), other_orders_fake(), "ord1", "ord1"),
+    );
+    assert_has(&first, "planned · approved recommendation");
+    assert_lacks(&first, "other workspace order");
+    assert_has(&second, "planned · other workspace order");
+    assert_lacks(&second, "approved recommendation");
+}
+
+fn home_switch_root(props: SwitchProps) -> Element {
+    let port = if flipped(&props) {
+        props.second.clone()
+    } else {
+        props.first.clone()
+    };
+    ManufacturingHome(port.0, props.slug.clone())
+}
+
+fn posting_switch_root(props: SwitchProps) -> Element {
+    let port = if flipped(&props) {
+        props.second.clone()
+    } else {
+        props.first.clone()
+    };
+    PostingSettings(port.0, props.slug.clone())
+}
+
+fn initial_settings_switch_root(props: SwitchProps) -> Element {
+    let port = if flipped(&props) {
+        props.second.clone()
+    } else {
+        props.first.clone()
+    };
+    InitialStockSettings(port.0, props.slug.clone())
+}
+
+fn resources_switch_root(props: SwitchProps) -> Element {
+    let port = if flipped(&props) {
+        props.second.clone()
+    } else {
+        props.first.clone()
+    };
+    ResourceList(port.0, props.slug.clone())
+}
+
+fn prep_switch_root(props: SwitchProps) -> Element {
+    let port = if flipped(&props) {
+        props.second.clone()
+    } else {
+        props.first.clone()
+    };
+    PostingPreparation(port.0, props.slug.clone())
+}
+
+fn existing_switch_root(props: SwitchProps) -> Element {
+    let port = if flipped(&props) {
+        props.second.clone()
+    } else {
+        props.first.clone()
+    };
+    ExistingPostingSetup(port.0, props.slug.clone())
+}
+
+fn scenario_list_switch_root(props: SwitchProps) -> Element {
+    let port = if flipped(&props) {
+        props.second.clone()
+    } else {
+        props.first.clone()
+    };
+    ScenarioList(port.0, props.slug.clone())
+}
+
+fn scenario_record_switch_root(props: SwitchProps) -> Element {
+    let port = if flipped(&props) {
+        props.second.clone()
+    } else {
+        props.first.clone()
+    };
+    let id = if flipped(&props) {
+        props.second_id.clone()
+    } else {
+        props.first_id.clone()
+    };
+    ScenarioRecord(port.0, props.slug.clone(), id)
+}
+
+fn order_list_switch_root(props: SwitchProps) -> Element {
+    let port = if flipped(&props) {
+        props.second.clone()
+    } else {
+        props.first.clone()
+    };
+    OrderList(port.0, props.slug.clone())
+}
+
+fn initial_record_switch_root(props: SwitchProps) -> Element {
+    let port = if flipped(&props) {
+        props.second.clone()
+    } else {
+        props.first.clone()
+    };
+    let id = if flipped(&props) {
+        props.second_id.clone()
+    } else {
+        props.first_id.clone()
+    };
+    InitialStockRecord(port.0, props.slug.clone(), id)
+}
+
+fn other_posting_fake() -> Fake {
+    let mut fake = Fake::sample();
+    fake.posting.charts[0].name = "Other THB chart".to_owned();
+    fake
+}
+
+fn other_resources_fake() -> Fake {
+    let mut fake = Fake::sample();
+    fake.resources[0].name = "Other mixer".to_owned();
+    fake
+}
+
+fn other_prep_fake() -> Fake {
+    let mut fake = Fake::sample();
+    fake.prep.rates[0].currency_per_usd = "36.500".to_owned();
+    fake
+}
+
+fn other_existing_fake() -> Fake {
+    let mut fake = Fake::sample();
+    fake.existing.effective_sales = Some(ExistingSales {
+        chart_id: "chart2".to_owned(),
+        currency: "THB".to_owned(),
+        receivable_account_id: "recv-2".to_owned(),
+        revenue_account_id: "rev-2".to_owned(),
+        output_tax_account_id: None,
+    });
+    fake
+}
+
+#[test]
+fn home_switches_port_in_hosted_mode() {
+    let (first, second) = render_switch(
+        home_switch_root,
+        switch_props(
+            Fake::sample(),
+            Fake::failing(ManufacturingError::Unauthorized),
+            "",
+            "",
+        ),
+    );
+    assert_has(&first, "Loaded");
+    assert_has(&first, "25.000");
+    assert_lacks(&first, "Sign-in required");
+    assert_has(&second, "Sign-in required");
+    assert_lacks(&second, "Loaded");
+    assert_lacks(&second, "25.000");
+}
+
+#[test]
+fn posting_settings_switches_port_in_hosted_mode() {
+    let (first, second) = render_switch(
+        posting_switch_root,
+        switch_props(Fake::sample(), other_posting_fake(), "", ""),
+    );
+    assert_has(&first, "Main THB chart");
+    assert_lacks(&first, "Other THB chart");
+    assert_has(&second, "Other THB chart");
+    assert_lacks(&second, "Main THB chart");
+}
+
+#[test]
+fn initial_stock_settings_switches_port_in_hosted_mode() {
+    let (first, second) = render_switch(
+        initial_settings_switch_root,
+        switch_props(
+            Fake::sample(),
+            Fake::failing(ManufacturingError::Unauthorized),
+            "",
+            "",
+        ),
+    );
+    assert_has(&first, "Record counted quantity and verified cost");
+    assert_lacks(&first, "Sign-in required");
+    assert_has(&second, "Sign-in required");
+    assert_lacks(&second, "Record counted quantity and verified cost");
+}
+
+#[test]
+fn resource_list_switches_port_in_hosted_mode() {
+    let (first, second) = render_switch(
+        resources_switch_root,
+        switch_props(Fake::sample(), other_resources_fake(), "", ""),
+    );
+    assert_has(&first, "Mixer one");
+    assert_lacks(&first, "Other mixer");
+    assert_has(&second, "Other mixer");
+    assert_lacks(&second, "Mixer one");
+}
+
+#[test]
+fn posting_preparation_switches_port_in_hosted_mode() {
+    let (first, second) = render_switch(
+        prep_switch_root,
+        switch_props(Fake::sample(), other_prep_fake(), "", ""),
+    );
+    assert_has(&first, "35.000");
+    assert_lacks(&first, "36.500");
+    assert_has(&second, "36.500");
+    assert_lacks(&second, "35.000");
+}
+
+#[test]
+fn existing_posting_setup_switches_port_in_hosted_mode() {
+    let (first, second) = render_switch(
+        existing_switch_root,
+        switch_props(Fake::sample(), other_existing_fake(), "", ""),
+    );
+    assert_has(&first, "recv-1");
+    assert_lacks(&first, "recv-2");
+    assert_has(&second, "recv-2");
+    assert_lacks(&second, "recv-1");
+}
+
+fn other_scenarios_fake() -> Fake {
+    let mut fake = Fake::sample();
+    fake.scenarios[0].id = "scn-other-ws".to_owned();
+    fake
+}
+
+fn other_scenario_record_fake() -> Fake {
+    let mut fake = Fake::sample();
+    fake.scenarios[0].demand_quantity_milli = 40_000;
+    fake.scenarios[0].due_date = "2026-10-02".to_owned();
+    fake.recommendations[0].recommended_quantity_milli = 30_000;
+    fake
+}
+
+fn two_scenarios_fake() -> Fake {
+    let mut fake = Fake::sample();
+    fake.scenarios.push(Scenario {
+        id: "scn2".to_owned(),
+        specification_id: "spec1".to_owned(),
+        specification_version: 3,
+        demand_quantity_milli: 10_000,
+        due_date: "2026-09-05".to_owned(),
+        capacity_minutes: 480,
+        state: "calculated".to_owned(),
+        version: 1,
+        shortage_count: 0,
+    });
+    fake
+}
+
+fn other_order_list_fake() -> Fake {
+    let mut fake = Fake::sample();
+    fake.orders[0].specification_name = "Other Workspace Order Spec".to_owned();
+    fake
+}
+
+fn other_initial_fake() -> Fake {
+    let mut fake = Fake::sample();
+    fake.flow.steps[0].primary_name = Some("Other Reviewer".to_owned());
+    fake
+}
+
+#[test]
+fn scenario_list_switches_port_in_hosted_mode() {
+    let (first, second) = render_switch(
+        scenario_list_switch_root,
+        switch_props(Fake::sample(), other_scenarios_fake(), "", ""),
+    );
+    assert_has(&first, "scn1");
+    assert_lacks(&first, "scn-other-ws");
+    assert_has(&second, "scn-other-ws");
+    assert_lacks(&second, "scn1");
+}
+
+#[test]
+fn scenario_record_switches_port_in_hosted_mode() {
+    let (first, second) = render_switch(
+        scenario_record_switch_root,
+        switch_props(Fake::sample(), other_scenario_record_fake(), "scn1", "scn1"),
+    );
+    assert_has(&first, "25.000");
+    assert_has(&first, "2026-09-01");
+    assert_lacks(&first, "40.000");
+    assert_lacks(&first, "2026-10-02");
+    assert_has(&second, "40.000");
+    assert_has(&second, "2026-10-02");
+    assert_lacks(&second, "25.000");
+    assert_lacks(&second, "2026-09-01");
+}
+
+#[test]
+fn scenario_record_switches_id_without_remount() {
+    let shared = Port(two_scenarios_fake().arc());
+    let (first, second) = render_switch(
+        scenario_record_switch_root,
+        SwitchProps {
+            first: shared.clone(),
+            second: shared,
+            slug: "acme".to_owned(),
+            first_id: "scn1".to_owned(),
+            second_id: "scn2".to_owned(),
+            gate: Arc::new(AtomicBool::new(false)),
+        },
+    );
+    assert_has(&first, "2026-09-01");
+    assert_lacks(&first, "2026-09-05");
+    assert_has(&second, "2026-09-05");
+    assert_lacks(&second, "2026-09-01");
+}
+
+#[test]
+fn order_list_switches_port_in_hosted_mode() {
+    let (first, second) = render_switch(
+        order_list_switch_root,
+        switch_props(Fake::sample(), other_order_list_fake(), "", ""),
+    );
+    assert_has(&first, "Widget A");
+    assert_lacks(&first, "Other Workspace Order Spec");
+    assert_has(&second, "Other Workspace Order Spec");
+    assert_lacks(&second, "Widget A");
+}
+
+#[test]
+fn initial_stock_record_switches_port_in_hosted_mode() {
+    let (first, second) = render_switch(
+        initial_record_switch_root,
+        switch_props(Fake::sample(), other_initial_fake(), "cnt1", "cnt1"),
+    );
+    assert_has(&first, "Reviewer One");
+    assert_lacks(&first, "Other Reviewer");
+    assert_has(&second, "Other Reviewer");
+    assert_lacks(&second, "Reviewer One");
+}
+
+#[test]
+fn spec_record_delayed_first_response_never_overwrites_second_port() {
+    let latch = Latch::new();
+    let mut first_fake = Fake::sample();
+    first_fake.specs[0].name = "Delayed First Spec".to_owned();
+    first_fake.latch = Some(latch.clone());
+    let props = switch_props(first_fake, other_specs_fake(), "spec1", "spec1");
+    let gate = props.gate.clone();
+    let mut dom = VirtualDom::new_with_props(spec_switch_root, props);
+    let mut first = Rendered::default();
+    collect(&mut first, &dom.rebuild_to_vec());
+    settle(&mut dom, &mut first);
+    assert_lacks(&first, "Delayed First Spec");
+    gate.store(true, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    let mut second = Rendered::default();
+    settle(&mut dom, &mut second);
+    assert_has(&second, "Other Workspace Spec");
+    assert_lacks(&second, "Delayed First Spec");
+    latch.release();
+    settle(&mut dom, &mut second);
+    assert_has(&second, "Other Workspace Spec");
+    assert_lacks(&second, "Delayed First Spec");
+}
+
+#[test]
+fn scenario_record_delayed_first_response_never_overwrites_second_port() {
+    let latch = Latch::new();
+    let mut first_fake = Fake::sample();
+    first_fake.latch = Some(latch.clone());
+    let props = switch_props(first_fake, other_scenario_record_fake(), "scn1", "scn1");
+    let gate = props.gate.clone();
+    let mut dom = VirtualDom::new_with_props(scenario_record_switch_root, props);
+    let mut first = Rendered::default();
+    collect(&mut first, &dom.rebuild_to_vec());
+    settle(&mut dom, &mut first);
+    assert_lacks(&first, "25.000");
+    gate.store(true, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    let mut second = Rendered::default();
+    settle(&mut dom, &mut second);
+    assert_has(&second, "40.000");
+    assert_lacks(&second, "25.000");
+    latch.release();
+    settle(&mut dom, &mut second);
+    assert_has(&second, "40.000");
+    assert_lacks(&second, "25.000");
+}
+
+#[test]
+fn spec_record_hides_previous_detail_while_second_port_pends() {
+    let latch = Latch::new();
+    let mut second_fake = other_specs_fake();
+    second_fake.latch = Some(latch.clone());
+    let props = switch_props(Fake::sample(), second_fake, "spec1", "spec1");
+    let gate = props.gate.clone();
+    let mut dom = VirtualDom::new_with_props(spec_switch_root, props);
+    let mut first = Rendered::default();
+    collect(&mut first, &dom.rebuild_to_vec());
+    settle(&mut dom, &mut first);
+    assert_has(&first, "Widget A");
+    gate.store(true, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    let mut pending = Rendered::default();
+    settle(&mut dom, &mut pending);
+    assert_has(&pending, "Loading…");
+    assert_lacks(&pending, "Widget A");
+    assert_lacks(&pending, "Other Workspace Spec");
+    latch.release();
+    let mut ready = Rendered::default();
+    settle(&mut dom, &mut ready);
+    assert_has(&ready, "Other Workspace Spec");
+    assert_lacks(&ready, "Widget A");
+}
+
+#[test]
+fn spec_list_hides_previous_rows_while_second_port_pends() {
+    let latch = Latch::new();
+    let mut second_fake = other_specs_fake();
+    second_fake.latch = Some(latch.clone());
+    let props = switch_props(Fake::sample(), second_fake, "", "");
+    let gate = props.gate.clone();
+    let mut dom = VirtualDom::new_with_props(spec_list_switch_root, props);
+    let mut first = Rendered::default();
+    collect(&mut first, &dom.rebuild_to_vec());
+    settle(&mut dom, &mut first);
+    assert_has(&first, "Widget A");
+    gate.store(true, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    let mut pending = Rendered::default();
+    settle(&mut dom, &mut pending);
+    assert_has(&pending, "Loading…");
+    assert_lacks(&pending, "Widget A");
+    assert_lacks(&pending, "Other Workspace Spec");
+    latch.release();
+    let mut ready = Rendered::default();
+    settle(&mut dom, &mut ready);
+    assert_has(&ready, "Other Workspace Spec");
+    assert_lacks(&ready, "Widget A");
+}
+
+#[test]
+fn scenario_record_hides_previous_detail_while_second_port_pends() {
+    let latch = Latch::new();
+    let mut second_fake = other_scenario_record_fake();
+    second_fake.latch = Some(latch.clone());
+    let props = switch_props(Fake::sample(), second_fake, "scn1", "scn1");
+    let gate = props.gate.clone();
+    let mut dom = VirtualDom::new_with_props(scenario_record_switch_root, props);
+    let mut first = Rendered::default();
+    collect(&mut first, &dom.rebuild_to_vec());
+    settle(&mut dom, &mut first);
+    assert_has(&first, "25.000");
+    gate.store(true, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    let mut pending = Rendered::default();
+    settle(&mut dom, &mut pending);
+    assert_has(&pending, "Loading…");
+    assert_lacks(&pending, "25.000");
+    assert_lacks(&pending, "2026-09-01");
+    assert_lacks(&pending, "40.000");
+    latch.release();
+    let mut ready = Rendered::default();
+    settle(&mut dom, &mut ready);
+    assert_has(&ready, "40.000");
+    assert_has(&ready, "2026-10-02");
+    assert_lacks(&ready, "25.000");
+    assert_lacks(&ready, "2026-09-01");
+}
+
+#[test]
+fn home_hides_previous_tiles_while_second_port_pends() {
+    let latch = Latch::new();
+    let mut second_fake = Fake::sample();
+    second_fake.latch = Some(latch.clone());
+    let props = switch_props(Fake::sample(), second_fake, "", "");
+    let gate = props.gate.clone();
+    let mut dom = VirtualDom::new_with_props(home_switch_root, props);
+    let mut first = Rendered::default();
+    collect(&mut first, &dom.rebuild_to_vec());
+    settle(&mut dom, &mut first);
+    assert_has(&first, "25.000");
+    gate.store(true, Ordering::Relaxed);
+    dom.mark_all_dirty();
+    let mut pending = Rendered::default();
+    settle(&mut dom, &mut pending);
+    assert_has(&pending, "Loading");
+    assert_lacks(&pending, "25.000");
+    assert_lacks(&pending, "Loaded");
+    latch.release();
+    let mut ready = Rendered::default();
+    settle(&mut dom, &mut ready);
+    assert_has(&ready, "Loaded");
+    assert_has(&ready, "25.000");
 }
