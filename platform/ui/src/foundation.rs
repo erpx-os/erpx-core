@@ -27546,16 +27546,35 @@ mod tests {
         erpx_client::Inbox::new(http)
     }
 
+    const CONTEXT_OK: &str = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read","finance.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"},{"id":"finance","label":"Finance","permission":"finance.read"}]}}}"#;
+
+    fn stamped_inbox(
+        get: Vec<Result<erpx_client::TransportResponse, String>>,
+        post: Vec<Result<erpx_client::TransportResponse, String>>,
+    ) -> erpx_client::Inbox<erpx_client::HttpInbox<Mock>> {
+        let mut all = vec![ok(CONTEXT_OK)];
+        all.extend(get);
+        let mut http = erpx_client::HttpInbox::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            Mock::new(all, post),
+        );
+        let _ = http.fetch_work_context();
+        let _ = http.refresh();
+        erpx_client::Inbox::new(http)
+    }
+
     #[test]
     fn load_preference_without_a_valid_work_context_makes_no_request() {
         let context_body = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read","finance.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"},{"id":"finance","label":"Finance","permission":"finance.read"}]}}}"#;
         let invalid_body = context_body.replace("\"valid\":true", "\"valid\":false");
-        let mock = Mock::new(vec![ok(PAGE), ok(&invalid_body)], vec![]);
+        let mock = Mock::new(vec![ok(&invalid_body), ok(PAGE)], vec![]);
         let calls = mock.calls.clone();
         let mut http =
             erpx_client::HttpInbox::new("https://acme.example.test", "acme", Vec::new(), mock);
-        let _ = http.refresh();
         let _ = http.fetch_work_context();
+        let _ = http.refresh();
         let mut inbox = erpx_client::Inbox::new(http);
         calls.lock().expect("calls").clear();
 
@@ -27570,8 +27589,8 @@ mod tests {
         let context_body = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read","finance.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"},{"id":"finance","label":"Finance","permission":"finance.read"}]}}}"#;
         let mock = Mock::new(
             vec![
-                ok(PAGE),
                 ok(context_body),
+                ok(PAGE),
                 ok(r#"{"data":{"sectionId":"finance","revision":3}}"#),
             ],
             vec![],
@@ -27579,8 +27598,8 @@ mod tests {
         let calls = mock.calls.clone();
         let mut http =
             erpx_client::HttpInbox::new("https://acme.example.test", "acme", Vec::new(), mock);
-        let _ = http.refresh();
         let _ = http.fetch_work_context();
+        let _ = http.refresh();
         let mut inbox = erpx_client::Inbox::new(http);
         calls.lock().expect("calls").clear();
 
@@ -27789,15 +27808,15 @@ mod tests {
             Vec::new(),
             Mock::new(
                 vec![
-                    ok(PAGE),
                     ok(context_body),
+                    ok(PAGE),
                     ok(r#"{"data":{"sectionId":null,"revision":1}}"#),
                 ],
                 vec![ok(r#"{"data":{"sectionId":"finance","revision":2}}"#)],
             ),
         );
-        let _ = http.refresh();
         let _ = http.fetch_work_context();
+        let _ = http.refresh();
         let mut inbox = erpx_client::Inbox::new(http);
         inbox.fetch_preference().unwrap();
         let work = inbox.work_context().cloned().unwrap();
@@ -27882,10 +27901,21 @@ mod tests {
         ];
         let mut mem = erpx_client::Inbox::new(erpx_client::MemoryInbox::new(items));
         assert_eq!(mem.refresh(), Ok(()));
-        let mut http = http_inbox(
-            vec![ok(PAGE)],
-            vec![ok(r#"{"data":{"id":"n-1","readAt":1710000200,"archivedAt":null}}"#)],
-        );
+        let http_context = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read","finance.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"},{"id":"finance","label":"Finance","permission":"finance.read"}]}}}"#;
+        let mut http = {
+            let mut inner = erpx_client::HttpInbox::new(
+                "https://acme.example.test",
+                "acme",
+                Vec::new(),
+                Mock::new(
+                    vec![ok(http_context), ok(PAGE)],
+                    vec![ok(r#"{"data":{"id":"n-1","readAt":1710000200,"archivedAt":null}}"#)],
+                ),
+            );
+            let _ = inner.fetch_work_context();
+            let _ = inner.refresh();
+            erpx_client::Inbox::new(inner)
+        };
 
         let mem_view = view_of(&mem, Filter::All, "");
         let http_view = view_of(&http, Filter::All, "");
@@ -27958,14 +27988,20 @@ mod tests {
         let saved = pref_http.save_preference(Some("finance"), 4).unwrap();
         assert_eq!(saved.section_id(), Some("finance"));
         assert_eq!(saved.revision(), 5);
-        let mut ctx_http = http_inbox(
-            vec![
-                ok(PAGE),
-                ok(r#"{"data":{"valid":true,"companyId":"co-a","companySlug":"a","companyName":"A Co","options":[{"id":"as-a","role":"employee","branchSlug":"hq","departmentSlug":"ops","modules":[]}],"selection":{"assignmentId":"as-a","revision":7,"assignmentVersion":3},"context":{"iam":{"permissions":["alpha.read"]},"modules":[],"sections":[],"expiresAt":1893456000000}}}"#),
-            ],
-            vec![],
-        );
+        let mut ctx_http = erpx_client::Inbox::new(erpx_client::HttpInbox::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            Mock::new(
+                vec![
+                    ok(r#"{"data":{"valid":true,"companyId":"co-a","companySlug":"a","companyName":"A Co","options":[{"id":"as-a","role":"employee","branchSlug":"hq","departmentSlug":"ops","modules":[]}],"selection":{"assignmentId":"as-a","revision":7,"assignmentVersion":3},"context":{"iam":{"permissions":["alpha.read"]},"modules":[],"sections":[],"expiresAt":1893456000000}}}"#),
+                    ok(PAGE),
+                ],
+                vec![],
+            ),
+        ));
         let work = ctx_http.fetch_work_context().unwrap().unwrap();
+        let _ = ctx_http.refresh();
         assert!(work.valid());
         assert_eq!(work.company_id(), Some("co-a"));
     }
@@ -27973,7 +28009,7 @@ mod tests {
     #[test]
     fn http_inbox_blocks_writes_before_probe_without_a_memory_fallback() {
         let mock = Mock::new(
-            vec![ok(PAGE)],
+            vec![ok(CONTEXT_OK), ok(PAGE)],
             vec![ok(r#"{"data":{"id":"n-1","readAt":1710000200,"archivedAt":null}}"#)],
         );
         let calls = mock.calls.clone();
@@ -27993,6 +28029,7 @@ mod tests {
             "writes blocked: version unverified: no probe has completed"
         );
         assert!(calls.lock().expect("calls").is_empty());
+        let _ = http.fetch_work_context();
         assert_eq!(http.refresh(), Ok(()));
         assert!(http.writes_allowed());
         assert_eq!(http.complete(1), Ok(()));
@@ -28025,7 +28062,7 @@ mod tests {
     #[test]
     fn completing_through_the_http_adapter_marks_the_ui_row_done() {
         let receipt = r#"{"data":{"id":"n-1","readAt":1710000200,"archivedAt":null}}"#;
-        let mut inbox = http_inbox(vec![ok(PAGE)], vec![ok(receipt)]);
+        let mut inbox = stamped_inbox(vec![ok(PAGE)], vec![ok(receipt)]);
 
         assert_eq!(inbox.complete(1), Ok(()));
 
@@ -30388,7 +30425,7 @@ mod tests {
 
     #[test]
     fn snapshot_with_pending_marks_only_the_pending_row() {
-        let mut inbox = http_inbox(vec![ok(PAGE)], vec![Err("connection refused".into())]);
+        let mut inbox = stamped_inbox(vec![ok(PAGE)], vec![Err("connection refused".into())]);
         assert_eq!(
             inbox.complete(1),
             Err("transport: connection refused".to_string())
@@ -30448,7 +30485,7 @@ mod tests {
     fn refresh_through_the_wrapper_flushes_a_pending_completion() {
         let read_page = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"Approve the March payroll run","href":null,"createdAt":1710000000,"readAt":1710000200,"archivedAt":null,"sourceType":"payroll_run","sourceId":"pr-9","source":null},{"id":"n-2","category":"finance","message":"Issue invoice INV-1","href":"/x","createdAt":1710000001,"readAt":1710000100,"archivedAt":null,"sourceType":"invoice","sourceId":"inv-1","source":null}],"nextCursor":null,"hasMore":false}}"#;
         let receipt = r#"{"data":{"id":"n-1","readAt":1710000200,"archivedAt":null}}"#;
-        let mut inbox = http_inbox(
+        let mut inbox = stamped_inbox(
             vec![ok(PAGE), ok(read_page)],
             vec![Err("connection refused".into()), ok(receipt)],
         );
