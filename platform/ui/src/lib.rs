@@ -6,6 +6,7 @@ mod tokens;
 mod workspace_editor;
 mod workspace_form;
 mod workspace_grid;
+mod workspace_navigation;
 mod workspace_renderer;
 
 pub use account_recovery::{
@@ -37,6 +38,10 @@ pub use workspace_grid::{
     COMPACT_COLS, GridError, Layout, MEDIUM_COLS, MEDIUM_MIN_WIDTH, MoveDir, Placed, WIDE_COLS,
     WIDE_MIN_WIDTH, Widget, WorkspaceGrid, columns_for_width, compact_layout, keyboard_order,
     keyboard_reachable, move_widget, rects_overlap, validate,
+};
+pub use workspace_navigation::{
+    MAX_NAV_HREF, MAX_NAV_ITEMS, MAX_NAV_TEXT, NavError, NavGrant, NavItem, NavPreference,
+    NavScope, NavState, RefreshReport, WorkspaceNavigation, safe_nav_href,
 };
 pub use workspace_renderer::{
     FieldValueView, ProjectedParseError, WorkspaceDocumentView, WorkspaceNode, WorkspaceNodeView,
