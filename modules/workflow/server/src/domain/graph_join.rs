@@ -263,7 +263,8 @@ impl JoinState {
             keys.sort_unstable();
             keys.windows(2).all(|pair| pair[0] != pair[1])
         };
-        if !self.scope.validate() || !expected_ok || !receipts_ok || !keys_unique {
+        let revision_ok = self.revision == self.receipts.len() as u64;
+        if !self.scope.validate() || !expected_ok || !receipts_ok || !keys_unique || !revision_ok {
             return Err(corrupt());
         }
         Ok(())
@@ -712,7 +713,7 @@ mod tests {
     }
 
     #[test]
-    fn receive_rejects_forged_states_and_revision_overflow() {
+    fn receive_rejects_forged_states() {
         let duplicate_branch = state(
             &["a", "b"],
             vec![receipt("a", "k1"), receipt("a", "k2")],
@@ -741,9 +742,10 @@ mod tests {
             u64::MAX,
             JoinStatus::Pending,
         );
+        assert_eq!(code(max_revision.resume()), "GRAPH_JOIN_STATE_INVALID");
         assert_eq!(
             code(max_revision.receive(u64::MAX, &scope(), "b", "k2")),
-            "GRAPH_JOIN_OVERFLOW"
+            "GRAPH_JOIN_STATE_INVALID"
         );
     }
 
@@ -782,5 +784,32 @@ mod tests {
         }
         let future = r#"{"version":99,"scope":{"tenantId":"tenant-1","runId":"run-1","nodeId":"join-1","iteration":0},"expected":["a"],"receipts":[],"revision":0,"status":"pending"}"#;
         assert_eq!(code(JoinState::parse(future)), "GRAPH_VERSION_UNSUPPORTED");
+    }
+
+    #[test]
+    fn revision_must_equal_receipt_count() {
+        for mismatched in [
+            state(&["a", "b"], vec![receipt("a", "k1")], 5, JoinStatus::Pending),
+            state(&["a", "b"], vec![receipt("a", "k1")], 0, JoinStatus::Pending),
+            state(&["a", "b"], vec![], 1, JoinStatus::Pending),
+            state(
+                &["a", "b", "c"],
+                vec![receipt("a", "k1"), receipt("b", "k2")],
+                3,
+                JoinStatus::Pending,
+            ),
+        ] {
+            assert_eq!(code(mismatched.resume()), "GRAPH_JOIN_STATE_INVALID");
+        }
+        let forged = state(&["a", "b"], vec![receipt("a", "k1")], 5, JoinStatus::Pending);
+        assert_eq!(
+            code(forged.receive(5, &scope(), "b", "k2")),
+            "GRAPH_JOIN_STATE_INVALID"
+        );
+        let json = r#"{"version":1,"scope":{"tenantId":"tenant-1","runId":"run-1","nodeId":"join-1","iteration":0},"expected":["a","b"],"receipts":[{"branch":"a","key":"k1"}],"revision":5,"status":"pending"}"#;
+        assert!(serde_json::from_str::<JoinState>(json).is_err());
+        assert_eq!(code(JoinState::parse(json)), "GRAPH_JOIN_STATE_INVALID");
+        let matched = state(&["a", "b"], vec![receipt("a", "k1")], 1, JoinStatus::Pending);
+        assert_eq!(matched.resume().unwrap(), matched);
     }
 }
