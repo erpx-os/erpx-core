@@ -67,6 +67,45 @@ fn safe(value: i128) -> Result<i64, BusinessError> {
     Ok(value as i64)
 }
 
+pub(crate) fn invalid_number() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "INVALID_TARGET_NUMBER",
+        "The Billing target number is not a safe integer.",
+    )
+}
+
+pub(crate) fn number(value: &str) -> Result<i64, BusinessError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(invalid_number());
+    }
+    let parsed = trimmed.parse::<f64>().map_err(|_| invalid_number())?;
+    if !parsed.is_finite()
+        || parsed.fract() != 0.0
+        || parsed < 0.0
+        || parsed >= 9_007_199_254_740_992.0
+    {
+        return Err(invalid_number());
+    }
+    Ok(parsed as i64)
+}
+
+pub(crate) fn number_i64(value: i64) -> Result<i64, BusinessError> {
+    if !(0..=MAX_SAFE_INTEGER as i64).contains(&value) {
+        return Err(invalid_number());
+    }
+    Ok(value)
+}
+
+pub(crate) fn big(value: &str) -> Result<i128, BusinessError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(invalid_number());
+    }
+    trimmed.parse::<i128>().map_err(|_| invalid_number())
+}
+
 pub fn round_satang(numerator: i128, denominator: i128) -> Result<i64, BusinessError> {
     if numerator < 0 || denominator <= 0 {
         return Err(error("INVALID_TARGET_RATE"));
@@ -173,14 +212,16 @@ pub fn rate_target_storage(
         return Err(error("INVALID_SEAT_TIME"));
     }
     let window = target_service_window(month, started_at)?;
+    let allowance = if price.storage_allowance_mode == "per_paid_seat_time" {
+        paid_seat_milliseconds
+    } else if price.storage_allowance_mode == "holding_flat" {
+        i128::from(window.end - window.exact_start)
+    } else {
+        return Err(error("INVALID_STORAGE_MODE"));
+    };
     let included = checked(
-        integer(price.included_original_bytes, "INVALID_INCLUDED_STORAGE")?.checked_mul(
-            if price.storage_allowance_mode == "per_paid_seat_time" {
-                paid_seat_milliseconds
-            } else {
-                i128::from(window.end - window.exact_start)
-            },
-        ),
+        integer(price.included_original_bytes, "INVALID_INCLUDED_STORAGE")?
+            .checked_mul(allowance),
     )?;
     let excess = (original_byte_milliseconds - included).max(0);
     let (month_start, month_end) = month_bounds(month)?;
@@ -453,5 +494,77 @@ mod tests {
         let error = round_satang(i64::MAX as i128, 1).unwrap_err();
         assert_eq!(error.kind, FailureKind::Unavailable);
         assert_eq!(error.code, "TARGET_CHARGE_OUT_OF_RANGE");
+    }
+
+    #[test]
+    fn unknown_storage_mode_fails_closed_and_real_zero_tariffs_rate_zero() {
+        let mut unknown_mode = price();
+        unknown_mode.storage_allowance_mode = "mystery".into();
+        let error = rate_target_storage(
+            &unknown_mode,
+            "2026-10",
+            1_791_000_000_000,
+            155_520_000_000_000_000_000,
+            2_592_000_000,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "INVALID_STORAGE_MODE");
+        let mut zero = price();
+        zero.base_monthly_satang = 0;
+        zero.storage_satang_per_gb_month = 0;
+        zero.seat_monthly_satang = Some(0);
+        zero.ai_markup_percent = 0;
+        assert_eq!(
+            rate_target_base(&zero, "2026-10", 1_791_000_000_000).unwrap(),
+            0
+        );
+        assert_eq!(
+            rate_target_storage(
+                &zero,
+                "2026-10",
+                1_791_000_000_000,
+                155_520_000_000_000_000_000,
+                2_592_000_000,
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(rate_target_ai(&zero, 1_000).unwrap(), 1_000);
+        assert_eq!(rate_target_ai(&zero, 0).unwrap(), 0);
+        let seats = rate_target_seats(
+            &zero,
+            "2026-10",
+            1_791_000_000_000,
+            &[vec![(1_790_956_800_000, 1_791_216_000_000)]],
+        )
+        .unwrap();
+        assert_eq!(seats.active_seat_milliseconds, 216_000_000);
+        assert_eq!(seats.amount_satang, 0);
+        let mut missing_fee = price();
+        missing_fee.seat_monthly_satang = None;
+        let error = rate_target_seats(
+            &missing_fee,
+            "2026-10",
+            1_791_000_000_000,
+            &[vec![(1_790_956_800_000, 1_791_216_000_000)]],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "SEAT_PRICE_UNDEFINED");
+    }
+
+    #[test]
+    fn cost_input_missing_is_not_zero_and_true_zero_is_zero() {
+        for value in ["", "   "] {
+            let error = number(value).unwrap_err();
+            assert_eq!(error.kind, FailureKind::Unavailable);
+            assert_eq!(error.code, "INVALID_TARGET_NUMBER");
+            assert_eq!(big(value).unwrap_err().code, "INVALID_TARGET_NUMBER");
+        }
+        assert_eq!(number("0").unwrap(), 0);
+        assert_eq!(number(" 0 ").unwrap(), 0);
+        assert_eq!(big("0").unwrap(), 0);
+        assert_eq!(number_i64(0).unwrap(), 0);
+        assert!(number_i64(-1).is_err());
     }
 }

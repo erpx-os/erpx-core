@@ -6,8 +6,9 @@
 //! branch. It is read-only and never approves, invoices, charges or grants an
 //! entitlement.
 use crate::domain::target_pricing::{
-    MAX_SAFE_INTEGER, TargetPrice, month_bounds, rate_target_ai, rate_target_base,
-    rate_target_seats, rate_target_storage, target_service_window, union_seat_intervals,
+    MAX_SAFE_INTEGER, TargetPrice, big, invalid_number, month_bounds, number, number_i64,
+    rate_target_ai, rate_target_base, rate_target_seats, rate_target_storage,
+    target_service_window, union_seat_intervals,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
@@ -20,47 +21,6 @@ pub fn source_invalid() -> BusinessError {
         "BILLING_TARGET_SOURCE_INVALID",
         "The Billing target source is invalid.",
     )
-}
-
-fn invalid_number() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "INVALID_TARGET_NUMBER",
-        "The Billing target number is not a safe integer.",
-    )
-}
-
-fn number(value: &str) -> Result<i64, BusinessError> {
-    let trimmed = value.trim();
-    let parsed = if trimmed.is_empty() {
-        0.0
-    } else {
-        trimmed.parse::<f64>().map_err(|_| invalid_number())?
-    };
-    if !parsed.is_finite()
-        || parsed.fract() != 0.0
-        || parsed < 0.0
-        || parsed >= 9_007_199_254_740_992.0
-    {
-        return Err(invalid_number());
-    }
-    Ok(parsed as i64)
-}
-
-fn number_i64(value: i64) -> Result<i64, BusinessError> {
-    if !(0..=MAX_SAFE_INTEGER as i64).contains(&value) {
-        return Err(invalid_number());
-    }
-    Ok(value)
-}
-
-/// `BigInt(value)` for decimal text. Empty text is zero in ECMAScript.
-fn big(value: &str) -> Result<i128, BusinessError> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Ok(0);
-    }
-    trimmed.parse::<i128>().map_err(|_| invalid_number())
 }
 
 fn safe_sum(values: impl IntoIterator<Item = i128>) -> Result<i64, BusinessError> {
@@ -1031,7 +991,10 @@ pub fn calculate_target_period(
         view.approval.blockers = missing;
         return Ok(view);
     };
-    if price.seat_terms_status != "defined" {
+    if price.seat_terms_status != "defined"
+        || price.included_seats != Some(0)
+        || price.seat_monthly_satang.is_none()
+    {
         missing_once(&mut missing, "seat_terms_pending");
     }
     if !price.rating_enabled {
@@ -2109,5 +2072,103 @@ process.stdout.write(JSON.stringify(outputs));"#;
         let error = calculate_target_period("h001", "2026-10", end, &source).unwrap_err();
         assert_eq!(error.kind, FailureKind::Unavailable);
         assert_eq!(error.code, "INVALID_TARGET_NUMBER");
+    }
+
+    #[test]
+    fn empty_numeric_text_is_missing_not_zero() {
+        for value in ["", "   "] {
+            let error = number(value).unwrap_err();
+            assert_eq!(error.kind, FailureKind::Unavailable);
+            assert_eq!(error.code, "INVALID_TARGET_NUMBER");
+            assert_eq!(big(value).unwrap_err().code, "INVALID_TARGET_NUMBER");
+        }
+        assert_eq!(number("0").unwrap(), 0);
+        assert_eq!(number(" 0 ").unwrap(), 0);
+        assert_eq!(big("0").unwrap(), 0);
+    }
+
+    #[test]
+    fn missing_pricing_revision_values_fail_closed() {
+        let (_, end) = month_bounds("2026-10").unwrap();
+        let mut mutations: Vec<TargetPeriodSource> = Vec::new();
+        let mut source = ready_source();
+        source.assigned_price.as_mut().unwrap().base_monthly_satang = "".into();
+        mutations.push(source);
+        let mut source = ready_source();
+        source.assigned_price.as_mut().unwrap().included_original_bytes = " ".into();
+        mutations.push(source);
+        let mut source = ready_source();
+        source.assigned_price.as_mut().unwrap().storage_satang_per_gb_month = "".into();
+        mutations.push(source);
+        let mut source = ready_source();
+        source.assigned_price.as_mut().unwrap().seat_monthly_satang = Some("".into());
+        mutations.push(source);
+        for source in &mutations {
+            let error = calculate_target_period("h001", "2026-10", end, source).unwrap_err();
+            assert_eq!(error.kind, FailureKind::Unavailable);
+            assert_eq!(error.code, "INVALID_TARGET_NUMBER");
+        }
+        let mut source = ready_source();
+        source.provider_costs[0].provider_cost_satang = "".into();
+        let view = calculate(&source);
+        assert_eq!(ai_line(&view, &ai_key()).amount_satang, None);
+        assert!(view
+            .completeness
+            .missing
+            .contains(&format!("provider_cost_missing:{}", ai_key())));
+        assert_eq!(view.total_satang, None);
+    }
+
+    #[test]
+    fn real_zero_pricing_revision_rates_zero_not_missing() {
+        let mut source = ready_source();
+        let price = source.assigned_price.as_mut().unwrap();
+        price.base_monthly_satang = "0".into();
+        price.storage_satang_per_gb_month = "0".into();
+        price.seat_monthly_satang = Some("0".into());
+        for meter in [&mut source.rating_meters[0], &mut source.measured_meters[0].meter] {
+            meter.verified_cost_satang = Some("0".into());
+        }
+        source.provider_costs[0].provider_cost_satang = "0".into();
+        source.provider_costs[0].original_minor = "0".into();
+        source.provider_statements[0].provider_total_minor = "0".into();
+        source.provider_statements[0].reconciled_total_minor = "0".into();
+        let view = calculate(&source);
+        assert!(view.completeness.ready);
+        assert_eq!(view.lines[0].amount_satang, Some(0));
+        assert_eq!(view.lines[1].amount_satang, Some(0));
+        assert_eq!(view.lines[2].amount_satang, Some(0));
+        let line = ai_line(&view, &ai_key());
+        assert_eq!(line.amount_satang, Some(0));
+        assert_eq!(line.verified_provider_cost_satang, Some(0));
+        assert_eq!(line.reconciliation_status, "verified");
+        assert_eq!(view.total_satang, Some(5_000));
+    }
+
+    #[test]
+    fn defined_seat_terms_with_incomplete_shape_hold_the_period() {
+        let mut included = ready_source();
+        included.assigned_price.as_mut().unwrap().included_seats = Some(5);
+        let view = calculate(&included);
+        assert_eq!(view.state, "held");
+        assert!(!view.completeness.ready);
+        assert!(view
+            .completeness
+            .missing
+            .contains(&"seat_terms_pending".to_string()));
+        assert_eq!(view.total_satang, None);
+        assert_eq!(view.lines[2].amount_satang, None);
+        assert_eq!(view.lines[1].amount_satang, None);
+        let mut missing_fee = ready_source();
+        missing_fee.assigned_price.as_mut().unwrap().seat_monthly_satang = None;
+        let view = calculate(&missing_fee);
+        assert_eq!(view.state, "held");
+        assert!(view
+            .completeness
+            .missing
+            .contains(&"seat_terms_pending".to_string()));
+        assert_eq!(view.total_satang, None);
+        assert_eq!(view.lines[2].amount_satang, None);
+        assert_eq!(view.lines[1].amount_satang, None);
     }
 }
