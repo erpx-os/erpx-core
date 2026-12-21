@@ -11331,6 +11331,7 @@ fn WorkRecordBody(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -
             style { "{CSS}" }
             {head("Work", &holding_slug)}
             section { class: "ast-card", aria_label: "Work record",
+                h2 { class: "ast-h2", "Work {id}" }
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
                     View::Fail(error) => {
@@ -11763,6 +11764,7 @@ fn PlanRecordBody(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) -
             style { "{CSS}" }
             {head("Preventive plan", &holding_slug)}
             section { class: "ast-card", aria_label: "Preventive plan record",
+                h2 { class: "ast-h2", "Plan {id}" }
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "ast-muted", "Loading…" } },
                     View::Fail(error) => {
