@@ -599,6 +599,67 @@ impl PairReceiptOutcome {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairSyncOutcome {
+    Synced,
+    Skipped,
+    Failed,
+    NotAttempted,
+}
+
+impl PairSyncOutcome {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Synced => "synced",
+            Self::Skipped => "skipped",
+            Self::Failed => "failed",
+            Self::NotAttempted => "not_attempted",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "synced" => Some(Self::Synced),
+            "skipped" => Some(Self::Skipped),
+            "failed" => Some(Self::Failed),
+            "not_attempted" => Some(Self::NotAttempted),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairInboxSync {
+    pub outcome: PairSyncOutcome,
+    pub code: String,
+    pub case_opened: bool,
+    pub command_id: String,
+}
+
+impl PairInboxSync {
+    pub fn synced(command_id: &str, case_opened: bool) -> Self {
+        Self {
+            outcome: PairSyncOutcome::Synced,
+            code: "PAIR_INBOX_SYNCED".to_owned(),
+            case_opened,
+            command_id: command_id.to_owned(),
+        }
+    }
+
+    pub fn not_attempted(command_id: &str) -> Self {
+        Self {
+            outcome: PairSyncOutcome::NotAttempted,
+            code: "PAIR_INBOX_SYNC_NOT_ATTEMPTED".to_owned(),
+            case_opened: false,
+            command_id: command_id.to_owned(),
+        }
+    }
+
+    pub fn is_synced(&self) -> bool {
+        self.outcome == PairSyncOutcome::Synced
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomChargeReceipt {
     pub command_id: String,
@@ -617,6 +678,8 @@ pub struct RoomChargeSubmitReply {
     pub command_id: String,
     pub status: PairCommandStatus,
     pub payload_hash: String,
+    pub held: Option<String>,
+    pub inbox_sync: PairInboxSync,
     pub receipt: Option<RoomChargeReceipt>,
 }
 
@@ -629,6 +692,12 @@ impl RoomChargeSubmitReply {
                 | PairCommandStatus::Confirmed
                 | PairCommandStatus::Conflicted
         )
+    }
+
+    pub fn fully_confirmed(&self) -> bool {
+        self.status == PairCommandStatus::Confirmed
+            && self.held.is_none()
+            && self.inbox_sync.is_synced()
     }
 }
 
@@ -651,6 +720,8 @@ pub struct PairStatus {
     pub status: PairCommandStatus,
     pub payload_hash: String,
     pub checked_at: i64,
+    pub held: Option<String>,
+    pub inbox_sync: PairInboxSync,
     pub receipt: Option<PairStatusReceipt>,
 }
 
@@ -663,6 +734,12 @@ impl PairStatus {
                 | PairCommandStatus::Confirmed
                 | PairCommandStatus::Conflicted
         )
+    }
+
+    pub fn fully_confirmed(&self) -> bool {
+        self.status == PairCommandStatus::Confirmed
+            && self.held.is_none()
+            && self.inbox_sync.is_synced()
     }
 }
 
@@ -2223,6 +2300,35 @@ fn pair_terminal(status: PairCommandStatus) -> bool {
     )
 }
 
+fn pair_held_of(root: &Value) -> Option<Option<String>> {
+    match root.get("held") {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(text)) if !text.is_empty() => Some(Some(text.clone())),
+        _ => None,
+    }
+}
+
+fn pair_inbox_sync_of(root: &Value, command_id: &str) -> Option<PairInboxSync> {
+    match root.get("inboxSync") {
+        None | Some(Value::Null) => Some(PairInboxSync::not_attempted(command_id)),
+        Some(row) => {
+            let outcome = PairSyncOutcome::parse(&text_of(row, &["outcome"]))?;
+            let code = req_text(row, "code").filter(|value| !value.is_empty())?;
+            let case_opened = row.get("caseOpened")?.as_bool()?;
+            let found = req_text(row, "commandId").filter(|value| !value.is_empty())?;
+            if found != command_id {
+                return None;
+            }
+            Some(PairInboxSync {
+                outcome,
+                code,
+                case_opened,
+                command_id: found,
+            })
+        }
+    }
+}
+
 fn room_charge_receipt_of(
     row: &Value,
     request: &RoomChargeSubmit,
@@ -2279,6 +2385,8 @@ fn room_charge_submit_of(
     if command_id != request.command_id {
         return Err(bad());
     }
+    let held = pair_held_of(&root).ok_or_else(bad)?;
+    let inbox_sync = pair_inbox_sync_of(&root, &request.command_id).ok_or_else(bad)?;
     let receipt = match root.get("receipt") {
         Some(Value::Null) | None => None,
         Some(row) => Some(room_charge_receipt_of(row, request, &payload_hash).ok_or_else(bad)?),
@@ -2294,6 +2402,8 @@ fn room_charge_submit_of(
         command_id,
         status,
         payload_hash,
+        held,
+        inbox_sync,
         receipt,
     })
 }
@@ -2352,13 +2462,16 @@ fn pair_status_of(body: &str, pair_id: &str, command_id: &str) -> Result<PairSta
     if found_command != command_id || found_pair != pair_id {
         return Err(bad());
     }
+    let held = pair_held_of(&root).ok_or_else(bad)?;
+    let inbox_sync = pair_inbox_sync_of(&root, command_id).ok_or_else(bad)?;
     let receipt = match root.get("receipt") {
         Some(Value::Null) | None => None,
         Some(row) => Some(pair_status_receipt_of(row).ok_or_else(bad)?),
     };
-    if receipt
-        .as_ref()
-        .is_some_and(|receipt| receipt.outcome.status() != status)
+    if pair_terminal(status) != receipt.is_some()
+        || receipt
+            .as_ref()
+            .is_some_and(|receipt| receipt.outcome.status() != status)
     {
         return Err(bad());
     }
@@ -2372,6 +2485,8 @@ fn pair_status_of(body: &str, pair_id: &str, command_id: &str) -> Result<PairSta
         status,
         payload_hash,
         checked_at,
+        held,
+        inbox_sync,
         receipt,
     })
 }
@@ -7264,14 +7379,14 @@ mod tests {
 
     fn submit_ok_body() -> String {
         format!(
-            r#"{{"command_id":"cmd-1","status":"confirmed","payload_hash":"{h}","receipt":{{"command_id":"cmd-1","pair_id":"pair-1","package_id":"pos","kind":"charge_to_room","payload_hash":"{h}","outcome":"confirmed","reason":null,"recorded_at":100,"checked_at":100}}}}"#,
+            r#"{{"command_id":"cmd-1","status":"confirmed","payload_hash":"{h}","held":null,"inboxSync":{{"outcome":"synced","code":"PAIR_INBOX_SYNCED","caseOpened":false,"commandId":"cmd-1"}},"receipt":{{"command_id":"cmd-1","pair_id":"pair-1","package_id":"pos","kind":"charge_to_room","payload_hash":"{h}","outcome":"confirmed","reason":null,"recorded_at":100,"checked_at":100}}}}"#,
             h = pair_hash()
         )
     }
 
     fn status_ok_body() -> String {
         format!(
-            r#"{{"commandId":"cmd-1","pairId":"pair-1","companyId":"company-1","branchId":"branch-9","holdingId":"holding-1","userId":"user-1","status":"confirmed","payloadHash":"{h}","checkedAt":120,"receipt":{{"outcome":"confirmed","reason":"posted","recordedAt":100,"checkedAt":120}}}}"#,
+            r#"{{"commandId":"cmd-1","pairId":"pair-1","companyId":"company-1","branchId":"branch-9","holdingId":"holding-1","userId":"user-1","status":"confirmed","payloadHash":"{h}","checkedAt":120,"held":null,"inboxSync":{{"outcome":"synced","code":"PAIR_INBOX_SYNCED","caseOpened":false,"commandId":"cmd-1"}},"receipt":{{"outcome":"confirmed","reason":"posted","recordedAt":100,"checkedAt":120}}}}"#,
             h = pair_hash()
         )
     }
@@ -7309,6 +7424,18 @@ mod tests {
             Some(PairCommandStatus::Conflicted)
         );
         assert_eq!(PairReceiptOutcome::parse("awaiting_outcome"), None);
+        let syncs = [
+            (PairSyncOutcome::Synced, "synced"),
+            (PairSyncOutcome::Skipped, "skipped"),
+            (PairSyncOutcome::Failed, "failed"),
+            (PairSyncOutcome::NotAttempted, "not_attempted"),
+        ];
+        for (outcome, text) in syncs {
+            assert_eq!(outcome.as_str(), text);
+            assert_eq!(PairSyncOutcome::parse(text), Some(outcome));
+        }
+        assert_eq!(PairSyncOutcome::parse("done"), None);
+        assert_eq!(PairSyncOutcome::parse(""), None);
     }
 
     #[test]
@@ -7317,7 +7444,11 @@ mod tests {
         let reply = run(port.submit_room_charge(&room_submit())).expect("confirmed reply");
         assert_eq!(reply.command_id, "cmd-1");
         assert_eq!(reply.status, PairCommandStatus::Confirmed);
+        assert_eq!(reply.held, None);
         assert!(reply.terminal());
+        assert!(reply.fully_confirmed());
+        assert_eq!(reply.inbox_sync.outcome, PairSyncOutcome::Synced);
+        assert_eq!(reply.inbox_sync.command_id, "cmd-1");
         assert_eq!(reply.payload_hash, pair_hash());
         let receipt = reply.receipt.expect("receipt");
         assert_eq!(receipt.pair_id, "pair-1");
@@ -7373,6 +7504,69 @@ mod tests {
         assert!(!object.contains_key("company_id"));
         assert!(!object.contains_key("purpose"));
         assert!(!object.contains_key("payload_hash"));
+    }
+
+    #[test]
+    fn submit_held_reply_parses_and_posts_once() {
+        let body = format!(
+            r#"{{"command_id":"cmd-1","status":"confirmed","payload_hash":"{h}","held":"PAIR_APP_GRANT_REVOKED","receipt":{{"command_id":"cmd-1","pair_id":"pair-1","package_id":"pos","kind":"charge_to_room","payload_hash":"{h}","outcome":"confirmed","reason":null,"recorded_at":100,"checked_at":100}}}}"#,
+            h = pair_hash()
+        );
+        let port = pair_port(PairRec::new(200, "", 200, &body));
+        let reply = run(port.submit_room_charge(&room_submit())).expect("held reply");
+        assert_eq!(reply.status, PairCommandStatus::Confirmed);
+        assert_eq!(reply.held.as_deref(), Some("PAIR_APP_GRANT_REVOKED"));
+        assert!(!reply.fully_confirmed());
+        assert!(reply.receipt.is_some());
+        assert_eq!(port.transport.posts().len(), 1);
+        assert!(port.transport.gets().is_empty());
+    }
+
+    #[test]
+    fn submit_inbox_failed_parses_without_full_confirmation() {
+        let body = format!(
+            r#"{{"command_id":"cmd-1","status":"confirmed","payload_hash":"{h}","held":null,"inboxSync":{{"outcome":"failed","code":"PAIR_OUTCOME_CASE_CONFLICT","caseOpened":false,"commandId":"cmd-1"}},"receipt":{{"command_id":"cmd-1","pair_id":"pair-1","package_id":"pos","kind":"charge_to_room","payload_hash":"{h}","outcome":"confirmed","reason":null,"recorded_at":100,"checked_at":100}}}}"#,
+            h = pair_hash()
+        );
+        let port = pair_port(PairRec::new(200, "", 200, &body));
+        let reply = run(port.submit_room_charge(&room_submit())).expect("inbox failed reply");
+        assert_eq!(reply.status, PairCommandStatus::Confirmed);
+        assert_eq!(reply.held, None);
+        assert_eq!(reply.inbox_sync.outcome, PairSyncOutcome::Failed);
+        assert_eq!(reply.inbox_sync.code, "PAIR_OUTCOME_CASE_CONFLICT");
+        assert_eq!(reply.inbox_sync.command_id, "cmd-1");
+        assert!(reply.terminal());
+        assert!(!reply.fully_confirmed());
+        assert_eq!(port.transport.posts().len(), 1);
+        assert!(port.transport.gets().is_empty());
+    }
+
+    #[test]
+    fn submit_missing_inbox_sync_is_pending_not_success() {
+        let body = format!(
+            r#"{{"command_id":"cmd-1","status":"confirmed","payload_hash":"{h}","held":null,"receipt":{{"command_id":"cmd-1","pair_id":"pair-1","package_id":"pos","kind":"charge_to_room","payload_hash":"{h}","outcome":"confirmed","reason":null,"recorded_at":100,"checked_at":100}}}}"#,
+            h = pair_hash()
+        );
+        let port = pair_port(PairRec::new(200, "", 200, &body));
+        let reply = run(port.submit_room_charge(&room_submit())).expect("missing inbox reply");
+        assert_eq!(reply.inbox_sync.outcome, PairSyncOutcome::NotAttempted);
+        assert_eq!(reply.inbox_sync.command_id, "cmd-1");
+        assert!(!reply.fully_confirmed());
+        assert_eq!(port.transport.posts().len(), 1);
+    }
+
+    #[test]
+    fn submit_null_held_parses_as_none() {
+        let body = format!(
+            r#"{{"command_id":"cmd-1","status":"awaiting_outcome","payload_hash":"{}","held":null,"receipt":null}}"#,
+            pair_hash()
+        );
+        let port = pair_port(PairRec::new(200, "", 200, &body));
+        let reply = run(port.submit_room_charge(&room_submit())).expect("null held reply");
+        assert_eq!(reply.status, PairCommandStatus::AwaitingOutcome);
+        assert_eq!(reply.held, None);
+        assert_eq!(port.transport.posts().len(), 1);
+        assert!(port.transport.gets().is_empty());
     }
 
     #[test]
@@ -7547,6 +7741,18 @@ mod tests {
             format!(
                 r#"{{"command_id":"cmd-1","status":"confirmed","payload_hash":"{hash}","receipt":{{"command_id":"cmd-1","pair_id":"pair-1","package_id":"pos","kind":"charge_to_room","payload_hash":"{hash}","outcome":"denied","reason":null,"recorded_at":100,"checked_at":100}}}}"#
             ),
+            format!(
+                r#"{{"command_id":"cmd-1","status":"awaiting_outcome","payload_hash":"{hash}","held":7,"receipt":null}}"#
+            ),
+            format!(
+                r#"{{"command_id":"cmd-1","status":"awaiting_outcome","payload_hash":"{hash}","held":"","receipt":null}}"#
+            ),
+            format!(
+                r#"{{"command_id":"cmd-1","status":"confirmed","payload_hash":"{hash}","held":null,"inboxSync":{{"outcome":"synced","code":"PAIR_INBOX_SYNCED","caseOpened":false,"commandId":"cmd-9"}},"receipt":{{"command_id":"cmd-1","pair_id":"pair-1","package_id":"pos","kind":"charge_to_room","payload_hash":"{hash}","outcome":"confirmed","reason":null,"recorded_at":100,"checked_at":100}}}}"#
+            ),
+            format!(
+                r#"{{"command_id":"cmd-1","status":"confirmed","payload_hash":"{hash}","held":null,"inboxSync":{{"outcome":"done","code":"PAIR_INBOX_SYNCED","caseOpened":false,"commandId":"cmd-1"}},"receipt":{{"command_id":"cmd-1","pair_id":"pair-1","package_id":"pos","kind":"charge_to_room","payload_hash":"{hash}","outcome":"confirmed","reason":null,"recorded_at":100,"checked_at":100}}}}"#
+            ),
             "{}".to_owned(),
         ];
         for body in cases {
@@ -7572,6 +7778,10 @@ mod tests {
         assert_eq!(status.user_id, "user-1");
         assert_eq!(status.status, PairCommandStatus::Confirmed);
         assert!(status.terminal());
+        assert!(status.fully_confirmed());
+        assert_eq!(status.held, None);
+        assert_eq!(status.inbox_sync.outcome, PairSyncOutcome::Synced);
+        assert_eq!(status.inbox_sync.command_id, "cmd-1");
         assert_eq!(status.payload_hash, pair_hash());
         assert_eq!(status.checked_at, 120);
         let receipt = status.receipt.expect("status receipt");
@@ -7586,6 +7796,41 @@ mod tests {
             gets[0].1,
             "http://pos.test/api/v1/pos/pair-commands/pair-1/cmd-1/status"
         );
+    }
+
+    #[test]
+    fn status_held_confirmed_parses_without_full_confirmation() {
+        let body = format!(
+            r#"{{"commandId":"cmd-1","pairId":"pair-1","companyId":"company-1","branchId":"branch-9","holdingId":"holding-1","userId":"user-1","status":"confirmed","payloadHash":"{h}","checkedAt":120,"held":"FIELD_SHARING_POLICY_EXPIRED","inboxSync":{{"outcome":"synced","code":"PAIR_INBOX_SYNCED","caseOpened":true,"commandId":"cmd-1"}},"receipt":{{"outcome":"confirmed","reason":null,"recordedAt":100,"checkedAt":120}}}}"#,
+            h = pair_hash()
+        );
+        let port = pair_port(PairRec::new(200, &body, 200, ""));
+        let status = run(port.pair_status("pair-1", "cmd-1")).expect("held status");
+        assert_eq!(status.status, PairCommandStatus::Confirmed);
+        assert_eq!(status.held.as_deref(), Some("FIELD_SHARING_POLICY_EXPIRED"));
+        assert_eq!(status.inbox_sync.outcome, PairSyncOutcome::Synced);
+        assert!(status.inbox_sync.case_opened);
+        assert!(status.terminal());
+        assert!(!status.fully_confirmed());
+        assert_eq!(port.transport.gets().len(), 1);
+        assert!(port.transport.posts().is_empty());
+    }
+
+    #[test]
+    fn status_inbox_pending_parses_without_full_confirmation() {
+        let body = format!(
+            r#"{{"commandId":"cmd-1","pairId":"pair-1","companyId":"company-1","branchId":"branch-9","holdingId":"holding-1","userId":"user-1","status":"confirmed","payloadHash":"{h}","checkedAt":120,"held":null,"inboxSync":{{"outcome":"skipped","code":"PAIR_INBOX_SYNC_SKIPPED_NO_CALLER_BINDING","caseOpened":false,"commandId":"cmd-1"}},"receipt":{{"outcome":"confirmed","reason":null,"recordedAt":100,"checkedAt":120}}}}"#,
+            h = pair_hash()
+        );
+        let port = pair_port(PairRec::new(200, &body, 200, ""));
+        let status = run(port.pair_status("pair-1", "cmd-1")).expect("pending inbox status");
+        assert_eq!(status.held, None);
+        assert_eq!(status.inbox_sync.outcome, PairSyncOutcome::Skipped);
+        assert_eq!(status.inbox_sync.command_id, "cmd-1");
+        assert!(status.terminal());
+        assert!(!status.fully_confirmed());
+        assert_eq!(port.transport.gets().len(), 1);
+        assert!(port.transport.posts().is_empty());
     }
 
     #[test]
@@ -7620,6 +7865,24 @@ mod tests {
             ),
             r#"{"commandId":"cmd-1","pairId":"pair-1","companyId":"company-1","branchId":"branch-9","holdingId":"holding-1","userId":"user-1","status":"awaiting_outcome","payloadHash":"short","checkedAt":90,"receipt":null}"#
                 .to_owned(),
+            format!(
+                r#"{{"commandId":"cmd-1","pairId":"pair-1","companyId":"company-1","branchId":"branch-9","holdingId":"holding-1","userId":"user-1","status":"confirmed","payloadHash":"{hash}","checkedAt":90,"receipt":null}}"#
+            ),
+            format!(
+                r#"{{"commandId":"cmd-1","pairId":"pair-1","companyId":"company-1","branchId":"branch-9","holdingId":"holding-1","userId":"user-1","status":"denied","payloadHash":"{hash}","checkedAt":90,"receipt":null}}"#
+            ),
+            format!(
+                r#"{{"commandId":"cmd-1","pairId":"pair-1","companyId":"company-1","branchId":"branch-9","holdingId":"holding-1","userId":"user-1","status":"awaiting_outcome","payloadHash":"{hash}","checkedAt":90,"receipt":{{"outcome":"confirmed","reason":null,"recordedAt":100,"checkedAt":100}}}}"#
+            ),
+            format!(
+                r#"{{"commandId":"cmd-1","pairId":"pair-1","companyId":"company-1","branchId":"branch-9","holdingId":"holding-1","userId":"user-1","status":"awaiting_outcome","payloadHash":"{hash}","checkedAt":90,"held":7,"receipt":null}}"#
+            ),
+            format!(
+                r#"{{"commandId":"cmd-1","pairId":"pair-1","companyId":"company-1","branchId":"branch-9","holdingId":"holding-1","userId":"user-1","status":"awaiting_outcome","payloadHash":"{hash}","checkedAt":90,"held":"","receipt":null}}"#
+            ),
+            format!(
+                r#"{{"commandId":"cmd-1","pairId":"pair-1","companyId":"company-1","branchId":"branch-9","holdingId":"holding-1","userId":"user-1","status":"awaiting_outcome","payloadHash":"{hash}","checkedAt":90,"inboxSync":{{"outcome":"synced","code":"PAIR_INBOX_SYNCED","caseOpened":false,"commandId":"cmd-9"}},"receipt":null}}"#
+            ),
             "{}".to_owned(),
         ];
         for body in cases {

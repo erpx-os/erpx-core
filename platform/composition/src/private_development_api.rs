@@ -7613,6 +7613,7 @@ async fn pos_room_charge_submit(
                 "command_id": outcome.command_id,
                 "status": outcome.status.as_str(),
                 "payload_hash": outcome.payload_hash,
+                "held": outcome.held,
                 "inboxSync": serde_json::json!({
                     "outcome": inbox.outcome_str(),
                     "code": inbox.code(),

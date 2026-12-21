@@ -6,9 +6,11 @@ use erpx_client::wire::command_key;
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_pos_product_ui::port::{
     CashMovement, CatalogEdit, CatalogItem, DayBlocker, DayClose, DayClosePage, DayReport,
-    DayTotals, Fut, HttpPosPort, KitchenItem, KitchenPage, Line, OpsPage, Pay, PosError, PosPort,
-    Refund, Register, Sale, SalePage, ServicePolicy, SettingsPage, SettingsRegister, SettingsSave,
-    Shift, ShiftPage, Ticket, SETTINGS_ACCOUNT_KEYS,
+    DayTotals, Fut, HttpPosPort, KitchenItem, KitchenPage, Line, OpsPage, PairCommandStatus,
+    PairInboxSync, PairReceiptOutcome, PairStatus, PairStatusReceipt, Pay, PosError, PosPort,
+    Refund, Register,
+    Sale, SalePage, ServicePolicy, SettingsPage, SettingsRegister, SettingsSave, Shift, ShiftPage,
+    Ticket, SETTINGS_ACCOUNT_KEYS,
 };
 use erpx_pos_product_ui::screens::{
     add_landed, add_line_ready, add_product_ok, blockers, cash_amount_ok, cash_count_ok,
@@ -31,6 +33,7 @@ use erpx_pos_product_ui::screens::{
     shift_can_review, shift_done_text, shift_movements, shift_reason_ok, shift_rows,
     bps_from_text, ops_landed, ops_ready, policy_landed, policy_ready, same_profiles,
     schedules_landed, schedules_ok, schedules_ready,
+    room_charge_unknown, room_status_consistent, room_submit_can_send, room_submit_request,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -4909,4 +4912,82 @@ fn ops_helpers_gate_and_land() {
     assert_eq!(settings_done_text("ops"), "Operations settings saved.");
     assert_eq!(settings_done_text("schedules"), "Menu schedules saved.");
     assert_eq!(settings_done_text("policy"), "Service policy saved.");
+}
+
+#[test]
+fn room_charge_generic_status_404_keeps_unknown_and_same_id_lookup() {
+    let request =
+        room_submit_request("cmd-1", "pair-1", "15.00", "prop-1", "stay-1", "acct-1").expect("request");
+    let uncertain_send = PosError::Unavailable(
+        "Room-charge outcome unknown (connection dropped); check pair status before resubmitting."
+            .to_owned(),
+    );
+    assert!(room_charge_unknown(&request, Some(&uncertain_send), None));
+    assert!(!room_submit_can_send(false, true, false, false, true));
+    let rec = Rec::new(
+        404,
+        r#"{"error":{"code":"NOT_FOUND","message":"missing"}}"#,
+    );
+    let port = HttpPosPort::new("http://pos.test", "acme", Vec::new(), rec.clone());
+    let checked = run(port.pair_status("pair-1", "cmd-1"));
+    assert_eq!(checked, Err(PosError::NotFound));
+    assert!(!retryable(&PosError::NotFound));
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://pos.test/api/v1/pos/pair-commands/pair-1/cmd-1/status"
+    );
+    let unknown_after_check = room_charge_unknown(&request, Some(&uncertain_send), None);
+    assert!(unknown_after_check);
+    assert!(!room_submit_can_send(
+        false,
+        unknown_after_check,
+        false,
+        false,
+        true
+    ));
+    assert_eq!(request.command_id, "cmd-1");
+    assert_eq!(request.pair_id, "pair-1");
+    assert_eq!(request.amount_minor, 1500);
+    let bare_terminal = PairStatus {
+        command_id: "cmd-1".to_owned(),
+        pair_id: "pair-1".to_owned(),
+        company_id: "co-1".to_owned(),
+        branch_id: None,
+        holding_id: "hold-1".to_owned(),
+        user_id: "user-1".to_owned(),
+        status: PairCommandStatus::Confirmed,
+        payload_hash: "hash-1".to_owned(),
+        checked_at: 7,
+        held: None,
+        inbox_sync: PairInboxSync::not_attempted("cmd-1"),
+        receipt: None,
+    };
+    assert!(!room_status_consistent(&bare_terminal));
+    assert!(room_charge_unknown(
+        &request,
+        Some(&uncertain_send),
+        Some(&bare_terminal)
+    ));
+    let mut confirmed = bare_terminal.clone();
+    confirmed.receipt = Some(PairStatusReceipt {
+        outcome: PairReceiptOutcome::Confirmed,
+        reason: None,
+        recorded_at: 7,
+        checked_at: 7,
+    });
+    assert!(room_status_consistent(&confirmed));
+    assert!(!confirmed.fully_confirmed());
+    confirmed.inbox_sync = PairInboxSync::synced("cmd-1", false);
+    assert!(confirmed.fully_confirmed());
+    let mut held_status = confirmed.clone();
+    held_status.held = Some("FIELD_SHARING_POLICY_EXPIRED".to_owned());
+    assert!(!held_status.fully_confirmed());
+    assert!(!room_charge_unknown(
+        &request,
+        Some(&uncertain_send),
+        Some(&confirmed)
+    ));
 }

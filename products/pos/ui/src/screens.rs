@@ -7,7 +7,8 @@ use serde_json::Value as JsonValue;
 use crate::port::{
     BankTxn, CashMovement, CatalogEdit, CatalogItem, CustomerHit, DayClose, DayClosePage, DayReport, FlowPerson,
     FlowView, InitialPage, InitialRecord, KitchenItem, KitchenPage, Line, OpsPage, PackageNotice,
-    PairCommandStatus, PairReceiptOutcome, PairStatus, Pay, PendingPage, PosError, PosPort,
+    PairCommandStatus, PairReceiptOutcome, PairStatus, PairStatusReceipt, Pay, PendingPage,
+    PosError, PosPort,
     ProviderConnectionPage, ProviderJob, ReceiptPay, Refund, RoomChargeReview, RoomChargeSubmit,
     RoomChargeSubmitReply, Sale, SalePage, SeatTable, ServicePolicy, SettlementPage, SettlementRow,
     SettingsPage, SettingsRegister, SettingsSave, Shift, ShiftPage, StartupPage, Ticket,
@@ -9614,13 +9615,23 @@ pub fn room_status_matches(status: &PairStatus, request: &RoomChargeSubmit) -> b
     status.pair_id == request.pair_id && status.command_id == request.command_id
 }
 
+pub fn room_status_consistent(status: &PairStatus) -> bool {
+    status.terminal() == status.receipt.is_some()
+        && status
+            .receipt
+            .as_ref()
+            .is_none_or(|receipt| receipt.outcome.status() == status.status)
+}
+
 pub fn room_charge_unknown(
     request: &RoomChargeSubmit,
     submit_error: Option<&PosError>,
     status: Option<&PairStatus>,
 ) -> bool {
     submit_error.is_some_and(uncertain)
-        && !status.is_some_and(|status| room_status_matches(status, request))
+        && !status.is_some_and(|status| {
+            room_status_matches(status, request) && room_status_consistent(status)
+        })
 }
 
 pub fn room_submit_can_send(busy: bool, unknown: bool, waiting: bool, done: bool, ready: bool) -> bool {
@@ -9642,6 +9653,13 @@ pub fn room_receipt_outcome(outcome: PairReceiptOutcome) -> &'static str {
 
 pub fn room_reply_line(reply: &RoomChargeSubmitReply) -> String {
     let mut line = format!("Status {} · payload {}", reply.status.as_str(), reply.payload_hash);
+    if let Some(held) = &reply.held {
+        line.push_str(&format!(" · held {held}"));
+    }
+    line.push_str(&format!(" · inbox {}", reply.inbox_sync.outcome.as_str()));
+    if !reply.inbox_sync.is_synced() {
+        line.push_str(&format!(" · {}", reply.inbox_sync.code));
+    }
     if let Some(receipt) = &reply.receipt {
         line.push_str(&format!(
             " · receipt {} · recorded {}",
@@ -9657,6 +9675,13 @@ pub fn room_reply_line(reply: &RoomChargeSubmitReply) -> String {
 
 pub fn room_status_line(status: &PairStatus) -> String {
     let mut line = format!("Status {} · payload {}", status.status.as_str(), status.payload_hash);
+    if let Some(held) = &status.held {
+        line.push_str(&format!(" · held {held}"));
+    }
+    line.push_str(&format!(" · inbox {}", status.inbox_sync.outcome.as_str()));
+    if !status.inbox_sync.is_synced() {
+        line.push_str(&format!(" · {}", status.inbox_sync.code));
+    }
     if let Some(receipt) = &status.receipt {
         line.push_str(&format!(
             " · receipt {} · recorded {}",
@@ -9681,6 +9706,61 @@ pub fn room_submit_done_text(status: PairCommandStatus) -> Option<&'static str> 
             Some("This room charge conflicts with the property record. Ask a supervisor before posting anything else.")
         }
         PairCommandStatus::NotYetSent | PairCommandStatus::AwaitingOutcome => None,
+    }
+}
+
+const ROOM_HELD_TEXT: &str = "This room charge is held. Do not treat it as posted. Check the pair status before posting anything else.";
+const ROOM_SYNC_TEXT: &str = "The property system outcome is recorded, but the local record is still syncing. Do not submit this charge again; check the pair status.";
+
+pub fn room_reply_done_text(reply: &RoomChargeSubmitReply) -> Option<&'static str> {
+    if reply.held.is_some() {
+        None
+    } else if reply.status == PairCommandStatus::Confirmed && !reply.inbox_sync.is_synced() {
+        None
+    } else {
+        room_submit_done_text(reply.status)
+    }
+}
+
+pub fn room_reply_held_text(reply: &RoomChargeSubmitReply) -> Option<&'static str> {
+    if reply.held.is_some() {
+        Some(ROOM_HELD_TEXT)
+    } else {
+        None
+    }
+}
+
+pub fn room_reply_sync_text(reply: &RoomChargeSubmitReply) -> Option<&'static str> {
+    if reply.held.is_none() && reply.terminal() && !reply.inbox_sync.is_synced() {
+        Some(ROOM_SYNC_TEXT)
+    } else {
+        None
+    }
+}
+
+pub fn room_status_done_text(status: &PairStatus) -> Option<&'static str> {
+    if status.held.is_some() {
+        None
+    } else if status.status == PairCommandStatus::Confirmed && !status.inbox_sync.is_synced() {
+        None
+    } else {
+        room_submit_done_text(status.status)
+    }
+}
+
+pub fn room_status_held_text(status: &PairStatus) -> Option<&'static str> {
+    if status.held.is_some() {
+        Some(ROOM_HELD_TEXT)
+    } else {
+        None
+    }
+}
+
+pub fn room_status_sync_text(status: &PairStatus) -> Option<&'static str> {
+    if status.held.is_none() && status.terminal() && !status.inbox_sync.is_synced() {
+        Some(ROOM_SYNC_TEXT)
+    } else {
+        None
     }
 }
 
@@ -9734,8 +9814,16 @@ pub fn RoomChargeSubmitPanel(port: Arc<dyn PosPort>, holding_slug: String) -> El
         None => (pair_text.read().clone(), command_text.read().clone()),
     };
     let followed_status = match (&sent_now, &status) {
-        (Some(request), Some(found)) if room_status_matches(found, request) => status.clone(),
-        (None, Some(found)) if found.pair_id == check_pair && found.command_id == check_command => {
+        (Some(request), Some(found))
+            if room_status_matches(found, request) && room_status_consistent(found) =>
+        {
+            status.clone()
+        }
+        (None, Some(found))
+            if found.pair_id == check_pair
+                && found.command_id == check_command
+                && room_status_consistent(found) =>
+        {
             status.clone()
         }
         _ => None,
@@ -9749,7 +9837,18 @@ pub fn RoomChargeSubmitPanel(port: Arc<dyn PosPort>, holding_slug: String) -> El
             .is_some_and(|found| found.status == PairCommandStatus::AwaitingOutcome);
     let done_now = reply.as_ref().is_some_and(|found| found.terminal())
         || followed_status.as_ref().is_some_and(|found| found.terminal());
-    let halted_now = done_now || waiting_now;
+    let held_now = reply.as_ref().is_some_and(|found| found.held.is_some())
+        || followed_status
+            .as_ref()
+            .is_some_and(|found| found.held.is_some());
+    let sync_pending_now = reply
+        .as_ref()
+        .is_some_and(|found| found.terminal() && !found.inbox_sync.is_synced())
+        || followed_status
+            .as_ref()
+            .is_some_and(|found| found.terminal() && !found.inbox_sync.is_synced());
+    let settled_now = done_now && !held_now && !sync_pending_now;
+    let halted_now = done_now || waiting_now || held_now || sync_pending_now;
     let read_only = sent_now.is_some();
     let send_busy = send_act.read().is_some() && (*got_sent).is_none();
     let check_busy = check_act.read().is_some() && (*got_check).is_none();
@@ -9764,14 +9863,14 @@ pub fn RoomChargeSubmitPanel(port: Arc<dyn PosPort>, holding_slug: String) -> El
         &account_text.read().clone(),
     );
     let can_send_now =
-        room_submit_can_send(busy, unknown_now, waiting_now, done_now, form_request.is_some());
-    let can_check_now = room_submit_can_check(busy, done_now, &check_pair, &check_command);
+        room_submit_can_send(busy, unknown_now, waiting_now, halted_now, form_request.is_some());
+    let can_check_now = room_submit_can_check(busy, settled_now, &check_pair, &check_command);
     let retry_check = Callback::new(move |_: ()| {
         let mut r = checked;
         r.restart();
     });
     let send_charge = Callback::new(move |_: ()| {
-        if busy || unknown_now || waiting_now || done_now {
+        if busy || unknown_now || halted_now {
             return;
         }
         let already_sent = (*sent.read()).clone();
@@ -9799,7 +9898,7 @@ pub fn RoomChargeSubmitPanel(port: Arc<dyn PosPort>, holding_slug: String) -> El
         }
     });
     let check_status = Callback::new(move |_: ()| {
-        if busy || done_now {
+        if busy || settled_now {
             return;
         }
         let (pair_id, command_id) = match sent.read().clone() {
@@ -9817,7 +9916,7 @@ pub fn RoomChargeSubmitPanel(port: Arc<dyn PosPort>, holding_slug: String) -> El
         }
     });
     let start_new = Callback::new(move |_: ()| {
-        if busy {
+        if busy || unknown_now {
             return;
         }
         send_act.set(None);
@@ -9923,7 +10022,7 @@ pub fn RoomChargeSubmitPanel(port: Arc<dyn PosPort>, holding_slug: String) -> El
                     onclick: move |_| check_status.call(()),
                     "Check pair status"
                 }
-                if read_only && !busy {
+                if read_only && !busy && !unknown_now {
                     button {
                         class: "pos-btn pos-btn-ghost",
                         type: "button",
@@ -9942,8 +10041,16 @@ pub fn RoomChargeSubmitPanel(port: Arc<dyn PosPort>, holding_slug: String) -> El
                 }
                 if let Some(found) = &reply {
                     p { class: "pos-done", role: "status", "{room_reply_line(found)}" }
-                    if let Some(text) = room_submit_done_text(found.status) {
+                    if let Some(text) = room_reply_done_text(found) {
                         p { class: "pos-done", role: "status", "{text}" }
+                    }
+                }
+                if let Some(found) = &reply {
+                    if let Some(text) = room_reply_held_text(found) {
+                        p { class: "pos-error", role: "alert", "{text}" }
+                    }
+                    if let Some(text) = room_reply_sync_text(found) {
+                        p { class: "pos-muted", role: "status", "{text}" }
                     }
                 }
                 if waiting_now {
@@ -9951,10 +10058,19 @@ pub fn RoomChargeSubmitPanel(port: Arc<dyn PosPort>, holding_slug: String) -> El
                 }
                 if let Some(found) = &followed_status {
                     p { class: "pos-done", role: "status", "{room_status_line(found)}" }
-                    if let Some(text) = room_submit_done_text(found.status) {
+                    if let Some(text) = room_status_done_text(found) {
                         p { class: "pos-done", role: "status", "{text}" }
                     }
-                    if found.status == PairCommandStatus::NotYetSent && sent_now.is_some() {
+                    if let Some(text) = room_status_held_text(found) {
+                        p { class: "pos-error", role: "alert", "{text}" }
+                    }
+                    if let Some(text) = room_status_sync_text(found) {
+                        p { class: "pos-muted", role: "status", "{text}" }
+                    }
+                    if found.status == PairCommandStatus::NotYetSent
+                        && found.held.is_none()
+                        && sent_now.is_some()
+                    {
                         p { class: "pos-muted", "The property system has not received this charge. Submit the same details once more, or start a new room charge." }
                     }
                 }
@@ -12013,13 +12129,29 @@ mod tests {
             status: state,
             payload_hash: "hash-1".to_owned(),
             checked_at: 7,
+            held: None,
+            inbox_sync: crate::port::PairInboxSync::not_attempted(command_id),
             receipt: None,
         };
-        let confirmed = make_status("cmd-1", "pair-1", PairCommandStatus::Confirmed);
+        let mut confirmed = make_status("cmd-1", "pair-1", PairCommandStatus::Confirmed);
+        confirmed.receipt = Some(PairStatusReceipt {
+            outcome: PairReceiptOutcome::Confirmed,
+            reason: None,
+            recorded_at: 7,
+            checked_at: 7,
+        });
+        let bare_terminal = make_status("cmd-1", "pair-1", PairCommandStatus::Confirmed);
         let unknown = PosError::Unavailable("Room-charge outcome unknown".to_owned());
         assert!(room_status_matches(&confirmed, &request));
         assert!(room_charge_unknown(&request, Some(&unknown), None));
         assert!(!room_charge_unknown(&request, Some(&unknown), Some(&confirmed)));
+        assert!(room_charge_unknown(
+            &request,
+            Some(&unknown),
+            Some(&bare_terminal)
+        ));
+        assert!(!room_status_consistent(&bare_terminal));
+        assert!(room_status_consistent(&confirmed));
         let other = make_status("cmd-9", "pair-1", PairCommandStatus::Confirmed);
         assert!(room_charge_unknown(&request, Some(&unknown), Some(&other)));
         assert!(!room_charge_unknown(
@@ -12041,9 +12173,90 @@ mod tests {
             command_id: "cmd-1".to_owned(),
             status: PairCommandStatus::AwaitingOutcome,
             payload_hash: "hash-1".to_owned(),
+            held: None,
+            inbox_sync: crate::port::PairInboxSync::not_attempted("cmd-1"),
             receipt: None,
         };
         assert!(room_reply_line(&reply).contains("awaiting_outcome"));
+        assert_eq!(room_reply_done_text(&reply), None);
+        assert_eq!(room_reply_held_text(&reply), None);
+        assert_eq!(room_reply_sync_text(&reply), None);
+        let held_reply = RoomChargeSubmitReply {
+            command_id: "cmd-1".to_owned(),
+            status: PairCommandStatus::Confirmed,
+            payload_hash: "hash-1".to_owned(),
+            held: Some("PAIR_APP_GRANT_REVOKED".to_owned()),
+            inbox_sync: crate::port::PairInboxSync::synced("cmd-1", true),
+            receipt: Some(crate::port::RoomChargeReceipt {
+                command_id: "cmd-1".to_owned(),
+                pair_id: "pair-1".to_owned(),
+                package_id: "pos".to_owned(),
+                kind: "charge_to_room".to_owned(),
+                payload_hash: "hash-1".to_owned(),
+                outcome: PairReceiptOutcome::Confirmed,
+                reason: None,
+                recorded_at: 7,
+                checked_at: 7,
+            }),
+        };
+        assert!(room_reply_line(&held_reply).contains("held PAIR_APP_GRANT_REVOKED"));
+        assert_eq!(room_reply_done_text(&held_reply), None);
+        assert_eq!(
+            room_reply_held_text(&held_reply),
+            Some("This room charge is held. Do not treat it as posted. Check the pair status before posting anything else.")
+        );
+        let plain_reply = RoomChargeSubmitReply {
+            held: None,
+            ..held_reply.clone()
+        };
+        assert_eq!(
+            room_reply_done_text(&plain_reply),
+            Some("Room charge confirmed by the property system.")
+        );
+        assert_eq!(room_reply_held_text(&plain_reply), None);
+        assert_eq!(room_reply_sync_text(&plain_reply), None);
+        let pending_reply = RoomChargeSubmitReply {
+            inbox_sync: crate::port::PairInboxSync {
+                outcome: crate::port::PairSyncOutcome::Failed,
+                code: "PAIR_OUTCOME_CASE_CONFLICT".to_owned(),
+                case_opened: false,
+                command_id: "cmd-1".to_owned(),
+            },
+            ..plain_reply.clone()
+        };
+        assert!(pending_reply.terminal());
+        assert!(!pending_reply.fully_confirmed());
+        assert_eq!(room_reply_done_text(&pending_reply), None);
+        assert_eq!(room_reply_held_text(&pending_reply), None);
+        assert_eq!(
+            room_reply_sync_text(&pending_reply),
+            Some("The property system outcome is recorded, but the local record is still syncing. Do not submit this charge again; check the pair status.")
+        );
+        assert!(room_reply_line(&pending_reply).contains("inbox failed"));
+        assert!(room_reply_line(&pending_reply).contains("PAIR_OUTCOME_CASE_CONFLICT"));
+        assert_eq!(room_status_done_text(&confirmed), None);
+        assert_eq!(
+            room_status_sync_text(&confirmed),
+            Some("The property system outcome is recorded, but the local record is still syncing. Do not submit this charge again; check the pair status.")
+        );
+        assert_eq!(room_status_held_text(&confirmed), None);
+        confirmed.inbox_sync = crate::port::PairInboxSync::synced("cmd-1", false);
+        assert!(confirmed.fully_confirmed());
+        assert_eq!(
+            room_status_done_text(&confirmed),
+            Some("Room charge confirmed by the property system.")
+        );
+        assert_eq!(room_status_sync_text(&confirmed), None);
+        let mut held_status = confirmed.clone();
+        held_status.held = Some("FIELD_SHARING_POLICY_EXPIRED".to_owned());
+        assert!(!held_status.fully_confirmed());
+        assert_eq!(room_status_done_text(&held_status), None);
+        assert_eq!(
+            room_status_held_text(&held_status),
+            Some("This room charge is held. Do not treat it as posted. Check the pair status before posting anything else.")
+        );
+        assert_eq!(room_status_sync_text(&held_status), None);
+        assert!(room_status_line(&held_status).contains("held FIELD_SHARING_POLICY_EXPIRED"));
         assert!(room_status_line(&confirmed).contains("confirmed"));
         assert!(room_status_line(&confirmed).contains("hash-1"));
         assert_eq!(
