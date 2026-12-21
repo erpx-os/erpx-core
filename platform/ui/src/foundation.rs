@@ -5619,7 +5619,11 @@ fn WorkListView(port: AssetPort, slug: String) -> Element {
 
 #[component]
 fn WorkRecordView(port: AssetPort, slug: String, id: String) -> Element {
-    erpx_assets_product_ui::WorkRecord(port.0, slug, id)
+    let title = format!("Work {id}");
+    rsx! {
+        h2 { class: "fx-h2", "{title}" }
+        {erpx_assets_product_ui::WorkRecord(port.0, slug, id)}
+    }
 }
 
 #[component]
@@ -5629,7 +5633,11 @@ fn PlanListView(port: AssetPort, slug: String) -> Element {
 
 #[component]
 fn PlanRecordView(port: AssetPort, slug: String, id: String) -> Element {
-    erpx_assets_product_ui::PlanRecord(port.0, slug, id)
+    let title = format!("Plan {id}");
+    rsx! {
+        h2 { class: "fx-h2", "{title}" }
+        {erpx_assets_product_ui::PlanRecord(port.0, slug, id)}
+    }
 }
 
 #[component]
@@ -16207,7 +16215,7 @@ fn LrnListView(port: LearnPort, slug: String) -> Element {
 
 #[component]
 fn LrnCourseView(port: LearnPort, slug: String, id: String) -> Element {
-    erpx_learn_product_ui::CourseRecordPaneSection(port.0, slug, id, None)
+    erpx_learn_product_ui::CourseRecordSection(port.0, slug, id, None)
 }
 
 #[component]
@@ -25834,9 +25842,15 @@ mod tests {
                 route: "ext/shift-record".to_owned(),
                 nodes: vec![
                     crate::WorkspaceNodeView::FieldValue {
-                        id: "node-field".to_owned(),
+                        id: "note".to_owned(),
                         label: Some("Note".to_owned()),
                         value: Some(crate::FieldValueView::Text("first".to_owned())),
+                        show_empty: true,
+                    },
+                    crate::WorkspaceNodeView::FieldValue {
+                        id: "qty".to_owned(),
+                        label: Some("Quantity".to_owned()),
+                        value: Some(crate::FieldValueView::Number(2)),
                         show_empty: true,
                     },
                     crate::WorkspaceNodeView::Form {
@@ -29799,10 +29813,10 @@ mod tests {
             .find("if stamp_now != bound_stamp {")
             .expect("stamp compare")
             + bind;
-        let clear = source[bind..]
+        let clear = source[compare..]
             .find("selected.set(None);")
             .expect("clear selection")
-            + bind;
+            + compare;
         let link = source[clear..]
             .find("cancel_link(want, link_pages, link_stamp);")
             .expect("clear link")
@@ -32989,7 +33003,7 @@ mod tests {
         let discard = source.find("\"Discard draft\"").expect("discard draft");
         assert!(provider < go && go < tile && tile < keep && keep < discard);
         assert!(source
-            .find("CourseRecordPaneSection(port.0, slug, id, None)")
+            .find("CourseRecordSection(port.0, slug, id, None)")
             .is_some());
         assert!(source
             .find("AssignmentRecordPaneSection(port.0, slug, id, None)")
