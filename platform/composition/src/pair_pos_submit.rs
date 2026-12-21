@@ -6,7 +6,8 @@ use crate::pair_command_transport::{
 use erpx_identity_access_server::public::field_sharing::{
     CommandInput, CommandCallerBinding, CommandIntent, CommandReceipt, CommandStatus, CommandTransportOutcome,
     FieldSharingKey, InstallationId, PairCommandRepository, PairCommandTransport, PgFieldSharing,
-    ProjectedField, cross_company_forbidden, prepare_and_send_pair_command, transport_invalid,
+    ProjectedField, cross_company_forbidden, prepare_and_send_pair_command, require_intent_current,
+    require_pair_current, transport_invalid,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -232,6 +233,21 @@ where
         }
         None => {}
     }
+    let held_code = match &intent {
+        Some(intent) => {
+            let policies = repository.load_policies(pair.id.as_str()).await?;
+            let tombstones = repository
+                .load_revocation_tombstones(pair.id.as_str())
+                .await?;
+            require_intent_current(&pair, intent, &policies, &tombstones, now)
+                .err()
+                .map(|error| error.code.to_owned())
+        }
+        None if receipt.is_some() => require_pair_current(&pair, now)
+            .err()
+            .map(|error| error.code.to_owned()),
+        None => None,
+    };
     if let Some(receipt) = receipt {
         let status = if receipt_matches_expected(&receipt, &input, &payload_hash) {
             receipt.status()
@@ -243,7 +259,7 @@ where
             status,
             payload_hash: receipt.payload_hash.clone(),
             receipt: Some(receipt),
-            held: None,
+            held: held_code,
         });
     }
     if let Some(intent) = intent {
@@ -260,7 +276,7 @@ where
                 status: CommandStatus::Conflicted,
                 payload_hash: intent.payload_hash.clone(),
                 receipt: None,
-                held: None,
+                held: held_code,
             });
         }
         if intent.sent_at.is_some() {
@@ -269,7 +285,7 @@ where
                 status: CommandStatus::AwaitingOutcome,
                 payload_hash: intent.payload_hash.clone(),
                 receipt: None,
-                held: None,
+                held: held_code,
             });
         }
     }
@@ -330,9 +346,9 @@ pub async fn submit_pos_room_charge(
 mod tests {
     use super::*;
     use erpx_identity_access_server::public::field_sharing::{
-        CommandEnvelope, FieldAccess, FieldAccessGrant, FieldClass, FieldDisposition,
-        FieldRevocationTombstone, FieldSharingPolicy, InstallationPair, PairAppGrant,
-        PairAppGrantState, PairDirection, PairFuture, PairState, PublicationRegistry,
+        CentralCopyRetention, CommandEnvelope, FieldAccess, FieldAccessGrant, FieldClass,
+        FieldDisposition, FieldRevocationTombstone, FieldSharingPolicy, InstallationPair,
+        PairAppGrant, PairAppGrantState, PairDirection, PairFuture, PairState, PublicationRegistry,
         PublishedField, ReceiptOutcome, SharingDisposition, SnapshotFreshness, TransportReply,
     };
     use erpx_platform_shared_server::public::HoldingId;
@@ -784,6 +800,84 @@ mod tests {
         assert_eq!(transport.sends, 1);
         assert_eq!(repo.receipts.len(), 1);
         assert_eq!(repo.receipts[0].recorded_at, NOW);
+    }
+
+    #[tokio::test]
+    async fn revoked_session_replay_submit_stays_held() {
+        let mut repo = cmd_repo();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let first = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &request(1500),
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.status, CommandStatus::Confirmed);
+        assert_eq!(first.held, None);
+        let pair = repo.pair.as_mut().unwrap();
+        pair.state = PairState::Revoked;
+        pair.terminal_at = Some(400);
+        pair.version = 3;
+        let replay = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &request(1500),
+            500,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay.status, CommandStatus::Confirmed);
+        assert_eq!(replay.held.as_deref(), Some("INSTALLATION_PAIR_REVOKED"));
+        assert_eq!(transport.sends, 1);
+        assert_eq!(repo.receipts.len(), 1);
+        assert_eq!(repo.receipts[0].checked_at, NOW);
+    }
+
+    #[tokio::test]
+    async fn field_tombstone_replay_submit_stays_held_at_stamp() {
+        let mut repo = cmd_repo();
+        let mut transport = FakeTransport::new(FakeMode::Confirm);
+        let first = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &request(1500),
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.status, CommandStatus::Confirmed);
+        assert_eq!(first.held, None);
+        repo.tombstones.push(
+            FieldRevocationTombstone::for_field(
+                &cmd_policy(),
+                "person-peer",
+                "withdrawn",
+                400,
+                CentralCopyRetention::RevokeCentralCopy,
+                false,
+            )
+            .unwrap(),
+        );
+        let replay = submit_pos_room_charge_first_send(
+            &mut repo,
+            &mut transport,
+            &authority(),
+            &request(1500),
+            500,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay.status, CommandStatus::Confirmed);
+        assert_eq!(replay.held.as_deref(), Some("FIELD_SHARING_REVOKED"));
+        assert_eq!(transport.sends, 1);
+        assert_eq!(repo.receipts.len(), 1);
+        assert_eq!(repo.tombstones[0].revoked_at, 400);
+        assert_eq!(repo.tombstones[0].field_version, Some(1));
     }
 
     #[tokio::test]

@@ -28,6 +28,7 @@ pub struct CaseScope {
 pub struct PairInboxSync {
     pub command_id: String,
     pub status: CommandStatus,
+    pub held: Option<String>,
     pub case: Option<Case>,
 }
 
@@ -183,6 +184,7 @@ fn plan(
     intent: &CommandIntent,
     status: CommandStatus,
     receipt: Option<&CommandReceipt>,
+    held: Option<&str>,
 ) -> Result<Plan, BusinessError> {
     let Some(receipt) = receipt else {
         return Ok(match status {
@@ -204,6 +206,12 @@ fn plan(
     }
     receipt.validate()?;
     if matches(intent, receipt) && receipt.outcome.status() == status {
+        if held.is_some() && status == CommandStatus::Confirmed {
+            return Ok(Plan {
+                open: true,
+                record: None,
+            });
+        }
         return Ok(Plan {
             open: status == CommandStatus::Conflicted,
             record: Some(RecordPlan {
@@ -232,6 +240,7 @@ async fn sync_outcome(
     status: CommandStatus,
     outcome_hash: String,
     receipt: Option<CommandReceipt>,
+    held: Option<String>,
     expected_pair: Option<String>,
     actor: Actor,
     scope: CaseScope,
@@ -242,6 +251,7 @@ async fn sync_outcome(
             let command_id = command_id.clone();
             let outcome_hash = outcome_hash.clone();
             let receipt = receipt.clone();
+            let held = held.clone();
             let expected_pair = expected_pair.clone();
             let actor = actor.clone();
             let scope = scope.clone();
@@ -257,7 +267,7 @@ async fn sync_outcome(
                 check_company(&actor, &intent)?;
                 check_pair(&intent, expected_pair.as_deref())?;
                 check_hash(&intent, &outcome_hash)?;
-                let plan = plan(&intent, status, receipt.as_ref())?;
+                let plan = plan(&intent, status, receipt.as_ref(), held.as_deref())?;
                 let text = payload(&intent)?;
                 ensure_schema(&mut *connection).await?;
                 let existing = read_case(&mut *connection, &actor, &command_id).await?;
@@ -359,6 +369,7 @@ pub async fn sync_transport_outcome(
         outcome.status,
         outcome.payload_hash.clone(),
         outcome.receipt.clone(),
+        outcome.held.clone(),
         None,
         actor.clone(),
         scope.clone(),
@@ -380,6 +391,7 @@ pub async fn sync_replay_outcome(
         outcome.status,
         outcome.payload_hash.clone(),
         outcome.receipt.clone(),
+        outcome.held.clone(),
         None,
         actor.clone(),
         scope.clone(),
@@ -401,6 +413,7 @@ pub async fn sync_replay_report(
         syncs.push(PairInboxSync {
             command_id: outcome.command_id.clone(),
             status: outcome.status,
+            held: outcome.held.clone(),
             case,
         });
     }
@@ -429,12 +442,14 @@ impl PairInboxBridge {
             .backend
             .verify_pair_command(pair_id, command_id, now)
             .await?;
+        let held = outcome.held.clone();
         let case = sync_outcome(
             pool,
             outcome.command_id.clone(),
             outcome.status,
             outcome.payload_hash.clone(),
             outcome.receipt.clone(),
+            held.clone(),
             Some(pair_id.to_owned()),
             actor.clone(),
             scope.clone(),
@@ -444,6 +459,7 @@ impl PairInboxBridge {
         Ok(PairInboxSync {
             command_id: outcome.command_id,
             status: outcome.status,
+            held,
             case,
         })
     }
@@ -467,6 +483,7 @@ impl PairInboxBridge {
             outcome.status,
             outcome.payload_hash.clone(),
             outcome.receipt.clone(),
+            outcome.held.clone(),
             Some(pair_id.to_owned()),
             actor.clone(),
             scope.clone(),
@@ -594,13 +611,13 @@ mod tests {
     #[test]
     fn plan_opens_only_unknown_outcomes_without_receipt() {
         let intent = intent();
-        let awaiting = plan(&intent, CommandStatus::AwaitingOutcome, None).unwrap();
+        let awaiting = plan(&intent, CommandStatus::AwaitingOutcome, None, None).unwrap();
         assert!(awaiting.open);
         assert!(awaiting.record.is_none());
-        let conflicted = plan(&intent, CommandStatus::Conflicted, None).unwrap();
+        let conflicted = plan(&intent, CommandStatus::Conflicted, None, None).unwrap();
         assert!(conflicted.open);
         assert!(conflicted.record.is_none());
-        let unsent = plan(&intent, CommandStatus::NotYetSent, None).unwrap();
+        let unsent = plan(&intent, CommandStatus::NotYetSent, None, None).unwrap();
         assert!(!unsent.open);
         assert!(unsent.record.is_none());
     }
@@ -613,7 +630,7 @@ mod tests {
             CommandStatus::Denied,
             CommandStatus::Partial,
         ] {
-            let error = plan(&intent, status, None).unwrap_err();
+            let error = plan(&intent, status, None, None).unwrap_err();
             assert_eq!(error.code, "PAIR_INBOX_OUTCOME_INVALID");
         }
     }
@@ -627,7 +644,7 @@ mod tests {
             ReceiptOutcome::Partial,
         ] {
             let found = receipt(outcome);
-            let planned = plan(&intent, outcome.status(), Some(&found)).unwrap();
+            let planned = plan(&intent, outcome.status(), Some(&found), None).unwrap();
             assert!(!planned.open);
             let record = planned.record.as_ref().unwrap();
             assert_eq!(record.outcome, outcome.as_str());
@@ -641,18 +658,18 @@ mod tests {
         let intent = intent();
         let mut drifted = receipt(ReceiptOutcome::Confirmed);
         drifted.payload_hash = "c".repeat(64);
-        let planned = plan(&intent, CommandStatus::Conflicted, Some(&drifted)).unwrap();
+        let planned = plan(&intent, CommandStatus::Conflicted, Some(&drifted), None).unwrap();
         assert!(planned.open);
         let record = planned.record.as_ref().unwrap();
         assert_eq!(record.outcome, "conflicted");
         assert_eq!(record.reason.as_deref(), Some("peer_receipt"));
         assert_eq!(record.at, 200);
         let mut wrong_status = receipt(ReceiptOutcome::Denied);
-        let planned = plan(&intent, CommandStatus::Confirmed, Some(&wrong_status)).unwrap();
+        let planned = plan(&intent, CommandStatus::Confirmed, Some(&wrong_status), None).unwrap();
         assert!(planned.open);
         assert_eq!(planned.record.as_ref().unwrap().outcome, "conflicted");
         wrong_status.reason = None;
-        let planned = plan(&intent, CommandStatus::Conflicted, Some(&wrong_status)).unwrap();
+        let planned = plan(&intent, CommandStatus::Conflicted, Some(&wrong_status), None).unwrap();
         assert_eq!(
             planned.record.as_ref().unwrap().reason.as_deref(),
             Some("denied")
@@ -664,12 +681,68 @@ mod tests {
         let intent = intent();
         let found = receipt(ReceiptOutcome::Confirmed);
         for status in [CommandStatus::AwaitingOutcome, CommandStatus::NotYetSent] {
-            let error = plan(&intent, status, Some(&found)).unwrap_err();
+            let error = plan(&intent, status, Some(&found), None).unwrap_err();
             assert_eq!(error.code, "PAIR_INBOX_OUTCOME_INVALID");
         }
         let mut invalid = receipt(ReceiptOutcome::Confirmed);
         invalid.checked_at = 100;
-        assert!(plan(&intent, CommandStatus::Confirmed, Some(&invalid)).is_err());
+        assert!(plan(&intent, CommandStatus::Confirmed, Some(&invalid), None).is_err());
+    }
+
+    #[test]
+    fn plan_held_confirmed_opens_without_recording() {
+        let intent = intent();
+        let found = receipt(ReceiptOutcome::Confirmed);
+        let planned = plan(
+            &intent,
+            CommandStatus::Confirmed,
+            Some(&found),
+            Some("FIELD_SHARING_REVOKED"),
+        )
+        .unwrap();
+        assert!(planned.open);
+        assert!(planned.record.is_none());
+        let unheld = plan(&intent, CommandStatus::Confirmed, Some(&found), None).unwrap();
+        assert!(!unheld.open);
+        assert_eq!(unheld.record.as_ref().unwrap().outcome, "confirmed");
+        assert_eq!(unheld.record.as_ref().unwrap().at, 200);
+    }
+
+    #[test]
+    fn plan_held_denied_still_records_denied() {
+        let intent = intent();
+        let found = receipt(ReceiptOutcome::Denied);
+        let planned = plan(
+            &intent,
+            CommandStatus::Denied,
+            Some(&found),
+            Some("FIELD_SHARING_REVOKED"),
+        )
+        .unwrap();
+        assert!(!planned.open);
+        let record = planned.record.as_ref().unwrap();
+        assert_eq!(record.outcome, "denied");
+        assert_eq!(record.reason.as_deref(), Some("peer_receipt"));
+        assert_eq!(record.at, 200);
+    }
+
+    #[test]
+    fn plan_held_mismatched_receipt_stays_conflicted() {
+        let intent = intent();
+        let mut drifted = receipt(ReceiptOutcome::Confirmed);
+        drifted.payload_hash = "c".repeat(64);
+        let planned = plan(
+            &intent,
+            CommandStatus::Conflicted,
+            Some(&drifted),
+            Some("FIELD_SHARING_REVOKED"),
+        )
+        .unwrap();
+        assert!(planned.open);
+        let record = planned.record.as_ref().unwrap();
+        assert_eq!(record.outcome, "conflicted");
+        assert_eq!(record.reason.as_deref(), Some("peer_receipt"));
+        assert_eq!(record.at, 200);
     }
 
     #[test]
