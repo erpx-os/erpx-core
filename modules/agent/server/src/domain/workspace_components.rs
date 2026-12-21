@@ -95,8 +95,155 @@ fn bounded(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.chars().count() <= max
 }
 
-fn executable(value: &str) -> bool {
+fn pct_decode_lenient(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if let Some(&high) = bytes.get(index + 1) {
+                if let Some(&low) = bytes.get(index + 2) {
+                    if let (Some(high), Some(low)) =
+                        ((high as char).to_digit(16), (low as char).to_digit(16))
+                    {
+                        decoded.push((high * 16 + low) as u8);
+                        index += 3;
+                        continue;
+                    }
+                }
+            }
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+fn entity_char(body: &str) -> Option<char> {
+    if let Some(hex) = body
+        .strip_prefix("#x")
+        .or_else(|| body.strip_prefix("#X"))
+    {
+        return u32::from_str_radix(hex, 16).ok().and_then(char::from_u32);
+    }
+    if let Some(decimal) = body.strip_prefix('#') {
+        return decimal.parse::<u32>().ok().and_then(char::from_u32);
+    }
+    match body.to_ascii_lowercase().as_str() {
+        "colon" => Some(':'),
+        "tab" => Some('\t'),
+        "newline" => Some('\n'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "amp" => Some('&'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "sol" => Some('/'),
+        "bsol" => Some('\\'),
+        "lbrace" => Some('{'),
+        "rbrace" => Some('}'),
+        "percnt" => Some('%'),
+        "semi" => Some(';'),
+        _ => None,
+    }
+}
+
+fn entity_decode(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    let mut output = String::with_capacity(value.len());
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] != '&' {
+            output.push(chars[index]);
+            index += 1;
+            continue;
+        }
+        let mut end = index + 1;
+        while end < chars.len() && end - index <= 10 && chars[end] != ';' {
+            end += 1;
+        }
+        if end >= chars.len() || chars[end] != ';' || end == index + 1 {
+            output.push('&');
+            index += 1;
+            continue;
+        }
+        let body: String = chars[index + 1..end].iter().collect();
+        match entity_char(&body) {
+            Some(character) => {
+                output.push(character);
+                index = end + 1;
+            }
+            None => {
+                output.push('&');
+                index += 1;
+            }
+        }
+    }
+    output
+}
+
+fn normalized_text(value: &str) -> Option<String> {
+    let mut current = value.to_owned();
+    for _ in 0..4 {
+        let next = entity_decode(&pct_decode_lenient(&current));
+        if next == current {
+            return Some(current);
+        }
+        current = next;
+    }
+    let next = entity_decode(&pct_decode_lenient(&current));
+    if next == current {
+        Some(current)
+    } else {
+        None
+    }
+}
+
+fn has_uri_scheme(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let boundary = index == 0
+            || matches!(
+                bytes[index - 1],
+                b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'(' | b'{' | b'[' | b'=' | b'<'
+                    | b'>'
+            );
+        if boundary && bytes[index].is_ascii_alphabetic() {
+            let mut end = index + 1;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric()
+                    || matches!(bytes[end], b'+' | b'-' | b'.'))
+            {
+                end += 1;
+            }
+            if end > index + 1
+                && bytes.get(end) == Some(&b':')
+                && bytes
+                    .get(end + 1)
+                    .is_some_and(|next| !next.is_ascii_whitespace())
+            {
+                return true;
+            }
+            index = end.max(index + 1);
+            continue;
+        }
+        index += 1;
+    }
+    false
+}
+
+fn executable_form(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
+    let trimmed = value.trim();
+    let json_shaped = (trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']'));
+    if json_shaped
+        && serde_json::from_str::<Value>(trimmed)
+            .is_ok_and(|parsed| parsed.is_object() || parsed.is_array())
+    {
+        return true;
+    }
     value.chars().any(|c| c == '<' || c == '>')
         || value.contains("{{")
         || value.contains("}}")
@@ -105,9 +252,20 @@ fn executable(value: &str) -> bool {
         || lower.contains("vbscript:")
         || lower.contains("data:text/html")
         || lower.contains("://")
+        || has_uri_scheme(&lower)
         || value
             .chars()
             .any(|c| c.is_control() && c != '\n' && c != '\t')
+}
+
+pub(super) fn executable(value: &str) -> bool {
+    if executable_form(value) {
+        return true;
+    }
+    let Some(normalized) = normalized_text(value) else {
+        return true;
+    };
+    normalized != value && executable_form(&normalized)
 }
 
 fn id_ok(value: &str) -> bool {
@@ -183,7 +341,13 @@ fn decoded_path_ok(path: &str) -> bool {
         return false;
     }
     let plain = decoded.split(['?', '#']).next().unwrap_or_default();
+    let lowered = plain.to_ascii_lowercase();
     !plain.contains("//")
+        && !lowered.contains("javascript:")
+        && !lowered.contains("vbscript:")
+        && !lowered.contains("data:text/html")
+        && !lowered.contains("{{")
+        && !lowered.contains("}}")
         && plain
             .split('/')
             .all(|segment| segment != ".." && segment != "." && !core_segment(segment))
@@ -364,6 +528,14 @@ const STATUS_PROPERTIES: &[WidgetPropertySpec] = &[
     },
 ];
 
+const FORM_PROPERTIES: &[WidgetPropertySpec] = &[
+    WidgetPropertySpec {
+        name: "label",
+        kind: WidgetPropertyKind::Text,
+        required: false,
+    },
+];
+
 const ALL_FIELD_KINDS: &[MenuFieldKind] = &[
     MenuFieldKind::Text,
     MenuFieldKind::Number,
@@ -396,6 +568,12 @@ pub const APPROVED_WIDGETS: &[ApprovedWidget] = &[
         version: 1,
         properties: STATUS_PROPERTIES,
         field_kinds: &[MenuFieldKind::Boolean],
+    },
+    ApprovedWidget {
+        name: "menu_form",
+        version: 1,
+        properties: FORM_PROPERTIES,
+        field_kinds: &[],
     },
 ];
 
@@ -776,9 +954,14 @@ mod tests {
         );
         field_value().validate().unwrap();
         assert!(supported_widget("menu_link"));
+        assert!(supported_widget("menu_form"));
         assert!(!supported_widget("menu_html"));
         assert_eq!(
             approved_widget("menu_status").unwrap().version,
+            WIDGET_REGISTRY_VERSION
+        );
+        assert_eq!(
+            approved_widget("menu_form").unwrap().version,
             WIDGET_REGISTRY_VERSION
         );
     }
@@ -1018,6 +1201,131 @@ mod tests {
     }
 
     #[test]
+    fn registers_menu_form_with_optional_bounded_label_only() {
+        let mut names: Vec<&str> = APPROVED_WIDGETS.iter().map(|widget| widget.name).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            vec![
+                "menu_field_list",
+                "menu_field_value",
+                "menu_form",
+                "menu_link",
+                "menu_status"
+            ]
+        );
+        let form = approved_widget("menu_form").unwrap();
+        assert_eq!(form.properties.len(), 1);
+        assert_eq!(form.properties[0].name, "label");
+        assert!(!form.properties[0].required);
+        assert!(form.field_kinds.is_empty());
+        instance("menu_form", json!({})).validate().unwrap();
+        instance("menu_form", json!({}))
+            .validate_for_menu(&menu())
+            .unwrap();
+        let widget = instance("menu_form", json!({"label": "Shift"}));
+        assert_eq!(
+            widget.validate_typed().unwrap().properties.get("label"),
+            Some(&WidgetPropertyValue::Text("Shift".to_owned()))
+        );
+        widget.validate_for_menu(&menu()).unwrap();
+        for name in [
+            "field",
+            "url",
+            "endpoint",
+            "action",
+            "on_submit",
+            "on_click",
+            "script",
+            "html",
+            "target",
+            "method",
+        ] {
+            let mut widget = instance("menu_form", json!({"label": "Shift"}));
+            widget
+                .properties
+                .insert(name.to_owned(), Value::String("note".to_owned()));
+            assert_eq!(
+                widget.validate().unwrap_err().code,
+                "WORKSPACE_WIDGET_UNKNOWN_PROPERTY",
+                "{name}"
+            );
+        }
+        assert_eq!(
+            instance("menu_form", json!({"field": "note"}))
+                .validate()
+                .unwrap_err()
+                .code,
+            "WORKSPACE_WIDGET_UNKNOWN_PROPERTY"
+        );
+        assert_eq!(
+            instance("menu_form", json!({"endpoint": "/submit"}))
+                .validate()
+                .unwrap_err()
+                .code,
+            "WORKSPACE_WIDGET_UNKNOWN_PROPERTY"
+        );
+        for label in ["", "   "] {
+            assert_eq!(
+                instance("menu_form", json!({"label": label}))
+                    .validate()
+                    .unwrap_err()
+                    .code,
+                "WORKSPACE_WIDGET_INVALID",
+                "{label}"
+            );
+        }
+        assert_eq!(
+            instance("menu_form", json!({"label": "x".repeat(201)}))
+                .validate()
+                .unwrap_err()
+                .code,
+            "WORKSPACE_WIDGET_INVALID"
+        );
+        assert_eq!(
+            instance("menu_form", json!({"label": "<b>Shift</b>"}))
+                .validate()
+                .unwrap_err()
+                .code,
+            "WORKSPACE_WIDGET_MARKUP_REJECTED"
+        );
+        assert_eq!(
+            instance("menu_form", json!({"label": 1}))
+                .validate()
+                .unwrap_err()
+                .code,
+            "WORKSPACE_WIDGET_TYPE_MISMATCH"
+        );
+        let mut widget = instance("menu_form", json!({}));
+        widget.version = 2;
+        assert_eq!(
+            widget.validate().unwrap_err().code,
+            "WORKSPACE_WIDGET_VERSION_MISMATCH"
+        );
+        let mut widget = instance("menu_form", json!({"label": "Shift"}));
+        widget.menu_id = None;
+        assert_eq!(
+            widget.validate_for_menu(&menu()).unwrap_err().code,
+            "WORKSPACE_WIDGET_MENU_MISMATCH"
+        );
+        let mut widget = instance("menu_form", json!({"label": "Shift"}));
+        widget.menu_id = Some("menu-other".to_owned());
+        assert_eq!(
+            widget.validate_for_menu(&menu()).unwrap_err().code,
+            "WORKSPACE_WIDGET_MENU_MISMATCH"
+        );
+        let mut widget = instance("menu_form", json!({"label": "Shift"}));
+        widget.company_id = "company-other".to_owned();
+        assert_eq!(
+            widget.validate_for_menu(&menu()).unwrap_err().code,
+            "WORKSPACE_WIDGET_MENU_MISMATCH"
+        );
+        instance("menu_field_value", json!({"field": "note"}))
+            .validate_for_menu(&menu())
+            .unwrap();
+    }
+
+    #[test]
     fn hashes_canonical_content_and_changes_with_properties() {
         let first = field_value();
         let mut second = field_value();
@@ -1140,5 +1448,241 @@ mod tests {
         assert!(bounded_workspace_value(&json!({"a": [1, 2, {"b": "x"}]})));
         let wide = json!({"a": "x".repeat(9000)});
         assert!(!bounded_workspace_value(&wide));
+    }
+
+    #[test]
+    fn rejects_nested_components_and_executable_options_through_approved_properties() {
+        for (widget, properties) in [
+            (
+                "menu_field_value",
+                json!({"field": {"component": "menu_html", "html": "<b>x</b>"}}),
+            ),
+            (
+                "menu_field_value",
+                json!({"field": "note", "label": [{"component": "menu_html"}]}),
+            ),
+            (
+                "menu_field_value",
+                json!({"field": "note", "show_empty": {"value": true}}),
+            ),
+            (
+                "menu_field_list",
+                json!({"field": "note", "max_items": {"value": 25}}),
+            ),
+            (
+                "menu_field_list",
+                json!({"field": {"children": [{"component": "script"}]}}),
+            ),
+            (
+                "menu_link",
+                json!({"label": "Open", "url": {"href": "javascript:alert(1)"}}),
+            ),
+            (
+                "menu_link",
+                json!({"label": "Open", "url": "/menus", "target": ["_blank"]}),
+            ),
+            (
+                "menu_status",
+                json!({"field": ["reviewed"], "label": {"component": "menu_status"}}),
+            ),
+            (
+                "menu_form",
+                json!({"label": {"component": "menu_form", "children": [{"component": "menu_html"}]}}),
+            ),
+        ] {
+            assert_eq!(
+                instance(widget, properties).validate().unwrap_err().code,
+                "WORKSPACE_WIDGET_TYPE_MISMATCH",
+                "{widget}"
+            );
+        }
+        for widget in [
+            "menu_field_value",
+            "menu_field_list",
+            "menu_link",
+            "menu_status",
+            "menu_form",
+        ] {
+            for name in [
+                "href",
+                "src",
+                "action",
+                "endpoint",
+                "method",
+                "on_click",
+                "onclick",
+                "script",
+                "html",
+                "style",
+                "children",
+                "component",
+                "widget",
+                "props",
+                "handler",
+                "event",
+            ] {
+                let mut candidate = match widget {
+                    "menu_link" => {
+                        instance(widget, json!({"label": "Open", "url": "/menus"}))
+                    }
+                    "menu_form" => instance(widget, json!({"label": "Shift"})),
+                    _ => instance(widget, json!({"field": "note"})),
+                };
+                candidate.properties.insert(
+                    name.to_owned(),
+                    json!({"component": "menu_html", "html": "<b>x</b>"}),
+                );
+                assert_eq!(
+                    candidate.validate().unwrap_err().code,
+                    "WORKSPACE_WIDGET_UNKNOWN_PROPERTY",
+                    "{widget} {name}"
+                );
+            }
+        }
+        let mut candidate = field_value();
+        candidate.properties.insert(
+            "on%5fclick".to_owned(),
+            Value::String("alert(1)".to_owned()),
+        );
+        assert_eq!(
+            candidate.validate().unwrap_err().code,
+            "WORKSPACE_WIDGET_INVALID"
+        );
+        for label in [
+            "{\"component\":\"menu_html\"}",
+            "{\"widget\":\"menu_link\",\"url\":\"/menus\"}",
+            "[{\"component\":\"menu_html\"}]",
+            "%7B%22component%22%3A%22menu_html%22%7D",
+        ] {
+            let mut candidate = field_value();
+            candidate
+                .properties
+                .insert("label".to_owned(), Value::String(label.to_owned()));
+            assert_eq!(
+                candidate.validate().unwrap_err().code,
+                "WORKSPACE_WIDGET_MARKUP_REJECTED",
+                "{label}"
+            );
+        }
+        let parsed = WidgetInstance::parse(&json!({
+            "id": "w",
+            "companyId": "c",
+            "widget": "menu_link",
+            "version": 1,
+            "menuId": "menu-shift-record",
+            "properties": {
+                "label": {"component": "menu_html", "html": "<b>x</b>"},
+                "url": "/menus"
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            parsed.validate().unwrap_err().code,
+            "WORKSPACE_WIDGET_TYPE_MISMATCH"
+        );
+        for value in [
+            json!({"id": "w", "companyId": "c", "widget": "menu_link", "version": 1,
+                   "component": "menu_html",
+                   "properties": {"label": "Open", "url": "/menus"}}),
+            json!({"id": "w", "companyId": "c", "widget": "menu_link", "version": 1,
+                   "children": [{"component": "menu_html"}],
+                   "properties": {"label": "Open", "url": "/menus"}}),
+        ] {
+            assert_eq!(
+                WidgetInstance::parse(&value).unwrap_err().code,
+                "WORKSPACE_WIDGET_INVALID",
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_encoded_uri_schemes_and_markup_in_text_and_urls() {
+        for label in [
+            "%6aavascript:alert(1)",
+            "javascript%3aalert(1)",
+            "javascript%253aalert(1)",
+            "javascript%252525253aalert(1)",
+            "javascript%25252525253aalert(1)",
+            "javascript&amp;amp;amp;amp;colon;alert(1)",
+            "Note%252525253a revised",
+            "&#106;avascript:alert(1)",
+            "javascript&colon;alert(1)",
+            "java&Tab;script:alert(1)",
+            "java\tscript:alert(1)",
+            "data%3atext%2fhtml,%3Cscript%3Ealert(1)",
+            "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+            "vbscript%3amsgbox(1)",
+            "https%3a//example.com/phish",
+            "https%3A%2F%2Fexample.com",
+            "file%3a///etc/passwd",
+            "%3Cscript%3Ealert(1)%3C/script%3E",
+            "&lt;script&gt;alert(1)&lt;/script&gt;",
+            "%7B%7B7*7%7D%7D",
+            "&#123;&#123;7*7&#125;&#125;",
+        ] {
+            let mut candidate = field_value();
+            candidate
+                .properties
+                .insert("label".to_owned(), Value::String(label.to_owned()));
+            assert_eq!(
+                candidate.validate().unwrap_err().code,
+                "WORKSPACE_WIDGET_MARKUP_REJECTED",
+                "{label}"
+            );
+        }
+        for label in [
+            "Data: totals",
+            "Note: revised",
+            "50% off today",
+            "Café: cuesta 5%",
+            "[Draft] Shift note",
+            "Shift: morning",
+            "Note%2525253a revised",
+        ] {
+            let mut candidate = field_value();
+            candidate
+                .properties
+                .insert("label".to_owned(), Value::String(label.to_owned()));
+            candidate.validate().unwrap();
+        }
+        assert!(executable("javascript%252525253aalert(1)"));
+        assert!(!executable("Note%2525253a revised"));
+        assert!(executable("Note%252525253a revised"));
+        let parsed = WidgetInstance::parse(&json!({
+            "id": "w",
+            "companyId": "c",
+            "widget": "menu_field_value",
+            "version": 1,
+            "menuId": "menu-shift-record",
+            "properties": {"field": "note", "label": "%6aavascript%3aalert(1)"}
+        }))
+        .unwrap();
+        assert_eq!(
+            parsed.validate().unwrap_err().code,
+            "WORKSPACE_WIDGET_MARKUP_REJECTED"
+        );
+        for url in [
+            "/%6aavascript%3aalert",
+            "https://example.com/%6aavascript%3aalert",
+            "/menus/%7B%7B7%7D%7D",
+            "data:image/svg+xml;base64,PHN2Zz4=",
+            "blob:https://example.com/9",
+            "HTTPS://example.com/menus",
+            "https:example.com/menus",
+            "https:/example.com/menus",
+            "https://example.com%2f@evil.com/menus",
+            "https://example.com%252f@evil.com/menus",
+        ] {
+            let candidate = instance(
+                "menu_link",
+                json!({"label": "Open", "url": url, "target": "_blank"}),
+            );
+            assert_eq!(
+                candidate.validate().unwrap_err().code,
+                "WORKSPACE_WIDGET_UNSAFE_URL",
+                "{url}"
+            );
+        }
     }
 }

@@ -6,7 +6,8 @@ use super::workspace_components::{
     bounded_workspace_value,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
-use serde::{Deserialize, Serialize};
+use serde::de::{DeserializeSeed, Error, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_DEPTH: usize = 8;
@@ -23,6 +24,9 @@ const MAX_ROUTE_LEN: usize = 180;
 const STRUCTURAL_SECTION: &str = "section";
 const STRUCTURAL_TEXT: &str = "text";
 const STRUCTURAL_VERSION: i64 = 1;
+const MENU_FORM: &str = "menu_form";
+const MENU_FORM_LEAF: &str = "menu_field_value";
+const MAX_MENU_FORM_FIELDS: usize = 32;
 
 fn invalid(message: &'static str) -> BusinessError {
     BusinessError::invalid("WORKSPACE_DOCUMENT_INVALID", message)
@@ -117,9 +121,10 @@ fn bounded(value: &str, max: usize) -> bool {
 
 fn executable(value: &str) -> bool {
     let lower = value.to_lowercase();
-    value
-        .chars()
-        .any(|character| character == '<' || character == '>')
+    super::workspace_components::executable(value)
+        || value
+            .chars()
+            .any(|character| character == '<' || character == '>')
         || value.contains("{{")
         || value.contains("}}")
         || value.contains('\\')
@@ -172,7 +177,7 @@ pub enum NodePropValue {
     Boolean(bool),
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DocumentNode {
     pub id: String,
@@ -189,6 +194,150 @@ pub struct DocumentNode {
     pub children: Vec<DocumentNode>,
 }
 
+impl<'de> Deserialize<'de> for DocumentNode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_map(NodeVisitor(1))
+    }
+}
+
+struct NodeSeed(usize);
+
+impl<'de> DeserializeSeed<'de> for NodeSeed {
+    type Value = DocumentNode;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<DocumentNode, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        if self.0 > MAX_DEPTH {
+            return Err(D::Error::custom(
+                "A workspace document tree exceeds the maximum nesting depth.",
+            ));
+        }
+        deserializer.deserialize_map(NodeVisitor(self.0))
+    }
+}
+
+struct NodeVisitor(usize);
+
+impl<'de> Visitor<'de> for NodeVisitor {
+    type Value = DocumentNode;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a workspace document node object")
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<DocumentNode, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut id: Option<String> = None;
+        let mut component: Option<String> = None;
+        let mut field: Option<Option<String>> = None;
+        let mut label: Option<Option<String>> = None;
+        let mut text: Option<Option<String>> = None;
+        let mut props: Option<BTreeMap<String, NodePropValue>> = None;
+        let mut children: Option<Vec<DocumentNode>> = None;
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "id" => {
+                    if id.is_some() {
+                        return Err(A::Error::duplicate_field("id"));
+                    }
+                    id = Some(map.next_value()?);
+                }
+                "component" => {
+                    if component.is_some() {
+                        return Err(A::Error::duplicate_field("component"));
+                    }
+                    component = Some(map.next_value()?);
+                }
+                "field" => {
+                    if field.is_some() {
+                        return Err(A::Error::duplicate_field("field"));
+                    }
+                    field = Some(map.next_value()?);
+                }
+                "label" => {
+                    if label.is_some() {
+                        return Err(A::Error::duplicate_field("label"));
+                    }
+                    label = Some(map.next_value()?);
+                }
+                "text" => {
+                    if text.is_some() {
+                        return Err(A::Error::duplicate_field("text"));
+                    }
+                    text = Some(map.next_value()?);
+                }
+                "props" => {
+                    if props.is_some() {
+                        return Err(A::Error::duplicate_field("props"));
+                    }
+                    props = Some(map.next_value()?);
+                }
+                "children" => {
+                    if children.is_some() {
+                        return Err(A::Error::duplicate_field("children"));
+                    }
+                    children = Some(map.next_value_seed(ChildrenSeed(self.0 + 1))?);
+                }
+                _ => {
+                    return Err(A::Error::custom(
+                        "A workspace document node has an unknown field.",
+                    ));
+                }
+            }
+        }
+        Ok(DocumentNode {
+            id: id.ok_or_else(|| A::Error::missing_field("id"))?,
+            component: component.ok_or_else(|| A::Error::missing_field("component"))?,
+            field: field.flatten(),
+            label: label.flatten(),
+            text: text.flatten(),
+            props: props.unwrap_or_default(),
+            children: children.unwrap_or_default(),
+        })
+    }
+}
+
+struct ChildrenSeed(usize);
+
+impl<'de> DeserializeSeed<'de> for ChildrenSeed {
+    type Value = Vec<DocumentNode>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Vec<DocumentNode>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_seq(ChildrenVisitor(self.0))
+    }
+}
+
+struct ChildrenVisitor(usize);
+
+impl<'de> Visitor<'de> for ChildrenVisitor {
+    type Value = Vec<DocumentNode>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a list of workspace document child nodes")
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<Vec<DocumentNode>, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        let mut nodes = Vec::new();
+        while let Some(node) = seq.next_element_seed(NodeSeed(self.0))? {
+            nodes.push(node);
+        }
+        Ok(nodes)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PageDocument {
@@ -199,7 +348,7 @@ pub struct PageDocument {
     pub children: Vec<DocumentNode>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkspaceDocument {
     pub id: String,
@@ -211,6 +360,45 @@ pub struct WorkspaceDocument {
     pub state: MenuDefinitionState,
     pub menu_id: String,
     pub pages: Vec<PageDocument>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkspaceDocumentWire {
+    id: String,
+    company_id: String,
+    title: String,
+    #[serde(default)]
+    version: i64,
+    #[serde(default)]
+    state: MenuDefinitionState,
+    menu_id: String,
+    pages: Vec<PageDocument>,
+}
+
+impl<'de> Deserialize<'de> for WorkspaceDocument {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = WorkspaceDocumentWire::deserialize(deserializer)?;
+        let document = WorkspaceDocument {
+            id: wire.id,
+            company_id: wire.company_id,
+            title: wire.title,
+            version: wire.version,
+            state: wire.state,
+            menu_id: wire.menu_id,
+            pages: wire.pages,
+        };
+        prescan_document(&document).map_err(|failure| match failure {
+            PrescanFailure::Deep => D::Error::custom(
+                "A workspace document tree exceeds the maximum nesting depth.",
+            ),
+            PrescanFailure::Invalid(message) => D::Error::custom(message),
+        })?;
+        Ok(document)
+    }
 }
 
 struct Walk<'a> {
@@ -317,6 +505,24 @@ impl Walk<'_> {
             if node.component == STRUCTURAL_TEXT && node.label.is_some() {
                 return Err(unknown_property());
             }
+            if node
+                .label
+                .as_deref()
+                .is_some_and(super::workspace_components::executable)
+            {
+                return Err(invalid(
+                    "Provide a bounded plain-text label for every workspace document node.",
+                ));
+            }
+            if node
+                .text
+                .as_deref()
+                .is_some_and(super::workspace_components::executable)
+            {
+                return Err(invalid(
+                    "Provide bounded plain-text content without executable markup for workspace document nodes.",
+                ));
+            }
             return self.nodes(&node.children, depth + 1);
         };
         if node.text.is_some() {
@@ -369,7 +575,72 @@ impl Walk<'_> {
         }
         .validate_for_menu(self.menu)
         .map_err(registry_error)?;
+        if node.component == MENU_FORM {
+            return self.menu_form_children(node, depth);
+        }
         self.nodes(&node.children, depth + 1)
+    }
+
+    fn menu_form_children(
+        &mut self,
+        node: &DocumentNode,
+        depth: usize,
+    ) -> Result<(), BusinessError> {
+        if node.children.is_empty() || node.children.len() > MAX_MENU_FORM_FIELDS {
+            return Err(invalid(
+                "A menu_form workspace node requires between 1 and 32 menu_field_value fields.",
+            ));
+        }
+        if depth + 1 > MAX_DEPTH {
+            return Err(too_deep());
+        }
+        let mut fields: BTreeSet<String> = BTreeSet::new();
+        for child in &node.children {
+            if child.component != MENU_FORM_LEAF || !child.children.is_empty() {
+                return Err(invalid(
+                    "A menu_form workspace node accepts only direct menu_field_value fields without nested children.",
+                ));
+            }
+            if let Some(field) = effective_field(child)? {
+                if core_reference(&field) || core_segment(&field) {
+                    return Err(core_reference_error());
+                }
+                if !identifier(&field) {
+                    return Err(invalid(
+                        "Provide a snake_case supplementary menu field name for bound nodes.",
+                    ));
+                }
+                if !self.menu_fields.contains(&field) {
+                    return Err(unknown_field());
+                }
+                if !fields.insert(field) {
+                    return Err(invalid(
+                        "Provide distinct menu fields in every menu_form workspace node.",
+                    ));
+                }
+            }
+        }
+        for child in &node.children {
+            self.nodes += 1;
+            if self.nodes > MAX_NODES {
+                return Err(invalid(
+                    "Provide at most 200 nodes in a workspace document.",
+                ));
+            }
+            self.node(child, depth + 1)?;
+        }
+        Ok(())
+    }
+}
+
+fn effective_field(node: &DocumentNode) -> Result<Option<String>, BusinessError> {
+    match (&node.field, node.props.get("field")) {
+        (Some(field), Some(NodePropValue::Text(prop))) if field != prop => Err(invalid(
+            "Provide one field binding for every workspace document node.",
+        )),
+        (Some(field), _) => Ok(Some(field.clone())),
+        (None, Some(NodePropValue::Text(prop))) => Ok(Some(prop.clone())),
+        _ => Ok(None),
     }
 }
 
@@ -379,6 +650,79 @@ fn node_prop_value(value: &NodePropValue) -> serde_json::Value {
         NodePropValue::Number(number) => serde_json::Value::from(*number),
         NodePropValue::Boolean(boolean) => serde_json::Value::from(*boolean),
     }
+}
+
+enum PrescanFailure {
+    Deep,
+    Invalid(&'static str),
+}
+
+fn prescan_document(document: &WorkspaceDocument) -> Result<(), PrescanFailure> {
+    if document.pages.len() > MAX_PAGES {
+        return Err(PrescanFailure::Invalid(
+            "Provide at most 20 pages in a supplementary workspace document.",
+        ));
+    }
+    let mut ids: BTreeSet<&str> = BTreeSet::new();
+    let mut routes: BTreeSet<&str> = BTreeSet::new();
+    let mut total: usize = 0;
+    for page in &document.pages {
+        if !ids.insert(page.id.as_str()) {
+            return Err(PrescanFailure::Invalid(
+                "Provide a unique bounded id for every supplementary workspace page and node.",
+            ));
+        }
+        if !routes.insert(page.route.as_str()) {
+            return Err(PrescanFailure::Invalid(
+                "Provide a unique bounded extension route for every supplementary workspace page.",
+            ));
+        }
+        prescan_nodes(&page.children, &mut ids, &mut total)?;
+    }
+    Ok(())
+}
+
+fn prescan_nodes<'a>(
+    roots: &'a [DocumentNode],
+    ids: &mut BTreeSet<&'a str>,
+    total: &mut usize,
+) -> Result<(), PrescanFailure> {
+    if roots.len() > MAX_CHILDREN {
+        return Err(PrescanFailure::Invalid(
+            "Provide at most 20 child nodes per workspace document node.",
+        ));
+    }
+    let mut stack: Vec<(&'a DocumentNode, usize)> = roots.iter().map(|node| (node, 1)).collect();
+    while let Some((node, depth)) = stack.pop() {
+        if depth > MAX_DEPTH {
+            return Err(PrescanFailure::Deep);
+        }
+        *total += 1;
+        if *total > MAX_NODES {
+            return Err(PrescanFailure::Invalid(
+                "Provide at most 200 nodes in a workspace document.",
+            ));
+        }
+        if !ids.insert(node.id.as_str()) {
+            return Err(PrescanFailure::Invalid(
+                "Provide a unique bounded id for every supplementary workspace page and node.",
+            ));
+        }
+        let limit = if node.component == MENU_FORM {
+            MAX_MENU_FORM_FIELDS
+        } else {
+            MAX_CHILDREN
+        };
+        if node.children.len() > limit {
+            return Err(PrescanFailure::Invalid(
+                "Provide at most 20 child nodes per workspace document node.",
+            ));
+        }
+        for child in &node.children {
+            stack.push((child, depth + 1));
+        }
+    }
+    Ok(())
 }
 
 fn canonical_value(value: serde_json::Value) -> serde_json::Value {
@@ -398,6 +742,10 @@ fn canonical_value(value: serde_json::Value) -> serde_json::Value {
 }
 
 fn canonical_node(node: &DocumentNode) -> serde_json::Value {
+    canonical_node_at(node, 1)
+}
+
+fn canonical_node_at(node: &DocumentNode, depth: usize) -> serde_json::Value {
     let mut props: BTreeMap<String, serde_json::Value> = node
         .props
         .iter()
@@ -416,7 +764,16 @@ fn canonical_node(node: &DocumentNode) -> serde_json::Value {
     let mut object = serde_json::Map::new();
     object.insert(
         "children".to_owned(),
-        serde_json::Value::Array(node.children.iter().map(canonical_node).collect()),
+        if depth >= MAX_DEPTH {
+            serde_json::Value::Array(Vec::new())
+        } else {
+            serde_json::Value::Array(
+                node.children
+                    .iter()
+                    .map(|child| canonical_node_at(child, depth + 1))
+                    .collect(),
+            )
+        },
     );
     object.insert(
         "component".to_owned(),
@@ -539,10 +896,9 @@ impl WorkspaceDocument {
             ids: BTreeSet::new(),
             nodes: 0,
         };
-        let mut page_ids: BTreeSet<&str> = BTreeSet::new();
         let mut routes: BTreeSet<&str> = BTreeSet::new();
         for page in &self.pages {
-            if !bounded(&page.id, MAX_ID_LEN) || !page_ids.insert(page.id.as_str()) {
+            if !bounded(&page.id, MAX_ID_LEN) || !walk.ids.insert(page.id.clone()) {
                 return Err(invalid(
                     "Provide a unique bounded id for every supplementary workspace page.",
                 ));
@@ -1119,6 +1475,43 @@ mod tests {
     }
 
     #[test]
+    fn rejects_encoded_executable_structural_text_and_labels() {
+        for text in [
+            "%6aavascript:alert(1)",
+            "javascript%3aalert(1)",
+            "%256aavascript%253aalert(1)",
+            "&#106;avascript:alert(1)",
+        ] {
+            let mut document = valid();
+            let mut text_node = node("node-text", "text");
+            text_node.text = Some(text.to_owned());
+            document.pages[0].children = vec![text_node];
+            assert_eq!(
+                document.validate(&menu(), &approved()).unwrap_err().code,
+                "WORKSPACE_DOCUMENT_INVALID",
+                "{text}"
+            );
+            let mut document = valid();
+            document.pages[0].children[0].label = Some(text.to_owned());
+            assert_eq!(
+                document.validate(&menu(), &approved()).unwrap_err().code,
+                "WORKSPACE_DOCUMENT_INVALID",
+                "{text}"
+            );
+            let mut document = valid();
+            let leaf = &mut document.pages[0].children[0].children[0];
+            leaf.label = None;
+            leaf.props
+                .insert("label".to_owned(), NodePropValue::Text(text.to_owned()));
+            assert_eq!(
+                document.validate(&menu(), &approved()).unwrap_err().code,
+                "WORKSPACE_DOCUMENT_PROP_TYPE_MISMATCH",
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn parse_rejects_unbounded_values_before_deserialization() {
         let mut child = json!({"id": "node-0", "component": "text"});
         for depth in 1..=200 {
@@ -1149,5 +1542,327 @@ mod tests {
         let mut changed = valid();
         changed.pages[0].children[0].children[0].component = "menu_field_list".to_owned();
         assert_ne!(first.content_hash(), changed.content_hash());
+    }
+
+    fn numbered_menu(count: usize) -> (MenuDefinition, ApprovedFields) {
+        let fields: Vec<MenuField> = (0..count)
+            .map(|index| MenuField {
+                name: format!("field{index}"),
+                label: format!("Field {index}"),
+                kind: MenuFieldKind::Text,
+                required: false,
+                validation: None,
+                default: None,
+                audience: Vec::new(),
+                read_audience: Vec::new(),
+                export_audience: Vec::new(),
+                extension_field: format!("shift.field{index}"),
+            })
+            .collect();
+        let approved =
+            ApprovedFields::new((0..count).map(|index| format!("shift.field{index}")));
+        (
+            MenuDefinition {
+                id: "menu-shift-record".to_owned(),
+                company_id: "company".to_owned(),
+                title: "Shift record".to_owned(),
+                version: 1,
+                state: MenuDefinitionState::Published,
+                storage: MenuStorageBinding {
+                    collection: "ext_shift_records".to_owned(),
+                },
+                fields,
+            },
+            approved,
+        )
+    }
+
+    fn form_document(children: Vec<DocumentNode>) -> WorkspaceDocument {
+        let mut form = node("node-form", "menu_form");
+        form.children = children;
+        WorkspaceDocument {
+            id: "workspace-shift".to_owned(),
+            company_id: "company".to_owned(),
+            title: "Shift workspace".to_owned(),
+            version: 1,
+            state: MenuDefinitionState::Draft,
+            menu_id: "menu-shift-record".to_owned(),
+            pages: vec![PageDocument {
+                id: "page-main".to_owned(),
+                title: "Main".to_owned(),
+                route: "ext/shift-record".to_owned(),
+                children: vec![form],
+            }],
+        }
+    }
+
+    fn form_leaf(id: &str, field: &str) -> DocumentNode {
+        let mut leaf = node(id, "menu_field_value");
+        leaf.field = Some(field.to_owned());
+        leaf
+    }
+
+    #[test]
+    fn validates_menu_form_leaves_and_bindings() {
+        let mut doc = form_document(vec![form_leaf("node-note", "note")]);
+        doc.pages[0].children[0].label = Some("Shift form".to_owned());
+        doc.validate(&menu(), &approved()).unwrap();
+        let mut hours = form_leaf("node-hours", "hours");
+        hours.field = None;
+        hours
+            .props
+            .insert("field".to_owned(), NodePropValue::Text("hours".to_owned()));
+        form_document(vec![form_leaf("node-note", "note"), hours])
+            .validate(&menu(), &approved())
+            .unwrap();
+        let (menu32, approved32) = numbered_menu(32);
+        let leaves: Vec<DocumentNode> = (0..32)
+            .map(|index| form_leaf(&format!("node-field{index}"), &format!("field{index}")))
+            .collect();
+        form_document(leaves).validate(&menu32, &approved32).unwrap();
+        let (menu33, approved33) = numbered_menu(33);
+        let leaves: Vec<DocumentNode> = (0..33)
+            .map(|index| form_leaf(&format!("node-field{index}"), &format!("field{index}")))
+            .collect();
+        assert_eq!(
+            form_document(leaves)
+                .validate(&menu33, &approved33)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        assert_eq!(
+            form_document(Vec::new())
+                .validate(&menu(), &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        assert_eq!(
+            form_document(vec![
+                form_leaf("node-note", "note"),
+                form_leaf("node-note-2", "note"),
+            ])
+            .validate(&menu(), &approved())
+            .unwrap_err()
+            .code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let mut nested_leaf = form_leaf("node-note", "note");
+        nested_leaf.children = vec![node("node-inner", "text")];
+        assert_eq!(
+            form_document(vec![nested_leaf])
+                .validate(&menu(), &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let mut section = node("node-section", "section");
+        section.children = vec![form_leaf("node-note", "note")];
+        assert_eq!(
+            form_document(vec![section])
+                .validate(&menu(), &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let mut doc = form_document(vec![form_leaf("node-note", "note")]);
+        doc.pages[0].children[0].field = Some("note".to_owned());
+        assert_eq!(
+            doc.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_UNKNOWN_PROPERTY"
+        );
+        let mut doc = form_document(vec![form_leaf("node-note", "note")]);
+        doc.pages[0].children[0]
+            .props
+            .insert("field".to_owned(), NodePropValue::Text("note".to_owned()));
+        assert_eq!(
+            doc.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_UNKNOWN_PROPERTY"
+        );
+        let mut doc = form_document(vec![form_leaf("node-note", "note")]);
+        doc.pages[0].children[0]
+            .props
+            .insert("bogus".to_owned(), NodePropValue::Boolean(true));
+        assert_eq!(
+            doc.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_UNKNOWN_PROPERTY"
+        );
+        let mut doc = form_document(vec![form_leaf("node-note", "note")]);
+        doc.pages[0].children[0].text = Some("Plain text".to_owned());
+        assert_eq!(
+            doc.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_UNKNOWN_PROPERTY"
+        );
+        let mut doc = form_document(vec![form_leaf("node-note", "note")]);
+        let form = &mut doc.pages[0].children[0];
+        form.label = Some("Shift form".to_owned());
+        form.props
+            .insert("label".to_owned(), NodePropValue::Text("Other".to_owned()));
+        assert_eq!(
+            doc.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let mut leaf = form_leaf("node-note", "note");
+        leaf.props
+            .insert("field".to_owned(), NodePropValue::Text("hours".to_owned()));
+        assert_eq!(
+            form_document(vec![leaf])
+                .validate(&menu(), &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        assert_eq!(
+            form_document(vec![form_leaf("node-missing", "missing")])
+                .validate(&menu(), &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_DOCUMENT_UNKNOWN_FIELD"
+        );
+        let mut leaf = form_leaf("node-missing", "missing");
+        leaf.field = None;
+        leaf.props.insert(
+            "field".to_owned(),
+            NodePropValue::Text("missing".to_owned()),
+        );
+        assert_eq!(
+            form_document(vec![leaf])
+                .validate(&menu(), &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_DOCUMENT_UNKNOWN_FIELD"
+        );
+        let mut leaf = node("node-note", "menu_field_value");
+        leaf.label = Some("Note".to_owned());
+        assert_eq!(
+            form_document(vec![leaf])
+                .validate(&menu(), &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_DOCUMENT_REQUIRED_PROPERTY_MISSING"
+        );
+    }
+
+    fn deep_value(depth: usize) -> serde_json::Value {
+        let mut node = json!({"id": "node-1", "component": "text"});
+        for level in 2..=depth {
+            node = json!({"id": format!("node-{level}"), "component": "section", "children": [node]});
+        }
+        json!({"id": "w", "companyId": "company", "title": "T", "version": 1,
+               "menuId": "menu-shift-record",
+               "pages": [{"id": "page-main", "title": "P", "route": "ext/x",
+                          "children": [node]}]})
+    }
+
+    #[test]
+    fn deserialize_rejects_unbounded_recursion_and_conflicting_identifiers() {
+        assert!(serde_json::from_str::<WorkspaceDocument>(&deep_value(MAX_DEPTH).to_string()).is_ok());
+        WorkspaceDocument::parse(&deep_value(MAX_DEPTH)).unwrap();
+        assert!(serde_json::from_str::<WorkspaceDocument>(&deep_value(MAX_DEPTH + 1).to_string()).is_err());
+        assert_eq!(
+            WorkspaceDocument::parse(&deep_value(MAX_DEPTH + 1))
+                .unwrap_err()
+                .code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let duplicate_node = json!({"id": "w", "companyId": "company", "title": "T", "version": 1,
+               "menuId": "menu-shift-record",
+               "pages": [{"id": "page-main", "title": "P", "route": "ext/x",
+                          "children": [{"id": "node-main", "component": "section",
+                                        "children": [{"id": "node-main", "component": "text"}]}]}]});
+        assert_eq!(
+            WorkspaceDocument::parse(&duplicate_node).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        assert!(serde_json::from_str::<WorkspaceDocument>(&duplicate_node.to_string()).is_err());
+        let page_node_conflict = json!({"id": "w", "companyId": "company", "title": "T", "version": 1,
+               "menuId": "menu-shift-record",
+               "pages": [{"id": "page-main", "title": "P", "route": "ext/x",
+                          "children": [{"id": "page-main", "component": "text"}]}]});
+        assert!(WorkspaceDocument::parse(&page_node_conflict).is_err());
+        assert!(serde_json::from_str::<WorkspaceDocument>(&page_node_conflict.to_string()).is_err());
+        let duplicate_pages = json!({"id": "w", "companyId": "company", "title": "T", "version": 1,
+               "menuId": "menu-shift-record",
+               "pages": [
+                   {"id": "page-main", "title": "P", "route": "ext/x",
+                    "children": [{"id": "node-1", "component": "text"}]},
+                   {"id": "page-main", "title": "Q", "route": "ext/y",
+                    "children": [{"id": "node-2", "component": "text"}]}
+               ]});
+        assert!(WorkspaceDocument::parse(&duplicate_pages).is_err());
+        let duplicate_routes = json!({"id": "w", "companyId": "company", "title": "T", "version": 1,
+               "menuId": "menu-shift-record",
+               "pages": [
+                   {"id": "page-main", "title": "P", "route": "ext/x",
+                    "children": [{"id": "node-1", "component": "text"}]},
+                   {"id": "page-second", "title": "Q", "route": "ext/x",
+                    "children": [{"id": "node-2", "component": "text"}]}
+               ]});
+        assert!(WorkspaceDocument::parse(&duplicate_routes).is_err());
+        let cross_page_duplicate = json!({"id": "w", "companyId": "company", "title": "T", "version": 1,
+               "menuId": "menu-shift-record",
+               "pages": [
+                   {"id": "page-main", "title": "P", "route": "ext/x",
+                    "children": [{"id": "node-1", "component": "text"}]},
+                   {"id": "page-second", "title": "Q", "route": "ext/y",
+                    "children": [{"id": "node-1", "component": "text"}]}
+               ]});
+        assert!(WorkspaceDocument::parse(&cross_page_duplicate).is_err());
+        let duplicate_json_field = "{\"id\":\"w\",\"companyId\":\"company\",\"title\":\"T\",\"version\":1,\"menuId\":\"menu-shift-record\",\"pages\":[{\"id\":\"page-main\",\"title\":\"P\",\"route\":\"ext/x\",\"children\":[{\"id\":\"node-1\",\"id\":\"node-2\",\"component\":\"text\"}]}]}";
+        assert!(serde_json::from_str::<WorkspaceDocument>(duplicate_json_field).is_err());
+    }
+
+    #[test]
+    fn deserialize_rejects_unbounded_child_counts() {
+        let wide = |component: &str, count: usize| {
+            let children: Vec<serde_json::Value> = (0..count)
+                .map(|index| json!({"id": format!("node-{index}"), "component": "text"}))
+                .collect();
+            json!({"id": "w", "companyId": "company", "title": "T", "version": 1,
+                   "menuId": "menu-shift-record",
+                   "pages": [{"id": "page-main", "title": "P", "route": "ext/x",
+                              "children": [{"id": "node-root", "component": component,
+                                            "children": children}]}]})
+        };
+        assert!(
+            serde_json::from_str::<WorkspaceDocument>(&wide("section", MAX_CHILDREN).to_string())
+                .is_ok()
+        );
+        assert!(
+            serde_json::from_str::<WorkspaceDocument>(
+                &wide("section", MAX_CHILDREN + 1).to_string()
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<WorkspaceDocument>(
+                &wide("menu_form", MAX_MENU_FORM_FIELDS).to_string()
+            )
+            .is_ok()
+        );
+        assert!(
+            serde_json::from_str::<WorkspaceDocument>(
+                &wide("menu_form", MAX_MENU_FORM_FIELDS + 1).to_string()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn validate_rejects_page_node_id_conflicts_and_hashes_deep_documents() {
+        let mut document = valid();
+        document.pages[0].children[0].children[0].id = "page-main".to_owned();
+        assert_eq!(
+            document.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let mut document = valid();
+        document.pages[0].children = vec![nested(50)];
+        assert_eq!(
+            document.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_TOO_DEEP"
+        );
+        assert_eq!(document.content_hash().len(), 64);
     }
 }
