@@ -541,6 +541,12 @@ fn legal_portal_active(area: Option<&str>, sections: &[erpx_client::Section], ti
             || tiles.iter().any(|tile| area_term(tile) == "legal_portal"))
 }
 
+fn quality_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[AreaTile]) -> bool {
+    area == Some("quality")
+        && (sections.iter().any(|section| section.id() == "quality")
+            || tiles.iter().any(|tile| area_term(tile) == "quality"))
+}
+
 fn it_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[AreaTile]) -> bool {
     area == Some("identity_access")
         && (sections
@@ -6290,7 +6296,10 @@ impl PartialEq for SupportPort {
     }
 }
 
-fn live_support_port(held: Option<erpx_client::Context>) -> SupportPort {
+fn live_support_port(
+    held: Option<erpx_client::Context>,
+    user_id: Option<String>,
+) -> SupportPort {
     let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
@@ -6324,6 +6333,9 @@ fn live_support_port(held: Option<erpx_client::Context>) -> SupportPort {
     let mut http = erpx_support_product_ui::HttpSupportPort::new(base, slug, headers, transport);
     if let Some(context) = context {
         http = http.with_context(context);
+    }
+    if let Some(user_id) = user_id {
+        http = http.with_context_user(user_id);
     }
     SupportPort(Arc::new(http))
 }
@@ -9958,6 +9970,66 @@ fn live_legal_portal_port(
         http = http.with_context_user(user_id);
     }
     LegalPortalPort(Arc::new(http))
+}
+
+#[derive(Clone)]
+struct QualityPort(Arc<dyn erpx_quality_product_ui::QualityPort>, erpx_quality_product_ui::Config);
+
+impl PartialEq for QualityPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn live_quality_port(
+    held: Option<erpx_client::Context>,
+    user_id: Option<String>,
+) -> QualityPort {
+    let context = held_context(held);
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let headers = {
+        let mut headers = headers;
+        if let Some(host) = anchor.split("://").nth(1).filter(|host| !host.is_empty()) {
+            headers.push(("host".to_owned(), host.to_owned()));
+        }
+        headers
+    };
+    #[cfg(target_arch = "wasm32")]
+    let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
+    let mut http = erpx_quality_product_ui::HttpQualityPort::new(transport).with_headers(headers);
+    if let Some(context) = context {
+        http = http.with_context(context);
+    }
+    if let Some(user_id) = user_id {
+        http = http.with_context_user(user_id);
+    }
+    let config = erpx_quality_product_ui::route_config(&base, &slug, None)
+        .unwrap_or_else(|| erpx_quality_product_ui::Config::new(base, slug));
+    QualityPort(Arc::new(http), config)
+}
+
+#[component]
+fn QualityPanel(port: QualityPort) -> Element {
+    erpx_quality_product_ui::QualityScreen(port.0.clone(), port.1.clone())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -19653,7 +19725,16 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     });
     let mut pos_port = use_signal(|| live_pos_port(state.read().3.clone()));
     let mut projects_port = use_signal(|| live_projects_port(state.read().3.clone()));
-    let mut support_port = use_signal(|| live_support_port(state.read().3.clone()));
+    let mut support_port = use_signal(|| {
+        live_support_port(
+            state.read().3.clone(),
+            state
+                .read()
+                .0
+                .work_context()
+                .and_then(|work| work.user_id().map(str::to_owned)),
+        )
+    });
     let mut manufacturing_port = use_signal(|| live_manufacturing_port(state.read().3.clone()));
     let mut pms_port = use_signal(|| live_pms_port(state.read().3.clone()));
     let mut crm_port = use_signal(|| live_crm_port(state.read().3.clone()));
@@ -19662,6 +19743,16 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let mut portal_port = use_signal(|| live_portal_port(state.read().3.clone()));
     let mut legal_portal_port = use_signal(|| {
         live_legal_portal_port(
+            state.read().3.clone(),
+            state
+                .read()
+                .0
+                .work_context()
+                .and_then(|work| work.user_id().map(str::to_owned)),
+        )
+    });
+    let mut quality_port = use_signal(|| {
+        live_quality_port(
             state.read().3.clone(),
             state
                 .read()
@@ -19932,7 +20023,13 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         let legal_user_now = work_now
             .as_ref()
             .and_then(|work| work.user_id().map(str::to_owned));
+        let quality_user_now = work_now
+            .as_ref()
+            .and_then(|work| work.user_id().map(str::to_owned));
         let assets_user_now = work_now
+            .as_ref()
+            .and_then(|work| work.user_id().map(str::to_owned));
+        let support_user_now = work_now
             .as_ref()
             .and_then(|work| work.user_id().map(str::to_owned));
         let ports_key = people_key(&held_now);
@@ -19944,7 +20041,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             assets_port.set(live_assets_port(held_now.clone(), assets_user_now));
             pos_port.set(live_pos_port(held_now.clone()));
             projects_port.set(live_projects_port(held_now.clone()));
-            support_port.set(live_support_port(held_now.clone()));
+            support_port.set(live_support_port(held_now.clone(), support_user_now));
             manufacturing_port.set(live_manufacturing_port(held_now.clone()));
             pms_port.set(live_pms_port(held_now.clone()));
             crm_port.set(live_crm_port(held_now.clone()));
@@ -19952,6 +20049,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             legal_port.set(live_legal_port(held_now.clone()));
             portal_port.set(live_portal_port(held_now.clone()));
             legal_portal_port.set(live_legal_portal_port(held_now.clone(), legal_user_now));
+            quality_port.set(live_quality_port(held_now.clone(), quality_user_now));
             it_port.set(live_it_port(held_now.clone()));
             supply_port.set(live_supply_port(held_now.clone()));
             learn_port.set(live_learn_port(held_now.clone()));
@@ -20035,6 +20133,8 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let portal = portal_port.read().clone();
     let legal_portal_on = legal_portal_active(area_now.as_deref(), &sections, &tiles);
     let legal_portal = legal_portal_port.read().clone();
+    let quality_on = quality_active(area_now.as_deref(), &sections, &tiles);
+    let quality = quality_port.read().clone();
     let it_on = it_active(area_now.as_deref(), &sections, &tiles);
     let it = it_port.read().clone();
     let people_on = people_active(area_now.as_deref(), &sections, &tiles);
@@ -20529,6 +20629,9 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 if legal_portal_on {
                     LegalPortalPanel { port: legal_portal.clone(), slug: panel_slug.clone() }
                 }
+                if quality_on {
+                    QualityPanel { port: quality.clone() }
+                }
                 if it_on {
                     ItPanel { port: it.clone(), slug: panel_slug.clone() }
                 }
@@ -20561,7 +20664,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 if catalog_on {
                     CataloguePanel { work: work.clone(), preference: held_preference.clone() }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on {
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
                         h2 { id: TASKS_ID, tabindex: "-1", class: "fx-h2", "Tasks" }
@@ -20761,7 +20864,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on {
                 aside { class: "fx-card fx-detail", aria_label: "Selected task",
                     p { class: "fx-eyebrow fx-eyebrow-dark", "Selected task" }
                     if active.is_none() {
@@ -20831,7 +20934,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 }
                 }
             }
-            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on {
+            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on {
                 div {
                     class: "fx-backdrop",
                     aria_hidden: "true",
@@ -22047,6 +22150,40 @@ mod tests {
     }
 
     #[test]
+    fn quality_active_requires_the_quality_area_and_an_entitlement() {
+        let work = work_context(true, &["quality.read"]).with_sections(vec![
+            erpx_client::Section::new("quality", "Quality", Some("quality.read".to_owned())),
+        ]);
+        let sections = ordered_sections(Some(&work), None);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(quality_active(Some("quality"), &sections, &tiles));
+        assert!(!quality_active(Some("legal"), &sections, &tiles));
+        assert!(!quality_active(Some("legal_portal"), &sections, &tiles));
+        assert!(!quality_active(None, &sections, &tiles));
+    }
+
+    #[test]
+    fn quality_live_port_wires_the_retained_context_user() {
+        let source = include_str!("foundation.rs");
+        let start = source.find("fn live_quality_port(").expect("quality port");
+        let rest = &source[start..];
+        let end = rest.find("fn QualityPanel").expect("quality panel");
+        let body = &rest[..end];
+        assert!(body.contains(".with_context_user(user_id)"));
+        assert!(body.contains("route_config(&base, &slug, None)"));
+        assert!(source.contains("live_quality_port(held_now.clone(), quality_user_now)"));
+        let init_start = source
+            .find("let mut quality_port = use_signal")
+            .expect("quality init");
+        let init_rest = &source[init_start..];
+        let init_end = init_rest.find("let mut it_port").expect("next port init");
+        let init_body = &init_rest[..init_end];
+        assert!(init_body.contains(".work_context()"));
+        assert!(init_body.contains("work.user_id()"));
+    }
+
+    #[test]
     fn assets_live_port_wires_the_retained_context_user() {
         let source = include_str!("foundation.rs");
         let start = source
@@ -22062,6 +22199,29 @@ mod tests {
             .expect("assets init");
         let init_rest = &source[init_start..];
         let init_end = init_rest.find("let mut pos_port").expect("next port init");
+        let init_body = &init_rest[..init_end];
+        assert!(init_body.contains(".work_context()"));
+        assert!(init_body.contains("work.user_id()"));
+    }
+
+    #[test]
+    fn support_live_port_wires_the_retained_context_user() {
+        let source = include_str!("foundation.rs");
+        let start = source
+            .find("fn live_support_port(")
+            .expect("support port");
+        let rest = &source[start..];
+        let end = rest.find("enum SupportScreen").expect("support screen enum");
+        let body = &rest[..end];
+        assert!(body.contains(".with_context_user(user_id)"));
+        assert!(source.contains("live_support_port(held_now.clone(), support_user_now)"));
+        let init_start = source
+            .find("let mut support_port = use_signal")
+            .expect("support init");
+        let init_rest = &source[init_start..];
+        let init_end = init_rest
+            .find("let mut manufacturing_port")
+            .expect("next port init");
         let init_body = &init_rest[..init_end];
         assert!(init_body.contains(".work_context()"));
         assert!(init_body.contains("work.user_id()"));

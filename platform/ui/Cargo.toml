@@ -34,6 +34,7 @@ erpx-apps-product-ui = { path = "../../products/apps/ui-dioxus" }
 erpx-agent-product-ui = { path = "../../products/agent/ui-dioxus" }
 erpx-portal-product-ui = { path = "../../products/portal/ui-dioxus" }
 erpx-booking-product-ui = { path = "../../products/booking/ui" }
+erpx-quality-product-ui = { path = "../../products/quality/ui" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-sys = { workspace = true, features = ["Location", "Performance", "Storage", "Window", "Document", "Element", "HtmlElement"] }
