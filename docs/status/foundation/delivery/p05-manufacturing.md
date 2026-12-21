@@ -406,3 +406,7 @@ Supporting crate evidence already recorded in §7 refresh (not re-run in this la
 **GO to release review. NO-GO for release of the Manufacturing product, for route retirement, and for any certification claim.**
 
 Grounds, strictly from the records above: `-02` and `-03` are integrated and were live-driven in lane 277, and `-04` passed all legs including the sanctioned write round trip and live denied roles — enough to submit the slice for release review. The K4 live CAS gap, tier-2 acceptance held at the P08 gate, the pending test executions in residual 3, and the owed candidate-binary rerun in residual 4 keep Manufacturing itself out of release and keep every legacy Manufacturing/Planning route retained (§4). Reviewer next action: rerun the pending executions, exercise K4 with a review-permissioned role on the candidate binary against a restored backup per §3 `-05`, and confirm residuals 3–4 before any readiness status changes.
+
+#### Rebuilt-bundle browser drive (lane 561, 2026-12-21)
+
+Lane 561 drove Manufacturing on the lane 524 bundles: all legs PASS, 0 pageerrors, no defect — specifications, planning workspace, and production orders reads render (lane 515 gateway registrations live in-browser), detail by real id renders, bogus detail typed `404`, signed-out denied. `-04` witnessed: allowed list/detail reads (Shell + standalone) + signed-out denied on current bundles. Writes/K4/CAS and candidate rerun remain owed. Evidence: `.scratch/dev/ember-native/lane561/REPORT.md`.
