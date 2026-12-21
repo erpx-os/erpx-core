@@ -17,6 +17,9 @@ const BRANCH_BY_KEY_FOR_UPDATE: &str = "SELECT company_id,product,workflow,run_k
  FROM workflow_graph_branches WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND branch_key=$5 FOR UPDATE";
 const LOCK_RUN: &str = "SELECT lease_token,lease_fence,lease_until,cursor_seq \
  FROM workflow_graph_runs WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 FOR UPDATE";
+const BRANCH_BY_NODE_REVISION: &str = "SELECT company_id,product,workflow,run_key,branch_key,node_id,graph_version,plan,winning_branch,winning_target,winning_priority,winning_fallback,base_revision,lease_fence,created_at,updated_at \
+ FROM workflow_graph_branches WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND node_id=$5 AND base_revision=$6 \
+ ORDER BY created_at,branch_key LIMIT 1";
 const INSERT_BRANCH: &str = "INSERT INTO workflow_graph_branches(company_id,product,workflow,run_key,branch_key,node_id,graph_version,plan,winning_branch,winning_target,winning_priority,winning_fallback,base_revision,lease_fence,created_at,updated_at) \
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) \
  ON CONFLICT(company_id,product,workflow,run_key,branch_key) DO NOTHING";
@@ -57,13 +60,6 @@ fn conflict() -> BusinessError {
         FailureKind::Conflict,
         "GRAPH_BRANCH_CONFLICT",
         "A different branch decision already exists for this branch key.",
-    )
-}
-
-fn terminated() -> BusinessError {
-    BusinessError::invalid(
-        "GRAPH_BRANCH_TERMINATED",
-        "The graph run has already finished and cannot accept a branch decision.",
     )
 }
 
@@ -289,6 +285,29 @@ fn require_owner(run: &LockedRun, owner_token: &str, now: i64) -> Result<(), Err
 }
 
 #[allow(clippy::too_many_arguments)]
+fn replayable(
+    existing: &GraphBranch,
+    node_id: &str,
+    plan: &BranchPlan,
+    effective_version: i64,
+    locked: &LockedRun,
+    owner_token: &str,
+    expected_revision: u64,
+    db_now: i64,
+) -> Result<(), Error> {
+    require_owner(locked, owner_token, db_now)?;
+    if existing.graph_version != effective_version
+        || u64::try_from(existing.base_revision).ok() != Some(expected_revision)
+    {
+        return Err(revision_conflict().into());
+    }
+    if !same_decision(existing, node_id, plan) {
+        return Err(conflict().into());
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn branch_from_stored(
     scope: &GraphBranchScope,
     stored_company: &str,
@@ -402,6 +421,27 @@ async fn fetch_branch(
     branch_from_row(scope, &row).map(Some)
 }
 
+async fn fetch_branch_by_node_revision(
+    connection: &mut PgConnection,
+    scope: &GraphBranchScope,
+    node_id: &str,
+    base_revision: i64,
+) -> Result<Option<GraphBranch>, Error> {
+    let row = sqlx::query(BRANCH_BY_NODE_REVISION)
+        .bind(scope.company.as_str())
+        .bind(&scope.product)
+        .bind(&scope.workflow)
+        .bind(&scope.run_key)
+        .bind(node_id)
+        .bind(base_revision)
+        .fetch_optional(&mut *connection)
+        .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    branch_from_row(scope, &row).map(Some)
+}
+
 async fn fetch_run(
     connection: &mut PgConnection,
     scope: &GraphBranchScope,
@@ -488,21 +528,42 @@ impl PgGraphBranchStore {
         }
         let stored_plan = plan_value(plan)?;
         let (run, locked) = fetch_locked(connection, scope).await?;
+        let current = db_now(connection).await?;
+        let terminal = terminal_status(&run.status) || run.checkpoint.is_finished();
+        if terminal {
+            return Err(lease_stale().into());
+        }
+        require_owner(&locked, owner_token, current)?;
+        let expected_base = i64::try_from(expected_revision).map_err(|_| invalid())?;
         if let Some(existing) = fetch_branch(connection, scope, branch_key, true).await? {
-            return if same_decision(&existing, node_id, plan) {
-                Ok((existing, GraphBranchDecision::Replayed))
-            } else {
-                Err(conflict().into())
-            };
+            replayable(
+                &existing,
+                node_id,
+                plan,
+                run.version,
+                &locked,
+                owner_token,
+                expected_revision,
+                current,
+            )?;
+            return Ok((existing, GraphBranchDecision::Replayed));
         }
-        if terminal_status(&run.status) {
-            return Err(terminated().into());
+        if let Some(existing) =
+            fetch_branch_by_node_revision(connection, scope, node_id, expected_base).await?
+        {
+            replayable(
+                &existing,
+                node_id,
+                plan,
+                run.version,
+                &locked,
+                owner_token,
+                expected_revision,
+                current,
+            )?;
+            return Ok((existing, GraphBranchDecision::Replayed));
         }
-        require_owner(&locked, owner_token, db_now(connection).await?)?;
         let checkpoint = &run.checkpoint;
-        if checkpoint.is_finished() {
-            return Err(terminated().into());
-        }
         if checkpoint.revision() != expected_revision {
             return Err(revision_conflict().into());
         }
@@ -576,11 +637,17 @@ impl PgGraphBranchStore {
         let Some(existing) = fetch_branch(connection, scope, branch_key, true).await? else {
             return Err(source_invalid().into());
         };
-        if same_decision(&existing, node_id, plan) {
-            Ok((existing, GraphBranchDecision::Replayed))
-        } else {
-            Err(conflict().into())
-        }
+        replayable(
+            &existing,
+            node_id,
+            plan,
+            run.version,
+            &locked,
+            owner_token,
+            expected_revision,
+            current,
+        )?;
+        Ok((existing, GraphBranchDecision::Replayed))
     }
 
     pub async fn load(
@@ -795,5 +862,307 @@ mod tests {
         );
         let value = plan_value(&plan()).unwrap();
         assert_eq!(BranchPlan::parse(&value.to_string()).unwrap(), plan());
+    }
+
+    fn locked() -> LockedRun {
+        LockedRun {
+            lease_token: Some(hash_token("owner-1-token-0001")),
+            lease_fence: 1,
+            lease_until: Some(200),
+            cursor_seq: 2,
+        }
+    }
+
+    fn other_plan() -> BranchPlan {
+        BranchPlan::new(vec![
+            Branch::guarded("b-early", "t-early", 99, amt_ge(40)).unwrap(),
+            Branch::fallback("b-fb", "t-fb", 0).unwrap(),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn replay_requires_current_authority_and_effective_revision() {
+        let branch = decided();
+        assert!(
+            replayable(&branch, "c", &plan(), 1, &locked(), "owner-1-token-0001", 2, 100)
+                .is_ok()
+        );
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "c",
+                &plan(),
+                1,
+                &locked(),
+                "owner-2-token-0002",
+                2,
+                100
+            )),
+            "GRAPH_BRANCH_LEASE_STALE"
+        );
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "c",
+                &plan(),
+                1,
+                &locked(),
+                "owner-1-token-0001",
+                2,
+                200
+            )),
+            "GRAPH_BRANCH_LEASE_STALE"
+        );
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "c",
+                &other_plan(),
+                1,
+                &locked(),
+                "owner-1-token-0001",
+                2,
+                100
+            )),
+            "GRAPH_BRANCH_CONFLICT"
+        );
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "other",
+                &plan(),
+                1,
+                &locked(),
+                "owner-1-token-0001",
+                2,
+                100
+            )),
+            "GRAPH_BRANCH_CONFLICT"
+        );
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "c",
+                &plan(),
+                1,
+                &locked(),
+                "owner-1-token-0001",
+                3,
+                100
+            )),
+            "GRAPH_BRANCH_REVISION_CONFLICT"
+        );
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "c",
+                &plan(),
+                2,
+                &locked(),
+                "owner-1-token-0001",
+                2,
+                100
+            )),
+            "GRAPH_BRANCH_REVISION_CONFLICT"
+        );
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "c",
+                &plan(),
+                1,
+                &locked(),
+                "owner-2-token-0002",
+                3,
+                100
+            )),
+            "GRAPH_BRANCH_LEASE_STALE"
+        );
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "c",
+                &other_plan(),
+                1,
+                &locked(),
+                "owner-2-token-0002",
+                2,
+                100
+            )),
+            "GRAPH_BRANCH_LEASE_STALE"
+        );
+    }
+
+    #[test]
+    fn terminal_replay_requires_live_owner() {
+        let branch = decided();
+        let cleared = LockedRun {
+            lease_token: None,
+            lease_fence: 1,
+            lease_until: None,
+            cursor_seq: 2,
+        };
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "c",
+                &plan(),
+                1,
+                &cleared,
+                "owner-1-token-0001",
+                2,
+                100
+            )),
+            "GRAPH_BRANCH_LEASE_STALE"
+        );
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "c",
+                &plan(),
+                1,
+                &cleared,
+                "owner-2-token-0002",
+                3,
+                100
+            )),
+            "GRAPH_BRANCH_LEASE_STALE"
+        );
+        let retained = LockedRun {
+            lease_token: Some(hash_token("owner-1-token-0001")),
+            lease_fence: 1,
+            lease_until: None,
+            cursor_seq: 2,
+        };
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "c",
+                &plan(),
+                1,
+                &retained,
+                "owner-1-token-0001",
+                2,
+                100
+            )),
+            "GRAPH_BRANCH_LEASE_STALE"
+        );
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "c",
+                &plan(),
+                1,
+                &retained,
+                "owner-2-token-0002",
+                2,
+                100
+            )),
+            "GRAPH_BRANCH_LEASE_STALE"
+        );
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "c",
+                &plan(),
+                1,
+                &retained,
+                "owner-2-token-0002",
+                3,
+                100
+            )),
+            "GRAPH_BRANCH_LEASE_STALE"
+        );
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "c",
+                &other_plan(),
+                1,
+                &retained,
+                "owner-2-token-0002",
+                2,
+                100
+            )),
+            "GRAPH_BRANCH_LEASE_STALE"
+        );
+        let fenced = LockedRun {
+            lease_token: Some(hash_token("owner-1-token-0001")),
+            lease_fence: 2,
+            lease_until: None,
+            cursor_seq: 2,
+        };
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "c",
+                &plan(),
+                1,
+                &fenced,
+                "owner-1-token-0001",
+                2,
+                100
+            )),
+            "GRAPH_BRANCH_LEASE_STALE"
+        );
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "c",
+                &plan(),
+                1,
+                &retained,
+                "owner-1-token-0001",
+                3,
+                100
+            )),
+            "GRAPH_BRANCH_LEASE_STALE"
+        );
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "c",
+                &other_plan(),
+                1,
+                &retained,
+                "owner-1-token-0001",
+                2,
+                100
+            )),
+            "GRAPH_BRANCH_LEASE_STALE"
+        );
+        let transferred = LockedRun {
+            lease_token: Some(hash_token("owner-2-token-0002")),
+            lease_fence: 2,
+            lease_until: Some(200),
+            cursor_seq: 2,
+        };
+        assert!(
+            replayable(
+                &branch,
+                "c",
+                &plan(),
+                1,
+                &transferred,
+                "owner-2-token-0002",
+                2,
+                100
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            code(replayable(
+                &branch,
+                "c",
+                &plan(),
+                1,
+                &transferred,
+                "owner-1-token-0001",
+                2,
+                100
+            )),
+            "GRAPH_BRANCH_LEASE_STALE"
+        );
     }
 }
