@@ -578,6 +578,7 @@ const HOLDING_WRITE_MIGRATIONS: &[(&str, &str)] = &[
     ("1124_installation_pair_field_sharing_fresh_until_not_null.sql", include_str!("../../../../../../migrations/postgres/holding-write/1124_installation_pair_field_sharing_fresh_until_not_null.sql")),
     ("1125_talent_module_permission.sql", include_str!("../../../../../../migrations/postgres/holding-write/1125_talent_module_permission.sql")),
     ("1126_installation_pair_field_sharing_fresh_until_backfill.sql", include_str!("../../../../../../migrations/postgres/holding-write/1126_installation_pair_field_sharing_fresh_until_backfill.sql")),
+    ("1127_default_workflow_selection.sql", include_str!("../../../../../../migrations/postgres/holding-write/1127_default_workflow_selection.sql")),
 ];
 const HOLDING_READ_MIGRATIONS: &[(&str, &str)] = &[
     ("0001_baseline.sql", include_str!("../../../../../../migrations/postgres/holding-read/0001_baseline.sql")),

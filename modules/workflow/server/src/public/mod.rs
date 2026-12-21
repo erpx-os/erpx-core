@@ -3,6 +3,7 @@ pub mod agent_bootstrap_assertions;
 pub mod approval_planning;
 pub mod command_guards;
 pub mod commands;
+pub mod default_workflow;
 pub mod job_projector;
 pub mod native_command;
 pub mod record_origin;

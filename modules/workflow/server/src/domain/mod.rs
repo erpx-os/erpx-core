@@ -1,4 +1,5 @@
 pub mod command_json;
+pub mod default_workflow;
 pub mod guest_account_compat;
 pub mod job_projector;
 pub mod pms_social_event;
