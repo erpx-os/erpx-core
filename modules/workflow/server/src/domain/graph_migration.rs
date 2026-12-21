@@ -430,10 +430,16 @@ pub fn plan_migration(
         if old_node.kind != new_node.kind {
             return Err(incompatible());
         }
+        if old_node.kind != NodeKind::Loop && old_node.config != new_node.config {
+            return Err(incompatible());
+        }
     }
     let old_current = old_document.node(&current).ok_or_else(unknown_work)?;
     let new_current = new_document.node(&current).ok_or_else(unknown_work)?;
     if old_current.kind != new_current.kind {
+        return Err(incompatible());
+    }
+    if old_current.kind != NodeKind::Loop && old_current.config != new_current.config {
         return Err(incompatible());
     }
     for entry in resumed.loops() {
@@ -911,6 +917,69 @@ mod tests {
                 8,
                 "mig-1"
             )),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+    }
+
+    #[test]
+    fn denies_changed_action_contract_on_executed_step_with_future_approval() {
+        let state = linear_state();
+        let mut old = linear();
+        old.nodes
+            .iter_mut()
+            .find(|node| node.id == "a")
+            .unwrap()
+            .config = Some(serde_json::json!({ "action": "submit", "schemaVersion": 1 }));
+        let mut unchanged = linear_approval();
+        unchanged
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == "a")
+            .unwrap()
+            .config = Some(serde_json::json!({ "action": "submit", "schemaVersion": 1 }));
+        let plan = plan_migration(&state, &old, &unchanged, 8, "mig-contract").unwrap();
+        assert_eq!(plan.added_approvals(), ["appr"]);
+        let mut changed = linear_approval();
+        changed
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == "a")
+            .unwrap()
+            .config = Some(serde_json::json!({ "action": "submit", "schemaVersion": 2 }));
+        assert_eq!(
+            code(plan_migration(&state, &old, &changed, 8, "mig-contract")),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+    }
+
+    #[test]
+    fn denies_changed_config_on_current_step_with_future_approval() {
+        let state = linear_state();
+        let mut old = linear();
+        old.nodes
+            .iter_mut()
+            .find(|node| node.id == "b")
+            .unwrap()
+            .config = Some(serde_json::json!({ "action": "submit", "schemaVersion": 1 }));
+        let mut unchanged = linear_approval();
+        unchanged
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == "b")
+            .unwrap()
+            .config = Some(serde_json::json!({ "action": "submit", "schemaVersion": 1 }));
+        let plan = plan_migration(&state, &old, &unchanged, 8, "mig-current").unwrap();
+        assert_eq!(plan.added_approvals(), ["appr"]);
+        assert_eq!(plan.current_node(), Some("b"));
+        let mut changed = linear_approval();
+        changed
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == "b")
+            .unwrap()
+            .config = Some(serde_json::json!({ "action": "submit", "schemaVersion": 2 }));
+        assert_eq!(
+            code(plan_migration(&state, &old, &changed, 8, "mig-current")),
             "GRAPH_MIGRATION_INCOMPATIBLE"
         );
     }
