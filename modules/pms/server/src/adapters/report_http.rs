@@ -607,7 +607,9 @@ async fn read_pace(
   SELECT 0 position,COALESCE($1::timestamptz,transaction_timestamp()) as_of
   UNION ALL SELECT 1,COALESCE($2::timestamptz,COALESCE($3::timestamptz,transaction_timestamp())-interval '7 days')
 ), covered AS (
-  SELECT o.*,c.started_at coverage_since,COALESCE(o.as_of>=c.started_at,false) covered
+  SELECT o.position,o.as_of,
+  CASE WHEN COALESCE(o.as_of>=c.started_at AND EXISTS(SELECT 1 FROM pms_booking_observations h WHERE h.property_id=$4 AND h.kind='reservation' AND h.observed_at>=c.started_at AND h.observed_at<=o.as_of),false) THEN c.started_at END coverage_since,
+  COALESCE(o.as_of>=c.started_at AND EXISTS(SELECT 1 FROM pms_booking_observations h WHERE h.property_id=$4 AND h.kind='reservation' AND h.observed_at>=c.started_at AND h.observed_at<=o.as_of),false) covered
   FROM observations o LEFT JOIN pms_booking_history_coverage c ON c.property_id=$4
 ), latest AS (
   SELECT DISTINCT ON (o.position,h.record_id) o.position,h.record_id,h.kind,h.facts
@@ -744,6 +746,15 @@ async fn read_finance_balance_rows_legacy(
     property_id: &str,
     to: &str,
 ) -> Result<Vec<PmsFinanceBalanceRow>, Error> {
+    let present: bool = sqlx::query_scalar(
+        "SELECT to_regclass('finance_journal_lines') IS NOT NULL \
+         AND to_regclass('finance_journals') IS NOT NULL",
+    )
+    .fetch_one(&mut *c)
+    .await?;
+    if !present {
+        return Err(Error::from(finance_port_unbound()));
+    }
     let rows = sqlx::query(
         "SELECT l.account_id,SUM(l.debit_minor-l.credit_minor)::bigint balance \
          FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id \
@@ -906,7 +917,6 @@ fn finance_port_unbound() -> BusinessError {
 pub struct PgPmsReportRead<'a> {
     connection: &'a mut PgConnection,
     finance: Option<Arc<dyn PmsFinanceBalancesPort>>,
-    legacy_finance: bool,
 }
 
 impl<'a> PgPmsReportRead<'a> {
@@ -914,7 +924,6 @@ impl<'a> PgPmsReportRead<'a> {
         Self {
             connection,
             finance: None,
-            legacy_finance: false,
         }
     }
 
@@ -925,16 +934,11 @@ impl<'a> PgPmsReportRead<'a> {
         Self {
             connection,
             finance: Some(finance),
-            legacy_finance: false,
         }
     }
 
     pub fn legacy_shared_database(connection: &'a mut PgConnection) -> Self {
-        Self {
-            connection,
-            finance: None,
-            legacy_finance: true,
-        }
+        Self::new(connection)
     }
 }
 
@@ -1002,19 +1006,14 @@ impl PmsReportRepository for PgPmsReportRead<'_> {
         to: &'a str,
     ) -> PmsReportFuture<'a, Vec<PmsFinanceBalanceRow>, Self::Error> {
         Box::pin(async move {
-            if self.legacy_finance {
-                return read_finance_balance_rows_legacy(self.connection, property_id, to).await;
+            if let Some(finance) = self.finance.as_ref().cloned() {
+                let journal_ids = read_pms_journal_ids(self.connection, property_id).await?;
+                return finance
+                    .posted_journal_balances(&journal_ids, to)
+                    .await
+                    .map_err(Error::from);
             }
-            let finance = self
-                .finance
-                .as_ref()
-                .cloned()
-                .ok_or_else(|| Error::from(finance_port_unbound()))?;
-            let journal_ids = read_pms_journal_ids(self.connection, property_id).await?;
-            finance
-                .posted_journal_balances(&journal_ids, to)
-                .await
-                .map_err(Error::from)
+            read_finance_balance_rows_legacy(self.connection, property_id, to).await
         })
     }
 

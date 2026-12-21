@@ -3,8 +3,9 @@
 //! PMS actor and the owner connection; this module mints no authority, writes
 //! nothing and reads no other owner's tables.
 pub use crate::adapters::report_http::{
-    PgPmsReportRead, PmsReportEntriesRequest, PmsReportHttpBackend, PmsReportHttpFuture,
-    PmsReportHttpResponse, PmsReportHttpTarget, PmsReportRangeRequest, pms_report_router,
+    PgPmsReportRead, PmsFinanceBalancesPort, PmsReportEntriesRequest, PmsReportHttpBackend,
+    PmsReportHttpFuture, PmsReportHttpResponse, PmsReportHttpTarget, PmsReportRangeRequest,
+    pms_report_router,
 };
 pub use crate::application::report_projection::{
     PmsReportFuture, PmsReportNightRead, PmsReportRepository, pms_range_report, pms_report_entries,
