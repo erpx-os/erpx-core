@@ -94,6 +94,9 @@ impl IsolatedDatabaseBinding {
         if expected_database.is_empty() || expected_role.is_empty() {
             return Err(PersistenceError::new("ISOLATED_DATABASE_IDENTITY_INVALID"));
         }
+        if isolated_files_identity(expected_database, expected_role).is_none() {
+            return Err(PersistenceError::new("ISOLATED_DATABASE_IDENTITY_INVALID"));
+        }
         let RuntimeDatabase::Durable {
             configuration,
             identity,
@@ -121,15 +124,21 @@ impl IsolatedDatabaseBinding {
         if expected_database.is_empty() || expected_role.is_empty() {
             return Err(PersistenceError::new(INVALID));
         }
+        if isolated_files_identity(expected_database, expected_role).is_none() {
+            return Err(PersistenceError::new(INVALID));
+        }
+        let canonical_path = format!("/{expected_database}");
+        let canonical_suffix = format!("@127.0.0.1:5432/{expected_database}");
         let endpoint = url::Url::parse(url).map_err(|_| PersistenceError::new(INVALID))?;
         if !matches!(endpoint.scheme(), "postgres" | "postgresql")
             || endpoint.host_str() != Some("127.0.0.1")
             || endpoint.port() != Some(5432)
             || endpoint.username() != expected_role
             || endpoint.password().is_none_or(str::is_empty)
-            || endpoint.path().trim_matches('/') != expected_database
+            || endpoint.path() != canonical_path.as_str()
             || endpoint.query().is_some()
             || endpoint.fragment().is_some()
+            || !url.ends_with(&canonical_suffix)
         {
             return Err(PersistenceError::new(INVALID));
         }
@@ -158,15 +167,23 @@ impl IsolatedDatabaseBinding {
         &self,
         other: &RuntimeDatabase,
     ) -> Result<(), PersistenceError> {
+        fn alias_eq(left: &str, right: &str) -> bool {
+            left == right || left.eq_ignore_ascii_case(right)
+        }
         let same_name = match (self.database_name(), other.database_name()) {
-            (Some(a), Some(b)) => a == b,
+            (Some(a), Some(b)) => alias_eq(a, b),
             _ => false,
         };
-        let same_identity = match (self.database.durable_identity(), other.durable_identity()) {
-            (Some(a), Some(b)) => a == b,
+        let same_identity_database =
+            match (self.database.durable_identity(), other.durable_identity()) {
+                (Some((a, _)), Some((b, _))) => alias_eq(a, b),
+                _ => false,
+            };
+        let same_role = match (self.database.durable_identity(), other.durable_identity()) {
+            (Some((_, a)), Some((_, b))) => alias_eq(a, b),
             _ => false,
         };
-        if same_name || same_identity {
+        if same_name || same_identity_database || same_role {
             return Err(PersistenceError::new("ISOLATED_DATABASE_NOT_DISTINCT"));
         }
         Ok(())
@@ -181,8 +198,18 @@ pub(crate) fn require_isolated_database<'a>(
     let Some(selection) = selection else {
         return Err(PersistenceError::new("ISOLATED_DATABASE_REQUIRED"));
     };
-    if selection.expected.0.as_str() != expected_database
+    if isolated_files_identity(expected_database, expected_role).is_none()
+        || selection.expected.0.as_str() != expected_database
         || selection.expected.1.as_str() != expected_role
+    {
+        return Err(PersistenceError::new("ISOLATED_DATABASE_IDENTITY_MISMATCH"));
+    }
+    let Some((identity_database, identity_role)) = selection.database.durable_identity() else {
+        return Err(PersistenceError::new("ISOLATED_DATABASE_IDENTITY_MISMATCH"));
+    };
+    if identity_database.as_str() != expected_database
+        || identity_role.as_str() != expected_role
+        || selection.database_name() != Some(expected_database)
     {
         return Err(PersistenceError::new("ISOLATED_DATABASE_IDENTITY_MISMATCH"));
     }
@@ -296,7 +323,13 @@ mod tests {
             exact.database().durable_identity(),
             Some(&("erpx_dev_files".to_owned(), "erpx_dev_files_app".to_owned()))
         );
-        let wrong_database = binding("erpx_dev_h001_write", "erpx_dev_h001_write_app");
+        let wrong_database = IsolatedDatabaseBinding {
+            database: durable("erpx_dev_h001_write", "erpx_dev_h001_write_app"),
+            expected: (
+                "erpx_dev_h001_write".to_owned(),
+                "erpx_dev_h001_write_app".to_owned(),
+            ),
+        };
         assert_eq!(
             require_isolated_database(
                 Some(&wrong_database),
@@ -356,6 +389,17 @@ mod tests {
             isolated_files_identity("erpx_dev_control", "erpx_dev_control_app"),
             None
         );
+        for (database, role) in [
+            ("ERPX_DEV_FILES", "erpx_dev_files_app"),
+            ("erpx_dev_files", "ERPX_DEV_FILES_APP"),
+            ("erpx_dev_files/", "erpx_dev_files_app"),
+            (" erpx_dev_files", "erpx_dev_files_app"),
+            ("erpx_dev_files", "erpx_dev_files_app "),
+            ("erpx_dev_files_app", "erpx_dev_files"),
+            ("", ""),
+        ] {
+            assert_eq!(isolated_files_identity(database, role), None, "{database} {role}");
+        }
     }
 
     #[test]
@@ -377,5 +421,187 @@ mod tests {
             .unwrap(),
         );
         assert!(files.require_distinct_from(&leased).is_ok());
+    }
+
+    #[test]
+    fn binding_new_rejects_non_files_product_identity() {
+        for (database, role) in [
+            ("erpx_dev_h001_write", "erpx_dev_h001_write_app"),
+            ("erpx_dev_control", "erpx_dev_control_app"),
+            ("ERPX_DEV_FILES", "erpx_dev_files_app"),
+            ("erpx_dev_files", "ERPX_DEV_FILES_APP"),
+            ("erpx_dev_files", "erpx_dev_files_app "),
+            ("erpx_dev_files/", "erpx_dev_files_app"),
+            ("erpx_dev_files_app", "erpx_dev_files"),
+        ] {
+            let candidate = RuntimeDatabase::Durable {
+                configuration: DatabaseConfig::from_url(
+                    "postgres://erpx_dev_files_app:pw@127.0.0.1:5432/erpx_dev_files",
+                )
+                .unwrap(),
+                identity: (database.to_owned(), role.to_owned()),
+            };
+            assert_eq!(
+                IsolatedDatabaseBinding::new(candidate, database, role)
+                    .unwrap_err()
+                    .code,
+                "ISOLATED_DATABASE_IDENTITY_INVALID",
+                "{database} {role}"
+            );
+        }
+    }
+
+    #[test]
+    fn from_exact_url_rejects_non_files_product_binding() {
+        for (url, database, role) in [
+            (
+                "postgres://erpx_dev_h001_write_app:pw@127.0.0.1:5432/erpx_dev_h001_write",
+                "erpx_dev_h001_write",
+                "erpx_dev_h001_write_app",
+            ),
+            (
+                "postgres://erpx_dev_control_app:pw@127.0.0.1:5432/erpx_dev_control",
+                "erpx_dev_control",
+                "erpx_dev_control_app",
+            ),
+            (
+                "postgres://erpx_dev_files_app:pw@127.0.0.1:5432/ERPX_DEV_FILES",
+                "ERPX_DEV_FILES",
+                "erpx_dev_files_app",
+            ),
+            (
+                "postgres://erpx_dev_files_app:pw@127.0.0.1:5432/erpx_dev_files",
+                "erpx_dev_files_app",
+                "erpx_dev_files",
+            ),
+        ] {
+            assert_eq!(
+                IsolatedDatabaseBinding::from_exact_url(url, database, role)
+                    .unwrap_err()
+                    .code,
+                "ISOLATED_DATABASE_IDENTITY_INVALID",
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn from_exact_url_rejects_alias_collisions() {
+        for url in [
+            "postgres://erpx_dev_files_app:pw@127.0.0.1:5432/erpx_dev_files/",
+            "postgres://erpx_dev_files_app:pw@127.0.0.1:5432//erpx_dev_files",
+            "postgres://erpx_dev_files_app:pw@127.0.0.1:5432/erpx%5Fdev%5Ffiles",
+            "postgres://erpx_dev_files_app:pw@127.0.0.1:5432/%65rpx_dev_files",
+            "postgres://erpx_dev_files_app:pw@127.0.0.1:5432/erpx_dev_files%2Fextra",
+            "postgres://erpx_dev_files_app:pw@127.0.0.1:5432/./erpx_dev_files",
+            "postgres://erpx_dev_files_app:pw@127.0.0.1:5432/../erpx_dev_files",
+            "postgres://erpx_dev_files_app:pw@127.0.0.1:5432/erpx_dev\t_files",
+            "postgres://erpx_dev_files_app:pw@127.1:5432/erpx_dev_files",
+            "postgres://erpx_dev_files_app:pw@localhost:5432/erpx_dev_files",
+            "postgres://erpx_dev_files_app:pw@[::1]:5432/erpx_dev_files",
+            "postgres://erpx_dev_files_app:pw@127.0.0.1.:5432/erpx_dev_files",
+            "postgres://erpx_dev_files_app:pw@2130706433:5432/erpx_dev_files",
+            "postgres://erpx_dev_files_app:pw@0x7f000001:5432/erpx_dev_files",
+            "postgres://erpx_dev_files_app:pw@127.0.0.1:05432/erpx_dev_files",
+            "postgres://erpx_dev_files_app:pw@127.0.0.1/erpx_dev_files",
+            "postgres://%65rpx_dev_files_app:pw@127.0.0.1:5432/erpx_dev_files",
+            "POSTGRES://erpx_dev_files_app:pw@127.0.0.1:5432/erpx_dev_files",
+        ] {
+            assert_eq!(
+                IsolatedDatabaseBinding::from_exact_url(
+                    url,
+                    "erpx_dev_files",
+                    "erpx_dev_files_app",
+                )
+                .unwrap_err()
+                .code,
+                "ISOLATED_DATABASE_IDENTITY_INVALID",
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn from_exact_url_accepts_canonical_postgresql_scheme() {
+        let binding = IsolatedDatabaseBinding::from_exact_url(
+            "postgresql://erpx_dev_files_app:synthetic@127.0.0.1:5432/erpx_dev_files",
+            "erpx_dev_files",
+            "erpx_dev_files_app",
+        )
+        .unwrap();
+        assert_eq!(binding.database_name(), Some("erpx_dev_files"));
+        assert_eq!(
+            binding.expected_identity(),
+            &("erpx_dev_files".to_owned(), "erpx_dev_files_app".to_owned())
+        );
+    }
+
+    #[test]
+    fn require_isolated_database_rejects_forged_underlying_identity() {
+        let forged_database = IsolatedDatabaseBinding {
+            database: durable("erpx_dev_h001_write", "erpx_dev_h001_write_app"),
+            expected: ("erpx_dev_files".to_owned(), "erpx_dev_files_app".to_owned()),
+        };
+        assert_eq!(
+            require_isolated_database(
+                Some(&forged_database),
+                "erpx_dev_files",
+                "erpx_dev_files_app",
+            )
+            .unwrap_err()
+            .code,
+            "ISOLATED_DATABASE_IDENTITY_MISMATCH"
+        );
+        let forged_configuration = IsolatedDatabaseBinding {
+            database: RuntimeDatabase::Durable {
+                configuration: DatabaseConfig::from_url(
+                    "postgres://erpx_dev_files_app:pw@127.0.0.1:5432/erpx_dev_other",
+                )
+                .unwrap(),
+                identity: ("erpx_dev_files".to_owned(), "erpx_dev_files_app".to_owned()),
+            },
+            expected: ("erpx_dev_files".to_owned(), "erpx_dev_files_app".to_owned()),
+        };
+        assert_eq!(
+            require_isolated_database(
+                Some(&forged_configuration),
+                "erpx_dev_files",
+                "erpx_dev_files_app",
+            )
+            .unwrap_err()
+            .code,
+            "ISOLATED_DATABASE_IDENTITY_MISMATCH"
+        );
+    }
+
+    #[test]
+    fn binding_require_distinct_from_rejects_alias_collisions() {
+        let files = binding("erpx_dev_files", "erpx_dev_files_app");
+        let same_role = durable("erpx_dev_h001_write", "erpx_dev_files_app");
+        assert_eq!(
+            files.require_distinct_from(&same_role).unwrap_err().code,
+            "ISOLATED_DATABASE_NOT_DISTINCT"
+        );
+        let same_database = durable("erpx_dev_files", "erpx_dev_h001_write_app");
+        assert_eq!(
+            files.require_distinct_from(&same_database).unwrap_err().code,
+            "ISOLATED_DATABASE_NOT_DISTINCT"
+        );
+        let case_alias = durable("ERPX_DEV_FILES", "erpx_dev_files_app");
+        assert_eq!(
+            files.require_distinct_from(&case_alias).unwrap_err().code,
+            "ISOLATED_DATABASE_NOT_DISTINCT"
+        );
+        let forged_identity = RuntimeDatabase::Durable {
+            configuration: DatabaseConfig::from_url(
+                "postgres://erpx_dev_h001_write_app:pw@127.0.0.1:5432/erpx_dev_h001_write",
+            )
+            .unwrap(),
+            identity: ("erpx_dev_files".to_owned(), "erpx_dev_h001_write_app".to_owned()),
+        };
+        assert_eq!(
+            files.require_distinct_from(&forged_identity).unwrap_err().code,
+            "ISOLATED_DATABASE_NOT_DISTINCT"
+        );
     }
 }
