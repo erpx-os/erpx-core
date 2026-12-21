@@ -112,11 +112,24 @@ impl DevelopmentLegalWorkerConfiguration {
         {
             return Err("LEGAL_PDF_PROVIDER_NOT_CONFIGURED");
         }
-        let database = LeasedDevelopmentDatabase::parse(&doc.database_url, &doc.lease_token)
-            .map_err(|_| "EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED")?;
-        let control =
-            LeasedDevelopmentDatabase::parse(&doc.control_database_url, &doc.control_lease_token)
-                .map_err(|_| "EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED")?;
+        let holding_id = HoldingId::new(doc.holding_id.clone())
+            .map_err(|_| "LEGAL_BINDING_CONFIGURATION_INVALID")?;
+        if holding_id.as_str() == "control" {
+            return Err("DISTINCT_CONTROL_AND_HOLDING_DATABASES_REQUIRED");
+        }
+        let holding_slot = format!("{}_db", holding_id.as_str());
+        let database = LeasedDevelopmentDatabase::parse_scoped(
+            &doc.database_url,
+            &doc.lease_token,
+            &holding_slot,
+        )
+        .map_err(|_| "EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED")?;
+        let control = LeasedDevelopmentDatabase::parse_scoped(
+            &doc.control_database_url,
+            &doc.control_lease_token,
+            "control_db",
+        )
+        .map_err(|_| "EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED")?;
         if doc.control_lease_token == doc.lease_token {
             return Err("DISTINCT_CONTROL_AND_HOLDING_DATABASES_REQUIRED");
         }
@@ -155,14 +168,10 @@ impl DevelopmentLegalWorkerConfiguration {
                 .map_err(|_| "LEGAL_BINDING_CONFIGURATION_INVALID")?,
         );
         holdings
-            .audience_for_holding(
-                &HoldingId::new(doc.holding_id.clone())
-                    .map_err(|_| "LEGAL_BINDING_CONFIGURATION_INVALID")?,
-            )
+            .audience_for_holding(&holding_id)
             .map_err(|_| "LEGAL_BINDING_CONFIGURATION_INVALID")?;
         let owner = LegalOwnerConfiguration {
-            holding_id: HoldingId::new(doc.holding_id)
-                .map_err(|_| "LEGAL_DEVELOPMENT_CONFIGURATION_INVALID")?,
+            holding_id,
             company_id: CompanyId::new(doc.company_id)
                 .map_err(|_| "LEGAL_DEVELOPMENT_CONFIGURATION_INVALID")?,
             release_mode: ScheduledReleaseMode::Development,
@@ -515,5 +524,87 @@ async fn stop_requested() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const B: &str = "00000000000000000000000000000000";
+    const C: &str = "11111111111111111111111111111111";
+    fn doc() -> serde_json::Value {
+        serde_json::json!({"mode":"development","commercialMode":"enforced","holdingId":"h001","companyId":"company","databaseUrl":format!("postgres://erpx_test_admin:private@127.0.0.1:5432/erpx_dev_rust_{B}"),"leaseToken":B,"controlDatabaseUrl":format!("postgres://erpx_test_admin:private@127.0.0.1:5432/erpx_dev_rust_{C}"),"controlLeaseToken":C,"accountHost":"account.example.test","holdingBindings":[{"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES"}],"filesRoot":"/owned/files","temporaryRoot":"/owned/temp","documentBinary":"/owned/document","tools":{"pdftotext":"/owned/pdftotext","pdfinfo":"/owned/pdfinfo","pdftoppm":"/owned/pdftoppm","tesseract":"/owned/tesseract","tessdata":"/owned/tessdata","languages":"eng+tha"}})
+    }
+    fn parse(
+        value: &serde_json::Value,
+    ) -> Result<DevelopmentLegalWorkerConfiguration, &'static str> {
+        DevelopmentLegalWorkerConfiguration::parse(&value.to_string())
+    }
+    #[test]
+    fn scoped_slots_bind_control_and_holding_positions() {
+        let config = parse(&doc()).unwrap();
+        assert_eq!(config.control.lease_slot(), Some("control_db"));
+        assert_eq!(config.control.lease_token(), C);
+        assert_eq!(config.database.lease_slot(), Some("h001_db"));
+        assert_eq!(config.database.lease_token(), B);
+        let plain = LeasedDevelopmentDatabase::parse(
+            &format!("postgres://erpx_test_admin:private@127.0.0.1:5432/erpx_dev_rust_{B}"),
+            B,
+        )
+        .unwrap();
+        assert_eq!(plain.lease_slot(), None);
+    }
+    #[test]
+    fn swapped_databases_bind_by_position_for_server_proof() {
+        let mut swapped = doc();
+        swapped["databaseUrl"] = doc()["controlDatabaseUrl"].clone();
+        swapped["leaseToken"] = doc()["controlLeaseToken"].clone();
+        swapped["controlDatabaseUrl"] = doc()["databaseUrl"].clone();
+        swapped["controlLeaseToken"] = doc()["leaseToken"].clone();
+        let config = parse(&swapped).unwrap();
+        assert_eq!(config.control.lease_slot(), Some("control_db"));
+        assert_eq!(config.control.lease_token(), B);
+        assert_eq!(config.database.lease_slot(), Some("h001_db"));
+        assert_eq!(config.database.lease_token(), C);
+        let control_want = format!(
+            "erpx-rust-test:{}:{}",
+            config.control.lease_token(),
+            config.control.lease_slot().unwrap()
+        );
+        let holding_want = format!(
+            "erpx-rust-test:{}:{}",
+            config.database.lease_token(),
+            config.database.lease_slot().unwrap()
+        );
+        assert_eq!(control_want, format!("erpx-rust-test:{B}:control_db"));
+        assert_ne!(control_want, format!("erpx-rust-test:{B}:h001_db"));
+        assert_eq!(holding_want, format!("erpx-rust-test:{C}:h001_db"));
+        assert_ne!(holding_want, format!("erpx-rust-test:{C}:control_db"));
+    }
+    #[test]
+    fn control_named_holding_and_equal_tokens_are_rejected() {
+        let mut named = doc();
+        named["holdingId"] = "control".into();
+        named["holdingBindings"][0]["holdingId"] = "control".into();
+        assert_eq!(
+            parse(&named).err(),
+            Some("DISTINCT_CONTROL_AND_HOLDING_DATABASES_REQUIRED")
+        );
+        let mut equal = doc();
+        equal["controlDatabaseUrl"] = equal["databaseUrl"].clone();
+        equal["controlLeaseToken"] = equal["leaseToken"].clone();
+        assert_eq!(
+            parse(&equal).err(),
+            Some("DISTINCT_CONTROL_AND_HOLDING_DATABASES_REQUIRED")
+        );
+    }
+    #[test]
+    fn unslotable_holding_has_no_plain_fallback() {
+        let mut doc = doc();
+        doc["holdingId"] = "H001".into();
+        doc["holdingBindings"][0]["holdingId"] = "H001".into();
+        assert_eq!(
+            parse(&doc).err(),
+            Some("EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED")
+        );
     }
 }

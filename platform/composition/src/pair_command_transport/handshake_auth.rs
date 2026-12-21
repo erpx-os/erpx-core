@@ -1,11 +1,11 @@
 use erpx_identity_access_server::public::field_sharing::{
-    InstallationPair, installation_fingerprint, installation_public_key, sign_installation_payload,
-    verify_installation_signature,
+    InstallationPair, PairState, installation_fingerprint, installation_public_key,
+    sign_installation_payload, verify_installation_signature,
 };
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, HoldingId, UserId};
 
 use super::{
-    PairHandshakeConfirmWire, PairHandshakeDenyWire, PairHandshakeProposeWire,
+    PairHandshakeConfirmWire, PairHandshakeDenyWire, PairHandshakeProposeWire, hex64,
     sender_unauthenticated,
 };
 
@@ -23,6 +23,19 @@ pub fn require_fresh(signed_at_ms: i64, now: i64) -> Result<(), BusinessError> {
         return Err(sender_unauthenticated());
     }
     Ok(())
+}
+
+fn text(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 200
+        && !value.chars().any(char::is_control)
+        && !value.chars().any(char::is_whitespace)
+}
+
+fn code(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 200
+        && !value.chars().any(char::is_control)
 }
 
 fn push_field(out: &mut Vec<u8>, bytes: &[u8]) {
@@ -99,11 +112,14 @@ fn verify_bound(
         .as_slice()
         .try_into()
         .map_err(|_| sender_unauthenticated())?;
+    if hex::encode(public_key) != public_key_hex {
+        return Err(sender_unauthenticated());
+    }
     if installation_fingerprint(&public_key) != fingerprint {
         return Err(sender_unauthenticated());
     }
     let signature = hex::decode(signature_hex).map_err(|_| sender_unauthenticated())?;
-    if signature.len() != 64 {
+    if signature.len() != 64 || hex::encode(&signature) != signature_hex {
         return Err(sender_unauthenticated());
     }
     if verify_installation_signature(&public_key, payload, &signature) {
@@ -114,6 +130,24 @@ fn verify_bound(
 }
 
 pub fn verify_propose(wire: &PairHandshakeProposeWire) -> Result<(), BusinessError> {
+    if wire.signed_at_ms <= 0
+        || wire.proposed_at <= 0
+        || wire.expires_at <= wire.proposed_at
+        || !text(&wire.pair_id)
+        || !text(&wire.initiator_installation_id)
+        || !text(&wire.peer_installation_id)
+        || wire.initiator_installation_id == wire.peer_installation_id
+        || !code(&wire.initiator_person_id)
+        || !code(&wire.initiator_user_id)
+        || !hex64(&wire.peer_fingerprint)
+        || !text(&wire.holding_id)
+        || !text(&wire.company_id)
+        || !text(&wire.agreement_ref)
+        || !hex64(&wire.grant_revision)
+    {
+        return Err(sender_unauthenticated());
+    }
+    crate::pair_handshake::require_propose_timing(wire)?;
     verify_bound(
         &wire.initiator_public_key,
         &wire.initiator_fingerprint,
@@ -123,6 +157,19 @@ pub fn verify_propose(wire: &PairHandshakeProposeWire) -> Result<(), BusinessErr
 }
 
 pub fn verify_confirm(wire: &PairHandshakeConfirmWire) -> Result<(), BusinessError> {
+    if wire.signed_at_ms <= 0
+        || wire.pair_version < 1
+        || !text(&wire.pair_id)
+        || !code(&wire.approver_person_id)
+        || !code(&wire.approver_user_id)
+        || !text(&wire.peer_installation_id)
+        || !text(&wire.holding_id)
+        || !text(&wire.company_id)
+        || !text(&wire.agreement_ref)
+        || !hex64(&wire.grant_revision)
+    {
+        return Err(sender_unauthenticated());
+    }
     verify_bound(
         &wire.peer_public_key,
         &wire.peer_fingerprint,
@@ -132,6 +179,13 @@ pub fn verify_confirm(wire: &PairHandshakeConfirmWire) -> Result<(), BusinessErr
 }
 
 pub fn verify_deny(wire: &PairHandshakeDenyWire) -> Result<(), BusinessError> {
+    if wire.signed_at_ms <= 0
+        || !text(&wire.pair_id)
+        || !code(&wire.reason_code)
+        || !text(&wire.peer_installation_id)
+    {
+        return Err(sender_unauthenticated());
+    }
     verify_bound(
         &wire.peer_public_key,
         &wire.peer_fingerprint,
@@ -247,7 +301,18 @@ impl HandshakeSigner {
         approver_user_id: &UserId,
         signed_at_ms: i64,
     ) -> Result<PairHandshakeConfirmWire, BusinessError> {
-        if signed_at_ms <= 0 {
+        if signed_at_ms <= 0
+            || !code(approver_person_id)
+            || pair.state != PairState::Active
+            || pair.version < 1
+            || pair.holding_id != self.holding_id
+            || pair.company_id != self.company_id
+            || pair.peer_company_id != self.company_id
+            || pair.peer_installation_id.as_str() != self.installation_id.as_str()
+            || pair
+                .expires_at
+                .is_some_and(|expiry| expiry <= signed_at_ms)
+        {
             return Err(sender_unauthenticated());
         }
         let mut wire = PairHandshakeConfirmWire {
@@ -275,7 +340,7 @@ impl HandshakeSigner {
         reason_code: &str,
         signed_at_ms: i64,
     ) -> Result<PairHandshakeDenyWire, BusinessError> {
-        if signed_at_ms <= 0 || pair_id.is_empty() || reason_code.is_empty() {
+        if signed_at_ms <= 0 || !text(pair_id) || !code(reason_code) {
             return Err(sender_unauthenticated());
         }
         let mut wire = PairHandshakeDenyWire {

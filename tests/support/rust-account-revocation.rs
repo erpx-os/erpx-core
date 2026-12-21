@@ -56,9 +56,9 @@ where
         eprintln!("skipping with_system: ERPX_TEST_ADMIN_URL absent");
         return;
     }
-    database::with_database(3,move |control|async move{
-  database::with_database(3,move |a|async move{
-   database::with_database(3,move |b|async move{
+    database::with_database_scoped(3,"control_db",move |control|async move{
+  database::with_database_scoped(3,"h001_db",move |a|async move{
+   database::with_database_scoped(3,"h002_db",move |b|async move{
     let holdings=[a,b];
     let files = load_migrations(fixture::migration_root(), MigrationTrack::HoldingWrite)
         .await

@@ -7,9 +7,10 @@ use erpx_identity_access_server::public::field_sharing::{
     CommandStatus, CommandTarget, CommandTransportOutcome, DecidePair, FieldAccess,
     FieldAccessGrant, FieldClass, FieldDisposition, FieldSharingAuthoritativeSource,
     FieldSharingError, FieldSharingKey, FieldSharingPolicy, InstallationId, PairCommandRepository,
-    PairCommandTransport, PairDirection, PairFuture, PgFieldSharing, ProjectedField, ProposePair,
-    QueuedReplayTrigger, ReceiptOutcome, RestoreBarrierReceipt, RestoreBarrierRequest,
-    SharingDisposition, TransportReply, apply_pair_app_grant_batch, command_payload_hash_targeted,
+    PairCommandTransport, PairDirection, PairFuture, PgFieldSharing, ProjectedField,
+    PublicationRegistry, PublishedField, ProposePair, QueuedReplayTrigger, ReceiptOutcome,
+    RestoreBarrierReceipt, RestoreBarrierRequest, SharingDisposition, SnapshotFreshness,
+    TransportReply, apply_pair_app_grant_batch, command_payload_hash_targeted,
     decide_installation_pair, pair_app_grant_revision, prepare_and_send_pair_command,
     propose_installation_pair, reapply_pending_revocations_after_restore,
     reconcile_queued_pair_commands, require_restored_state_current, revoke_installation_pair,
@@ -100,6 +101,30 @@ fn cmd_key() -> FieldSharingKey {
         module_id: "pos".to_owned(),
         record_type: "room_charge".to_owned(),
         field_id: "room_charge.amount".to_owned(),
+    }
+}
+
+fn source_registry() -> PublicationRegistry {
+    PublicationRegistry {
+        pair_id: pair_id(),
+        company_id: CompanyId::new("company-1").unwrap(),
+        source_installation_id: InstallationId::new("install-a").unwrap(),
+        target_installation_id: InstallationId::new("install-b").unwrap(),
+        grant_revision: revision(),
+        freshness: SnapshotFreshness {
+            source_installation_id: InstallationId::new("install-a").unwrap(),
+            version: 1,
+            captured_at: 200,
+            fresh_until: i64::MAX / 2,
+            digest: revision(),
+        },
+        fields: vec![PublishedField {
+            key: cmd_key(),
+            sharing: SharingDisposition::Shareable,
+            purpose: "charge".to_owned(),
+            kind: FieldClass::Normal,
+            effective_at: 150,
+        }],
     }
 }
 
@@ -358,6 +383,7 @@ fn http_transport(port: u16, identity: PairInstallationIdentity) -> HttpPairComm
         BTreeMap::from([("pair-1".to_owned(), format!("http://127.0.0.1:{port}"))]),
         Some(identity),
     )
+    .with_source_registry(source_registry())
 }
 
 fn seal_key() -> erpx_catalog::SealKey {
@@ -728,14 +754,10 @@ async fn pos_pair_cross_server_charge_to_room_two_installations() {
             assert_eq!(due(&pms).await, 4500);
 
             let foreign = envelope("pair-xserver-0004", "company-2", 1500);
-            let reply = transport.send(&foreign).await.unwrap();
-            let TransportReply::Receipt(receipt) = reply else {
-                panic!("foreign envelope must return a receipt reply");
-            };
-            assert_eq!(receipt.outcome, ReceiptOutcome::Denied);
+            let error = transport.send(&foreign).await.unwrap_err();
             assert_eq!(
-                receipt.reason.as_deref(),
-                Some("CROSS_COMPANY_PAIRING_FORBIDDEN")
+                business_code(&error),
+                "CROSS_COMPANY_PAIRING_FORBIDDEN"
             );
             assert_eq!(
                 count(
@@ -825,6 +847,7 @@ fn sender_backend(pool: &DatabasePool, port: u16, configured: bool) -> PairComma
         peers,
     )
     .with_charge_sealant(PairEnvelopeSealant { key: seal_key() })
+    .with_source_registry(source_registry())
 }
 
 fn sender_backend_crossed(pool: &DatabasePool, port: u16, peer2_port: u16) -> PairCommandBackend {
@@ -844,6 +867,7 @@ fn sender_backend_crossed(pool: &DatabasePool, port: u16, peer2_port: u16) -> Pa
         ]),
     )
     .with_charge_sealant(PairEnvelopeSealant { key: seal_key() })
+    .with_source_registry(source_registry())
 }
 
 fn propose2() -> ProposePair {
@@ -1099,6 +1123,7 @@ async fn pos_pair_backend_verify_restart_no_resend() {
                 ]
             );
 
+            seed_binding(&pos, "pair-restart-0002").await;
             let restarted = sender_backend(&pos, port, true);
             let replayed = restarted
                 .replay_pair_commands("pair-1", QueuedReplayTrigger::NetworkRecovered, 1100)

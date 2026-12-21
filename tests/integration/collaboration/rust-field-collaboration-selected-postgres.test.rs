@@ -1576,16 +1576,17 @@ mod service_invoice_posting_cases {
         let doc =
             private_configuration::document(&p.review.system.control, &p.review.system.holdings)
                 .await;
-        let lease = |d: &serde_json::Value| {
-            LeasedDevelopmentDatabase::parse(
+        let lease = |d: &serde_json::Value, slot: &str| {
+            LeasedDevelopmentDatabase::parse_scoped(
                 d["url"].as_str().unwrap(),
                 d["leaseToken"].as_str().unwrap(),
+                slot,
             )
             .unwrap()
         };
         let db = || {
             DevelopmentFilesScanConfiguration::new(
-                lease(&doc["control"]),
+                lease(&doc["control"], "control_db"),
                 doc["holdings"]
                     .as_array()
                     .unwrap()
@@ -1593,7 +1594,10 @@ mod service_invoice_posting_cases {
                     .map(|h| {
                         (
                             h["writeBinding"].as_str().unwrap().to_owned(),
-                            lease(&h["database"]),
+                            lease(
+                                &h["database"],
+                                &format!("{}_db", h["holdingId"].as_str().unwrap()),
+                            ),
                         )
                     })
                     .collect(),
@@ -4233,15 +4237,16 @@ mod service_invoice_posting_cases {
         let doc =
             private_configuration::document(&p.review.system.control, &p.review.system.holdings)
                 .await;
-        let lease = |d: &serde_json::Value| {
-            LeasedDevelopmentDatabase::parse(
+        let lease = |d: &serde_json::Value, slot: &str| {
+            LeasedDevelopmentDatabase::parse_scoped(
                 d["url"].as_str().unwrap(),
                 d["leaseToken"].as_str().unwrap(),
+                slot,
             )
             .unwrap()
         };
         let databases = DevelopmentFilesScanConfiguration::new(
-            lease(&doc["control"]),
+            lease(&doc["control"], "control_db"),
             doc["holdings"]
                 .as_array()
                 .unwrap()
@@ -4249,7 +4254,10 @@ mod service_invoice_posting_cases {
                 .map(|h| {
                     (
                         h["writeBinding"].as_str().unwrap().to_owned(),
-                        lease(&h["database"]),
+                        lease(
+                            &h["database"],
+                            &format!("{}_db", h["holdingId"].as_str().unwrap()),
+                        ),
                     )
                 })
                 .collect(),

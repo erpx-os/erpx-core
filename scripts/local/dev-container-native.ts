@@ -38,25 +38,26 @@ export async function prepareNativeLeases(config: string, key: string, sourceId:
     for (const e of state.entries) {
       const check = await pool.query<{datname:string;owner:string;lease:string|null;active:number}>("SELECT d.datname,pg_get_userbyid(d.datdba) owner,shobj_description(d.oid,'pg_database') lease,(SELECT count(*)::int FROM pg_stat_activity a WHERE a.datid=d.oid) active FROM pg_database d WHERE d.datname=ANY($1::text[])", [[e.oldName,e.newName]]);
       if (check.rowCount!==1) throw Error('NATIVE_DATABASE_IDENTITY_INVALID');
-      const row=check.rows[0]!, expected=`erpx-rust-test:${e.token}`, migration=`${e.oldName}_migration`;
-      if (row.datname===e.oldName ? state.complete || row.owner!==migration || row.lease!==null || row.active!==0 : ![migration,'erpx_test_admin'].includes(row.owner) || ![null,expected].includes(row.lease) || (state.complete && (row.owner!=='erpx_test_admin' || row.lease!==expected))) throw Error('NATIVE_DATABASE_IDENTITY_INVALID');
+      const row=check.rows[0]!, legacy=`erpx-rust-test:${e.token}`, expected=`${legacy}:${e.binding.toLowerCase()}`, migration=`${e.oldName}_migration`;
+      if (row.datname===e.oldName ? state.complete || row.owner!==migration || row.lease!==null || row.active!==0 : ![migration,'erpx_test_admin'].includes(row.owner) || ![null,legacy,expected].includes(row.lease) || (state.complete && (row.owner!=='erpx_test_admin' || row.lease===null))) throw Error('NATIVE_DATABASE_IDENTITY_INVALID');
     }
     const role = await pool.query<{rolsuper:boolean;rolcreaterole:boolean;rolcreatedb:boolean;rolcanlogin:boolean}>("SELECT rolsuper,rolcreaterole,rolcreatedb,rolcanlogin FROM pg_roles WHERE rolname='erpx_test_admin'");
     if (role.rowCount !== 1 || role.rows[0]!.rolsuper || role.rows[0]!.rolcreaterole || !role.rows[0]!.rolcreatedb || !role.rows[0]!.rolcanlogin) throw Error('NATIVE_ADMIN_INVALID');
     for (const e of state.entries) {
       const rows=await pool.query<{datname:string;owner:string;lease:string|null}>("SELECT d.datname,pg_get_userbyid(d.datdba) owner,shobj_description(d.oid,'pg_database') lease FROM pg_database d WHERE d.datname=ANY($1::text[])", [[e.oldName,e.newName]]);
       if (rows.rowCount!==1) throw Error('NATIVE_DATABASE_IDENTITY_INVALID');
-      const row=rows.rows[0]!, migration=`${e.oldName}_migration`, expected=`erpx-rust-test:${e.token}`;
+      const row=rows.rows[0]!, migration=`${e.oldName}_migration`, legacy=`erpx-rust-test:${e.token}`, expected=`${legacy}:${e.binding.toLowerCase()}`;
       if (row.datname===e.oldName) {
         if (state.complete || row.owner!==migration || row.lease!==null) throw Error('NATIVE_DATABASE_IDENTITY_INVALID');
         await pool.query(`ALTER DATABASE ${ident(e.oldName)} RENAME TO ${ident(e.newName)}`);
-      } else if (![migration,'erpx_test_admin'].includes(row.owner) || ![null,expected].includes(row.lease) || (state.complete && (row.owner!=='erpx_test_admin' || row.lease!==expected))) throw Error('NATIVE_DATABASE_IDENTITY_INVALID');
+      } else if (![migration,'erpx_test_admin'].includes(row.owner) || ![null,legacy,expected].includes(row.lease) || (state.complete && (row.owner!=='erpx_test_admin' || row.lease===null))) throw Error('NATIVE_DATABASE_IDENTITY_INVALID');
       if (!state.complete) {
         await pool.query(`GRANT ${ident(migration)} TO erpx_test_admin`);
         await pool.query(`ALTER DATABASE ${ident(e.newName)} OWNER TO erpx_test_admin`);
         await pool.query(`COMMENT ON DATABASE ${ident(e.newName)} IS '${expected}'`);
       } else {
         const membership=await pool.query('SELECT pg_has_role($1,$2,\'MEMBER\') AS ok',['erpx_test_admin',migration]); if (!membership.rows[0]?.ok) throw Error('NATIVE_ADMIN_MEMBERSHIP_INVALID');
+        if (row.lease!==expected) await pool.query(`COMMENT ON DATABASE ${ident(e.newName)} IS '${expected}'`);
       }
       // The old migration owner loses its implicit CONNECT when ownership moves.
       // Restore only that database's existing migration role; never grant PUBLIC.
@@ -91,7 +92,7 @@ export async function writeNativeConfiguration(config: string, state: Leases) {
   for (const entry of state.entries) {
     const pool=new Pool({connectionString:database(entry.binding).url,max:1});
     try { const result=await pool.query("SELECT current_database() name,current_user::text role,session_user::text session_role,pg_get_userbyid(d.datdba)::text owner,shobj_description(d.oid,'pg_database') lease,r.rolsuper,r.rolcreaterole FROM pg_database d JOIN pg_roles r ON r.rolname=current_user WHERE d.datname=current_database()");
-      const row=result.rows[0]; if (!row||row.name!==entry.newName||row.role!=='erpx_test_admin'||row.session_role!=='erpx_test_admin'||row.owner!=='erpx_test_admin'||row.lease!==`erpx-rust-test:${entry.token}`||row.rolsuper||row.rolcreaterole) throw Error('NATIVE_LEASE_CHECK_FAILED');
+      const row=result.rows[0]; if (!row||row.name!==entry.newName||row.role!=='erpx_test_admin'||row.session_role!=='erpx_test_admin'||row.owner!=='erpx_test_admin'||row.lease!==`erpx-rust-test:${entry.token}:${entry.binding.toLowerCase()}`||row.rolsuper||row.rolcreaterole) throw Error('NATIVE_LEASE_CHECK_FAILED');
     } finally { await pool.end(); }
   }
   const holdings=[['h001','acme'],['h002','northstar'],['h003','erpx']].map(([id,slug],i)=>({holdingId:id,slug,host:`${id === 'h003' ? 'erpx-internal' : slug}.erpx.localhost:3443`,writeBinding:`H00${i+1}_DB`,readBinding:`H00${i+1}_READ_DB`,filesBinding:`H00${i+1}_FILES`,database:database(`H00${i+1}_DB`),readDatabase:database(`H00${i+1}_READ_DB`)}));

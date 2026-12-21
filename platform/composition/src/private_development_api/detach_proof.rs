@@ -7,7 +7,7 @@ use axum::{
 };
 use erpx_identity_access_server::public::field_sharing::{
     ApproverAttestation, ApproverPins, ApproverRole, DetachSuccessorProof, FieldSharingError,
-    InstallationPair, InstallationPairRepository, PgFieldSharing, fingerprint_mismatch,
+    InstallationPair, InstallationPairRepository, PgFieldSharing,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -143,38 +143,7 @@ fn authenticate_sender(
     sender: &crate::pair_command_transport::PairSenderIdentity,
     local: Option<&crate::pair_command_transport::PairInstallationIdentity>,
 ) -> Result<(), BusinessError> {
-    use crate::pair_command_transport::{hex64, sender_unauthenticated, sha256_hex, unhex};
-    if !hex64(&sender.fingerprint) {
-        return Err(sender_unauthenticated());
-    }
-    if let Some(public_key) = &sender.public_key {
-        let bound = unhex(public_key).is_some_and(|bytes| sha256_hex(&bytes) == sender.fingerprint);
-        if !bound {
-            return Err(sender_unauthenticated());
-        }
-    }
-    let is_initiator = sender.installation_id == pair.initiator_installation_id.as_str();
-    let is_peer = sender.installation_id == pair.peer_installation_id.as_str();
-    if !is_initiator && !is_peer {
-        return Err(sender_unauthenticated());
-    }
-    if is_peer && sender.fingerprint != pair.peer_fingerprint {
-        return Err(fingerprint_mismatch());
-    }
-    if let Some(local) = local {
-        if sender.installation_id == local.installation_id {
-            return Err(sender_unauthenticated());
-        }
-        let local_is_peer = local.installation_id == pair.peer_installation_id.as_str();
-        let local_is_initiator = local.installation_id == pair.initiator_installation_id.as_str();
-        if !local_is_peer && !local_is_initiator {
-            return Err(sender_unauthenticated());
-        }
-        if local_is_peer && local.fingerprint != pair.peer_fingerprint {
-            return Err(sender_unauthenticated());
-        }
-    }
-    Ok(())
+    crate::pair_command_transport::authenticate_sender(pair, sender, local, None)
 }
 
 pub struct DetachProofBackend {
@@ -387,6 +356,113 @@ mod tests {
             "pair_id=pair-1 company_id=company-1 role=branch person_id=person-branch user_id=user-branch public_key_hex={key}"
         );
         assert!(!approver_pins_from_var(Ok(valid)).unwrap().is_empty());
+    }
+
+    fn pair(peer_fingerprint: String) -> InstallationPair {
+        use erpx_identity_access_server::public::field_sharing::{InstallationId, PairState};
+        use erpx_platform_shared_server::public::{CompanyId, HoldingId, RecordId, UserId};
+        InstallationPair {
+            id: RecordId::new("pair-1").unwrap(),
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            initiator_company_id: CompanyId::new("company-1").unwrap(),
+            peer_company_id: CompanyId::new("company-1").unwrap(),
+            initiator_installation_id: InstallationId::new("install-a").unwrap(),
+            peer_installation_id: InstallationId::new("install-b").unwrap(),
+            peer_fingerprint,
+            agreement_ref: "agreement-1".to_owned(),
+            grant_revision: "grant-1".to_owned(),
+            state: PairState::Active,
+            version: 2,
+            initiator_person_id: "person-initiator".to_owned(),
+            initiator_user_id: UserId::new("user-initiator").unwrap(),
+            peer_approver_person_id: Some("person-peer".to_owned()),
+            peer_approver_user_id: Some(UserId::new("user-peer").unwrap()),
+            proposed_at: 100,
+            effective_at: Some(200),
+            expires_at: None,
+            decided_at: Some(200),
+            terminal_at: None,
+        }
+    }
+
+    fn sender(
+        id: &str,
+        fingerprint: String,
+        public_key: Option<String>,
+    ) -> crate::pair_command_transport::PairSenderIdentity {
+        crate::pair_command_transport::PairSenderIdentity {
+            installation_id: id.to_owned(),
+            fingerprint,
+            public_key,
+        }
+    }
+
+    fn local(
+        id: &str,
+        public_key: &str,
+    ) -> crate::pair_command_transport::PairInstallationIdentity {
+        use crate::pair_command_transport::{sha256_hex, unhex};
+        crate::pair_command_transport::PairInstallationIdentity {
+            installation_id: id.to_owned(),
+            fingerprint: sha256_hex(&unhex(public_key).unwrap()),
+            public_key: public_key.to_owned(),
+        }
+    }
+
+    fn bound() -> (String, String) {
+        use crate::pair_command_transport::{sha256_hex, unhex};
+        let key = "ab".repeat(32);
+        let fingerprint = sha256_hex(&unhex(&key).unwrap());
+        (key, fingerprint)
+    }
+
+    #[test]
+    fn detach_sender_initiator_self_asserted_denied() {
+        let pair = pair("b".repeat(64));
+        let denied = sender("install-a", "c".repeat(64), None);
+        assert_eq!(
+            authenticate_sender(&pair, &denied, None).unwrap_err().code,
+            "PAIR_SENDER_UNAUTHENTICATED"
+        );
+    }
+
+    #[test]
+    fn detach_sender_initiator_bound_to_stored_admitted() {
+        let (key, fingerprint) = bound();
+        let pair = pair(fingerprint.clone());
+        let trusted = sender("install-a", fingerprint, Some(key));
+        assert!(authenticate_sender(&pair, &trusted, None).is_ok());
+    }
+
+    #[test]
+    fn detach_sender_peer_at_initiator_local_admitted() {
+        let pair = pair("b".repeat(64));
+        let peer = sender("install-b", "b".repeat(64), None);
+        let local = local("install-a", &"aa".repeat(32));
+        assert_ne!(local.fingerprint, peer.fingerprint);
+        assert!(authenticate_sender(&pair, &peer, Some(&local)).is_ok());
+    }
+
+    #[test]
+    fn detach_sender_initiator_at_peer_local_mirrored_admitted() {
+        let (key, fingerprint) = bound();
+        let pair = pair(fingerprint.clone());
+        let trusted = sender("install-a", fingerprint.clone(), Some(key));
+        let local = local("install-b", &"ee".repeat(32));
+        assert_ne!(local.fingerprint, pair.peer_fingerprint);
+        assert_ne!(local.fingerprint, trusted.fingerprint);
+        assert!(authenticate_sender(&pair, &trusted, Some(&local)).is_ok());
+    }
+
+    #[test]
+    fn detach_sender_wrong_stored_fingerprint_mismatch() {
+        let pair = pair("b".repeat(64));
+        let wrong = sender("install-b", "c".repeat(64), None);
+        assert_eq!(
+            authenticate_sender(&pair, &wrong, None).unwrap_err().code,
+            "INSTALLATION_FINGERPRINT_MISMATCH"
+        );
     }
 
     #[test]

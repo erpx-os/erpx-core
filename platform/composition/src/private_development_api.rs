@@ -1507,9 +1507,11 @@ fn durable_database(url: &str) -> Result<RuntimeDatabase, &'static str> {
         identity,
     })
 }
-fn browser_development_database(url: &str) -> Result<RuntimeDatabase, &'static str> {
-    let run = std::env::var("ERPX_BROWSER_SIMULATION_RUN_ID")
-        .map_err(|_| "EXACT_BROWSER_DATABASE_RUN_REQUIRED")?;
+fn browser_development_database(
+    url: &str,
+    browser_run: Option<&str>,
+) -> Result<RuntimeDatabase, &'static str> {
+    let run = browser_run.ok_or("EXACT_BROWSER_DATABASE_RUN_REQUIRED")?;
     if run.len() != 12
         || !run
             .bytes()
@@ -1791,10 +1793,77 @@ fn check_oasis_database(
     }
 }
 
+fn check_development_database(
+    database: &RuntimeDatabase,
+    document: &DatabaseDocument,
+    direct_name: &str,
+    direct_role: &str,
+    browser_suffix: &str,
+    browser_run: Option<&str>,
+) -> Result<(), &'static str> {
+    if document.browser {
+        let run = browser_run.ok_or("EXACT_BROWSER_DATABASE_REQUIRED")?;
+        let expected = format!("erpx_browser_{run}_{browser_suffix}");
+        return match database {
+            RuntimeDatabase::Durable {
+                identity: (name, role),
+                ..
+            } if name == &expected && role == "erpx_test_admin" => Ok(()),
+            _ => Err("EXACT_BROWSER_DATABASE_REQUIRED"),
+        };
+    }
+    if document.direct {
+        let expected_role = format!("{direct_name}_{direct_role}");
+        return match database {
+            RuntimeDatabase::Durable {
+                identity: (name, role),
+                ..
+            } if name == direct_name && role == &expected_role => Ok(()),
+            _ => Err("EXACT_DEVELOPMENT_DATABASE_REQUIRED"),
+        };
+    }
+    let token = document
+        .lease_token
+        .as_deref()
+        .ok_or("EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED")?;
+    if token.len() != 32
+        || !token
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err("EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED");
+    }
+    let RuntimeDatabase::Leased(leased) = database else {
+        return Err("EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED");
+    };
+    let expected_database = format!("erpx_dev_rust_{token}");
+    if leased.database_name() != expected_database
+        || leased.lease_token() != token
+        || leased.lease_slot() != Some(browser_suffix)
+    {
+        return Err("EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED");
+    }
+    let endpoint = url::Url::parse(&document.url)
+        .map_err(|_| "EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED")?;
+    if !matches!(endpoint.scheme(), "postgres" | "postgresql")
+        || endpoint.host_str() != Some("127.0.0.1")
+        || !matches!(endpoint.port(), Some(5432 | 49152))
+        || endpoint.username() != "erpx_test_admin"
+        || endpoint.path() != format!("/{expected_database}")
+        || endpoint.query().is_some()
+        || endpoint.fragment().is_some()
+    {
+        return Err("EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED");
+    }
+    Ok(())
+}
+
 fn runtime_database(
     document: &DatabaseDocument,
     profile: Profile,
     development_error: &'static str,
+    browser_run: Option<&str>,
+    leased_slot: Option<&str>,
 ) -> Result<RuntimeDatabase, &'static str> {
     match profile {
         Profile::Development => {
@@ -1802,7 +1871,7 @@ fn runtime_database(
                 if document.direct || document.lease_token.is_some() {
                     return Err("DEVELOPMENT_DATABASE_SELECTION_CONFLICT");
                 }
-                return browser_development_database(&document.url);
+                return browser_development_database(&document.url, browser_run);
             }
             if document.direct {
                 if document.lease_token.is_some() {
@@ -1811,9 +1880,14 @@ fn runtime_database(
                 return direct_development_database(&document.url);
             }
             let token = document.lease_token.as_deref().ok_or(development_error)?;
-            LeasedDevelopmentDatabase::parse(&document.url, token)
-                .map(RuntimeDatabase::Leased)
-                .map_err(|_| development_error)
+            match leased_slot {
+                Some(slot) => LeasedDevelopmentDatabase::parse_scoped(&document.url, token, slot)
+                    .map(RuntimeDatabase::Leased)
+                    .map_err(|_| development_error),
+                None => LeasedDevelopmentDatabase::parse(&document.url, token)
+                    .map(RuntimeDatabase::Leased)
+                    .map_err(|_| development_error),
+            }
         }
         Profile::Test => {
             if document.lease_token.is_some() || document.direct || document.browser {
@@ -1859,6 +1933,14 @@ impl DevelopmentApiConfiguration {
         Self::parse_profile(json, Profile::Test)
     }
     fn parse_profile(json: &str, profile: Profile) -> Result<Self, &'static str> {
+        let browser_run = std::env::var("ERPX_BROWSER_SIMULATION_RUN_ID").ok();
+        Self::parse_profile_with_browser_run(json, profile, browser_run.as_deref())
+    }
+    fn parse_profile_with_browser_run(
+        json: &str,
+        profile: Profile,
+        browser_run: Option<&str>,
+    ) -> Result<Self, &'static str> {
         if json.len() > 32 * 1024 {
             return Err("PRIVATE_API_CONFIGURATION_INVALID");
         }
@@ -1960,13 +2042,49 @@ impl DevelopmentApiConfiguration {
             Profile::Test => validate_foundation_address(&doc.listen)
                 .map_err(|_| "DISPOSABLE_TEST_API_PORT_REQUIRED")?,
         };
-        let control =
-            runtime_database(&doc.control, profile, "EXACT_LEASED_API_DATABASE_REQUIRED")?;
+        let mut scoped_leases = false;
+        if profile == Profile::Development {
+            let mut leased_slots = usize::from(doc.control.lease_token.is_some())
+                + usize::from(
+                    doc.control_read
+                        .as_ref()
+                        .is_some_and(|database| database.lease_token.is_some()),
+                );
+            for holding in &doc.holdings {
+                leased_slots += usize::from(holding.database.lease_token.is_some());
+                leased_slots += usize::from(
+                    holding
+                        .read_database
+                        .as_ref()
+                        .is_some_and(|database| database.lease_token.is_some()),
+                );
+                leased_slots += usize::from(
+                    holding
+                        .projection_database
+                        .as_ref()
+                        .is_some_and(|database| database.lease_token.is_some()),
+                );
+            }
+            scoped_leases = leased_slots >= 1;
+        }
+        let control = runtime_database(
+            &doc.control,
+            profile,
+            "EXACT_LEASED_API_DATABASE_REQUIRED",
+            browser_run,
+            scoped_leases.then_some("control_db"),
+        )?;
         let control_read = doc
             .control_read
             .as_ref()
             .map(|document| {
-                runtime_database(document, profile, "EXACT_LEASED_API_DATABASE_REQUIRED")
+                runtime_database(
+                    document,
+                    profile,
+                    "EXACT_LEASED_API_DATABASE_REQUIRED",
+                    browser_run,
+                    scoped_leases.then_some("control_read_db"),
+                )
             })
             .transpose()?;
         if control_read_aliases_control(&doc.control, doc.control_read.as_ref()) {
@@ -1978,9 +2096,38 @@ impl DevelopmentApiConfiguration {
                 check_oasis_database(read, "control", "read")?;
             }
         }
+        if profile == Profile::Development {
+            check_development_database(
+                &control,
+                &doc.control,
+                "erpx_dev_control",
+                "app",
+                "control_db",
+                browser_run,
+            )?;
+            if let (Some(read), Some(document)) = (&control_read, doc.control_read.as_ref()) {
+                check_development_database(
+                    read,
+                    document,
+                    "erpx_dev_control_read",
+                    "app",
+                    "control_read_db",
+                    browser_run,
+                )?;
+            }
+        }
         let mut tokens = BTreeSet::new();
         if let Some(token) = &doc.control.lease_token {
             tokens.insert(token.clone());
+        }
+        if let Some(token) = doc
+            .control_read
+            .as_ref()
+            .and_then(|database| database.lease_token.as_ref())
+        {
+            if !tokens.insert(token.clone()) {
+                return Err("DISTINCT_EXACT_API_HOLDINGS_REQUIRED");
+            }
         }
         let mut urls = BTreeSet::from([doc.control.url.clone()]);
         let mut ids = BTreeSet::new();
@@ -1993,8 +2140,14 @@ impl DevelopmentApiConfiguration {
         for h in doc.holdings {
             let holding_id =
                 HoldingId::new(&h.holding_id).map_err(|_| "PRIVATE_API_HOLDING_INVALID")?;
-            let database =
-                runtime_database(&h.database, profile, "EXACT_LEASED_API_DATABASE_REQUIRED")?;
+            let write_slot = format!("{}_db", h.holding_id);
+            let database = runtime_database(
+                &h.database,
+                profile,
+                "EXACT_LEASED_API_DATABASE_REQUIRED",
+                browser_run,
+                scoped_leases.then_some(write_slot.as_str()),
+            )?;
             if !ids.insert(h.holding_id.clone())
                 || !slugs.insert(h.slug.clone())
                 || !hosts.insert(h.host.clone())
@@ -2035,6 +2188,14 @@ impl DevelopmentApiConfiguration {
                             return Err("DISTINCT_EXACT_API_HOLDINGS_REQUIRED");
                         }
                     }
+                    check_development_database(
+                        &database,
+                        &h.database,
+                        &format!("erpx_dev_{}_write", h.holding_id),
+                        "app",
+                        &format!("{}_db", h.holding_id),
+                        browser_run,
+                    )?;
                 }
                 Profile::OasisDemoStaging => {
                     let expected = match h.holding_id.as_str() {
@@ -2055,8 +2216,14 @@ impl DevelopmentApiConfiguration {
             }
             let read_database = match h.read_database {
                 Some(read) => {
-                    let selected =
-                        runtime_database(&read, profile, "EXACT_LEASED_API_DATABASE_REQUIRED")?;
+                    let read_slot = format!("{}_read_db", h.holding_id);
+                    let selected = runtime_database(
+                        &read,
+                        profile,
+                        "EXACT_LEASED_API_DATABASE_REQUIRED",
+                        browser_run,
+                        scoped_leases.then_some(read_slot.as_str()),
+                    )?;
                     match profile {
                         Profile::Development => {
                             if read.browser {
@@ -2076,6 +2243,14 @@ impl DevelopmentApiConfiguration {
                                     return Err("DISTINCT_EXACT_API_HOLDINGS_REQUIRED");
                                 }
                             }
+                            check_development_database(
+                                &selected,
+                                &read,
+                                &format!("erpx_dev_{}_read", h.holding_id),
+                                "app",
+                                &format!("{}_read_db", h.holding_id),
+                                browser_run,
+                            )?;
                         }
                         Profile::OasisDemoStaging => {
                             check_oasis_database(&selected, &h.holding_id, "read")?
@@ -2092,10 +2267,13 @@ impl DevelopmentApiConfiguration {
             };
             let projection_database = match h.projection_database {
                 Some(projection) => {
+                    let projection_slot = format!("{}_read_db", h.holding_id);
                     let selected = runtime_database(
                         &projection,
                         profile,
                         "EXACT_LEASED_API_DATABASE_REQUIRED",
+                        browser_run,
+                        scoped_leases.then_some(projection_slot.as_str()),
                     )?;
                     match profile {
                         Profile::Development => {
@@ -2116,6 +2294,14 @@ impl DevelopmentApiConfiguration {
                                     return Err("DISTINCT_EXACT_API_HOLDINGS_REQUIRED");
                                 }
                             }
+                            check_development_database(
+                                &selected,
+                                &projection,
+                                &format!("erpx_dev_{}_read", h.holding_id),
+                                "jobs",
+                                &format!("{}_read_db", h.holding_id),
+                                browser_run,
+                            )?;
                         }
                         Profile::OasisDemoStaging => {
                             return Err("OASIS_DEMO_PROJECTION_DATABASE_UNSUPPORTED");
@@ -7459,6 +7645,169 @@ fn pair_detach_pins_from_var(
     }
 }
 
+const PAIR_CHARGE_PIN_CONFIGURATION_INVALID: &str =
+    "PRIVATE_API_PAIR_CHARGE_PIN_CONFIGURATION_INVALID";
+const PAIR_CHARGE_PIN_CONFIG_ENV: &str = "ERPX_PAIR_CHARGE_PIN_CONFIG";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PairChargePinDocument {
+    pair_id: String,
+    local_installation_id: String,
+    peer_installation_id: String,
+    peer_public_key_hex: String,
+    peer_fingerprint: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct PairChargePins {
+    local_installation_id: Option<String>,
+    verifier: Option<[u8; 32]>,
+    pair_ids: BTreeSet<String>,
+}
+
+impl PairChargePins {
+    fn disabled() -> Self {
+        Self {
+            local_installation_id: None,
+            verifier: None,
+            pair_ids: BTreeSet::new(),
+        }
+    }
+}
+
+fn pair_charge_pins_from_json(raw: &str) -> Result<PairChargePins, &'static str> {
+    use sha2::{Digest, Sha256};
+    const INVALID: &str = PAIR_CHARGE_PIN_CONFIGURATION_INVALID;
+    if raw.trim().is_empty() {
+        return Err(INVALID);
+    }
+    let documents: Vec<PairChargePinDocument> =
+        serde_json::from_str(raw).map_err(|_| INVALID)?;
+    if documents.is_empty()
+        || documents.len() > crate::pair_command_transport::REPLAY_POLL_MAX_PAIRS
+    {
+        return Err(INVALID);
+    }
+    let mut pins = PairChargePins::disabled();
+    let mut peer_installation_id: Option<String> = None;
+    for document in documents {
+        erpx_platform_shared_server::public::RecordId::new(document.pair_id.clone())
+            .map_err(|_| INVALID)?;
+        for installation_id in [&document.local_installation_id, &document.peer_installation_id] {
+            if installation_id.is_empty()
+                || installation_id.len() > 200
+                || installation_id
+                    .chars()
+                    .any(|character| character.is_control() || character.is_whitespace())
+            {
+                return Err(INVALID);
+            }
+        }
+        if document.local_installation_id == document.peer_installation_id {
+            return Err(INVALID);
+        }
+        let public = decode_hex64(&document.peer_public_key_hex).ok_or(INVALID)?;
+        if public.iter().all(|byte| *byte == 0) {
+            return Err(INVALID);
+        }
+        let fingerprint = decode_hex64(&document.peer_fingerprint).ok_or(INVALID)?;
+        if fingerprint.as_slice() != Sha256::digest(&public).as_slice() {
+            return Err(INVALID);
+        }
+        let verifier: [u8; 32] = public.as_slice().try_into().map_err(|_| INVALID)?;
+        match (
+            &pins.local_installation_id,
+            &peer_installation_id,
+            &pins.verifier,
+        ) {
+            (None, None, None) => {
+                pins.local_installation_id = Some(document.local_installation_id.clone());
+                peer_installation_id = Some(document.peer_installation_id.clone());
+                pins.verifier = Some(verifier);
+            }
+            (Some(local), Some(peer), Some(existing))
+                if local == &document.local_installation_id
+                    && peer == &document.peer_installation_id
+                    && existing == &verifier => {}
+            _ => return Err(INVALID),
+        }
+        if !pins.pair_ids.insert(document.pair_id) {
+            return Err(INVALID);
+        }
+    }
+    Ok(pins)
+}
+
+fn pair_charge_pins_from_env() -> Result<PairChargePins, &'static str> {
+    pair_charge_pins_from_var(std::env::var(PAIR_CHARGE_PIN_CONFIG_ENV))
+}
+
+fn pair_charge_pins_from_var(
+    value: Result<String, std::env::VarError>,
+) -> Result<PairChargePins, &'static str> {
+    match value {
+        Ok(raw) => pair_charge_pins_from_json(&raw),
+        Err(std::env::VarError::NotPresent) => Ok(PairChargePins::disabled()),
+        Err(_) => Err(PAIR_CHARGE_PIN_CONFIGURATION_INVALID),
+    }
+}
+
+#[cfg(feature = "existing-business")]
+fn pair_charge_backend(
+    local: Option<&LocalInstallationIdentity>,
+    pins: &PairChargePins,
+) -> Result<
+    Option<(
+        crate::pair_command_transport::PairEnvelopeSealant,
+        erpx_catalog::VerifyingKey,
+    )>,
+    &'static str,
+> {
+    use erpx_catalog::SealPort as _;
+    const INVALID: &str = PAIR_PEER_CONFIGURATION_INVALID;
+    let Some(verifier_bytes) = pins.verifier else {
+        return Ok(None);
+    };
+    if pins.pair_ids.is_empty() || pins.local_installation_id.is_none() {
+        return Err(INVALID);
+    }
+    let local = local.ok_or(INVALID)?;
+    if pins.local_installation_id.as_deref() != Some(local.installation_id()) {
+        return Err(INVALID);
+    }
+    let encode = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let verifier = erpx_catalog::VerifyingKey::new(verifier_bytes)
+        .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?;
+    if encode(verifier.as_bytes()) == local.public_key()
+        || verifier.fingerprint() == local.fingerprint()
+    {
+        return Err(INVALID);
+    }
+    let secret = decode_hex64(&local.secret_key).ok_or(INVALID)?;
+    let seed: [u8; 32] = secret
+        .as_slice()
+        .try_into()
+        .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?;
+    let key = erpx_catalog::RingSeal
+        .from_seed(&seed)
+        .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?;
+    if encode(&key.public_key()) != local.public_key()
+        || key.fingerprint() != local.fingerprint()
+    {
+        return Err(INVALID);
+    }
+    Ok(Some((
+        crate::pair_command_transport::PairEnvelopeSealant { key },
+        verifier,
+    )))
+}
+
 type PairReplayPollFuture = std::pin::Pin<
     Box<
         dyn std::future::Future<
@@ -7546,6 +7895,84 @@ fn pos_pair_unavailable() -> BusinessError {
         "PAIR_DESTINATION_UNAVAILABLE",
         "The destination installation is unavailable.",
     )
+}
+
+#[cfg(feature = "existing-business")]
+fn pos_pair_trusted_source_registry(
+    authority: &crate::pair_pos_submit::PosPairSubmitAuthority,
+    pair: &erpx_identity_access_server::public::field_sharing::InstallationPair,
+    registry: Option<
+        erpx_identity_access_server::public::field_sharing::PublicationRegistry,
+    >,
+) -> Result<
+    erpx_identity_access_server::public::field_sharing::PublicationRegistry,
+    BusinessError,
+> {
+    use erpx_identity_access_server::public::field_sharing::{
+        cross_company_forbidden, field_not_registered, publication_binding_invalid,
+    };
+    let registry = registry.ok_or_else(field_not_registered)?;
+    if authority.company_id != pair.company_id
+        || authority.company_id != pair.initiator_company_id
+        || authority.company_id != pair.peer_company_id
+    {
+        return Err(cross_company_forbidden());
+    }
+    if authority.holding_id != pair.holding_id
+        || authority.local_installation_id != pair.initiator_installation_id
+    {
+        return Err(crate::pair_command_transport::sender_unauthenticated());
+    }
+    if registry.pair_id != pair.id
+        || registry.company_id != pair.company_id
+        || registry.source_installation_id != pair.initiator_installation_id
+        || registry.target_installation_id != pair.peer_installation_id
+        || registry.source_installation_id != authority.local_installation_id
+        || registry.grant_revision != pair.grant_revision
+    {
+        return Err(publication_binding_invalid());
+    }
+    registry.validate()?;
+    Ok(registry)
+}
+
+#[cfg(feature = "existing-business")]
+async fn load_pos_pair_source_registry(
+    pool: &DatabasePool,
+    authority: &crate::pair_pos_submit::PosPairSubmitAuthority,
+    pair_id: &str,
+) -> Result<
+    erpx_identity_access_server::public::field_sharing::PublicationRegistry,
+    BusinessError,
+> {
+    let pair_id = erpx_platform_shared_server::public::RecordId::new(pair_id.to_owned())
+        .map_err(|_| {
+            erpx_identity_access_server::public::field_sharing::transport_invalid()
+        })?;
+    let authority = authority.clone();
+    PgUnitOfWork::new(pool.clone())
+        .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let authority = authority.clone();
+            Box::pin(async move {
+                let mut repository =
+                    erpx_identity_access_server::public::field_sharing::PgFieldSharing::new(
+                        &mut *connection,
+                    );
+                let (pair, registry) =
+                    crate::pair_command_transport::load_pair_source_registry(
+                        &mut repository,
+                        pair_id.as_str(),
+                    )
+                    .await?;
+                pos_pair_trusted_source_registry(&authority, &pair, registry)
+                    .map_err(PgTransactionError::Business)
+            })
+        })
+        .await
+        .map_err(|error| match error {
+            PgTransactionError::Business(error) => error,
+            PgTransactionError::Persistence(_) => pos_pair_unavailable(),
+        })
 }
 
 #[cfg(feature = "existing-business")]
@@ -7674,7 +8101,15 @@ async fn pos_room_charge_submit(
             return pos_pair_submit_error(&pos_pair_unavailable());
         }
     };
-    let mut transport = state.backend.transport();
+    let source_registry =
+        match load_pos_pair_source_registry(&state.pool, &authority, &request.pair_id).await {
+            Ok(registry) => registry,
+            Err(error) => return pos_pair_submit_error(&error),
+        };
+    let mut transport = state
+        .backend
+        .transport()
+        .with_source_registry(source_registry);
     match crate::pair_pos_submit::submit_pos_room_charge(
         &state.pool,
         &mut transport,
@@ -7723,6 +8158,159 @@ pub fn pos_pair_submit_router(state: PosPairSubmitState) -> Router {
     Router::new()
         .route("/pos/room-charges", post(pos_room_charge_submit))
         .with_state(state)
+}
+
+#[cfg(all(test, feature = "existing-business"))]
+mod pos_pair_source_registry_tests {
+    use super::*;
+    use erpx_identity_access_server::public::field_sharing::{
+        FieldClass, InstallationId, InstallationPair, PairState, PublicationRegistry,
+        PublishedField, SharingDisposition, SnapshotFreshness,
+    };
+    use erpx_platform_shared_server::public::{RecordId, UserId};
+
+    fn authority() -> crate::pair_pos_submit::PosPairSubmitAuthority {
+        crate::pair_pos_submit::PosPairSubmitAuthority {
+            company_id: CompanyId::new("company-1").unwrap(),
+            branch_id: RecordId::new("branch-1").unwrap(),
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            user_id: UserId::new("user-1").unwrap(),
+            local_installation_id: InstallationId::new("install-a").unwrap(),
+        }
+    }
+
+    fn pair() -> InstallationPair {
+        InstallationPair {
+            id: RecordId::new("pair-1").unwrap(),
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            initiator_company_id: CompanyId::new("company-1").unwrap(),
+            peer_company_id: CompanyId::new("company-1").unwrap(),
+            initiator_installation_id: InstallationId::new("install-a").unwrap(),
+            peer_installation_id: InstallationId::new("install-b").unwrap(),
+            peer_fingerprint: "b".repeat(64),
+            agreement_ref: "agreement-1".to_owned(),
+            grant_revision: "a".repeat(64),
+            state: PairState::Active,
+            version: 2,
+            initiator_person_id: "person-initiator".to_owned(),
+            initiator_user_id: UserId::new("user-initiator").unwrap(),
+            peer_approver_person_id: Some("person-peer".to_owned()),
+            peer_approver_user_id: Some(UserId::new("user-peer").unwrap()),
+            proposed_at: 100,
+            effective_at: Some(150),
+            expires_at: None,
+            decided_at: Some(200),
+            terminal_at: None,
+        }
+    }
+
+    fn registry() -> PublicationRegistry {
+        PublicationRegistry {
+            pair_id: RecordId::new("pair-1").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            source_installation_id: InstallationId::new("install-a").unwrap(),
+            target_installation_id: InstallationId::new("install-b").unwrap(),
+            grant_revision: "a".repeat(64),
+            freshness: SnapshotFreshness {
+                source_installation_id: InstallationId::new("install-a").unwrap(),
+                version: 1,
+                captured_at: 100,
+                fresh_until: 1_000_000,
+                digest: "e".repeat(64),
+            },
+            fields: vec![PublishedField {
+                key: crate::pair_command_transport::charge_to_room_field_publications()[0]
+                    .key
+                    .clone(),
+                sharing: SharingDisposition::Shareable,
+                purpose: "charge".to_owned(),
+                kind: FieldClass::Normal,
+                effective_at: 150,
+            }],
+        }
+    }
+
+    fn denied(
+        authority: &crate::pair_pos_submit::PosPairSubmitAuthority,
+        pair: &InstallationPair,
+        registry: Option<PublicationRegistry>,
+    ) -> BusinessError {
+        pos_pair_trusted_source_registry(authority, pair, registry).unwrap_err()
+    }
+
+    #[test]
+    fn trusted_registry_for_the_authorized_pair_is_accepted() {
+        let accepted = pos_pair_trusted_source_registry(&authority(), &pair(), Some(registry()))
+            .unwrap();
+        assert_eq!(accepted.pair_id.as_str(), "pair-1");
+        assert_eq!(accepted.company_id, CompanyId::new("company-1").unwrap());
+        assert_eq!(
+            accepted.source_installation_id,
+            InstallationId::new("install-a").unwrap()
+        );
+        assert_eq!(
+            accepted.target_installation_id,
+            InstallationId::new("install-b").unwrap()
+        );
+        assert_eq!(accepted.grant_revision, "a".repeat(64));
+        assert_eq!(accepted.fields.len(), 1);
+    }
+
+    #[test]
+    fn missing_registry_fails_closed() {
+        let error = denied(&authority(), &pair(), None);
+        assert_eq!(error.code, "FIELD_SHARING_NOT_REGISTERED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+    }
+
+    #[test]
+    fn authority_outside_the_pair_scope_is_rejected() {
+        let mut foreign_company = authority();
+        foreign_company.company_id = CompanyId::new("company-2").unwrap();
+        let error = denied(&foreign_company, &pair(), Some(registry()));
+        assert_eq!(error.code, "CROSS_COMPANY_PAIRING_FORBIDDEN");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        let mut foreign_holding = authority();
+        foreign_holding.holding_id = HoldingId::new("holding-2").unwrap();
+        let error = denied(&foreign_holding, &pair(), Some(registry()));
+        assert_eq!(error.code, "PAIR_SENDER_UNAUTHENTICATED");
+        let mut foreign_local = authority();
+        foreign_local.local_installation_id = InstallationId::new("install-c").unwrap();
+        let error = denied(&foreign_local, &pair(), Some(registry()));
+        assert_eq!(error.code, "PAIR_SENDER_UNAUTHENTICATED");
+    }
+
+    #[test]
+    fn registry_bound_to_another_pair_or_company_is_rejected() {
+        let mut other_pair = registry();
+        other_pair.pair_id = RecordId::new("pair-2").unwrap();
+        let error = denied(&authority(), &pair(), Some(other_pair));
+        assert_eq!(error.code, "FIELD_PUBLICATION_BINDING_INVALID");
+        let mut other_company = registry();
+        other_company.company_id = CompanyId::new("company-2").unwrap();
+        let error = denied(&authority(), &pair(), Some(other_company));
+        assert_eq!(error.code, "FIELD_PUBLICATION_BINDING_INVALID");
+    }
+
+    #[test]
+    fn reverse_direction_stale_revision_and_malformed_freshness_are_rejected() {
+        let mut reverse = registry();
+        reverse.source_installation_id = InstallationId::new("install-b").unwrap();
+        reverse.target_installation_id = InstallationId::new("install-a").unwrap();
+        reverse.freshness.source_installation_id =
+            InstallationId::new("install-b").unwrap();
+        let error = denied(&authority(), &pair(), Some(reverse));
+        assert_eq!(error.code, "FIELD_PUBLICATION_BINDING_INVALID");
+        let mut stale = registry();
+        stale.grant_revision = "b".repeat(64);
+        let error = denied(&authority(), &pair(), Some(stale));
+        assert_eq!(error.code, "FIELD_PUBLICATION_BINDING_INVALID");
+        let mut malformed = registry();
+        malformed.freshness.captured_at = 0;
+        let error = denied(&authority(), &pair(), Some(malformed));
+        assert_eq!(error.code, "SNAPSHOT_FRESHNESS_INVALID");
+    }
 }
 
 #[cfg(feature = "existing-business")]
@@ -10228,6 +10816,7 @@ async fn assemble_checked(
     );
     let pair_transport = PairTransportConfiguration::from_env()?;
     let pair_detach_pins = pair_detach_pins_from_env()?;
+    let pair_charge_pins = pair_charge_pins_from_env()?;
     let detach_proof_pins = detach_proof::approver_pins_from_env()?;
     let restore_gate = {
         let mut probes = Vec::new();
@@ -22403,6 +22992,14 @@ if !finance_payment_export_stub_targets.is_empty() {
                 Some(signer) => pair_backend_builder.with_handshake_signer(signer),
                 None => pair_backend_builder,
             };
+            #[cfg(feature = "existing-business")]
+            let pair_backend_builder =
+                match pair_charge_backend(config.installation.as_ref(), &pair_charge_pins)? {
+                    Some((sealant, verifier)) => pair_backend_builder
+                        .with_charge_sealant(sealant)
+                        .with_charge_verifier(verifier),
+                    None => pair_backend_builder,
+                };
             let pair_backend = Arc::new(pair_backend_builder);
             pair_worker = PairReplayWorkerHandle::start_with_restore_barrier(
                 pair_backend.clone(),
@@ -34817,7 +35414,7 @@ pub async fn run_production_workers_file(
             .iter()
             .map(|holding| holding.database.clone())
             .collect::<Vec<_>>();
-        let mut stop = stop.clone();
+        let stop = stop.clone();
         handles.push(tokio::spawn(async move {
             run_position_move_supervisor(databases, stop).await;
             Ok::<(), &'static str>(())
@@ -34982,6 +35579,511 @@ mod control_read_configuration_tests {
 }
 
 #[cfg(test)]
+mod development_binding_tests {
+    use super::*;
+
+    fn direct(name: &str, suffix: &str) -> serde_json::Value {
+        serde_json::json!({
+            "url": format!("postgres://{name}_{suffix}:synthetic@127.0.0.1:5432/{name}"),
+            "direct": true
+        })
+    }
+
+    fn browser(name: &str) -> serde_json::Value {
+        serde_json::json!({
+            "url": format!("postgres://erpx_test_admin:synthetic@127.0.0.1:5432/{name}"),
+            "browser": true
+        })
+    }
+
+    fn document() -> serde_json::Value {
+        let leased = |token: &str| serde_json::json!({"url":format!("postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_dev_rust_{token}"),"leaseToken":token});
+        serde_json::json!({"version":1,"mode":"development","transport":"direct-loopback","listen":"127.0.0.1:43117","accountHost":"account.example.test","requireEmailVerification":true,"passwordWorkers":1,"maximumRequests":8,"requestTimeoutMs":5000,"control":leased("00000000000000000000000000000000"),"holdings":[{"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":leased("11111111111111111111111111111111")},{"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":leased("22222222222222222222222222222222")}]})
+    }
+
+    fn direct_document() -> serde_json::Value {
+        let mut document = document();
+        document["control"] = direct("erpx_dev_control", "app");
+        document["controlRead"] = direct("erpx_dev_control_read", "app");
+        for (index, holding) in ["h001", "h002"].iter().enumerate() {
+            document["holdings"][index]["database"] =
+                direct(&format!("erpx_dev_{holding}_write"), "app");
+            document["holdings"][index]["readDatabase"] =
+                direct(&format!("erpx_dev_{holding}_read"), "app");
+            document["holdings"][index]["projectionDatabase"] =
+                direct(&format!("erpx_dev_{holding}_read"), "jobs");
+        }
+        document
+    }
+
+    fn parse(document: &serde_json::Value) -> Result<DevelopmentApiConfiguration, &'static str> {
+        DevelopmentApiConfiguration::parse(&document.to_string())
+    }
+
+    fn parse_with_browser_run(
+        document: &serde_json::Value,
+        browser_run: Option<&str>,
+    ) -> Result<DevelopmentApiConfiguration, &'static str> {
+        DevelopmentApiConfiguration::parse_profile_with_browser_run(
+            &document.to_string(),
+            Profile::Development,
+            browser_run,
+        )
+    }
+
+    fn swap_holdings(document: &mut serde_json::Value, field: &str) {
+        let first = document["holdings"][0][field].clone();
+        document["holdings"][0][field] = document["holdings"][1][field].clone();
+        document["holdings"][1][field] = first;
+    }
+
+    fn leased_parts(database: &RuntimeDatabase) -> Option<(String, Option<String>)> {
+        match database {
+            RuntimeDatabase::Leased(leased) => Some((
+                leased.lease_token().to_owned(),
+                leased.lease_slot().map(str::to_owned),
+            )),
+            RuntimeDatabase::Durable { .. } => None,
+        }
+    }
+
+    fn leased_comment(database: &RuntimeDatabase) -> Option<String> {
+        leased_parts(database).map(|(token, slot)| match slot {
+            Some(slot) => format!("erpx-rust-test:{token}:{slot}"),
+            None => format!("erpx-rust-test:{token}"),
+        })
+    }
+
+    #[test]
+    fn slotted_direct_databases_parse() {
+        assert!(parse(&direct_document()).is_ok());
+        assert!(parse(&document()).is_ok());
+        let mut mixed = document();
+        mixed["control"] = direct("erpx_dev_control", "app");
+        assert!(parse(&mixed).is_ok());
+        let mut single = direct_document();
+        single["control"] = document()["control"].clone();
+        let parsed_single = parse(&single).unwrap();
+        assert_eq!(
+            leased_parts(&parsed_single.control),
+            Some((
+                "00000000000000000000000000000000".to_owned(),
+                Some("control_db".to_owned())
+            ))
+        );
+        assert_eq!(
+            leased_comment(&parsed_single.control).as_deref(),
+            Some("erpx-rust-test:00000000000000000000000000000000:control_db")
+        );
+        let mut single_holding = direct_document();
+        single_holding["holdings"][0]["database"] =
+            document()["holdings"][0]["database"].clone();
+        let parsed_single_holding = parse(&single_holding).unwrap();
+        assert_eq!(
+            leased_parts(&parsed_single_holding.holdings[0].database),
+            Some((
+                "11111111111111111111111111111111".to_owned(),
+                Some("h001_db".to_owned())
+            ))
+        );
+    }
+
+    #[test]
+    fn sole_leased_slot_is_scoped_in_mixed_configs() {
+        let leased = |token: &str| {
+            serde_json::json!({"url":format!("postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_dev_rust_{token}"),"leaseToken":token})
+        };
+        let mut sole_control_read = direct_document();
+        sole_control_read["controlRead"] = leased("33333333333333333333333333333333");
+        let parsed = parse(&sole_control_read).unwrap();
+        assert_eq!(
+            leased_parts(parsed.control_read.as_ref().unwrap()),
+            Some((
+                "33333333333333333333333333333333".to_owned(),
+                Some("control_read_db".to_owned())
+            ))
+        );
+        assert_eq!(
+            leased_comment(parsed.control_read.as_ref().unwrap()).as_deref(),
+            Some("erpx-rust-test:33333333333333333333333333333333:control_read_db")
+        );
+        let mut sole_read = direct_document();
+        sole_read["holdings"][1]["readDatabase"] = leased("44444444444444444444444444444444");
+        let parsed = parse(&sole_read).unwrap();
+        assert_eq!(
+            leased_parts(parsed.holdings[1].read_database.as_ref().unwrap()),
+            Some((
+                "44444444444444444444444444444444".to_owned(),
+                Some("h002_read_db".to_owned())
+            ))
+        );
+        let mut sole_projection = direct_document();
+        sole_projection["holdings"][0]["projectionDatabase"] =
+            leased("55555555555555555555555555555555");
+        let parsed = parse(&sole_projection).unwrap();
+        assert_eq!(
+            leased_parts(parsed.holdings[0].projection_database.as_ref().unwrap()),
+            Some((
+                "55555555555555555555555555555555".to_owned(),
+                Some("h001_read_db".to_owned())
+            ))
+        );
+        assert_eq!(
+            leased_comment(parsed.holdings[0].projection_database.as_ref().unwrap()).as_deref(),
+            Some("erpx-rust-test:55555555555555555555555555555555:h001_read_db")
+        );
+        let mut sole_holding = direct_document();
+        sole_holding["holdings"][1]["database"] = leased("66666666666666666666666666666666");
+        let parsed = parse(&sole_holding).unwrap();
+        assert_eq!(
+            leased_parts(&parsed.holdings[1].database),
+            Some((
+                "66666666666666666666666666666666".to_owned(),
+                Some("h002_db".to_owned())
+            ))
+        );
+    }
+
+    #[test]
+    fn multi_leased_slots_bind_every_trusted_suffix() {
+        let leased = |token: &str| {
+            serde_json::json!({"url":format!("postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_dev_rust_{token}"),"leaseToken":token})
+        };
+        let mut document = direct_document();
+        document["control"] = leased("00000000000000000000000000000000");
+        document["controlRead"] = leased("33333333333333333333333333333333");
+        document["holdings"][0]["database"] = leased("11111111111111111111111111111111");
+        document["holdings"][0]["readDatabase"] = leased("44444444444444444444444444444444");
+        document["holdings"][0]["projectionDatabase"] =
+            leased("55555555555555555555555555555555");
+        document["holdings"][1]["database"] = leased("22222222222222222222222222222222");
+        let parsed = parse(&document).unwrap();
+        assert_eq!(
+            leased_parts(&parsed.control),
+            Some((
+                "00000000000000000000000000000000".to_owned(),
+                Some("control_db".to_owned())
+            ))
+        );
+        assert_eq!(
+            leased_parts(parsed.control_read.as_ref().unwrap()),
+            Some((
+                "33333333333333333333333333333333".to_owned(),
+                Some("control_read_db".to_owned())
+            ))
+        );
+        assert_eq!(
+            leased_parts(&parsed.holdings[0].database),
+            Some((
+                "11111111111111111111111111111111".to_owned(),
+                Some("h001_db".to_owned())
+            ))
+        );
+        assert_eq!(
+            leased_parts(parsed.holdings[0].read_database.as_ref().unwrap()),
+            Some((
+                "44444444444444444444444444444444".to_owned(),
+                Some("h001_read_db".to_owned())
+            ))
+        );
+        assert_eq!(
+            leased_parts(parsed.holdings[0].projection_database.as_ref().unwrap()),
+            Some((
+                "55555555555555555555555555555555".to_owned(),
+                Some("h001_read_db".to_owned())
+            ))
+        );
+        assert_eq!(
+            leased_parts(&parsed.holdings[1].database),
+            Some((
+                "22222222222222222222222222222222".to_owned(),
+                Some("h002_db".to_owned())
+            ))
+        );
+        assert_eq!(
+            leased_comment(&parsed.holdings[0].database).as_deref(),
+            Some("erpx-rust-test:11111111111111111111111111111111:h001_db")
+        );
+    }
+
+    #[test]
+    fn leased_swaps_bind_by_position_for_server_proof() {
+        let mut cross = document();
+        swap_holdings(&mut cross, "database");
+        let parsed_cross = parse(&cross).unwrap();
+        assert_eq!(
+            leased_parts(&parsed_cross.holdings[0].database),
+            Some((
+                "22222222222222222222222222222222".to_owned(),
+                Some("h001_db".to_owned())
+            ))
+        );
+        assert_eq!(
+            leased_parts(&parsed_cross.holdings[1].database),
+            Some((
+                "11111111111111111111111111111111".to_owned(),
+                Some("h002_db".to_owned())
+            ))
+        );
+        assert_eq!(
+            leased_comment(&parsed_cross.holdings[0].database).as_deref(),
+            Some("erpx-rust-test:22222222222222222222222222222222:h001_db")
+        );
+        assert_ne!(
+            leased_comment(&parsed_cross.holdings[0].database).as_deref(),
+            Some("erpx-rust-test:22222222222222222222222222222222:h002_db")
+        );
+        let mut control = document();
+        let swapped = control["control"].clone();
+        control["control"] = control["holdings"][0]["database"].clone();
+        control["holdings"][0]["database"] = swapped;
+        let parsed_control = parse(&control).unwrap();
+        assert_eq!(
+            leased_parts(&parsed_control.control),
+            Some((
+                "11111111111111111111111111111111".to_owned(),
+                Some("control_db".to_owned())
+            ))
+        );
+        assert_eq!(
+            leased_parts(&parsed_control.holdings[0].database),
+            Some((
+                "00000000000000000000000000000000".to_owned(),
+                Some("h001_db".to_owned())
+            ))
+        );
+        let mut read = document();
+        read["holdings"][0]["readDatabase"] = document()["holdings"][1]["database"].clone();
+        assert_eq!(
+            parse(&read).err(),
+            Some("DISTINCT_EXACT_API_HOLDINGS_REQUIRED")
+        );
+        let mut duplicate_control_read = direct_document();
+        duplicate_control_read["control"] = document()["control"].clone();
+        duplicate_control_read["controlRead"] = serde_json::json!({"url":"postgres://erpx_test_admin:synthetic@127.0.0.1:49152/erpx_dev_rust_00000000000000000000000000000000","leaseToken":"00000000000000000000000000000000"});
+        assert_eq!(
+            parse(&duplicate_control_read).err(),
+            Some("DISTINCT_EXACT_API_HOLDINGS_REQUIRED")
+        );
+    }
+
+    #[test]
+    fn swapped_direct_databases_are_rejected() {
+        let mut cross = direct_document();
+        swap_holdings(&mut cross, "database");
+        assert_eq!(
+            parse(&cross).err(),
+            Some("EXACT_DEVELOPMENT_DATABASE_REQUIRED")
+        );
+        let mut control = direct_document();
+        let swapped = control["control"].clone();
+        control["control"] = control["holdings"][0]["database"].clone();
+        control["holdings"][0]["database"] = swapped;
+        assert_eq!(
+            parse(&control).err(),
+            Some("EXACT_DEVELOPMENT_DATABASE_REQUIRED")
+        );
+        let mut control_read = direct_document();
+        control_read["controlRead"] = direct("erpx_dev_h001_read", "app");
+        assert_eq!(
+            parse(&control_read).err(),
+            Some("EXACT_DEVELOPMENT_DATABASE_REQUIRED")
+        );
+        let mut read = direct_document();
+        read["holdings"][0]["readDatabase"] = direct("erpx_dev_h002_read", "app");
+        assert_eq!(
+            parse(&read).err(),
+            Some("EXACT_DEVELOPMENT_DATABASE_REQUIRED")
+        );
+        let mut write_read = direct_document();
+        let swapped = write_read["holdings"][0]["database"].clone();
+        write_read["holdings"][0]["database"] = write_read["holdings"][0]["readDatabase"].clone();
+        write_read["holdings"][0]["readDatabase"] = swapped;
+        assert_eq!(
+            parse(&write_read).err(),
+            Some("EXACT_DEVELOPMENT_DATABASE_REQUIRED")
+        );
+        let mut projection_role = direct_document();
+        projection_role["holdings"][0]["projectionDatabase"] = direct("erpx_dev_h001_read", "app");
+        assert_eq!(
+            parse(&projection_role).err(),
+            Some("EXACT_DEVELOPMENT_DATABASE_REQUIRED")
+        );
+        let mut projection_cross = direct_document();
+        projection_cross["holdings"][0]["projectionDatabase"] =
+            direct("erpx_dev_h002_read", "jobs");
+        assert_eq!(
+            parse(&projection_cross).err(),
+            Some("EXACT_DEVELOPMENT_DATABASE_REQUIRED")
+        );
+    }
+
+    #[test]
+    fn slotted_browser_databases_parse_and_swaps_are_rejected() {
+        let run = "0123456789ab";
+        let mut valid = document();
+        valid["control"] = browser(&format!("erpx_browser_{run}_control_db"));
+        valid["controlRead"] = browser(&format!("erpx_browser_{run}_control_read_db"));
+        for (index, holding) in ["h001", "h002"].iter().enumerate() {
+            valid["holdings"][index]["database"] =
+                browser(&format!("erpx_browser_{run}_{holding}_db"));
+            valid["holdings"][index]["readDatabase"] =
+                browser(&format!("erpx_browser_{run}_{holding}_read_db"));
+            valid["holdings"][index]["projectionDatabase"] =
+                browser(&format!("erpx_browser_{run}_{holding}_read_db"));
+        }
+        assert!(parse_with_browser_run(&valid, Some(run)).is_ok());
+        assert_eq!(
+            parse_with_browser_run(&valid, None).err(),
+            Some("EXACT_BROWSER_DATABASE_RUN_REQUIRED")
+        );
+        assert_eq!(
+            parse_with_browser_run(&valid, Some("0123456789AB")).err(),
+            Some("EXACT_BROWSER_DATABASE_RUN_REQUIRED")
+        );
+        let mut cross = valid.clone();
+        swap_holdings(&mut cross, "database");
+        assert_eq!(
+            parse_with_browser_run(&cross, Some(run)).err(),
+            Some("EXACT_BROWSER_DATABASE_REQUIRED")
+        );
+        let mut control = valid.clone();
+        control["control"] = browser(&format!("erpx_browser_{run}_h001_db"));
+        assert_eq!(
+            parse_with_browser_run(&control, Some(run)).err(),
+            Some("EXACT_BROWSER_DATABASE_REQUIRED")
+        );
+        let mut control_read = valid.clone();
+        control_read["controlRead"] = browser(&format!("erpx_browser_{run}_h001_read_db"));
+        assert_eq!(
+            parse_with_browser_run(&control_read, Some(run)).err(),
+            Some("EXACT_BROWSER_DATABASE_REQUIRED")
+        );
+        let mut read = valid.clone();
+        read["holdings"][1]["readDatabase"] = browser(&format!("erpx_browser_{run}_h001_read_db"));
+        assert_eq!(
+            parse_with_browser_run(&read, Some(run)).err(),
+            Some("EXACT_BROWSER_DATABASE_REQUIRED")
+        );
+        let mut projection = valid.clone();
+        projection["holdings"][0]["projectionDatabase"] =
+            browser(&format!("erpx_browser_{run}_h002_read_db"));
+        assert_eq!(
+            parse_with_browser_run(&projection, Some(run)).err(),
+            Some("EXACT_BROWSER_DATABASE_REQUIRED")
+        );
+    }
+
+    #[test]
+    fn leased_slot_binding_requires_authoritative_lease_metadata() {
+        let token = "aaaa0000000000000000000000000000";
+        let url =
+            format!("postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_dev_rust_{token}");
+        let database = RuntimeDatabase::Leased(LeasedDevelopmentDatabase::parse(&url, token).unwrap());
+        let leased_document = |url: &str, lease_token: Option<&str>| DatabaseDocument {
+            url: url.to_owned(),
+            lease_token: lease_token.map(str::to_owned),
+            direct: false,
+            browser: false,
+        };
+        let check = |database: &RuntimeDatabase, document: &DatabaseDocument| {
+            check_development_database(
+                database,
+                document,
+                "erpx_dev_control",
+                "app",
+                "control_db",
+                None,
+            )
+        };
+        assert_eq!(
+            check(&database, &leased_document(&url, Some(token))),
+            Err("EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED")
+        );
+        assert_eq!(
+            check(
+                &database,
+                &leased_document(&url, Some("bbbb0000000000000000000000000000"))
+            ),
+            Err("EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED")
+        );
+        assert_eq!(
+            check(&database, &leased_document(&url, None)),
+            Err("EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED")
+        );
+        let durable_name = format!("erpx_dev_rust_{token}");
+        let durable = durable_database(&format!(
+            "postgres://{durable_name}_app:synthetic@127.0.0.1:5432/{durable_name}"
+        ))
+        .unwrap();
+        assert_eq!(
+            check(&durable, &leased_document(&url, Some(token))),
+            Err("EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED")
+        );
+        assert_eq!(
+            check(
+                &database,
+                &leased_document(
+                    &format!("postgres://other:synthetic@127.0.0.1:5432/{durable_name}"),
+                    Some(token)
+                )
+            ),
+            Err("EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED")
+        );
+        assert_eq!(
+            check(
+                &database,
+                &leased_document(
+                    &format!("postgres://erpx_test_admin:synthetic@192.0.2.1:5432/{durable_name}"),
+                    Some(token)
+                )
+            ),
+            Err("EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED")
+        );
+        let other_token = "bbbb0000000000000000000000000000";
+        let other_url = format!(
+            "postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_dev_rust_{other_token}"
+        );
+        assert_eq!(
+            check(
+                &database,
+                &leased_document(&other_url, Some(other_token))
+            ),
+            Err("EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED")
+        );
+        let other_database = RuntimeDatabase::Leased(
+            LeasedDevelopmentDatabase::parse(&other_url, other_token).unwrap(),
+        );
+        assert_eq!(
+            check(&other_database, &leased_document(&url, Some(token))),
+            Err("EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED")
+        );
+        let scoped_control = RuntimeDatabase::Leased(
+            LeasedDevelopmentDatabase::parse_scoped(&url, token, "control_db").unwrap(),
+        );
+        assert_eq!(
+            check(&scoped_control, &leased_document(&url, Some(token))),
+            Ok(())
+        );
+        let scoped_holding = RuntimeDatabase::Leased(
+            LeasedDevelopmentDatabase::parse_scoped(&url, token, "h001_db").unwrap(),
+        );
+        assert_eq!(
+            check(&scoped_holding, &leased_document(&url, Some(token))),
+            Err("EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED")
+        );
+        let scoped_other = RuntimeDatabase::Leased(
+            LeasedDevelopmentDatabase::parse_scoped(&other_url, other_token, "h002_db")
+                .unwrap(),
+        );
+        assert_eq!(
+            check(&scoped_other, &leased_document(&url, Some(token))),
+            Err("EXACT_LEASED_DEVELOPMENT_DATABASE_REQUIRED")
+        );
+    }
+}
+
+#[cfg(test)]
 mod embedded_migration_tests {
     use super::*;
 
@@ -35023,16 +36125,16 @@ mod directory_configuration_tests {
     use super::DevelopmentApiConfiguration;
 
     fn document() -> serde_json::Value {
-        let database = |token: &str| serde_json::json!({"url":format!("postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_dev_rust_{token}"),"leaseToken":token});
+        let database = |name: &str| serde_json::json!({"url":format!("postgres://{name}_app:synthetic@127.0.0.1:5432/{name}"),"direct":true});
         serde_json::json!({
             "version":1,"mode":"development","transport":"direct-loopback",
             "listen":"127.0.0.1:43117","accountHost":"account.example.test",
             "requireEmailVerification":true,"passwordWorkers":1,
             "maximumRequests":8,"requestTimeoutMs":5000,
-            "control":database("00000000000000000000000000000000"),
+            "control":database("erpx_dev_control"),
             "holdings":[
-                {"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":database("11111111111111111111111111111111")},
-                {"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":database("22222222222222222222222222222222")}
+                {"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":database("erpx_dev_h001_write")},
+                {"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":database("erpx_dev_h002_write")}
             ]
         })
     }
@@ -37045,16 +38147,16 @@ mod supplementary_extension_fields_tests {
     use super::DevelopmentApiConfiguration;
 
     fn document() -> serde_json::Value {
-        let database = |token: &str| serde_json::json!({"url":format!("postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_dev_rust_{token}"),"leaseToken":token});
+        let database = |name: &str| serde_json::json!({"url":format!("postgres://{name}_app:synthetic@127.0.0.1:5432/{name}"),"direct":true});
         serde_json::json!({
             "version":1,"mode":"development","transport":"direct-loopback",
             "listen":"127.0.0.1:43117","accountHost":"account.example.test",
             "requireEmailVerification":true,"passwordWorkers":1,
             "maximumRequests":8,"requestTimeoutMs":5000,
-            "control":database("00000000000000000000000000000000"),
+            "control":database("erpx_dev_control"),
             "holdings":[
-                {"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":database("11111111111111111111111111111111")},
-                {"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":database("22222222222222222222222222222222")}
+                {"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":database("erpx_dev_h001_write")},
+                {"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":database("erpx_dev_h002_write")}
             ]
         })
     }
@@ -37591,6 +38693,158 @@ mod pair_transport_configuration_tests {
             Some(PAIR_DETACH_PIN_CONFIGURATION_INVALID)
         );
     }
+
+    fn charge_fingerprint(public_hex: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let public = decode_hex64(public_hex).unwrap();
+        Sha256::digest(&public)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    fn charge_pin_document(pair_id: &str, local: &str, peer: &str, public_hex: &str) -> String {
+        format!(
+            r#"{{"pairId":"{pair_id}","localInstallationId":"{local}","peerInstallationId":"{peer}","peerPublicKeyHex":"{public_hex}","peerFingerprint":"{}"}}"#,
+            charge_fingerprint(public_hex)
+        )
+    }
+
+    #[test]
+    fn charge_pins_absent_stays_disabled_and_present_pins_bind_one_peer() {
+        assert!(matches!(
+            pair_charge_pins_from_var(Err(std::env::VarError::NotPresent)),
+            Ok(pins) if pins == PairChargePins::disabled()
+        ));
+        let pins = pair_charge_pins_from_json(&format!(
+            "[{},{}]",
+            charge_pin_document("pair-1", "install-a", "install-b", &"09".repeat(32)),
+            charge_pin_document("pair-2", "install-a", "install-b", &"09".repeat(32))
+        ))
+        .unwrap();
+        assert_eq!(pins.local_installation_id.as_deref(), Some("install-a"));
+        assert_eq!(pins.verifier, Some([9u8; 32]));
+        assert_eq!(
+            pins.pair_ids,
+            BTreeSet::from(["pair-1".to_owned(), "pair-2".to_owned()])
+        );
+    }
+
+    #[test]
+    fn malformed_and_incoherent_charge_pins_are_rejected() {
+        let valid = charge_pin_document("pair-1", "install-a", "install-b", &"09".repeat(32));
+        let documents = [
+            " ".to_owned(),
+            "not-json".to_owned(),
+            "[]".to_owned(),
+            format!(
+                r#"[{{"pairId":"pair-1","localInstallationId":"install-a","peerInstallationId":"install-b","peerPublicKeyHex":"{}","peerFingerprint":"{}"}}]"#,
+                "09".repeat(32),
+                "00".repeat(32)
+            ),
+            format!(
+                r#"[{{"pairId":"pair-1","localInstallationId":"install-a","peerInstallationId":"install-b","peerPublicKeyHex":"{}","peerFingerprint":"{}"}}]"#,
+                "AB".repeat(32),
+                charge_fingerprint(&"ab".repeat(32))
+            ),
+            format!(
+                "[{}]",
+                charge_pin_document("pair-1", "install-a", "install-b", &"00".repeat(32))
+            ),
+            format!(
+                "[{}]",
+                charge_pin_document("pair-1", "install-a", "install-a", &"09".repeat(32))
+            ),
+            format!(
+                "[{},{}]",
+                valid,
+                charge_pin_document("pair-2", "install-a", "install-b", &"0a".repeat(32))
+            ),
+            format!(
+                "[{},{}]",
+                valid,
+                charge_pin_document("pair-2", "install-a", "install-c", &"09".repeat(32))
+            ),
+            format!(
+                "[{},{}]",
+                valid,
+                charge_pin_document("pair-2", "install-z", "install-b", &"09".repeat(32))
+            ),
+            format!("[{valid},{valid}]"),
+            format!(
+                r#"[{{"pairId":"pair-1","localInstallationId":"install-a","peerInstallationId":"install-b","peerPublicKeyHex":"{}","peerFingerprint":"{}","unknown":true}}]"#,
+                "09".repeat(32),
+                charge_fingerprint(&"09".repeat(32))
+            ),
+        ];
+        for document in &documents {
+            assert_eq!(
+                pair_charge_pins_from_json(document).err(),
+                Some(PAIR_CHARGE_PIN_CONFIGURATION_INVALID),
+                "{document}"
+            );
+        }
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn charge_backend_derives_sealant_from_local_identity_and_pinned_verifier() {
+        let local = LocalInstallationIdentity::from_secret("install-a".to_owned(), "07".repeat(32));
+        assert!(matches!(
+            pair_charge_backend(Some(&local), &PairChargePins::disabled()),
+            Ok(None)
+        ));
+        let pins = pair_charge_pins_from_json(&format!(
+            "[{}]",
+            charge_pin_document("pair-1", "install-a", "install-b", &"09".repeat(32))
+        ))
+        .unwrap();
+        let (sealant, verifier) = pair_charge_backend(Some(&local), &pins)
+            .unwrap()
+            .unwrap();
+        let encode = |bytes: &[u8]| {
+            bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        };
+        assert_eq!(encode(&sealant.key.public_key()), local.public_key());
+        assert_eq!(sealant.key.fingerprint(), local.fingerprint());
+        assert_eq!(verifier.as_bytes(), &[9u8; 32]);
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn charge_backend_rejects_incoherent_local_binding() {
+        let local = LocalInstallationIdentity::from_secret("install-a".to_owned(), "07".repeat(32));
+        let pins = pair_charge_pins_from_json(&format!(
+            "[{}]",
+            charge_pin_document("pair-1", "install-a", "install-b", &"09".repeat(32))
+        ))
+        .unwrap();
+        assert_eq!(
+            pair_charge_backend(None, &pins).err(),
+            Some(PAIR_PEER_CONFIGURATION_INVALID)
+        );
+        let foreign_local = pair_charge_pins_from_json(&format!(
+            "[{}]",
+            charge_pin_document("pair-1", "install-z", "install-b", &"09".repeat(32))
+        ))
+        .unwrap();
+        assert_eq!(
+            pair_charge_backend(Some(&local), &foreign_local).err(),
+            Some(PAIR_PEER_CONFIGURATION_INVALID)
+        );
+        let self_pinned = pair_charge_pins_from_json(&format!(
+            "[{}]",
+            charge_pin_document("pair-1", "install-a", "install-b", local.public_key())
+        ))
+        .unwrap();
+        assert_eq!(
+            pair_charge_backend(Some(&local), &self_pinned).err(),
+            Some(PAIR_PEER_CONFIGURATION_INVALID)
+        );
+    }
 }
 
 #[cfg(test)]
@@ -37879,10 +39133,10 @@ mod local_web_bundle_tests {
     }
 
     fn development_document() -> serde_json::Value {
-        let database = |token: &str| {
-            serde_json::json!({"url":format!("postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_dev_rust_{token}"),"leaseToken":token})
+        let database = |name: &str| {
+            serde_json::json!({"url":format!("postgres://{name}_app:synthetic@127.0.0.1:5432/{name}"),"direct":true})
         };
-        serde_json::json!({"version":1,"mode":"development","transport":"direct-loopback","listen":"127.0.0.1:43117","accountHost":"account.example.test","requireEmailVerification":true,"passwordWorkers":1,"maximumRequests":8,"requestTimeoutMs":5000,"control":database("00000000000000000000000000000000"),"holdings":[{"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":database("11111111111111111111111111111111")},{"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":database("22222222222222222222222222222222")}]})
+        serde_json::json!({"version":1,"mode":"development","transport":"direct-loopback","listen":"127.0.0.1:43117","accountHost":"account.example.test","requireEmailVerification":true,"passwordWorkers":1,"maximumRequests":8,"requestTimeoutMs":5000,"control":database("erpx_dev_control"),"holdings":[{"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":database("erpx_dev_h001_write")},{"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":database("erpx_dev_h002_write")}]})
     }
 
     #[test]
@@ -38097,10 +39351,10 @@ mod local_web_bundle_tests {
 mod service_seed_tests {
     use super::*;
     fn doc() -> serde_json::Value {
-        let database = |token: &str| {
-            serde_json::json!({"url":format!("postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_dev_rust_{token}"),"leaseToken":token})
+        let database = |name: &str| {
+            serde_json::json!({"url":format!("postgres://{name}_app:synthetic@127.0.0.1:5432/{name}"),"direct":true})
         };
-        serde_json::json!({"version":1,"mode":"development","transport":"direct-loopback","listen":"127.0.0.1:43117","accountHost":"account.example.test","requireEmailVerification":true,"passwordWorkers":1,"maximumRequests":8,"requestTimeoutMs":5000,"control":database("00000000000000000000000000000000"),"holdings":[{"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":database("11111111111111111111111111111111")},{"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":database("22222222222222222222222222222222")}]})
+        serde_json::json!({"version":1,"mode":"development","transport":"direct-loopback","listen":"127.0.0.1:43117","accountHost":"account.example.test","requireEmailVerification":true,"passwordWorkers":1,"maximumRequests":8,"requestTimeoutMs":5000,"control":database("erpx_dev_control"),"holdings":[{"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":database("erpx_dev_h001_write")},{"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":database("erpx_dev_h002_write")}]})
     }
     #[test]
     fn development_seeds_field_service_reads_from_single_company_finance_reads() {

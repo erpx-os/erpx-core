@@ -104,6 +104,53 @@ impl DevelopmentFilesScanConfiguration {
 }
 
 #[derive(Clone, Eq, PartialEq)]
+enum ExpectedIdentity {
+    Durable((String, String)),
+    Leased { database: String, lease: String },
+}
+impl ExpectedIdentity {
+    fn check(
+        &self,
+        name: &str,
+        role: &str,
+        session_role: &str,
+        owner: &str,
+        lease: Option<&str>,
+    ) -> Result<(), BusinessError> {
+        let ok = match self {
+            Self::Durable((database, username)) => {
+                name == database.as_str() && role == username.as_str() && session_role == role
+            }
+            Self::Leased { database, lease: want } => {
+                name == database.as_str()
+                    && role == "erpx_test_admin"
+                    && session_role == "erpx_test_admin"
+                    && owner == "erpx_test_admin"
+                    && lease == Some(want.as_str())
+            }
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(unavailable())
+        }
+    }
+}
+fn expected_identity(database: &RuntimeDatabase) -> ExpectedIdentity {
+    match database {
+        RuntimeDatabase::Leased(leased) => ExpectedIdentity::Leased {
+            database: leased.database_name().to_owned(),
+            lease: match leased.lease_slot() {
+                Some(slot) => format!("erpx-rust-test:{}:{slot}", leased.lease_token()),
+                None => format!("erpx-rust-test:{}", leased.lease_token()),
+            },
+        },
+        RuntimeDatabase::Durable { identity, .. } => {
+            ExpectedIdentity::Durable(identity.clone())
+        }
+    }
+}
+#[derive(Clone, Eq, PartialEq)]
 struct DatabaseIdentity {
     name: String,
     oid: i64,
@@ -112,37 +159,15 @@ struct DatabaseIdentity {
     session_role: String,
     owner: String,
     lease: Option<String>,
-    expected: Option<(String, String)>,
+    expected: ExpectedIdentity,
 }
 impl DatabaseIdentity {
     async fn read(
         c: &mut PgConnection,
-        expected: Option<&(String, String)>,
+        expected: &ExpectedIdentity,
     ) -> Result<Self, Error> {
         let (name,oid,postmaster,role,session_role,owner,lease):DatabaseIdentityRow=sqlx::query_as("SELECT current_database(),d.oid::bigint,pg_postmaster_start_time()::text,current_user::text,session_user::text,pg_get_userbyid(d.datdba)::text,CASE WHEN octet_length(shobj_description(d.oid,'pg_database'))<=128 THEN shobj_description(d.oid,'pg_database') END FROM pg_catalog.pg_database d WHERE d.datname=current_database()").fetch_one(c).await?;
-        if let Some((database, username)) = expected {
-            if &name != database || &role != username || session_role != role {
-                return Err(unavailable().into());
-            }
-        } else {
-            let lease = lease.as_deref().ok_or_else(unavailable)?;
-            let token = name
-                .strip_prefix("erpx_dev_rust_")
-                .filter(|token| {
-                    token.len() == 32
-                        && token
-                            .bytes()
-                            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-                })
-                .ok_or_else(unavailable)?;
-            if role != "erpx_test_admin"
-                || session_role != "erpx_test_admin"
-                || owner != "erpx_test_admin"
-                || lease != format!("erpx-rust-test:{token}")
-            {
-                return Err(unavailable().into());
-            }
-        }
+        expected.check(&name, &role, &session_role, &owner, lease.as_deref())?;
         Ok(Self {
             name,
             oid,
@@ -151,11 +176,11 @@ impl DatabaseIdentity {
             session_role,
             owner,
             lease,
-            expected: expected.cloned(),
+            expected: expected.clone(),
         })
     }
     async fn require_current(&self, c: &mut PgConnection) -> Result<(), Error> {
-        if &Self::read(c, self.expected.as_ref()).await? != self {
+        if &Self::read(c, &self.expected).await? != self {
             return Err(unavailable().into());
         }
         Ok(())
@@ -393,16 +418,12 @@ pub async fn assemble_development_files_scan<C: Clock + Send + Sync + 'static>(
     let result = async {
         let mut control_connection = control.raw().acquire().await?;
         let mut holding_connection = holding.raw().acquire().await?;
-        let control_identity = DatabaseIdentity::read(
-            &mut control_connection,
-            configuration.control.durable_identity(),
-        )
-        .await?;
-        let holding_identity = DatabaseIdentity::read(
-            &mut holding_connection,
-            configuration.holding.durable_identity(),
-        )
-        .await?;
+        let control_expected = expected_identity(&configuration.control);
+        let holding_expected = expected_identity(&configuration.holding);
+        let control_identity =
+            DatabaseIdentity::read(&mut control_connection, &control_expected).await?;
+        let holding_identity =
+            DatabaseIdentity::read(&mut holding_connection, &holding_expected).await?;
         if control_identity.name == holding_identity.name
             || control_identity.oid == holding_identity.oid
         {
@@ -639,4 +660,80 @@ fn unavailable() -> BusinessError {
         "FILES_CURRENT_SYSTEM_BINDING_REQUIRED",
         "The configured current Files system binding is unavailable.",
     )
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const T: &str = "0123456789abcdef0123456789abcdef";
+    const O: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    fn leased(token: &str, slot: Option<&str>) -> RuntimeDatabase {
+        let url = format!("postgres://erpx_test_admin:pw@127.0.0.1:5432/erpx_dev_rust_{token}");
+        let db = match slot {
+            Some(slot) => {
+                erpx_platform_runtime_server::public::postgres::LeasedDevelopmentDatabase::parse_scoped(
+                    &url, token, slot,
+                )
+                .unwrap()
+            }
+            None => {
+                erpx_platform_runtime_server::public::postgres::LeasedDevelopmentDatabase::parse(
+                    &url, token,
+                )
+                .unwrap()
+            }
+        };
+        RuntimeDatabase::Leased(db)
+    }
+    fn ok(x: &ExpectedIdentity, n: &str, r: &str, s: &str, w: &str, l: Option<&str>) {
+        assert!(x.check(n, r, s, w, l).is_ok());
+    }
+    fn bad(x: &ExpectedIdentity, n: &str, r: &str, s: &str, w: &str, l: Option<&str>) {
+        assert!(x.check(n, r, s, w, l).is_err());
+    }
+    #[test]
+    fn scoped_lease_passes_exact_slot_and_rejects_swap() {
+        for (slot, other) in [("control_db", "h001_db"), ("h001_db", "control_db")] {
+            let want = expected_identity(&leased(T, Some(slot)));
+            let name = format!("erpx_dev_rust_{T}");
+            let exact = format!("erpx-rust-test:{T}:{slot}");
+            ok(&want, &name, "erpx_test_admin", "erpx_test_admin", "erpx_test_admin", Some(&exact));
+            let swap = format!("erpx-rust-test:{T}:{other}");
+            bad(&want, &name, "erpx_test_admin", "erpx_test_admin", "erpx_test_admin", Some(&swap));
+            let plain = format!("erpx-rust-test:{T}");
+            bad(&want, &name, "erpx_test_admin", "erpx_test_admin", "erpx_test_admin", Some(&plain));
+            let wrong = format!("erpx-rust-test:{O}:{slot}");
+            bad(&want, &name, "erpx_test_admin", "erpx_test_admin", "erpx_test_admin", Some(&wrong));
+            let other_name = format!("erpx_dev_rust_{O}");
+            bad(&want, &other_name, "erpx_test_admin", "erpx_test_admin", "erpx_test_admin", Some(&exact));
+            bad(&want, &name, "erpx_test_admin", "erpx_test_admin", "erpx_test_admin", None);
+            bad(&want, &name, "erpx_test_admin", "erpx_test_admin", "erpx_other", Some(&exact));
+            bad(&want, &name, "erpx_test_admin", "erpx_other", "erpx_test_admin", Some(&exact));
+        }
+    }
+    #[test]
+    fn unscoped_lease_stays_exact_without_slot() {
+        let want = expected_identity(&leased(T, None));
+        let name = format!("erpx_dev_rust_{T}");
+        let exact = format!("erpx-rust-test:{T}");
+        ok(&want, &name, "erpx_test_admin", "erpx_test_admin", "erpx_test_admin", Some(&exact));
+        let scoped = format!("erpx-rust-test:{T}:control_db");
+        bad(&want, &name, "erpx_test_admin", "erpx_test_admin", "erpx_test_admin", Some(&scoped));
+        bad(&want, &name, "erpx_other", "erpx_other", "erpx_test_admin", Some(&exact));
+        bad(&want, &name, "erpx_test_admin", "erpx_test_admin", "erpx_test_admin", None);
+    }
+    #[test]
+    fn durable_identity_unchanged() {
+        let db = RuntimeDatabase::Durable {
+            configuration: erpx_platform_runtime_server::public::postgres::DatabaseConfig::from_url(
+                "postgres://erpx_dev_control_app:pw@127.0.0.1:5432/erpx_dev_control",
+            )
+            .unwrap(),
+            identity: ("erpx_dev_control".to_owned(), "erpx_dev_control_app".to_owned()),
+        };
+        let want = expected_identity(&db);
+        ok(&want, "erpx_dev_control", "erpx_dev_control_app", "erpx_dev_control_app", "erpx_dev_control_app", None);
+        bad(&want, "erpx_dev_h001_write", "erpx_dev_control_app", "erpx_dev_control_app", "erpx_dev_control_app", None);
+        bad(&want, "erpx_dev_control", "erpx_other", "erpx_other", "erpx_dev_control_app", None);
+        bad(&want, "erpx_dev_control", "erpx_dev_control_app", "erpx_other", "erpx_dev_control_app", None);
+    }
 }

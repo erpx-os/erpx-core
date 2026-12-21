@@ -3,11 +3,13 @@
 mod fixture;
 use erpx_collaboration_server::public::pair_outcome_inbox::Actor;
 use erpx_identity_access_server::public::field_sharing::{
-    AppGrantBatch, AppGrantChange, CommandEnvelope, CommandInput, CommandReceipt, CommandStatus,
-    CommandTransportOutcome, DecidePair, FieldAccess, FieldAccessGrant, FieldClass,
-    FieldDisposition, FieldSharingError, FieldSharingKey, FieldSharingPolicy, InstallationId,
-    PairCommandTransport, PairDirection, PairFuture, PgFieldSharing, ProposePair, ReceiptOutcome,
-    SharingDisposition, TransportReply, apply_pair_app_grant_batch, decide_installation_pair,
+    AppGrantBatch, AppGrantChange, CommandCallerBinding, CommandEnvelope, CommandInput,
+    CommandReceipt, CommandStatus, CommandTransportOutcome, DecidePair, FieldAccess,
+    FieldAccessGrant, FieldClass, FieldDisposition, FieldSharingError, FieldSharingKey,
+    FieldSharingPolicy, InstallationId, PairCommandRepository, PairCommandTransport,
+    PairDirection, PairFuture, PgFieldSharing, ProposePair,
+    PublicationRegistry, PublishedField, ReceiptOutcome, SharingDisposition, SnapshotFreshness,
+    TransportReply, apply_pair_app_grant_batch, decide_installation_pair,
     pair_app_grant_revision, prepare_and_send_pair_command, propose_installation_pair,
 };
 use erpx_identity_access_server::public::field_sharing_replay::QueuedReplayOutcome;
@@ -41,7 +43,23 @@ fn pair_id() -> RecordId {
     RecordId::new("pair-1").unwrap()
 }
 
-fn propose() -> ProposePair {
+fn initiator_fingerprint() -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(&[0xdd; 32])
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn peer_fingerprint() -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(&[0xee; 32])
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn propose(stored_fingerprint: String) -> ProposePair {
     ProposePair {
         id: pair_id(),
         holding_id: HoldingId::new("holding-1").unwrap(),
@@ -50,8 +68,8 @@ fn propose() -> ProposePair {
         peer_company_id: CompanyId::new("company-1").unwrap(),
         initiator_installation_id: InstallationId::new("install-a").unwrap(),
         peer_installation_id: InstallationId::new("install-b").unwrap(),
-        peer_fingerprint: "b".repeat(64),
-        confirmed_fingerprint: "b".repeat(64),
+        peer_fingerprint: stored_fingerprint.clone(),
+        confirmed_fingerprint: stored_fingerprint,
         agreement_ref: "agreement-1".to_owned(),
         grant_revision: revision(),
         initiator_person_id: "person-initiator".to_owned(),
@@ -62,11 +80,11 @@ fn propose() -> ProposePair {
     }
 }
 
-fn decide() -> DecidePair {
+fn decide(stored_fingerprint: String) -> DecidePair {
     DecidePair {
         approver_person_id: "person-peer".to_owned(),
         approver_user_id: UserId::new("user-peer").unwrap(),
-        peer_fingerprint: "b".repeat(64),
+        peer_fingerprint: stored_fingerprint,
         peer_grant_revision: revision(),
         expected_version: 1,
     }
@@ -98,6 +116,30 @@ fn cmd_key() -> FieldSharingKey {
     }
 }
 
+fn source_registry() -> PublicationRegistry {
+    PublicationRegistry {
+        pair_id: pair_id(),
+        company_id: CompanyId::new("company-1").unwrap(),
+        source_installation_id: InstallationId::new("install-a").unwrap(),
+        target_installation_id: InstallationId::new("install-b").unwrap(),
+        grant_revision: revision(),
+        freshness: SnapshotFreshness {
+            source_installation_id: InstallationId::new("install-a").unwrap(),
+            version: 1,
+            captured_at: 200,
+            fresh_until: i64::MAX / 2,
+            digest: revision(),
+        },
+        fields: vec![PublishedField {
+            key: cmd_key(),
+            sharing: SharingDisposition::Shareable,
+            purpose: "charge".to_owned(),
+            kind: FieldClass::Normal,
+            effective_at: 150,
+        }],
+    }
+}
+
 async fn migrate(pool: &DatabasePool) {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");
     let migrations = load_migrations(&root, MigrationTrack::HoldingWrite)
@@ -108,10 +150,12 @@ async fn migrate(pool: &DatabasePool) {
         .unwrap();
 }
 
-async fn seed_pair(pool: &DatabasePool) {
+async fn seed_pair(pool: &DatabasePool, stored_fingerprint: &str) {
+    let stored = stored_fingerprint.to_owned();
+    let proposed = stored.clone();
     PgUnitOfWork::new(pool.clone())
         .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-            let input = propose();
+            let input = propose(proposed.clone());
             Box::pin(async move {
                 let mut repository = PgFieldSharing::new(connection);
                 propose_installation_pair(&mut repository, input).await
@@ -121,7 +165,7 @@ async fn seed_pair(pool: &DatabasePool) {
         .unwrap();
     PgUnitOfWork::new(pool.clone())
         .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-            let input = decide();
+            let input = decide(stored.clone());
             Box::pin(async move {
                 let mut repository = PgFieldSharing::new(connection);
                 decide_installation_pair(&mut repository, "pair-1", &input, 200).await
@@ -240,14 +284,36 @@ fn cmd_input(command_id: &str, amount: i64) -> CommandInput {
     }
 }
 
+fn binding(command_id: &str, submitted_at: i64) -> CommandCallerBinding {
+    CommandCallerBinding {
+        command_id: command_id.to_owned(),
+        pair_id: pair_id(),
+        company_id: CompanyId::new("company-1").unwrap(),
+        holding_id: HoldingId::new("holding-1").unwrap(),
+        branch_id: RecordId::new("branch-1").unwrap(),
+        user_id: UserId::new("user-actor").unwrap(),
+        submitted_at,
+    }
+}
+
+async fn seed_binding(pool: &DatabasePool, command_id: &str, submitted_at: i64) {
+    let value = binding(command_id, submitted_at);
+    PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let value = value.clone();
+            Box::pin(async move {
+                let mut repository = PgFieldSharing::new(connection);
+                repository.save_command_caller_binding(&value).await
+            })
+        })
+        .await
+        .unwrap();
+}
+
 fn source_identity() -> PairInstallationIdentity {
-    use sha2::Digest;
     PairInstallationIdentity {
         installation_id: "install-a".to_owned(),
-        fingerprint: sha2::Sha256::digest(&[0xdd; 32])
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect(),
+        fingerprint: initiator_fingerprint(),
         public_key: "d".repeat(64),
     }
 }
@@ -255,7 +321,7 @@ fn source_identity() -> PairInstallationIdentity {
 fn local_identity() -> PairInstallationIdentity {
     PairInstallationIdentity {
         installation_id: "install-b".to_owned(),
-        fingerprint: "b".repeat(64),
+        fingerprint: peer_fingerprint(),
         public_key: "e".repeat(64),
     }
 }
@@ -273,6 +339,7 @@ fn http_transport(port: u16, identity: PairInstallationIdentity) -> HttpPairComm
         BTreeMap::from([("pair-1".to_owned(), format!("http://127.0.0.1:{port}"))]),
         Some(identity),
     )
+    .with_source_registry(source_registry())
 }
 
 struct DropReply {
@@ -395,6 +462,7 @@ fn sender_backend(pool: &DatabasePool, port: u16, configured: bool) -> PairComma
         Some(source_identity()),
         peers,
     )
+    .with_source_registry(source_registry())
 }
 
 #[tokio::test]
@@ -403,8 +471,8 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
         fixture::with_database(6, |pms| async move {
             migrate(&pos).await;
             migrate(&pms).await;
-            seed_pair(&pos).await;
-            seed_pair(&pms).await;
+            seed_pair(&pos, &peer_fingerprint()).await;
+            seed_pair(&pms, &initiator_fingerprint()).await;
             seed_iam(&pos).await;
             let seen: Seen = Arc::new(std::sync::Mutex::new(Vec::new()));
             let dest = PairCommandBackend::new(
@@ -438,6 +506,16 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
             assert_eq!(count(&pos, receipts, "bridge-cmd-0001").await, 0);
             assert_eq!(count(&pms, receipts, "bridge-cmd-0001").await, 1);
             assert_eq!(seen_log(&seen), vec![post.clone()]);
+            seed_binding(&pos, "bridge-cmd-0001", 300).await;
+            assert_eq!(
+                count(
+                    &pos,
+                    "SELECT count(*) FROM installation_pair_command_callers WHERE command_id=$1",
+                    "bridge-cmd-0001",
+                )
+                .await,
+                1
+            );
 
             let opened = sync_transport_outcome(
                 pos.clone(),
@@ -484,6 +562,7 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                 .await
                 .unwrap();
             assert_eq!(still.status, CommandStatus::AwaitingOutcome, "{still:?}");
+            assert_eq!(still.held, None, "{still:?}");
             let still_case = still.case.as_ref().unwrap();
             assert_eq!(still_case.latest_query_at, 1100);
             assert_eq!(still_case.receipt_outcome, None);
@@ -505,6 +584,7 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                 .await
                 .unwrap();
             assert_eq!(done.status, CommandStatus::Confirmed, "{done:?}");
+            assert_eq!(done.held, None, "{done:?}");
             let done_case = done.case.as_ref().unwrap();
             assert_eq!(done_case.receipt_outcome.as_deref(), Some("confirmed"));
             assert_eq!(done_case.receipt_reason.as_deref(), Some("bridge_receipt"));
@@ -535,6 +615,7 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
                 .await
                 .unwrap();
             assert_eq!(dup.status, CommandStatus::Confirmed, "{dup:?}");
+            assert_eq!(dup.held, None, "{dup:?}");
             let dup_case = dup.case.as_ref().unwrap();
             assert_eq!(dup_case.receipt_at, Some(checked));
             assert_eq!(dup_case.latest_query_at, checked);
@@ -600,6 +681,16 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
             assert_eq!(
                 seen_log(&seen),
                 vec![post.clone(), get1.clone(), post.clone()]
+            );
+            seed_binding(&pos, "bridge-cmd-0002", 1500).await;
+            assert_eq!(
+                count(
+                    &pos,
+                    "SELECT count(*) FROM installation_pair_command_callers WHERE command_id=$1",
+                    "bridge-cmd-0002",
+                )
+                .await,
+                1
             );
 
             let queued = QueuedReplayOutcome {
@@ -684,6 +775,16 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
             assert_eq!(lost3.status, CommandStatus::AwaitingOutcome, "{lost3:?}");
             assert_eq!(count(&pms, receipts, "bridge-cmd-0003").await, 1);
             assert_eq!(seen_log(&seen).len(), 4);
+            seed_binding(&pos, "bridge-cmd-0003", 2200).await;
+            assert_eq!(
+                count(
+                    &pos,
+                    "SELECT count(*) FROM installation_pair_command_callers WHERE command_id=$1",
+                    "bridge-cmd-0003",
+                )
+                .await,
+                1
+            );
 
             let denied = sync_transport_outcome(
                 pos.clone(),

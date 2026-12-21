@@ -1,6 +1,7 @@
 use crate::pair_command_transport::{
     PAIR_CHARGE_TARGET_MISMATCH, PAIR_CHARGE_TARGET_REQUIRED, PairChargeTargetWire,
-    PairCommandOwner, PairOwnerFuture, charge_payload_hash, effective_charge_target, sha256_hex,
+    PairCommandOwner, PairOwnerFuture, SCOPED_PAIR_COMMAND_SEEN_MAX, charge_payload_hash,
+    effective_charge_target, sha256_hex,
 };
 use erpx_identity_access_server::public::field_sharing::{
     CommandEnvelope, FieldSharingKey, ReceiptOutcome, cross_company_forbidden, transport_invalid,
@@ -12,11 +13,13 @@ use erpx_pms_server::public::guest_account::{
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
 use erpx_platform_shared_server::public::{CommandKey, CompanyId};
 use std::{
-    collections::BTreeMap,
-    sync::Arc,
+    collections::{BTreeMap, VecDeque},
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::Mutex;
+use tokio::sync::Notify;
 
 const CONFLICTED: &str = "PAIR_COMMAND_CONFLICTED";
 const UNAVAILABLE: &str = "PAIR_DESTINATION_UNAVAILABLE";
@@ -35,7 +38,7 @@ pub struct PmsPairCommandOwner {
     company_id: CompanyId,
     actor: PmsGuestAccountActor,
     target: PmsPairChargeTarget,
-    seen: Arc<Mutex<BTreeMap<String, (String, ReceiptOutcome, Option<String>)>>>,
+    seen: Arc<Mutex<Seen>>,
 }
 
 impl PmsPairCommandOwner {
@@ -50,7 +53,7 @@ impl PmsPairCommandOwner {
             company_id,
             actor,
             target,
-            seen: Arc::new(Mutex::new(BTreeMap::new())),
+            seen: Arc::new(Mutex::new(Seen::new())),
         }
     }
 
@@ -84,6 +87,30 @@ impl PmsPairCommandOwner {
         Ok((amount, target))
     }
 
+    async fn durable_outcome(
+        &self,
+        envelope: &CommandEnvelope,
+        target: &PmsPairChargeTarget,
+        amount: i64,
+    ) -> Option<(ReceiptOutcome, Option<String>)> {
+        let existing = sqlx::query_scalar::<_, String>(
+            "SELECT r.data_json FROM pms_sources s \
+             JOIN pms_records r ON r.id=s.record_id AND r.property_id=s.property_id \
+             JOIN pms_properties p ON p.id=s.property_id AND p.company_id=$3 \
+             WHERE s.property_id=$1 AND s.source_key=$2",
+        )
+        .bind(&target.property_id)
+        .bind(&envelope.command_id)
+        .bind(self.company_id.as_str())
+        .fetch_optional(self.pool.raw())
+        .await;
+        match existing {
+            Ok(Some(data_json)) => Some(source_outcome(&data_json, target, amount)),
+            Ok(None) => None,
+            Err(_) => Some((ReceiptOutcome::Denied, Some(UNAVAILABLE.to_owned()))),
+        }
+    }
+
     async fn run(
         &self,
         envelope: &CommandEnvelope,
@@ -91,32 +118,17 @@ impl PmsPairCommandOwner {
         target: &PmsPairChargeTarget,
     ) -> (ReceiptOutcome, Option<String>) {
         let denied = |code: &str| (ReceiptOutcome::Denied, Some(code.to_owned()));
-        let existing = sqlx::query_scalar::<_, String>(
-            "SELECT r.data_json FROM pms_sources s \
-             JOIN pms_records r ON r.id=s.record_id AND r.property_id=s.property_id \
-             WHERE s.property_id=$1 AND s.source_key=$2",
-        )
-        .bind(&target.property_id)
-        .bind(&envelope.command_id)
-        .fetch_optional(self.pool.raw())
-        .await;
-        match existing {
-            Ok(Some(data_json)) => {
-                return match source_matches(&data_json, target, amount) {
-                    Ok(true) => (ReceiptOutcome::Confirmed, None),
-                    Ok(false) => (ReceiptOutcome::Conflicted, Some(CONFLICTED.to_owned())),
-                    Err(()) => denied(UNAVAILABLE),
-                };
-            }
-            Ok(None) => {}
-            Err(_) => return denied(UNAVAILABLE),
+        if let Some(outcome) = self.durable_outcome(envelope, target, amount).await {
+            return outcome;
         }
         let stay = sqlx::query_scalar::<_, String>(
-            "SELECT data_json FROM pms_records \
-             WHERE property_id=$1 AND id=$2 AND kind='stay'",
+            "SELECT r.data_json FROM pms_records r \
+             JOIN pms_properties p ON p.id=r.property_id AND p.company_id=$3 \
+             WHERE r.property_id=$1 AND r.id=$2 AND r.kind='stay'",
         )
         .bind(&target.property_id)
         .bind(&target.stay_id)
+        .bind(self.company_id.as_str())
         .fetch_optional(self.pool.raw())
         .await;
         match stay {
@@ -184,12 +196,55 @@ impl PmsPairCommandOwner {
         .await;
         drop(repository);
         match result {
-            Ok(_) => match tx.commit().await {
-                Ok(()) => (ReceiptOutcome::Confirmed, None),
-                Err(_) => denied(UNAVAILABLE),
-            },
-            Err(PgTransactionError::Business(error)) => denied(error.code),
-            Err(PgTransactionError::Persistence(_)) => denied(UNAVAILABLE),
+            Ok(_) => {
+                let committed = sqlx::query_scalar::<_, String>(
+                    "SELECT r.data_json FROM pms_sources s \
+                     JOIN pms_records r ON r.id=s.record_id AND r.property_id=s.property_id \
+                     WHERE s.property_id=$1 AND s.source_key=$2",
+                )
+                .bind(&target.property_id)
+                .bind(&envelope.command_id)
+                .fetch_optional(&mut *tx)
+                .await;
+                match committed {
+                    Ok(Some(data_json)) => match source_matches(&data_json, target, amount) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            drop(tx);
+                            return (
+                                ReceiptOutcome::Conflicted,
+                                Some(CONFLICTED.to_owned()),
+                            );
+                        }
+                        Err(()) => {
+                            drop(tx);
+                            return denied(UNAVAILABLE);
+                        }
+                    },
+                    Ok(None) => {}
+                    Err(_) => {
+                        drop(tx);
+                        return denied(UNAVAILABLE);
+                    }
+                }
+                match tx.commit().await {
+                    Ok(()) => (ReceiptOutcome::Confirmed, None),
+                    Err(_) => match self.durable_outcome(envelope, target, amount).await {
+                        Some(outcome) => outcome,
+                        None => denied(UNAVAILABLE),
+                    },
+                }
+            }
+            Err(error) => {
+                drop(tx);
+                if let Some(outcome) = self.durable_outcome(envelope, target, amount).await {
+                    return outcome;
+                }
+                match error {
+                    PgTransactionError::Business(error) => denied(error.code),
+                    PgTransactionError::Persistence(_) => denied(UNAVAILABLE),
+                }
+            }
         }
     }
 }
@@ -210,24 +265,182 @@ impl PairCommandOwner for PmsPairCommandOwner {
                 Err(code) => return (ReceiptOutcome::Denied, Some(code)),
             };
             let identity = charge_identity(&envelope.payload_hash, &resolved);
-            let mut seen = self.seen.lock().await;
-            if let Some((known, outcome, reason)) = seen.get(&envelope.command_id) {
-                return if *known == identity {
+            flight(
+                &self.seen,
+                &envelope.command_id,
+                identity,
+                self.run(envelope, amount, &resolved),
+            )
+            .await
+        })
+    }
+}
+
+struct Seen {
+    completed: BTreeMap<String, (String, ReceiptOutcome, Option<String>)>,
+    order: VecDeque<String>,
+    in_flight: BTreeMap<String, InFlight>,
+}
+
+struct InFlight {
+    identity: String,
+    waiters: Vec<Arc<Notify>>,
+}
+
+impl Seen {
+    fn new() -> Self {
+        Self {
+            completed: BTreeMap::new(),
+            order: VecDeque::new(),
+            in_flight: BTreeMap::new(),
+        }
+    }
+}
+
+struct Leader {
+    seen: Arc<Mutex<Seen>>,
+    id: String,
+    identity: String,
+    active: bool,
+}
+
+impl Drop for Leader {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let waiters = {
+            let mut seen = lock(&self.seen);
+            match seen.in_flight.remove(&self.id) {
+                Some(flight) if flight.identity == self.identity => flight.waiters,
+                Some(flight) => {
+                    seen.in_flight.insert(self.id.clone(), flight);
+                    Vec::new()
+                }
+                None => Vec::new(),
+            }
+        };
+        for waiter in &waiters {
+            waiter.notify_one();
+        }
+    }
+}
+
+struct Waiter {
+    seen: Arc<Mutex<Seen>>,
+    id: String,
+    notify: Arc<Notify>,
+}
+
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        let mut seen = lock(&self.seen);
+        if let Some(flight) = seen.in_flight.get_mut(&self.id) {
+            flight
+                .waiters
+                .retain(|waiter| !Arc::ptr_eq(waiter, &self.notify));
+        }
+    }
+}
+
+enum Step {
+    Done((ReceiptOutcome, Option<String>)),
+    Wait(Waiter, Pin<Box<tokio::sync::futures::OwnedNotified>>),
+    Lead(Leader),
+}
+
+fn lock(seen: &Arc<Mutex<Seen>>) -> std::sync::MutexGuard<'_, Seen> {
+    seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+async fn flight<Fut>(
+    seen: &Arc<Mutex<Seen>>,
+    id: &str,
+    identity: String,
+    run: Fut,
+) -> (ReceiptOutcome, Option<String>)
+where
+    Fut: Future<Output = (ReceiptOutcome, Option<String>)>,
+{
+    let conflicted = || (ReceiptOutcome::Conflicted, Some(CONFLICTED.to_owned()));
+    loop {
+        let step = {
+            let mut guard = lock(seen);
+            if let Some((known, outcome, reason)) = guard.completed.get(id) {
+                Step::Done(if *known == identity {
                     (*outcome, reason.clone())
                 } else {
-                    (
-                        ReceiptOutcome::Conflicted,
-                        Some(CONFLICTED.to_owned()),
+                    conflicted()
+                })
+            } else if let Some(flight) = guard.in_flight.get_mut(id) {
+                if flight.identity != identity {
+                    Step::Done(conflicted())
+                } else {
+                    let notify = Arc::new(Notify::new());
+                    flight.waiters.push(notify.clone());
+                    let mut notified = Box::pin(notify.clone().notified_owned());
+                    notified.as_mut().enable();
+                    Step::Wait(
+                        Waiter {
+                            seen: seen.clone(),
+                            id: id.to_owned(),
+                            notify,
+                        },
+                        notified,
                     )
-                };
+                }
+            } else {
+                guard.in_flight.insert(
+                    id.to_owned(),
+                    InFlight {
+                        identity: identity.clone(),
+                        waiters: Vec::new(),
+                    },
+                );
+                Step::Lead(Leader {
+                    seen: seen.clone(),
+                    id: id.to_owned(),
+                    identity: identity.clone(),
+                    active: true,
+                })
             }
-            let outcome = self.run(envelope, amount, &resolved).await;
-            seen.insert(
-                envelope.command_id.clone(),
-                (identity, outcome.0, outcome.1.clone()),
-            );
-            outcome
-        })
+        };
+        match step {
+            Step::Done(outcome) => return outcome,
+            Step::Wait(waiter, notified) => {
+                notified.await;
+                drop(waiter);
+            }
+            Step::Lead(mut leader) => {
+                let outcome = run.await;
+                let waiters = {
+                    let mut guard = lock(seen);
+                    leader.active = false;
+                    let flight = guard.in_flight.remove(id);
+                    if stable(outcome.0)
+                        && guard
+                            .completed
+                            .insert(id.to_owned(), (identity, outcome.0, outcome.1.clone()))
+                            .is_none()
+                    {
+                        guard.order.push_back(id.to_owned());
+                    }
+                    while guard.completed.len() > SCOPED_PAIR_COMMAND_SEEN_MAX {
+                        let Some(oldest) = guard.order.pop_front() else {
+                            break;
+                        };
+                        if oldest != id {
+                            guard.completed.remove(&oldest);
+                        }
+                    }
+                    flight.map(|flight| flight.waiters).unwrap_or_default()
+                };
+                for waiter in &waiters {
+                    waiter.notify_one();
+                }
+                return outcome;
+            }
+        }
     }
 }
 
@@ -258,6 +471,25 @@ fn charge_identity(payload_hash: &str, target: &PmsPairChargeTarget) -> String {
         &target.stay_id,
     ))
     .unwrap_or_else(|_| payload_hash.to_owned())
+}
+
+fn stable(outcome: ReceiptOutcome) -> bool {
+    matches!(
+        outcome,
+        ReceiptOutcome::Confirmed | ReceiptOutcome::Conflicted
+    )
+}
+
+fn source_outcome(
+    data_json: &str,
+    target: &PmsPairChargeTarget,
+    amount: i64,
+) -> (ReceiptOutcome, Option<String>) {
+    match source_matches(data_json, target, amount) {
+        Ok(true) => (ReceiptOutcome::Confirmed, None),
+        Ok(false) => (ReceiptOutcome::Conflicted, Some(CONFLICTED.to_owned())),
+        Err(()) => (ReceiptOutcome::Denied, Some(UNAVAILABLE.to_owned())),
+    }
 }
 
 fn source_matches(data_json: &str, target: &PmsPairChargeTarget, amount: i64) -> Result<bool, ()> {
@@ -303,6 +535,10 @@ fn now_millis() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
 
     fn bound() -> PmsPairChargeTarget {
         PmsPairChargeTarget {
@@ -423,5 +659,320 @@ mod tests {
             source_matches(r#"{"guestAccountId":"account-2"}"#, &same, 1500).unwrap(),
             false
         );
+    }
+
+    #[test]
+    fn only_terminal_outcomes_are_cached_for_replay() {
+        assert_eq!(stable(ReceiptOutcome::Confirmed), true);
+        assert_eq!(stable(ReceiptOutcome::Conflicted), true);
+        assert_eq!(stable(ReceiptOutcome::Denied), false);
+        assert_eq!(stable(ReceiptOutcome::Partial), false);
+    }
+
+    #[test]
+    fn durable_source_classifies_recovery_outcome() {
+        let data_json =
+            r#"{"guestAccountId":"account-2","stayId":"stay-2","net":1500,"total":1500}"#;
+        let same = PmsPairChargeTarget {
+            account_id: "account-2".to_owned(),
+            stay_id: "stay-2".to_owned(),
+            ..bound()
+        };
+        assert_eq!(
+            source_outcome(data_json, &same, 1500),
+            (ReceiptOutcome::Confirmed, None)
+        );
+        assert_eq!(
+            source_outcome(data_json, &same, 1600),
+            (
+                ReceiptOutcome::Conflicted,
+                Some(CONFLICTED.to_owned())
+            )
+        );
+        assert_eq!(
+            source_outcome(data_json, &bound(), 1500),
+            (
+                ReceiptOutcome::Conflicted,
+                Some(CONFLICTED.to_owned())
+            )
+        );
+        assert_eq!(
+            source_outcome("not json", &same, 1500),
+            (ReceiptOutcome::Denied, Some(UNAVAILABLE.to_owned()))
+        );
+    }
+
+    async fn counted(
+        runs: Arc<AtomicUsize>,
+        outcome: (ReceiptOutcome, Option<String>),
+    ) -> (ReceiptOutcome, Option<String>) {
+        runs.fetch_add(1, Ordering::SeqCst);
+        outcome
+    }
+
+    async fn wait_in_flight(seen: &Arc<Mutex<Seen>>, id: &str) {
+        while !lock(seen).in_flight.contains_key(id) {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn blocked_flight_shares_outcome_with_duplicate_without_blocking_other() {
+        let seen = Arc::new(Mutex::new(Seen::new()));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(Notify::new());
+        let first = tokio::spawn({
+            let seen = seen.clone();
+            let runs = runs.clone();
+            let gate = gate.clone();
+            async move {
+                flight(
+                    &seen,
+                    "cmd-blocked",
+                    "id-1".to_owned(),
+                    async move {
+                        runs.fetch_add(1, Ordering::SeqCst);
+                        gate.notified().await;
+                        (ReceiptOutcome::Confirmed, None)
+                    },
+                )
+                .await
+            }
+        });
+        wait_in_flight(&seen, "cmd-blocked").await;
+        let other = tokio::time::timeout(
+            Duration::from_secs(5),
+            flight(
+                &seen,
+                "cmd-other",
+                "id-2".to_owned(),
+                counted(runs.clone(), (ReceiptOutcome::Confirmed, None)),
+            ),
+        )
+        .await
+        .expect("other command must not wait on the blocked command");
+        assert_eq!(other, (ReceiptOutcome::Confirmed, None));
+        let duplicate = tokio::spawn({
+            let seen = seen.clone();
+            let runs = runs.clone();
+            async move {
+                flight(
+                    &seen,
+                    "cmd-blocked",
+                    "id-1".to_owned(),
+                    counted(runs, (ReceiptOutcome::Confirmed, None)),
+                )
+                .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        gate.notify_waiters();
+        let first_outcome = tokio::time::timeout(Duration::from_secs(5), first)
+            .await
+            .expect("blocked command must finish after gate opens")
+            .unwrap();
+        let duplicate_outcome = tokio::time::timeout(Duration::from_secs(5), duplicate)
+            .await
+            .expect("duplicate must finish after gate opens")
+            .unwrap();
+        assert_eq!(first_outcome, (ReceiptOutcome::Confirmed, None));
+        assert_eq!(duplicate_outcome, first_outcome);
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        assert_eq!(lock(&seen).in_flight.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn flight_with_different_identity_conflicts_without_running() {
+        let seen = Arc::new(Mutex::new(Seen::new()));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(Notify::new());
+        let first = tokio::spawn({
+            let seen = seen.clone();
+            let runs = runs.clone();
+            let gate = gate.clone();
+            async move {
+                flight(
+                    &seen,
+                    "cmd-1",
+                    "id-1".to_owned(),
+                    async move {
+                        runs.fetch_add(1, Ordering::SeqCst);
+                        gate.notified().await;
+                        (ReceiptOutcome::Confirmed, None)
+                    },
+                )
+                .await
+            }
+        });
+        wait_in_flight(&seen, "cmd-1").await;
+        let conflict = tokio::time::timeout(
+            Duration::from_secs(5),
+            flight(
+                &seen,
+                "cmd-1",
+                "id-2".to_owned(),
+                counted(runs.clone(), (ReceiptOutcome::Confirmed, None)),
+            ),
+        )
+        .await
+        .expect("conflicting identity must not wait for the blocked command");
+        assert_eq!(
+            conflict,
+            (ReceiptOutcome::Conflicted, Some(CONFLICTED.to_owned()))
+        );
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        gate.notify_waiters();
+        let first_outcome = tokio::time::timeout(Duration::from_secs(5), first)
+            .await
+            .expect("first command must finish after gate opens")
+            .unwrap();
+        assert_eq!(first_outcome, (ReceiptOutcome::Confirmed, None));
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn flight_caches_only_stable_outcomes() {
+        let seen = Arc::new(Mutex::new(Seen::new()));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let denied = flight(
+            &seen,
+            "cmd-1",
+            "id-1".to_owned(),
+            counted(
+                runs.clone(),
+                (ReceiptOutcome::Denied, Some(UNAVAILABLE.to_owned())),
+            ),
+        )
+        .await;
+        assert_eq!(
+            denied,
+            (ReceiptOutcome::Denied, Some(UNAVAILABLE.to_owned()))
+        );
+        let confirmed = flight(
+            &seen,
+            "cmd-1",
+            "id-1".to_owned(),
+            counted(runs.clone(), (ReceiptOutcome::Confirmed, None)),
+        )
+        .await;
+        assert_eq!(confirmed, (ReceiptOutcome::Confirmed, None));
+        let replay = flight(
+            &seen,
+            "cmd-1",
+            "id-1".to_owned(),
+            counted(
+                runs.clone(),
+                (ReceiptOutcome::Denied, Some(UNAVAILABLE.to_owned())),
+            ),
+        )
+        .await;
+        assert_eq!(replay, confirmed);
+        let conflict = flight(
+            &seen,
+            "cmd-1",
+            "id-2".to_owned(),
+            counted(runs.clone(), (ReceiptOutcome::Confirmed, None)),
+        )
+        .await;
+        assert_eq!(
+            conflict,
+            (ReceiptOutcome::Conflicted, Some(CONFLICTED.to_owned()))
+        );
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        assert_eq!(lock(&seen).in_flight.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn flight_completed_cache_is_bounded_and_evicted_entry_reenters() {
+        let seen = Arc::new(Mutex::new(Seen::new()));
+        let runs = Arc::new(AtomicUsize::new(0));
+        for index in 0..=SCOPED_PAIR_COMMAND_SEEN_MAX {
+            flight(
+                &seen,
+                &format!("cmd-{index}"),
+                "id".to_owned(),
+                counted(runs.clone(), (ReceiptOutcome::Confirmed, None)),
+            )
+            .await;
+        }
+        assert_eq!(
+            lock(&seen).completed.len(),
+            SCOPED_PAIR_COMMAND_SEEN_MAX
+        );
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            SCOPED_PAIR_COMMAND_SEEN_MAX + 1
+        );
+        flight(
+            &seen,
+            &format!("cmd-{SCOPED_PAIR_COMMAND_SEEN_MAX}"),
+            "id".to_owned(),
+            counted(runs.clone(), (ReceiptOutcome::Confirmed, None)),
+        )
+        .await;
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            SCOPED_PAIR_COMMAND_SEEN_MAX + 1
+        );
+        flight(
+            &seen,
+            "cmd-0",
+            "id".to_owned(),
+            counted(runs.clone(), (ReceiptOutcome::Confirmed, None)),
+        )
+        .await;
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            SCOPED_PAIR_COMMAND_SEEN_MAX + 2
+        );
+        assert_eq!(lock(&seen).in_flight.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn dropped_flight_releases_duplicate_to_run() {
+        let seen = Arc::new(Mutex::new(Seen::new()));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(Notify::new());
+        let first = tokio::spawn({
+            let seen = seen.clone();
+            let runs = runs.clone();
+            let gate = gate.clone();
+            async move {
+                flight(
+                    &seen,
+                    "cmd-1",
+                    "id-1".to_owned(),
+                    async move {
+                        runs.fetch_add(1, Ordering::SeqCst);
+                        gate.notified().await;
+                        (ReceiptOutcome::Confirmed, None)
+                    },
+                )
+                .await
+            }
+        });
+        wait_in_flight(&seen, "cmd-1").await;
+        let duplicate = tokio::spawn({
+            let seen = seen.clone();
+            let runs = runs.clone();
+            async move {
+                flight(
+                    &seen,
+                    "cmd-1",
+                    "id-1".to_owned(),
+                    counted(runs, (ReceiptOutcome::Confirmed, None)),
+                )
+                .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        first.abort();
+        let duplicate_outcome = tokio::time::timeout(Duration::from_secs(5), duplicate)
+            .await
+            .expect("duplicate must run after the first flight is dropped")
+            .unwrap();
+        assert_eq!(duplicate_outcome, (ReceiptOutcome::Confirmed, None));
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        assert_eq!(lock(&seen).in_flight.len(), 0);
     }
 }

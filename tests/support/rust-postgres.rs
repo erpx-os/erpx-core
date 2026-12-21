@@ -7,11 +7,53 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{future::Future, str::FromStr, time::Duration};
 
+fn check_slot(slot: &str) {
+    assert!(
+        !slot.is_empty()
+            && slot.len() <= 32
+            && slot.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+            && slot
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            && !slot.ends_with('_'),
+        "invalid scoped lease slot"
+    );
+}
+
+fn lease_for(token: &str, slot: Option<&str>) -> String {
+    match slot {
+        Some(slot) => {
+            check_slot(slot);
+            format!("erpx-rust-test:{token}:{slot}")
+        }
+        None => format!("erpx-rust-test:{token}"),
+    }
+}
+
 pub async fn with_database<F, Fut>(max_connections: u32, test: F)
 where
     F: FnOnce(DatabasePool) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
+    with_database_slot(max_connections, None, test).await
+}
+
+pub async fn with_database_scoped<F, Fut>(max_connections: u32, slot: &str, test: F)
+where
+    F: FnOnce(DatabasePool) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    with_database_slot(max_connections, Some(slot), test).await
+}
+
+async fn with_database_slot<F, Fut>(max_connections: u32, slot: Option<&str>, test: F)
+where
+    F: FnOnce(DatabasePool) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    if let Some(slot) = slot {
+        check_slot(slot);
+    }
     let admin_url = std::env::var("ERPX_TEST_ADMIN_URL")
         .expect("ERPX_TEST_ADMIN_URL required for isolated native Postgres tests");
     let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
@@ -35,7 +77,7 @@ where
     assert!(!role.get::<bool, _>("rolcreaterole"));
     let token = uuid::Uuid::new_v4().simple().to_string();
     let name = format!("erpx_dev_rust_{token}");
-    let lease = format!("erpx-rust-test:{token}");
+    let lease = lease_for(&token, slot);
     // Both interpolations consist exclusively of a fixed prefix and generated lowercase hex.
     sqlx::raw_sql(AssertSqlSafe(format!(
         "CREATE DATABASE \"{name}\" TEMPLATE template0"
@@ -210,10 +252,11 @@ async fn create_owned(
     admin: &mut PgConnection,
     admin_options: &PgConnectOptions,
     max_connections: u32,
+    slot: Option<&str>,
 ) -> Owned {
     let token = uuid::Uuid::new_v4().simple().to_string();
     let name = format!("erpx_dev_rust_{token}");
-    let lease = format!("erpx-rust-test:{token}");
+    let lease = lease_for(&token, slot);
     sqlx::raw_sql(AssertSqlSafe(format!(
         "CREATE DATABASE \"{name}\" TEMPLATE template0"
     )))
@@ -320,8 +363,8 @@ where
     assert!(!role.get::<bool, _>("rolsuper"));
     assert!(role.get::<bool, _>("rolcreatedb"));
     assert!(!role.get::<bool, _>("rolcreaterole"));
-    let source = create_owned(&mut admin, &admin_options, max_connections).await;
-    let target = create_owned(&mut admin, &admin_options, max_connections).await;
+    let source = create_owned(&mut admin, &admin_options, max_connections, None).await;
+    let target = create_owned(&mut admin, &admin_options, max_connections, None).await;
     let restorer = Restorer {
         host: admin_options.get_host().to_owned(),
         port: admin_options.get_port(),

@@ -25,15 +25,27 @@ pub async fn lease(
     )
     .unwrap()
 }
+pub async fn lease_scoped(
+    pool: &erpx_platform_runtime_server::public::postgres::DatabasePool,
+    slot: &str,
+) -> LeasedDevelopmentDatabase {
+    let d = fixture::scoped(pool, slot).await;
+    LeasedDevelopmentDatabase::parse_scoped(
+        d["url"].as_str().unwrap(),
+        d["leaseToken"].as_str().unwrap(),
+        slot,
+    )
+    .unwrap()
+}
 pub async fn config(
     s: &fixture::account::System,
     company: &str,
 ) -> DevelopmentFilesScanConfiguration {
     DevelopmentFilesScanConfiguration::new(
-        lease(&s.control).await,
+        lease_scoped(&s.control, "control_db").await,
         BTreeMap::from([
-            ("HOLDING_H001_DB".into(), lease(&s.holdings[0]).await),
-            ("HOLDING_H002_DB".into(), lease(&s.holdings[1]).await),
+            ("HOLDING_H001_DB".into(), lease_scoped(&s.holdings[0], "h001_db").await),
+            ("HOLDING_H002_DB".into(), lease_scoped(&s.holdings[1], "h002_db").await),
         ]),
         fixture::account::fixture::account::holding_registry(),
         AttachmentScanScope {

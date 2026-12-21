@@ -374,10 +374,10 @@ async fn optional_finance_workspace_uses_real_account_and_holding_authority() {
             "version":1,"mode":"development","transport":"direct-loopback","listen":"127.0.0.1:43117",
             "accountHost":"account.example.test","requireEmailVerification":true,"passwordWorkers":1,
             "maximumRequests":8,"requestTimeoutMs":5000,
-            "control":fixture::database(&system.control).await,
+            "control":fixture::scoped(&system.control,"control_db").await,
             "holdings":[
-                {"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":fixture::database(&system.holdings[0]).await},
-                {"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":fixture::database(&system.holdings[1]).await}
+                {"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":fixture::scoped(&system.holdings[0],"h001_db").await},
+                {"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":fixture::scoped(&system.holdings[1],"h002_db").await}
             ]
         });
         let config = DevelopmentApiConfiguration::parse(&doc.to_string()).unwrap();
@@ -7282,17 +7282,18 @@ async fn exercise_mounted_files_withdraw(finance_provider: bool) {
                 use erpx_platform_shared_server::public::{CompanyId, HoldingId};
                 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
-                let lease = |database: &Value| {
-                    LeasedDevelopmentDatabase::parse(
+                let lease = |database: &Value, slot: &str| {
+                    LeasedDevelopmentDatabase::parse_scoped(
                         database["url"].as_str().unwrap(),
                         database["leaseToken"].as_str().unwrap(),
+                        slot,
                     ).unwrap()
                 };
                 let databases = DevelopmentFilesScanConfiguration::new(
-                    lease(&config["control"]),
-                    config["holdings"].as_array().unwrap().iter().map(|holding| (
+                    lease(&config["control"], "control_db"),
+                    config["holdings"].as_array().unwrap().iter().zip(["h001_db", "h002_db"]).map(|(holding, slot)| (
                         holding["writeBinding"].as_str().unwrap().to_owned(),
-                        lease(&holding["database"]),
+                        lease(&holding["database"], slot),
                     )).collect(),
                     files_field_facts::account::fixture::account::holding_registry(),
                     AttachmentScanScope {
@@ -7502,7 +7503,7 @@ async fn mounted_platform_provision_requires_the_current_holding_and_platform_as
     use serde_json::{Value, json};
 
     account::with_system(|system| async move {
-        account::database::with_database(3, move |internal| async move {
+        account::database::with_database_scoped(3, "h003_db", move |internal| async move {
             const HOST: &str = "admin.jesadakorn.com";
             const ORIGIN: &str = "https://admin.jesadakorn.com";
             const AUDIENCE: &str = "holding:development:h003:admin.jesadakorn.com";
@@ -7515,7 +7516,7 @@ async fn mounted_platform_provision_requires_the_current_holding_and_platform_as
             config["holdings"].as_array_mut().unwrap().push(json!({
                 "holdingId":"h003","slug":"erpx","host":HOST,
                 "writeBinding":"HOLDING_H003_DB","readBinding":"HOLDING_H003_READ_DB",
-                "filesBinding":"HOLDING_H003_FILES","database":fixture::database(&internal).await,
+                "filesBinding":"HOLDING_H003_FILES","database":fixture::scoped(&internal,"h003_db").await,
             }));
             config["platformAdministrationCompanies"] = json!([
                 {"holdingId":"h003","companyId":"erpx"},

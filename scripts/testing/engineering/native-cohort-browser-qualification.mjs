@@ -114,7 +114,7 @@ print(json.dumps({'pid':selected_pid,'apps':apps,'listeners':ready,'gateway':g,'
    import {Pool} from 'pg';
    try{const f=await Bun.file(fixturePath).json(),lease=f.browser.holding1,u=new URL(lease.url);if(u.hostname!=='127.0.0.1'||u.port!=='5432'||u.username!=='erpx_test_admin'||!/^erpx_dev_rust_[a-f0-9]{32}$/.test(u.pathname.slice(1))||f.browser.companyId!==ids.company)throw Error('OWNED_FIELD_FACTS_DATABASE_REQUIRED');
     const p=new Pool({connectionString:lease.url,max:1});try{const db=await p.connect();try{
-     if((await db.query("SELECT shobj_description(oid,'pg_database') lease FROM pg_database WHERE datname=current_database()")).rows[0].lease!=='erpx-rust-test:'+lease.leaseToken)throw Error('OWNED_FIELD_FACTS_LEASE_CHANGED');
+     if((await db.query("SELECT shobj_description(oid,'pg_database') lease FROM pg_database WHERE datname=current_database()")).rows[0].lease!=='erpx-rust-test:'+lease.leaseToken+':h001_db')throw Error('OWNED_FIELD_FACTS_LEASE_CHANGED');
      await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
      const invoice=(await db.query("SELECT id,created_by,total_minor::integer,status,outstanding_minor::integer,base_outstanding_minor::integer,source_type,source_id FROM finance_invoices WHERE id=$1 AND company_id=$2",[ids.invoice,ids.company])).rows[0];
      const bank=(await db.query('SELECT match_status,matched_type,matched_id FROM finance_bank_transactions WHERE id=$1',[ids.bank])).rows[0];

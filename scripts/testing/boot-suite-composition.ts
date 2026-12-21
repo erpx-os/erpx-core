@@ -117,9 +117,9 @@ function leasedUrl(admin: string, token: string): string {
 
 type Lease = { token: string; name: string; lease: string; url: string };
 
-function newLease(admin: string): Lease {
+function newLease(admin: string, slot: string): Lease {
   const token = randomBytes(16).toString('hex');
-  return { token, name: `erpx_dev_rust_${token}`, lease: `erpx-rust-test:${token}`, url: leasedUrl(admin, token) };
+  return { token, name: `erpx_dev_rust_${token}`, lease: `erpx-rust-test:${token}:${slot}`, url: leasedUrl(admin, token) };
 }
 
 async function createLeasedDatabase(admin: Client, lease: Lease): Promise<void> {
@@ -751,11 +751,11 @@ async function run(): Promise<void> {
   // development-profile ephemeral config registers only PROBE_COMPANY.
   const testProfile = commercial || suite === TRANSIT_SUITE || suite === WORK_SNAPSHOT_SUITE;
   const fixturePrefix = testProfile ? `erpx_test_${randomBytes(5).toString('hex')}` : '';
-  const control = testProfile ? suiteLease(admin, `${fixturePrefix}_control_db`) : newLease(admin);
+  const control = testProfile ? suiteLease(admin, `${fixturePrefix}_control_db`) : newLease(admin, 'control_db');
   const controlRead = testProfile ? suiteLease(admin, `${fixturePrefix}_control_read_db`) : control;
   const holdings: Record<string, Lease> = testProfile
     ? { h001: suiteLease(admin, `${fixturePrefix}_h001_db`) }
-    : { h001: newLease(admin), h002: newLease(admin) };
+    : { h001: newLease(admin, 'h001_db'), h002: newLease(admin, 'h002_db') };
   const h001Read = testProfile ? suiteLease(admin, `${fixturePrefix}_h001_read_db`) : holdings.h002;
   const all = testProfile ? [control, controlRead, holdings.h001, h001Read] : [control, holdings.h001, holdings.h002];
   const adminClient = new Client({ connectionString: admin });
