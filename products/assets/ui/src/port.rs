@@ -3260,7 +3260,6 @@ fn finance_of(row: &Value) -> Result<FinanceOption, AssetsError> {
         || currency.trim().is_empty()
         || status.trim().is_empty()
         || cost_minor < 0
-        || (status == "in_service" && journal_missing(&activation_journal_id))
     {
         return Err(malformed("finance asset"));
     }

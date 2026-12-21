@@ -1218,6 +1218,21 @@ fn http_get_workspace_parse() {
 }
 
 #[test]
+fn http_get_workspace_unrecognized_finance_candidate_is_listed_not_malformed() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[{"id":"ast1","code":"AST-1","name":"Pump","category":"machinery","currency":"THB","cost_minor":186400,"condition":"good","lifecycle_status":"in_service","placement":null,"custodian_id":"u1","custodian_name":null}],"canCreate":true,"canLinkFinance":true,"nodes":[{"id":"b1","kind":"branch","display_name":"Bangkok","branch_id":null}],"financeAssets":[{"id":"fin-live","asset_number":"FA-LIVE","name":"Live shape","currency":"THB","cost_minor":186400,"version":2,"status":"in_service","activation_journal_id":null}]},"context":{}}"#,
+    );
+    let port = http(rec);
+    let view = run(port.get_workspace()).expect("workspace with unrecognized candidate");
+    assert_eq!(view.finance_options.len(), 1);
+    assert_eq!(view.finance_options[0].id, "fin-live");
+    assert_eq!(view.finance_options[0].status, "in_service");
+    assert_eq!(view.finance_options[0].activation_journal_id, None);
+    assert!(create_finance_options(&view).is_empty());
+}
+
+#[test]
 fn http_workspace_denied_and_down_are_errors_not_empty_views() {
     let port = http(Rec::new(
         403,
