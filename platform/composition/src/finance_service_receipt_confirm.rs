@@ -163,6 +163,31 @@ pub fn normalize_service_receipt_confirm(
         normalized: CommandJson::parse(&format!("{{{}}}", members.join(",")))?,
     })
 }
+fn confirm_purpose(disposition: CommandDisposition) -> CapabilityPurpose {
+    if disposition == CommandDisposition::Replay {
+        CapabilityPurpose::History
+    } else {
+        CapabilityPurpose::SettleExisting
+    }
+}
+fn confirmability_due(disposition: CommandDisposition, purchase_cached: bool) -> bool {
+    disposition == CommandDisposition::Execute && !purchase_cached
+}
+fn confirmation_facts<'a>(
+    row: &'a serde_json::Value,
+    same_creator: bool,
+    same_approver: bool,
+    same_releaser: bool,
+) -> Result<ServiceReceiptReviewFacts<'a>, BusinessError> {
+    Ok(ServiceReceiptReviewFacts {
+        status: row["status"].as_str().ok_or_else(changed)?,
+        version: row["version"].as_i64().ok_or_else(changed)?,
+        has_bank_account: row["bank_account"].as_str().is_some_and(|v| !v.is_empty()),
+        same_creator,
+        same_approver,
+        same_releaser,
+    })
+}
 struct GenericConfirmAuthority<'a, C> {
     current: &'a AuthorizedWorkContext,
     config: &'a FinanceJournalCreateConfiguration,
@@ -170,6 +195,7 @@ struct GenericConfirmAuthority<'a, C> {
     invoice: String,
     payment: String,
     field: bool,
+    expected_version: i64,
     purchase: Option<(CapabilityPurpose, PurchaseWitness)>,
 }
 impl<C: Clock + Send + Sync> PgCommandAuthority for GenericConfirmAuthority<'_, C> {
@@ -227,17 +253,37 @@ impl<C: Clock + Send + Sync> PgCommandAuthority for GenericConfirmAuthority<'_, 
         c: &mut PgConnection,
         _: &CommandActor,
         request: &WorkflowRequest,
-        _: CommandDisposition,
+        disposition: CommandDisposition,
     ) -> Result<(), Error> {
         self.authorize(c, request).await?;
+        let purpose = confirm_purpose(disposition);
+        if confirmability_due(disposition, self.purchase.is_some()) {
+            let payment =
+                read_service_receipt_review(c, &finance_actor(self.current), &request.record_id)
+                    .await?;
+            let row = payment.row();
+            let same = |key| -> Result<bool, BusinessError> {
+                Ok(match row[key].as_str() {
+                    Some(id) => self.current.same_person_user(&UserId::new(id)?),
+                    None => false,
+                })
+            };
+            let facts = confirmation_facts(
+                row,
+                same("created_by")?,
+                same("approved_by")?,
+                same("released_by")?,
+            )?;
+            validate_service_receipt_confirmation(&facts, self.expected_version)?;
+        }
         let mut reader = PgCompanyPurchaseReader::new(
             self.config.holding.clone(),
             self.config.company.clone(),
             c,
             &self.config.catalogue,
         );
-        if let Some((purpose, witness)) = &self.purchase {
-            if *purpose != CapabilityPurpose::SettleExisting {
+        if let Some((cached, witness)) = &self.purchase {
+            if *cached != purpose {
                 return Err(changed().into());
             }
             reader
@@ -250,7 +296,7 @@ impl<C: Clock + Send + Sync> PgCommandAuthority for GenericConfirmAuthority<'_, 
             .inspect(
                 &PurchaseRequest {
                     capabilities: vec!["finance.banking".into()],
-                    purpose: CapabilityPurpose::SettleExisting,
+                    purpose,
                     mode: PackageEnforcementMode::Enforced,
                 },
                 self.clock.now(),
@@ -258,7 +304,7 @@ impl<C: Clock + Send + Sync> PgCommandAuthority for GenericConfirmAuthority<'_, 
             .await?;
         match found.require_allowed() {
             Ok(_witness) => {
-                self.purchase = Some((CapabilityPurpose::SettleExisting, found.witness));
+                self.purchase = Some((purpose, found.witness));
                 return Ok(());
             }
             Err(e) => {
@@ -271,14 +317,14 @@ impl<C: Clock + Send + Sync> PgCommandAuthority for GenericConfirmAuthority<'_, 
             .inspect(
                 &PurchaseRequest {
                     capabilities: vec!["finance.service-invoice".into()],
-                    purpose: CapabilityPurpose::SettleExisting,
+                    purpose,
                     mode: PackageEnforcementMode::Enforced,
                 },
                 self.clock.now(),
             )
             .await?;
         included.require_allowed()?;
-        self.purchase = Some((CapabilityPurpose::SettleExisting, included.witness));
+        self.purchase = Some((purpose, included.witness));
         Ok(())
     }
 }
@@ -678,6 +724,7 @@ where
                         invoice: invoice.clone(),
                         payment: id.clone(),
                         field,
+                        expected_version: input.expected_version,
                         purchase: None,
                     };
                     let request = WorkflowRequest {
@@ -767,4 +814,93 @@ where
             }
             other => other,
         })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn confirm_code(
+        status: &str,
+        version: i64,
+        bank: &str,
+        creator: bool,
+        approver: bool,
+        releaser: bool,
+        expected: i64,
+    ) -> Result<(), BusinessError> {
+        let row = serde_json::json!({"status":status,"version":version,"bank_account":bank});
+        let facts = confirmation_facts(&row, creator, approver, releaser).unwrap();
+        validate_service_receipt_confirmation(&facts, expected)
+    }
+    #[test]
+    fn replay_uses_history_execute_uses_settlement() {
+        assert_eq!(
+            confirm_purpose(CommandDisposition::Replay),
+            CapabilityPurpose::History
+        );
+        assert_eq!(
+            confirm_purpose(CommandDisposition::Execute),
+            CapabilityPurpose::SettleExisting
+        );
+    }
+    #[test]
+    fn confirmability_runs_once_on_first_execute_only() {
+        assert!(confirmability_due(CommandDisposition::Execute, false));
+        assert!(!confirmability_due(CommandDisposition::Execute, true));
+        assert!(!confirmability_due(CommandDisposition::Replay, false));
+        assert!(!confirmability_due(CommandDisposition::Replay, true));
+    }
+    #[test]
+    fn settled_or_version_stale_fresh_confirm_is_not_confirmable() {
+        assert_eq!(
+            confirm_code("settled", 4, "bank-1", false, false, true, 3)
+                .unwrap_err()
+                .code,
+            "PAYMENT_NOT_CONFIRMABLE"
+        );
+        assert_eq!(
+            confirm_code("released", 4, "bank-1", false, false, true, 3)
+                .unwrap_err()
+                .code,
+            "PAYMENT_NOT_CONFIRMABLE"
+        );
+    }
+    #[test]
+    fn confirm_denies_setup_and_wrong_payer_but_admits_releaser() {
+        assert_eq!(
+            confirm_code("released", 3, "", false, false, true, 3)
+                .unwrap_err()
+                .code,
+            "PAYMENT_SETUP_REQUIRED"
+        );
+        assert_eq!(
+            confirm_code("released", 3, "bank-1", false, false, false, 3)
+                .unwrap_err()
+                .code,
+            "INDEPENDENT_PAYER_REQUIRED"
+        );
+        assert_eq!(
+            confirm_code("released", 3, "bank-1", true, false, true, 3)
+                .unwrap_err()
+                .code,
+            "INDEPENDENT_PAYER_REQUIRED"
+        );
+        confirm_code("released", 3, "bank-1", false, false, true, 3).unwrap();
+    }
+    #[test]
+    fn malformed_review_row_fails_closed() {
+        let no_status = serde_json::json!({"version":3,"bank_account":"bank-1"});
+        assert_eq!(
+            confirmation_facts(&no_status, false, false, true)
+                .unwrap_err()
+                .code,
+            "SERVICE_PAYMENT_SOURCE_CHANGED"
+        );
+        let no_version = serde_json::json!({"status":"released","bank_account":"bank-1"});
+        assert_eq!(
+            confirmation_facts(&no_version, false, false, true)
+                .unwrap_err()
+                .code,
+            "SERVICE_PAYMENT_SOURCE_CHANGED"
+        );
+    }
 }
