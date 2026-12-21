@@ -144,7 +144,7 @@ mod tests {
                 .await
                 .unwrap();
             sqlx::raw_sql(
-                "INSERT INTO \"user\"(id,name,email,\"emailVerified\",\"createdAt\",\"updatedAt\") VALUES('u1','User','u1@example.test',1,'2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')",
+                "INSERT INTO \"user\"(id,name,email,\"emailVerified\",\"createdAt\",\"updatedAt\") VALUES('u1','User','u1@example.test',1,1767225600000,1767225600000)",
             )
             .execute(pool.raw())
             .await
