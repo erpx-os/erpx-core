@@ -8383,6 +8383,64 @@ fn pair_pms_pilot_enabled() -> bool {
     pair_pms_pilot_enabled_from_var(std::env::var(POS_ROOM_CHARGE_PILOT_ENV))
 }
 
+#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+fn pair_pms_owner_from_config(
+    owners: BTreeMap<CompanyId, PairPmsOwnerEntry>,
+    pilot_enabled: bool,
+    company_pools: &BTreeMap<CompanyId, DatabasePool>,
+) -> Result<Arc<dyn crate::pair_command_transport::PairCommandOwner>, &'static str> {
+    let owner: Arc<dyn crate::pair_command_transport::PairCommandOwner> =
+        if pilot_enabled && !owners.is_empty() {
+            let mut tenants: BTreeMap<CompanyId, crate::pair_pms_owner::PmsPairTenant> =
+                BTreeMap::new();
+            for (company, entry) in owners {
+                let pool = company_pools
+                    .get(&company)
+                    .cloned()
+                    .ok_or(PAIR_PEER_CONFIGURATION_INVALID)?;
+                let actor =
+                    erpx_pms_server::public::guest_account::PmsGuestAccountActor {
+                        board: erpx_pms_server::public::room_board::PmsBoardActor {
+                            user_id: entry.user_id,
+                            company_id: company.as_str().to_owned(),
+                            branch_id: entry.branch_id,
+                            department_id: None,
+                            permissions: vec![
+                                "pms.read".into(),
+                                "pms.charge.import_pos".into(),
+                                "pms.cashier".into(),
+                            ],
+                            modules: vec!["pms".into()],
+                            expires_at: entry.expires_at,
+                        },
+                        assignment_id: entry.assignment_id,
+                        role: entry.role,
+                        revision: entry.revision,
+                        assignment_version: entry.assignment_version,
+                    };
+                tenants.insert(
+                    company,
+                    crate::pair_pms_owner::PmsPairTenant::new(pool, actor, entry.description),
+                );
+            }
+            let pms_owner = crate::pair_pms_owner::PmsPairCommandOwner::try_new(tenants)
+                .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?;
+            Arc::new(
+                crate::pair_command_transport::ScopedPairCommandOwner::try_new(BTreeMap::from(
+                    [(
+                        crate::pair_command_transport::CHARGE_TO_ROOM_KIND.to_owned(),
+                        Arc::new(pms_owner)
+                            as Arc<dyn crate::pair_command_transport::PairCommandOwner>,
+                    )],
+                ))
+                .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?,
+            )
+        } else {
+            Arc::new(crate::pair_command_transport::DeniedPairCommandOwner)
+        };
+    Ok(owner)
+}
+
 type PairReplayPollFuture = std::pin::Pin<
     Box<
         dyn std::future::Future<
@@ -24314,60 +24372,11 @@ if !finance_payment_export_stub_targets.is_empty() {
             }
             let pair_pms_owners =
                 pair_pms_owner_from_env().map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?;
-            let pair_owner: Arc<dyn crate::pair_command_transport::PairCommandOwner> =
-                if pair_pms_pilot_enabled() && !pair_pms_owners.is_empty() {
-                    let mut tenants: BTreeMap<
-                        CompanyId,
-                        crate::pair_pms_owner::PmsPairTenant,
-                    > = BTreeMap::new();
-                    for (company, entry) in pair_pms_owners {
-                        let pool = pair_company_pools
-                            .get(&company)
-                            .cloned()
-                            .ok_or(PAIR_PEER_CONFIGURATION_INVALID)?;
-                        let actor =
-                            erpx_pms_server::public::guest_account::PmsGuestAccountActor {
-                                board: erpx_pms_server::public::room_board::PmsBoardActor {
-                                    user_id: entry.user_id,
-                                    company_id: company.as_str().to_owned(),
-                                    branch_id: entry.branch_id,
-                                    department_id: None,
-                                    permissions: vec![
-                                        "pms.read".into(),
-                                        "pms.charge.import_pos".into(),
-                                    ],
-                                    modules: vec!["pms".into()],
-                                    expires_at: entry.expires_at,
-                                },
-                                assignment_id: entry.assignment_id,
-                                role: entry.role,
-                                revision: entry.revision,
-                                assignment_version: entry.assignment_version,
-                            };
-                        tenants.insert(
-                            company,
-                            crate::pair_pms_owner::PmsPairTenant::new(
-                                pool,
-                                actor,
-                                entry.description,
-                            ),
-                        );
-                    }
-                    let pms_owner = crate::pair_pms_owner::PmsPairCommandOwner::try_new(tenants)
-                        .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?;
-                    Arc::new(
-                        crate::pair_command_transport::ScopedPairCommandOwner::try_new(
-                            BTreeMap::from([(
-                                crate::pair_command_transport::CHARGE_TO_ROOM_KIND.to_owned(),
-                                Arc::new(pms_owner)
-                                    as Arc<dyn crate::pair_command_transport::PairCommandOwner>,
-                            )]),
-                        )
-                        .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?,
-                    )
-                } else {
-                    Arc::new(crate::pair_command_transport::DeniedPairCommandOwner)
-                };
+            let pair_owner = pair_pms_owner_from_config(
+                pair_pms_owners,
+                pair_pms_pilot_enabled(),
+                &pair_company_pools,
+            )?;
             let pair_backend_builder =
                 crate::pair_command_transport::PairCommandBackend::try_new(
                     pos_pools.clone(),
@@ -40951,6 +40960,10 @@ mod workspace_submission_configuration_tests {
     }
 }
 
+#[cfg(all(test, feature = "existing-business"))]
+#[path = "../../../tests/support/rust-postgres.rs"]
+mod prod_fixture;
+
 #[cfg(test)]
 mod pair_transport_configuration_tests {
     use super::*;
@@ -40958,6 +40971,26 @@ mod pair_transport_configuration_tests {
         PairPeerDestinationInput, PairReplayPollAllReport, PairReplayPollConfig,
     };
     use erpx_identity_access_server::public::field_sharing_replay::QueuedReplayTrigger;
+    #[cfg(feature = "existing-business")]
+    use crate::pair_command_transport::PairCommandDestination as _;
+    #[cfg(feature = "existing-business")]
+    use erpx_identity_access_server::public::field_sharing::{
+        AppGrantBatch, AppGrantChange, CommandEnvelope, CommandTarget, DecidePair, FieldAccess,
+        FieldAccessGrant, FieldClass, FieldDisposition, FieldSharingError, FieldSharingKey,
+        FieldSharingPolicy, InstallationId, InstallationPair, PairDirection, PgFieldSharing,
+        ProjectedField, ProposePair, ReceiptOutcome, SharingDisposition,
+        apply_pair_app_grant_batch,
+        command_payload_hash_targeted, decide_installation_pair, pair_app_grant_revision,
+        propose_installation_pair,
+    };
+    #[cfg(feature = "existing-business")]
+    use erpx_platform_shared_server::public::RecordId;
+    #[cfg(feature = "existing-business")]
+    use erpx_identity_access_server::public::permission_catalog::{
+        PermissionAvailability, PermissionCatalog, PermissionEdition, PermissionMetadata,
+        PermissionNamespace,
+    };
+
 
     fn poll() -> PairReplayPollConfig {
         PairReplayPollConfig::new(4, 2, Duration::from_millis(1)).unwrap()
@@ -41633,6 +41666,454 @@ mod pair_transport_configuration_tests {
                 "{document}"
             );
         }
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn prod_peer_public_key_hex() -> String {
+        "03".repeat(32)
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn prod_peer_fingerprint() -> String {
+        charge_fingerprint(&prod_peer_public_key_hex())
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn prod_pair_id() -> RecordId {
+        RecordId::new("pair-9").unwrap()
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn prod_company_id() -> CompanyId {
+        CompanyId::new("company-9").unwrap()
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn prod_cmd_key() -> FieldSharingKey {
+        FieldSharingKey {
+            app_id: "pos".to_owned(),
+            module_id: "pos".to_owned(),
+            record_type: "room_charge".to_owned(),
+            field_id: "room_charge.amount".to_owned(),
+        }
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn prod_catalog() -> PermissionCatalog {
+        let permission = |id: &str| PermissionMetadata {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            module: "pos".to_owned(),
+            roles: Vec::new(),
+            conditions: Vec::new(),
+            risk: "normal".to_owned(),
+            availability: PermissionAvailability::Live,
+            edition: PermissionEdition::Community,
+            namespace: PermissionNamespace::Customer,
+            permitted_scopes: None,
+            identity_based: false,
+        };
+        PermissionCatalog::new(vec![permission("pos.sell")]).unwrap()
+    }
+
+    #[cfg(feature = "existing-business")]
+    async fn prod_migrate(pool: &DatabasePool) {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");
+        let migrations = load_migrations(&root, MigrationTrack::HoldingWrite)
+            .await
+            .unwrap();
+        migrate_database(pool, MigrationTrack::HoldingWrite, &migrations)
+            .await
+            .unwrap();
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn prod_property_config() -> String {
+        serde_json::json!({
+            "country": "TH", "currency": "THB", "minorUnit": 2, "timezone": "Asia/Bangkok",
+            "checkIn": "14:00", "checkOut": "12:00", "cancellationPolicy": "",
+            "chartId": "chart",
+            "accounts": {
+                "cash": "cash", "bank": "bank", "edc": "edc", "receivable": "receivable",
+                "advance": "advance", "deposit": "deposit", "revenue": "revenue",
+                "service": "service", "tax": "tax", "prepaidTax": "prepaidTax",
+                "inventory": "inventory", "consumption": "consumption",
+                "commission": "commission", "cashDifference": "cashDifference"
+            },
+            "taxBps": 700, "serviceBps": 1000, "taxInclusive": false, "advanceTax": true,
+            "preparedBy": "maker", "approvedBy": "reviewer", "revision": 1
+        })
+        .to_string()
+    }
+
+    #[cfg(feature = "existing-business")]
+    async fn prod_seed_pms(pool: &DatabasePool) {
+        sqlx::query(
+            "INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,version,created_by,updated_at) VALUES('property-9','company-9','branch-3','Hotel property-9','2026-11-04','open',$1,1,'maker',1)",
+        )
+        .bind(prod_property_config())
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at) VALUES('account-9','property-9','guest_account',$1,1,1)",
+        )
+        .bind(
+            serde_json::json!({
+                "guestId": "guest-9", "reservationId": "reservation-9", "name": "Bill account-9",
+                "partyId": "", "state": "open", "due": 0, "advance": 0,
+                "advanceTax": 0, "deposit": 0, "invoiceId": ""
+            })
+            .to_string(),
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at) VALUES('stay-9','property-9','stay',$1,1,1)",
+        )
+        .bind(serde_json::json!({ "guestAccountId": "account-9", "state": "in_house" }).to_string())
+        .execute(pool.raw())
+        .await
+        .unwrap();
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn prod_propose() -> ProposePair {
+        ProposePair {
+            id: prod_pair_id(),
+            holding_id: HoldingId::new("holding-9").unwrap(),
+            company_id: prod_company_id(),
+            initiator_company_id: prod_company_id(),
+            peer_company_id: prod_company_id(),
+            initiator_installation_id: InstallationId::new("install-a").unwrap(),
+            peer_installation_id: InstallationId::new("install-b").unwrap(),
+            peer_fingerprint: prod_peer_fingerprint(),
+            confirmed_fingerprint: prod_peer_fingerprint(),
+            agreement_ref: "agreement-9".to_owned(),
+            grant_revision: "a".repeat(64),
+            initiator_person_id: "person-initiator".to_owned(),
+            initiator_user_id: UserId::new("user-initiator").unwrap(),
+            proposed_at: 100,
+            effective_at: None,
+            expires_at: Some(9_007_199_254_740_991),
+        }
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn prod_decide() -> DecidePair {
+        DecidePair {
+            approver_person_id: "person-peer".to_owned(),
+            approver_user_id: UserId::new("user-peer").unwrap(),
+            peer_fingerprint: prod_peer_fingerprint(),
+            peer_grant_revision: "a".repeat(64),
+            expected_version: 1,
+        }
+    }
+
+    #[cfg(feature = "existing-business")]
+    async fn prod_run_propose(
+        pool: &DatabasePool,
+        input: ProposePair,
+    ) -> Result<InstallationPair, FieldSharingError> {
+        PgUnitOfWork::new(pool.clone())
+            .run::<InstallationPair, BusinessError, _>(
+                TransactionOptions::default(),
+                move |connection| {
+                    let input = input.clone();
+                    Box::pin(async move {
+                        let mut repository = PgFieldSharing::new(connection);
+                        propose_installation_pair(&mut repository, input).await
+                    })
+                },
+            )
+            .await
+    }
+
+    #[cfg(feature = "existing-business")]
+    async fn prod_run_decide(
+        pool: &DatabasePool,
+        input: DecidePair,
+    ) -> Result<InstallationPair, FieldSharingError> {
+        PgUnitOfWork::new(pool.clone())
+            .run::<InstallationPair, BusinessError, _>(
+                TransactionOptions::default(),
+                move |connection| {
+                    let input = input.clone();
+                    Box::pin(async move {
+                        let mut repository = PgFieldSharing::new(connection);
+                        decide_installation_pair(&mut repository, "pair-9", &input, 200).await
+                    })
+                },
+            )
+            .await
+    }
+
+    #[cfg(feature = "existing-business")]
+    async fn prod_seed_grant(pool: &DatabasePool) {
+        let empty = pair_app_grant_revision(&prod_pair_id(), &[]).unwrap();
+        let batch = AppGrantBatch {
+            pair_id: prod_pair_id(),
+            expected_revision: empty,
+            changes: vec![AppGrantChange::Upsert {
+                package_id: "pos".to_owned(),
+                directions: vec![PairDirection::Transact],
+                permission_ids: vec!["pos.sell".to_owned()],
+                expected_version: 0,
+            }],
+            idempotency_key: "cmd-grant-key-9001".to_owned(),
+        };
+        PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(
+                TransactionOptions::default(),
+                move |connection| {
+                    let batch = batch.clone();
+                    Box::pin(async move {
+                        let catalog = prod_catalog();
+                        let mut repository = PgFieldSharing::new(connection);
+                        apply_pair_app_grant_batch(&mut repository, &catalog, &batch, 300).await
+                    })
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    #[cfg(feature = "existing-business")]
+    async fn prod_seed_policies(pool: &DatabasePool) {
+        let policies = vec![FieldSharingPolicy {
+            pair_id: prod_pair_id(),
+            app_id: "pos".to_owned(),
+            module_id: "pos".to_owned(),
+            record_type: "room_charge".to_owned(),
+            field_id: "room_charge.amount".to_owned(),
+            sharing: SharingDisposition::Shareable,
+            purpose: "charge".to_owned(),
+            approver_person_id: "person-peer".to_owned(),
+            effective_at: 150,
+            grant_revision: "a".repeat(64),
+            version: 1,
+            field_class: Some(FieldClass::Normal),
+            fresh_until: Some(9_007_199_254_740_991),
+        }];
+        let grants = vec![FieldAccessGrant {
+            key: prod_cmd_key(),
+            access: FieldAccess {
+                disposition: FieldDisposition::Ranged { min: 0, max: 100_000 },
+                can_read: true,
+                can_write: true,
+                can_export: true,
+            },
+        }];
+        PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(
+                TransactionOptions::default(),
+                move |connection| {
+                    let policies = policies.clone();
+                    let grants = grants.clone();
+                    Box::pin(async move {
+                        let mut repository = PgFieldSharing::new(connection);
+                        repository
+                            .save_field_sharing_policies(&policies, &grants)
+                            .await
+                    })
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn prod_envelope(command_id: &str, amount: i64) -> CommandEnvelope {
+        let fields = vec![ProjectedField {
+            key: prod_cmd_key(),
+            value: amount,
+            masked: false,
+        }];
+        let target = Some(CommandTarget {
+            property_id: "property-9".to_owned(),
+            account_id: "account-9".to_owned(),
+            stay_id: "stay-9".to_owned(),
+        });
+        CommandEnvelope {
+            command_id: command_id.to_owned(),
+            pair_id: prod_pair_id(),
+            company_id: prod_company_id(),
+            package_id: "pos".to_owned(),
+            kind: "charge_to_room".to_owned(),
+            purpose: "charge".to_owned(),
+            payload_hash: command_payload_hash_targeted(
+                &prod_pair_id(),
+                "pos",
+                "charge_to_room",
+                "charge",
+                &fields,
+                target.as_ref(),
+            )
+            .unwrap(),
+            grant_revision: "a".repeat(64),
+            prepared_at: 200,
+            fields,
+            target,
+        }
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn prod_unknown_envelope(command_id: &str, amount: i64) -> CommandEnvelope {
+        let fields = vec![ProjectedField {
+            key: prod_cmd_key(),
+            value: amount,
+            masked: false,
+        }];
+        CommandEnvelope {
+            command_id: command_id.to_owned(),
+            pair_id: prod_pair_id(),
+            company_id: prod_company_id(),
+            package_id: "pos".to_owned(),
+            kind: "other_kind".to_owned(),
+            purpose: "charge".to_owned(),
+            payload_hash: crate::pair_command_transport::charge_payload_hash(
+                &prod_pair_id(),
+                "pos",
+                "other_kind",
+                "charge",
+                &fields,
+                None,
+            )
+            .unwrap(),
+            grant_revision: "a".repeat(64),
+            prepared_at: 200,
+            fields,
+            target: None,
+        }
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn prod_sender() -> crate::pair_command_transport::PairSenderIdentity {
+        crate::pair_command_transport::PairSenderIdentity {
+            installation_id: "install-a".to_owned(),
+            fingerprint: prod_peer_fingerprint(),
+            public_key: Some(prod_peer_public_key_hex()),
+        }
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn prod_local() -> crate::pair_command_transport::PairInstallationIdentity {
+        crate::pair_command_transport::PairInstallationIdentity {
+            installation_id: "install-b".to_owned(),
+            fingerprint: prod_peer_fingerprint(),
+            public_key: prod_peer_public_key_hex(),
+        }
+    }
+
+    #[cfg(feature = "existing-business")]
+    async fn prod_due(pool: &DatabasePool) -> i64 {
+        sqlx::query_scalar::<_, String>(
+            "SELECT data_json::jsonb->>'due' FROM pms_records WHERE id='account-9'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+        .parse()
+        .unwrap()
+    }
+
+    #[cfg(feature = "existing-business")]
+    async fn prod_entries(pool: &DatabasePool, source_key: &str) -> i64 {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM pms_records WHERE kind='entry' AND data_json::jsonb->>'sourceKey'=$1",
+        )
+        .bind(source_key)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+    }
+
+    #[cfg(feature = "existing-business")]
+    async fn prod_sources(pool: &DatabasePool, source_key: &str) -> i64 {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pms_sources WHERE source_key=$1")
+            .bind(source_key)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap()
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[tokio::test]
+    async fn pair_pms_production_wiring_confirms_charge_once_replays_and_denies() {
+        let document = format!("[{}]", pms_owner_document("company-9"));
+        let pilot = pair_pms_pilot_enabled_from_var(Ok("true".to_owned()));
+        assert!(pilot);
+        let owners = pair_pms_owner_from_var(Ok(document.clone())).unwrap();
+        assert_eq!(
+            pair_pms_owner_from_config(owners, pilot, &BTreeMap::new()).err(),
+            Some(PAIR_PEER_CONFIGURATION_INVALID)
+        );
+        super::prod_fixture::with_database(4, move |pool| async move {
+            prod_migrate(&pool).await;
+            prod_seed_pms(&pool).await;
+            prod_run_propose(&pool, prod_propose()).await.unwrap();
+            prod_run_decide(&pool, prod_decide()).await.unwrap();
+            prod_seed_grant(&pool).await;
+            prod_seed_policies(&pool).await;
+            let owners = pair_pms_owner_from_var(Ok(document)).unwrap();
+            let company_pools = BTreeMap::from([(prod_company_id(), pool.clone())]);
+            let owner =
+                pair_pms_owner_from_config(owners, pilot, &company_pools).unwrap();
+            let backend = Arc::new(
+                crate::pair_command_transport::PairCommandBackend::try_new(
+                    vec![("holding-9".to_owned(), pool.clone())],
+                    owner,
+                    Some(prod_local()),
+                    BTreeMap::new(),
+                )
+                .unwrap(),
+            );
+            let sender = prod_sender();
+            let command = prod_envelope("pair-prod-charge-9001", 1500);
+            let receipt = backend
+                .execute("pair-9", &sender, &command, 300)
+                .await
+                .unwrap();
+            assert_eq!(receipt.outcome, ReceiptOutcome::Confirmed);
+            assert_eq!(receipt.reason, None);
+            assert_eq!(receipt.kind, "charge_to_room");
+            assert_eq!(prod_due(&pool).await, 1500);
+            assert_eq!(prod_entries(&pool, "pair-prod-charge-9001").await, 1);
+            assert_eq!(prod_sources(&pool, "pair-prod-charge-9001").await, 1);
+            let replayed = backend
+                .execute("pair-9", &sender, &command, 400)
+                .await
+                .unwrap();
+            assert_eq!(replayed, receipt);
+            assert_eq!(prod_due(&pool).await, 1500);
+            assert_eq!(prod_entries(&pool, "pair-prod-charge-9001").await, 1);
+            assert_eq!(prod_sources(&pool, "pair-prod-charge-9001").await, 1);
+            let changed = prod_envelope("pair-prod-charge-9001", 2000);
+            let conflicted = backend
+                .execute("pair-9", &sender, &changed, 410)
+                .await
+                .unwrap();
+            assert_eq!(conflicted.outcome, ReceiptOutcome::Conflicted);
+            assert_eq!(
+                conflicted.reason.as_deref(),
+                Some("PAIR_COMMAND_CONFLICTED")
+            );
+            assert_eq!(prod_due(&pool).await, 1500);
+            assert_eq!(prod_entries(&pool, "pair-prod-charge-9001").await, 1);
+            let unknown = prod_unknown_envelope("pair-prod-charge-9002", 1500);
+            let denied = backend
+                .execute("pair-9", &sender, &unknown, 420)
+                .await
+                .unwrap();
+            assert_eq!(denied.outcome, ReceiptOutcome::Denied);
+            assert_eq!(denied.kind, "other_kind");
+            assert_eq!(prod_due(&pool).await, 1500);
+            assert_eq!(prod_entries(&pool, "pair-prod-charge-9002").await, 0);
+            assert_eq!(prod_sources(&pool, "pair-prod-charge-9002").await, 0);
+        })
+        .await;
     }
 }
 
