@@ -10,8 +10,10 @@ use erpx_platform_runtime_server::public::postgres::{
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
-use sqlx::postgres::{PgArguments, PgConnection};
-use sqlx::{Arguments, Column, Connection, Row, TypeInfo};
+use sqlx::encode::{Encode, IsNull};
+use sqlx::error::BoxDynError;
+use sqlx::postgres::{PgArgumentBuffer, PgArguments, PgConnection, PgTypeInfo};
+use sqlx::{Arguments, Column, Connection, Postgres, Row, Type, TypeInfo};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -174,13 +176,33 @@ pub fn pg_sql(sql: &str) -> String {
     out
 }
 
+struct Null;
+
+impl Encode<'_, Postgres> for Null {
+    fn encode_by_ref(&self, _buf: &mut PgArgumentBuffer) -> Result<IsNull, BoxDynError> {
+        Ok(IsNull::Yes)
+    }
+
+    fn size_hint(&self) -> usize {
+        0
+    }
+}
+
+impl Type<Postgres> for Null {
+    fn type_info() -> PgTypeInfo {
+        PgTypeInfo::with_oid(sqlx::postgres::types::Oid(0))
+    }
+
+    fn compatible(_ty: &PgTypeInfo) -> bool {
+        true
+    }
+}
+
 pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
     let mut arguments = PgArguments::default();
     for value in values {
         match value {
-            Value::Null => arguments
-                .add(Option::<String>::None)
-                .map_err(|_| invalid())?,
+            Value::Null => arguments.add(Null).map_err(|_| invalid())?,
             Value::Bool(flag) => arguments.add(*flag).map_err(|_| invalid())?,
             Value::Number(number) => {
                 if let Some(int) = number.as_i64() {
