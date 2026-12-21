@@ -588,6 +588,7 @@ fn row_of(row: &Value) -> Option<IdRow> {
 fn customer_of(row: &Value) -> Option<IdCustomer> {
     let address = match row.get("address_json") {
         Some(Value::Null) | None => None,
+        Some(Value::Object(object)) if object.is_empty() => None,
         Some(raw) => Some(address_of(raw)?),
     };
     let customer = IdCustomer {
@@ -2098,6 +2099,40 @@ mod tests {
     }
 
     #[test]
+    fn workspace_parse_empty_address_customers() {
+        let data = serde_json::json!({
+            "rows": [],
+            "customers": [
+                {
+                    "id": "c1",
+                    "name": "Acme",
+                    "code": "ACM-1",
+                    "tax_registration": null,
+                    "phone": null,
+                    "address_json": {},
+                    "version": 5,
+                },
+                {
+                    "id": "c2",
+                    "name": "Northstar",
+                    "code": "NOR-2",
+                    "tax_registration": "010555",
+                    "phone": null,
+                    "address_json": {},
+                    "version": 1,
+                },
+            ],
+            "canCreate": true,
+        });
+        let workspace = id_workspace_of(&data).expect("workspace");
+        assert!(workspace.rows.is_empty());
+        assert!(workspace.can_create);
+        assert_eq!(workspace.customers.len(), 2);
+        assert_eq!(workspace.customers[0].address, None);
+        assert_eq!(workspace.customers[1].address, None);
+    }
+
+    #[test]
     fn workspace_parse_failclosed() {
         let mut dup = workspace_data(row_json("pending", true, false, 1));
         dup["rows"] = serde_json::json!([row_json("pending", true, false, 1), row_json("pending", true, false, 1)]);
@@ -2119,6 +2154,9 @@ mod tests {
         let mut bad_customer = workspace_data(row_json("pending", true, false, 1));
         bad_customer["customers"][0]["version"] = serde_json::json!(0);
         assert_eq!(id_workspace_of(&bad_customer), Err(bad_id()));
+        let mut partial_address = workspace_data(row_json("pending", true, false, 1));
+        partial_address["customers"][0]["address_json"] = serde_json::json!({"line1": "1 River Rd"});
+        assert_eq!(id_workspace_of(&partial_address), Err(bad_id()));
     }
 
     fn event_json(version: i64, action: &str) -> Value {
