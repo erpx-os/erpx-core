@@ -104,8 +104,17 @@ async fn record(
     .unwrap();
 }
 
-async fn seed(pool: &DatabasePool) {
+async fn seed(pool: &DatabasePool, party: bool) {
     migrate(pool).await;
+    if party {
+        sqlx::query(
+            "INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,created_at,updated_at) \
+             VALUES('party-1','company','customer','party-1','Party One','THB','active',1,1)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+    }
     property(pool, "property-1", "company", "north", "Riverside").await;
     property(pool, "property-2", "company", "south", "South Hotel").await;
     property(pool, "property-x", "other", "other", "Foreign Hotel").await;
@@ -342,7 +351,7 @@ async fn json_value(
 #[tokio::test]
 async fn create_change_cancel_persist_receipt_audit_outbox_and_replay() {
     fixture::with_database(2, |holding| async move {
-        seed(&holding).await;
+        seed(&holding, true).await;
         let key = CommandKey::new("reservation-create-0001").unwrap();
         let mut create_command = create_with_guest(1);
         if let PmsReservationCommandInput::Create(input) = &mut create_command.input {
@@ -567,7 +576,7 @@ async fn create_change_cancel_persist_receipt_audit_outbox_and_replay() {
 #[tokio::test]
 async fn create_rejects_scope_versions_overlap_and_bounded_reads() {
     fixture::with_database(2, |holding| async move {
-        seed(&holding).await;
+        seed(&holding, true).await;
         let key = CommandKey::new("reservation-guard-0001").unwrap();
 
         let mut tx = serializable(&holding).await;
@@ -709,7 +718,7 @@ async fn create_rejects_scope_versions_overlap_and_bounded_reads() {
 #[tokio::test]
 async fn split_create_uses_supplied_party_without_finance_parties_and_denies_missing_scope() {
     fixture::with_database(2, |holding| async move {
-        seed(&holding).await;
+        seed(&holding, false).await;
         let party_count: i64 =
             sqlx::query_scalar("SELECT count(*) FROM finance_parties WHERE id='party-1'")
                 .fetch_one(holding.raw())
@@ -819,7 +828,7 @@ async fn split_create_uses_supplied_party_without_finance_parties_and_denies_mis
 #[tokio::test]
 async fn change_and_cancel_fail_closed_on_finance_and_provider_paths() {
     fixture::with_database(2, |holding| async move {
-        seed(&holding).await;
+        seed(&holding, true).await;
         let key = CommandKey::new("reservation-create-0002").unwrap();
         let mut tx = serializable(&holding).await;
         lock_reservation_sources(&mut tx).await.unwrap();
