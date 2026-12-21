@@ -74,10 +74,59 @@ def members(meta):
     return list(pkgs)
 
 
-def scan(meta):
+def check(meta):
+    if not isinstance(meta, dict):
+        raise ValueError("metadata must be an object")
     root = meta.get("workspace_root")
-    if not root:
+    if not isinstance(root, str) or not root:
         raise ValueError("metadata has no workspace_root")
+    pkgs = meta.get("packages")
+    if not isinstance(pkgs, list) or not pkgs:
+        raise ValueError("metadata packages must be a non-empty list")
+    seen = set()
+    for pkg in pkgs:
+        if not isinstance(pkg, dict):
+            raise ValueError("metadata package must be an object")
+        for field in ("id", "name", "manifest_path"):
+            if not isinstance(pkg.get(field), str) or not pkg.get(field):
+                raise ValueError(f"metadata package {field} must be a non-empty string")
+        if pkg["id"] in seen:
+            raise ValueError(f"metadata duplicate package id {pkg['id']}")
+        seen.add(pkg["id"])
+        deps = pkg.get("dependencies")
+        if deps is not None:
+            if not isinstance(deps, list):
+                raise ValueError("metadata package dependencies must be a list")
+            for dep in deps:
+                if not isinstance(dep, dict) or not isinstance(dep.get("name"), str) or not dep.get("name"):
+                    raise ValueError("metadata dependency name must be a non-empty string")
+                for field in ("path", "kind", "rename", "target", "source"):
+                    if dep.get(field) is not None and not isinstance(dep.get(field), str):
+                        raise ValueError(f"metadata dependency {field} must be a string")
+    ids = meta.get("workspace_members")
+    if ids is not None:
+        if not isinstance(ids, list) or any(not isinstance(i, str) or not i for i in ids):
+            raise ValueError("metadata workspace_members must be a list of strings")
+        if len(set(ids)) != len(ids):
+            raise ValueError("metadata duplicate workspace member id")
+        unknown = sorted(set(ids) - seen)
+        if unknown:
+            raise ValueError(f"metadata workspace member unknown package id {unknown[0]}")
+    names = set()
+    dirs = set()
+    for pkg in members(meta):
+        if pkg["name"] in names:
+            raise ValueError(f"metadata duplicate workspace package name {pkg['name']}")
+        names.add(pkg["name"])
+        crate_dir = os.path.realpath(Path(pkg["manifest_path"]).parent)
+        if crate_dir in dirs:
+            raise ValueError(f"metadata duplicate workspace package directory {crate_dir}")
+        dirs.add(crate_dir)
+
+
+def scan(meta):
+    check(meta)
+    root = meta.get("workspace_root")
     pkgs = members(meta)
     by_dir = {}
     by_name = {}
@@ -428,21 +477,35 @@ def inventory(meta):
                 "test_doubles": test_doubles.get(trait, []),
             }
         )
+    trait_groups = {}
+    for item in definitions:
+        trait_groups.setdefault((item["trait"], item["crate"]), []).append(item)
     duplicate_traits = [
         {
-            "trait": port["trait"],
+            "trait": trait,
+            "crate": crate,
             "definitions": [
                 {"file": item["file"], "line": item["line"], "crate": item["crate"]}
-                for item in port["definitions"]
+                for item in sorted(items, key=lambda x: (x["file"], x["line"]))
             ],
         }
-        for port in ports
-        if len(port["definitions"]) > 1
+        for (trait, crate), items in sorted(trait_groups.items())
+        if len(items) > 1
     ]
+    adapter_groups = {}
+    for port in ports:
+        for item in port["production_adapters"]:
+            key = (port["trait"], item["crate"], item["type"])
+            adapter_groups.setdefault(key, []).append(item)
     duplicate_adapters = [
-        {"trait": port["trait"], "adapters": port["production_adapters"]}
-        for port in ports
-        if len({(item["type"], item["file"]) for item in port["production_adapters"]}) > 1
+        {
+            "trait": trait,
+            "crate": crate,
+            "type": typ,
+            "adapters": sorted(items, key=lambda x: (x["file"], x["line"])),
+        }
+        for (trait, crate, typ), items in sorted(adapter_groups.items())
+        if len(items) > 1
     ]
     gaps.sort(
         key=lambda item: (
@@ -498,7 +561,19 @@ def main(argv=None):
     try:
         meta = load(root, args.metadata)
         if args.inventory:
-            print(json.dumps(inventory(meta), indent=2, sort_keys=True))
+            inv = inventory(meta)
+            print(json.dumps(inv, indent=2, sort_keys=True))
+            traits = inv["duplicates"]["trait_definitions"]
+            adapters = inv["duplicates"]["production_adapters"]
+            if inv["gaps"] or traits or adapters or inv["violations"]:
+                print(
+                    f"rust_product_boundaries: inventory failed: {len(inv['gaps'])} gap(s), "
+                    f"{len(traits)} duplicate trait definition(s), "
+                    f"{len(adapters)} duplicate production adapter(s), "
+                    f"{len(inv['violations'])} violation(s)",
+                    file=sys.stderr,
+                )
+                return 1
             return 0
         found, pkg_count, prod_count = scan(meta)
     except Exception as error:
