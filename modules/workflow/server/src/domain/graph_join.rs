@@ -812,4 +812,75 @@ mod tests {
         let matched = state(&["a", "b"], vec![receipt("a", "k1")], 1, JoinStatus::Pending);
         assert_eq!(matched.resume().unwrap(), matched);
     }
+
+    #[test]
+    fn persisted_json_matches_1138_trigger_keys_and_denies_foreign_identities() {
+        let partial = apply(&forked(), &[("b", "k2")]);
+        let value = serde_json::to_value(&partial).unwrap();
+        let top: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
+        let mut sorted_top = top.clone();
+        sorted_top.sort_unstable();
+        assert_eq!(
+            sorted_top,
+            ["expected", "receipts", "revision", "scope", "status", "version"]
+        );
+        assert_eq!(value["version"], serde_json::json!(1));
+        assert_eq!(value["status"], serde_json::json!("pending"));
+        assert_eq!(value["revision"], serde_json::json!(1));
+        let scope_value = value["scope"].as_object().unwrap();
+        let mut scope_keys: Vec<&str> = scope_value.keys().map(String::as_str).collect();
+        scope_keys.sort_unstable();
+        assert_eq!(scope_keys, ["iteration", "nodeId", "runId", "tenantId"]);
+        assert_eq!(value["scope"]["tenantId"], serde_json::json!("tenant-1"));
+        assert_eq!(value["scope"]["runId"], serde_json::json!("run-1"));
+        assert_eq!(value["scope"]["nodeId"], serde_json::json!("join-1"));
+        assert_eq!(value["scope"]["iteration"], serde_json::json!(0));
+        assert_eq!(value["expected"], serde_json::json!(["a", "b", "c"]));
+        assert_eq!(
+            value["receipts"],
+            serde_json::json!([{"branch": "b", "key": "k2"}])
+        );
+        let receipt_keys: Vec<&str> = value["receipts"][0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let mut sorted_receipt_keys = receipt_keys;
+        sorted_receipt_keys.sort_unstable();
+        assert_eq!(sorted_receipt_keys, ["branch", "key"]);
+        assert_eq!(partial.expected(), ["a", "b", "c"]);
+        assert!(partial.branch_received("b"));
+        assert!(!partial.branch_received("a"));
+        assert_eq!(partial.pending_branches(), ["a", "c"]);
+        let persisted = r#"{"version":1,"scope":{"tenantId":"tenant-1","runId":"run-1","nodeId":"join-1","iteration":0},"expected":["a","b","c"],"receipts":[{"branch":"b","key":"k2"}],"revision":1,"status":"pending"}"#;
+        assert_eq!(JoinState::parse(persisted).unwrap(), partial);
+        for drifted in [
+            r#"{"version":1,"scope":{"tenant_id":"tenant-1","runId":"run-1","nodeId":"join-1","iteration":0},"expected":["a","b","c"],"receipts":[{"branch":"b","key":"k2"}],"revision":1,"status":"pending"}"#,
+            r#"{"version":1,"scope":{"tenantId":"tenant-1","runId":"run-1","nodeId":"join-1"},"expected":["a","b","c"],"receipts":[{"branch":"b","key":"k2"}],"revision":1,"status":"pending"}"#,
+            r#"{"version":1,"scope":{"tenantId":"tenant-1","runId":"run-1","nodeId":"join-1","iteration":0},"expected":["a","b","c"],"receipts":[{"branch":"b","key":"k2"}],"revision":1,"Status":"pending"}"#,
+            r#"{"version":1,"scope":{"tenantId":"tenant-1","runId":"run-1","nodeId":"join-1","iteration":0},"expected":["a","b","c"],"receipts":[{"branch":"b","key":"k2","extra":1}],"revision":1,"status":"pending"}"#,
+            r#"{"version":1,"scope":{"tenantId":"tenant-1","runId":"run-1","nodeId":"join-1","iteration":0},"expected":["a","b","c"],"receipts":[{"branch":"ghost","key":"k9"}],"revision":1,"status":"pending"}"#,
+        ] {
+            assert_eq!(code(JoinState::parse(drifted)), "GRAPH_JOIN_STATE_INVALID", "{drifted}");
+        }
+        let before = partial.clone();
+        for foreign in [
+            JoinScope::new("tenant-2", "run-1", "join-1", 0).unwrap(),
+            JoinScope::new("tenant-1", "run-2", "join-1", 0).unwrap(),
+            JoinScope::new("tenant-1", "run-1", "join-2", 0).unwrap(),
+            JoinScope::new("tenant-1", "run-1", "join-1", 1).unwrap(),
+        ] {
+            assert_eq!(
+                code(partial.receive(1, &foreign, "a", "k1")),
+                "GRAPH_JOIN_SCOPE_MISMATCH"
+            );
+        }
+        assert_eq!(code(partial.receive(1, &scope(), "ghost", "k9")), "GRAPH_JOIN_BRANCH_UNKNOWN");
+        assert_eq!(partial, before);
+        assert_eq!(partial.revision(), 1);
+        assert_eq!(partial.receipts().len(), 1);
+        assert_eq!(partial.receipts()[0].branch(), "b");
+        assert_eq!(partial.receipts()[0].key(), "k2");
+    }
 }

@@ -6,8 +6,10 @@ use erpx_platform_runtime_server::public::postgres::{
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use erpx_workflow_server::public::graph::GraphDocument;
 use erpx_workflow_server::public::graph_join::{
-    GraphJoin, GraphJoinFork, GraphJoinReceive, GraphJoinScope, PgGraphJoinStore,
+    GraphBranchStep, GraphBranchStepAppend, GraphJoin, GraphJoinFork, GraphJoinReceive,
+    GraphJoinScope, PgGraphJoinStore,
 };
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, PgPool};
 use std::path::Path;
@@ -18,7 +20,7 @@ type Error = PgTransactionError<BusinessError>;
 const OWNER: &str = "owner-1-token-0001";
 const OTHER: &str = "owner-2-token-0002";
 const LEASE_SPAN: i64 = 600_000;
-const VALID_GRAPH_DOC: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"join-1\",\"kind\":\"task\"},{\"id\":\"join-2\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"join-1\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"join-1\",\"to\":\"join-2\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"join-2\",\"to\":\"e\",\"kind\":\"next\"}]}";
+const VALID_GRAPH_DOC: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"p\",\"kind\":\"split\",\"config\":{\"join\":\"join-1\"}},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"c\",\"kind\":\"task\"},{\"id\":\"join-1\",\"kind\":\"join\"},{\"id\":\"join-2\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"p\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"p\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"p\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e4\",\"from\":\"p\",\"to\":\"c\",\"kind\":\"next\"},{\"id\":\"e5\",\"from\":\"a\",\"to\":\"join-1\",\"kind\":\"next\"},{\"id\":\"e6\",\"from\":\"b\",\"to\":\"join-1\",\"kind\":\"next\"},{\"id\":\"e7\",\"from\":\"c\",\"to\":\"join-1\",\"kind\":\"next\"},{\"id\":\"e8\",\"from\":\"join-1\",\"to\":\"join-2\",\"kind\":\"next\"},{\"id\":\"e9\",\"from\":\"join-2\",\"to\":\"e\",\"kind\":\"next\"}]}";
 
 fn hash_token(token: &str) -> String {
     Sha256::digest(token.as_bytes())
@@ -239,6 +241,53 @@ async fn load_join(pool: &DatabasePool, scope: &GraphJoinScope) -> Option<GraphJ
     join
 }
 
+async fn load_attempt(
+    pool: &DatabasePool,
+    scope: &GraphJoinScope,
+) -> Result<Option<GraphJoin>, Error> {
+    let mut connection = pool.raw().acquire().await.unwrap();
+    let mut tx = connection.begin().await.unwrap();
+    let store = PgGraphJoinStore::new();
+    let result = store.load(&mut *tx, scope).await;
+    match result {
+        Ok(join) => {
+            tx.rollback().await.unwrap();
+            Ok(join)
+        }
+        Err(error) => {
+            tx.rollback().await.unwrap();
+            Err(error)
+        }
+    }
+}
+
+async fn persist_state(pool: &DatabasePool, run_key: &str, state: &str) {
+    let updated = sqlx::query(
+        "UPDATE workflow_graph_joins \
+         SET state=$1::jsonb,revision=revision+1,version=version+1,updated_at=updated_at+1 \
+         WHERE company_id='company-1' AND product='finance' AND workflow='approve' \
+         AND run_key=$2 AND node_id='join-1' AND iteration=0",
+    )
+    .bind(state)
+    .bind(run_key)
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    assert_eq!(updated.rows_affected(), 1);
+}
+
+async fn join_snapshot(pool: &DatabasePool, run_key: &str) -> (String, i64, i64, String) {
+    sqlx::query_as::<_, (String, i64, i64, String)>(
+        "SELECT state::text,revision,version,status FROM workflow_graph_joins \
+         WHERE company_id='company-1' AND product='finance' AND workflow='approve' \
+         AND run_key=$1 AND node_id='join-1' AND iteration=0",
+    )
+    .bind(run_key)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
 async fn complete_run(pool: &DatabasePool, company_id: &str, run_key: &str) {
     sqlx::query(
         "UPDATE workflow_graph_runs SET status='completed',updated_at=300 \
@@ -251,6 +300,55 @@ async fn complete_run(pool: &DatabasePool, company_id: &str, run_key: &str) {
     .unwrap();
 }
 
+async fn seed_direct_steps(pool: &DatabasePool, scope: &GraphJoinScope, branches: &[&str], now: i64) {
+    for branch in branches {
+        let key = format!("seed-{}", *branch);
+        let (step, outcome) = append_attempt(
+            pool,
+            scope,
+            OWNER,
+            branch,
+            0,
+            &key,
+            branch,
+            Some(scope.node_id.as_str()),
+            &serde_json::json!({"ok": branch}),
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, GraphBranchStepAppend::Appended);
+        assert_eq!(step.branch_id, *branch);
+        assert_eq!(step.next_node.as_deref(), Some(scope.node_id.as_str()));
+    }
+}
+
+async fn seed_parallel_steps(pool: &DatabasePool, scope: &GraphJoinScope, now: i64) {
+    for (branch, seq, key, node, next) in [
+        ("a", 0, "seed-a1", "a", Some("a2")),
+        ("a", 1, "seed-a2", "a2", Some("j")),
+        ("b", 0, "seed-b1", "b", Some("j")),
+    ] {
+        let (step, outcome) = append_attempt(
+            pool,
+            scope,
+            OWNER,
+            branch,
+            seq,
+            key,
+            node,
+            next,
+            &serde_json::json!({"ok": key}),
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, GraphBranchStepAppend::Appended);
+        assert_eq!(step.seq, seq + 1);
+        assert_eq!(step.node_id, node);
+    }
+}
+
 async fn seed_forked(pool: &DatabasePool, run_key: &str) -> GraphJoinScope {
     migrate(pool).await;
     seed_run(pool, "company-1", run_key).await;
@@ -260,6 +358,7 @@ async fn seed_forked(pool: &DatabasePool, run_key: &str) -> GraphJoinScope {
         .unwrap();
     assert_eq!(outcome, GraphJoinFork::Forked);
     assert_eq!(join.revision, 0);
+    seed_direct_steps(pool, &scope, &["a", "b", "c"], 201).await;
     scope
 }
 
@@ -1012,6 +1111,8 @@ async fn isolation_between_scopes() {
             assert_eq!(outcome, GraphJoinFork::Forked);
             assert_eq!(join.revision, 0);
         }
+        seed_direct_steps(&pool, &scope_a, &["a"], 211).await;
+        seed_direct_steps(&pool, &scope_b, &["a"], 212).await;
         let (joined, outcome) = receive_attempt(&pool, &scope_a, OWNER, 0, "a", "k1", 220)
             .await
             .unwrap();
@@ -1164,6 +1265,7 @@ async fn terminal_run_rejects_exact_replay() {
             .unwrap();
         assert_eq!(outcome, GraphJoinFork::Forked);
         assert_eq!(forked.revision, 0);
+        seed_direct_steps(&pool, &joined_scope, &["a", "b", "c"], 201).await;
         receive_attempt(&pool, &joined_scope, OWNER, 0, "a", "k1", 210)
             .await
             .unwrap();
@@ -1246,6 +1348,9 @@ async fn same_key_receipts_isolated_across_workflow_and_product() {
             assert_eq!(join.product, scope.product);
             assert_eq!(join.workflow, scope.workflow);
         }
+        seed_direct_steps(&pool, &approve, &["a", "b"], 221).await;
+        seed_direct_steps(&pool, &pay, &["a", "b"], 222).await;
+        seed_direct_steps(&pool, &billing, &["a", "b"], 223).await;
         let (_, outcome) = receive_attempt(&pool, &approve, OWNER, 0, "a", "k1", 230)
             .await
             .unwrap();
@@ -1648,6 +1753,1303 @@ async fn stale_and_foreign_fork_denied_on_create_and_replay() {
         assert_eq!(outcome, GraphJoinFork::Forked);
         assert_eq!(graph_join_count(&pool, "company-1").await, 2);
         assert_eq!(graph_join_count(&pool, "company-2").await, 0);
+    })
+    .await;
+}
+
+const PARALLEL_GRAPH_DOC: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"p\",\"kind\":\"split\",\"config\":{\"join\":\"j\"}},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"a2\",\"kind\":\"task\"},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"j\",\"kind\":\"join\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"p\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"p\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"p\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e4\",\"from\":\"a\",\"to\":\"a2\",\"kind\":\"next\"},{\"id\":\"e5\",\"from\":\"a2\",\"to\":\"j\",\"kind\":\"next\"},{\"id\":\"e6\",\"from\":\"b\",\"to\":\"j\",\"kind\":\"next\"},{\"id\":\"e7\",\"from\":\"j\",\"to\":\"e\",\"kind\":\"next\"}]}";
+
+#[tokio::test]
+async fn split_revision_parallel_two_branches_one_release_after_restart() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let document = GraphDocument::parse(PARALLEL_GRAPH_DOC).unwrap();
+        let canonical = document.encode().unwrap();
+        assert_eq!(GraphDocument::parse(&canonical).unwrap(), document);
+        assert!(canonical.contains("\"kind\":\"split\""));
+        assert!(canonical.contains("\"kind\":\"join\""));
+        assert_eq!(document.join_target("p"), Some("j"));
+        sqlx::query(
+            "INSERT INTO workflow_graph_revisions(company_id,product,workflow,version,schema_version,graph_doc,created_by,created_at) \
+             VALUES('company-1','finance','approve',1,1,$1::jsonb,'tester',100)",
+        )
+        .bind(&canonical)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let stored: String = sqlx::query_scalar(
+            "SELECT graph_doc::text FROM workflow_graph_revisions \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND version=1",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(GraphDocument::parse(&stored).unwrap(), document);
+        let lease_until = db_now(&pool).await + LEASE_SPAN;
+        sqlx::query(
+            "INSERT INTO workflow_graph_runs(company_id,product,workflow,run_key,version,status,lease_fence,lease_token,lease_until,created_at,updated_at) \
+             VALUES('company-1','finance','approve','run-split',1,'running',1,$1,$2,100,100)",
+        )
+        .bind(hash_token(OWNER))
+        .bind(lease_until)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let scope = join_scope("company-1", "run-split", "j", 0);
+        let (forked, outcome) = fork_attempt(&pool, &scope, OWNER, &["b", "a"], 200)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphJoinFork::Forked);
+        assert_eq!(forked.state.expected(), ["a", "b"]);
+        assert_eq!(forked.revision, 0);
+        let error = business(
+            fork_attempt(&pool, &scope, OTHER, &["a", "b"], 205)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_JOIN_LEASE_STALE");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let error = business(
+            receive_attempt(&pool, &scope, OTHER, 0, "a", "k-a", 206)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_JOIN_LEASE_STALE");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(load_join(&pool, &scope).await.unwrap(), forked);
+        seed_parallel_steps(&pool, &scope, 207).await;
+        let mut releases = 0;
+        let (first, outcome) = receive_attempt(&pool, &scope, OWNER, 0, "a", "k-a", 210)
+            .await
+            .unwrap();
+        if outcome == GraphJoinReceive::Joined {
+            releases += 1;
+        }
+        assert_eq!(outcome, GraphJoinReceive::Recorded);
+        assert_eq!(first.revision, 1);
+        assert_eq!(first.state.pending_branches(), ["b"]);
+        let restarted = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphJoinStore::new();
+            let join = store.load(&mut *tx, &scope).await.unwrap().unwrap();
+            tx.rollback().await.unwrap();
+            join
+        };
+        assert_eq!(restarted, first);
+        let (joined, outcome) = receive_attempt(&pool, &scope, OWNER, 1, "b", "k-b", 220)
+            .await
+            .unwrap();
+        if outcome == GraphJoinReceive::Joined {
+            releases += 1;
+        }
+        assert_eq!(outcome, GraphJoinReceive::Joined);
+        assert!(joined.state.is_joined());
+        assert_eq!(joined.joined_at, Some(220));
+        let row_before = graph_join_row(&pool, "company-1", "run-split", "j", 0).await;
+        for (expected, branch, key) in [(1u64, "b", "k-b"), (0, "a", "k-a")] {
+            let (replayed, outcome) =
+                receive_attempt(&pool, &scope, OWNER, expected, branch, key, 230)
+                    .await
+                    .unwrap();
+            if outcome == GraphJoinReceive::Joined {
+                releases += 1;
+            }
+            assert_eq!(outcome, GraphJoinReceive::Replayed);
+            assert_eq!(replayed, joined);
+        }
+        assert_eq!(releases, 1);
+        assert_eq!(
+            graph_join_row(&pool, "company-1", "run-split", "j", 0).await,
+            row_before
+        );
+        assert_eq!(
+            row_before,
+            Some(GraphJoinRow {
+                status: "joined".to_owned(),
+                revision: 2,
+                version: 3,
+                joined_at: Some(220),
+                updated_at: 220,
+                receipts: 2,
+            })
+        );
+        assert_eq!(graph_join_count(&pool, "company-1").await, 1);
+    })
+    .await;
+}
+
+const DIRECT_GRAPH_DOC: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"p\",\"kind\":\"split\",\"config\":{\"join\":\"j\"}},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"b\",\"kind\":\"task\"},{\"id\":\"j\",\"kind\":\"join\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"p\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"p\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"p\",\"to\":\"b\",\"kind\":\"next\"},{\"id\":\"e4\",\"from\":\"a\",\"to\":\"j\",\"kind\":\"next\"},{\"id\":\"e5\",\"from\":\"b\",\"to\":\"j\",\"kind\":\"next\"},{\"id\":\"e6\",\"from\":\"j\",\"to\":\"e\",\"kind\":\"next\"}]}";
+
+#[tokio::test]
+async fn direct_two_branch_one_step_releases_once_after_restart() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let document = GraphDocument::parse(DIRECT_GRAPH_DOC).unwrap();
+        let canonical = document.encode().unwrap();
+        assert_eq!(GraphDocument::parse(&canonical).unwrap(), document);
+        assert!(canonical.contains("\"kind\":\"split\""));
+        assert!(canonical.contains("\"kind\":\"join\""));
+        assert_eq!(document.join_target("p"), Some("j"));
+        sqlx::query(
+            "INSERT INTO workflow_graph_revisions(company_id,product,workflow,version,schema_version,graph_doc,created_by,created_at) \
+             VALUES('company-1','finance','approve',1,1,$1::jsonb,'tester',100)",
+        )
+        .bind(&canonical)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let stored: String = sqlx::query_scalar(
+            "SELECT graph_doc::text FROM workflow_graph_revisions \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND version=1",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(GraphDocument::parse(&stored).unwrap(), document);
+        let lease_until = db_now(&pool).await + LEASE_SPAN;
+        sqlx::query(
+            "INSERT INTO workflow_graph_runs(company_id,product,workflow,run_key,version,status,lease_fence,lease_token,lease_until,created_at,updated_at) \
+             VALUES('company-1','finance','approve','run-direct',1,'running',1,$1,$2,100,100)",
+        )
+        .bind(hash_token(OWNER))
+        .bind(lease_until)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let scope = join_scope("company-1", "run-direct", "j", 0);
+        let (forked, outcome) = fork_attempt(&pool, &scope, OWNER, &["b", "a"], 200)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphJoinFork::Forked);
+        assert_eq!(forked.state.expected(), ["a", "b"]);
+        assert_eq!(forked.revision, 0);
+        let error = business(
+            fork_attempt(&pool, &scope, OTHER, &["a", "b"], 205)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_JOIN_LEASE_STALE");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let error = business(
+            receive_attempt(&pool, &scope, OTHER, 0, "a", "k-a", 206)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_JOIN_LEASE_STALE");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(load_join(&pool, &scope).await.unwrap(), forked);
+        seed_direct_steps(&pool, &scope, &["a", "b"], 207).await;
+        let mut releases = 0;
+        let (first, outcome) = receive_attempt(&pool, &scope, OWNER, 0, "a", "k-a", 210)
+            .await
+            .unwrap();
+        if outcome == GraphJoinReceive::Joined {
+            releases += 1;
+        }
+        assert_eq!(outcome, GraphJoinReceive::Recorded);
+        assert_eq!(first.revision, 1);
+        assert_eq!(first.state.pending_branches(), ["b"]);
+        let restarted = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphJoinStore::new();
+            let join = store.load(&mut *tx, &scope).await.unwrap().unwrap();
+            tx.rollback().await.unwrap();
+            join
+        };
+        assert_eq!(restarted, first);
+        let (joined, outcome) = receive_attempt(&pool, &scope, OWNER, 1, "b", "k-b", 220)
+            .await
+            .unwrap();
+        if outcome == GraphJoinReceive::Joined {
+            releases += 1;
+        }
+        assert_eq!(outcome, GraphJoinReceive::Joined);
+        assert!(joined.state.is_joined());
+        assert_eq!(joined.joined_at, Some(220));
+        let row_before = graph_join_row(&pool, "company-1", "run-direct", "j", 0).await;
+        for (expected, branch, key) in [(1u64, "b", "k-b"), (0, "a", "k-a")] {
+            let (replayed, outcome) =
+                receive_attempt(&pool, &scope, OWNER, expected, branch, key, 230)
+                    .await
+                    .unwrap();
+            if outcome == GraphJoinReceive::Joined {
+                releases += 1;
+            }
+            assert_eq!(outcome, GraphJoinReceive::Replayed);
+            assert_eq!(replayed, joined);
+        }
+        assert_eq!(releases, 1);
+        assert_eq!(
+            graph_join_row(&pool, "company-1", "run-direct", "j", 0).await,
+            row_before
+        );
+        assert_eq!(
+            row_before,
+            Some(GraphJoinRow {
+                status: "joined".to_owned(),
+                revision: 2,
+                version: 3,
+                joined_at: Some(220),
+                updated_at: 220,
+                receipts: 2,
+            })
+        );
+        assert_eq!(graph_join_count(&pool, "company-1").await, 1);
+    })
+    .await;
+}
+
+async fn seed_parallel(pool: &DatabasePool, company_id: &str, run_key: &str) {
+    let document = GraphDocument::parse(PARALLEL_GRAPH_DOC).unwrap();
+    let canonical = document.encode().unwrap();
+    sqlx::query(
+        "INSERT INTO workflow_graph_revisions(company_id,product,workflow,version,schema_version,graph_doc,created_by,created_at) \
+         VALUES($1,'finance','approve',1,1,$2::jsonb,'tester',100) ON CONFLICT DO NOTHING",
+    )
+    .bind(company_id)
+    .bind(&canonical)
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    let lease_until = db_now(pool).await + LEASE_SPAN;
+    sqlx::query(
+        "INSERT INTO workflow_graph_runs(company_id,product,workflow,run_key,version,status,lease_fence,lease_token,lease_until,created_at,updated_at) \
+         VALUES($1,'finance','approve',$2,1,'running',1,$3,$4,100,100)",
+    )
+    .bind(company_id)
+    .bind(run_key)
+    .bind(hash_token(OWNER))
+    .bind(lease_until)
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+async fn seed_parallel_fork(pool: &DatabasePool, run_key: &str) -> GraphJoinScope {
+    migrate(pool).await;
+    seed_parallel(pool, "company-1", run_key).await;
+    let scope = join_scope("company-1", run_key, "j", 0);
+    let (_, outcome) = fork_attempt(pool, &scope, OWNER, &["b", "a"], 200)
+        .await
+        .unwrap();
+    assert_eq!(outcome, GraphJoinFork::Forked);
+    scope
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn append_attempt(
+    pool: &DatabasePool,
+    scope: &GraphJoinScope,
+    owner_token: &str,
+    branch_id: &str,
+    expected_seq: i64,
+    step_key: &str,
+    node_id: &str,
+    next_node: Option<&str>,
+    output: &Value,
+    now: i64,
+) -> Result<(GraphBranchStep, GraphBranchStepAppend), Error> {
+    let mut connection = pool.raw().acquire().await.unwrap();
+    let mut tx = connection.begin().await.unwrap();
+    let store = PgGraphJoinStore::new();
+    let result = store
+        .append_branch_step(
+            &mut *tx,
+            scope,
+            owner_token,
+            branch_id,
+            expected_seq,
+            step_key,
+            node_id,
+            next_node,
+            output,
+            now,
+        )
+        .await;
+    match result {
+        Ok(value) => {
+            tx.commit().await.unwrap();
+            Ok(value)
+        }
+        Err(error) => {
+            tx.rollback().await.unwrap();
+            Err(error)
+        }
+    }
+}
+
+async fn load_steps(
+    pool: &DatabasePool,
+    scope: &GraphJoinScope,
+    branch_id: &str,
+) -> Result<Vec<GraphBranchStep>, Error> {
+    let mut connection = pool.raw().acquire().await.unwrap();
+    let mut tx = connection.begin().await.unwrap();
+    let store = PgGraphJoinStore::new();
+    let result = store.load_branch_steps(&mut *tx, scope, branch_id).await;
+    match result {
+        Ok(steps) => {
+            tx.rollback().await.unwrap();
+            Ok(steps)
+        }
+        Err(error) => {
+            tx.rollback().await.unwrap();
+            Err(error)
+        }
+    }
+}
+
+fn assert_business(error: Error, code: &str, kind: FailureKind) {
+    let error = business(error);
+    assert_eq!(error.code, code);
+    assert_eq!(error.kind, kind);
+}
+
+fn assert_sql_error(error: &sqlx::Error, code: &str, needle: &str) {
+    assert_eq!(
+        error.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some(code),
+        "{error}"
+    );
+    assert!(format!("{error}").contains(needle), "{error}");
+}
+
+async fn mutate_step(pool: &DatabasePool, statement: &'static str) -> Result<u64, sqlx::Error> {
+    let mut connection = pool.raw().acquire().await.unwrap();
+    let mut tx = connection.begin().await.unwrap();
+    let result = sqlx::query(statement).execute(&mut *tx).await;
+    match result {
+        Ok(outcome) => {
+            tx.rollback().await.unwrap();
+            Ok(outcome.rows_affected())
+        }
+        Err(error) => {
+            tx.rollback().await.unwrap();
+            Err(error)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn append_raw(
+    pool: &DatabasePool,
+    company_id: &str,
+    run_key: &str,
+    join_id: &str,
+    iteration: i64,
+    branch_id: &str,
+    seq: i64,
+    step_key: &str,
+    node_id: &str,
+    next_node: Option<&str>,
+    lease_fence: i64,
+    created_at: i64,
+) -> Result<u64, sqlx::Error> {
+    let mut connection = pool.raw().acquire().await.unwrap();
+    let mut tx = connection.begin().await.unwrap();
+    let result = sqlx::query(
+        "INSERT INTO workflow_graph_branch_steps(company_id,product,workflow,run_key,join_id,iteration,branch_id,seq,step_key,node_id,next_node,output,lease_fence,created_at) \
+         VALUES($1,'finance','approve',$2,$3,$4,$5,$6,$7,$8,$9,'{}'::jsonb,$10,$11)",
+    )
+    .bind(company_id)
+    .bind(run_key)
+    .bind(join_id)
+    .bind(iteration)
+    .bind(branch_id)
+    .bind(seq)
+    .bind(step_key)
+    .bind(node_id)
+    .bind(next_node)
+    .bind(lease_fence)
+    .bind(created_at)
+    .execute(&mut *tx)
+    .await;
+    match result {
+        Ok(outcome) => {
+            tx.commit().await.unwrap();
+            Ok(outcome.rows_affected())
+        }
+        Err(error) => {
+            tx.rollback().await.unwrap();
+            Err(error)
+        }
+    }
+}
+
+async fn branch_steps(
+    pool: &DatabasePool,
+    company_id: &str,
+    run_key: &str,
+    join_id: &str,
+    iteration: i64,
+    branch_id: &str,
+) -> Vec<(i64, String, String, Option<String>, i64)> {
+    sqlx::query_as::<_, (i64, String, String, Option<String>, i64)>(
+        "SELECT seq,step_key,node_id,next_node,lease_fence FROM workflow_graph_branch_steps \
+         WHERE company_id=$1 AND product='finance' AND workflow='approve' AND run_key=$2 AND join_id=$3 AND iteration=$4 AND branch_id=$5 \
+         ORDER BY seq",
+    )
+    .bind(company_id)
+    .bind(run_key)
+    .bind(join_id)
+    .bind(iteration)
+    .bind(branch_id)
+    .fetch_all(pool.raw())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn branch_steps_store_append_load_continuity_foreign_and_stale_denied() {
+    fixture::with_database(2, |pool| async move {
+        let scope = seed_parallel_fork(&pool, "run-1").await;
+        seed_parallel(&pool, "company-1", "run-2").await;
+        seed_parallel(&pool, "company-2", "run-1").await;
+        let out1 = serde_json::json!({"ok": true});
+        let out2 = serde_json::json!({"ok": 2});
+        assert_business(
+            append_attempt(&pool, &scope, OWNER, "a", 0, "s1", "a", Some("j"), &out1, 300)
+                .await
+                .unwrap_err(),
+            "GRAPH_JOIN_STEP_INVALID",
+            FailureKind::InvalidInput,
+        );
+        assert!(load_steps(&pool, &scope, "a").await.unwrap().is_empty());
+        assert_business(
+            append_attempt(&pool, &scope, OWNER, "a", 0, "s1", "a2", Some("j"), &out1, 301)
+                .await
+                .unwrap_err(),
+            "GRAPH_JOIN_STEP_INVALID",
+            FailureKind::InvalidInput,
+        );
+        assert!(load_steps(&pool, &scope, "a").await.unwrap().is_empty());
+        let (first, outcome) = append_attempt(
+            &pool, &scope, OWNER, "a", 0, "s1", "a", Some("a2"), &out1, 310,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, GraphBranchStepAppend::Appended);
+        assert_eq!(
+            first,
+            GraphBranchStep {
+                company: CompanyId::new("company-1").unwrap(),
+                product: "finance".to_owned(),
+                workflow: "approve".to_owned(),
+                run_key: "run-1".to_owned(),
+                join_id: "j".to_owned(),
+                iteration: 0,
+                branch_id: "a".to_owned(),
+                seq: 1,
+                step_key: "s1".to_owned(),
+                node_id: "a".to_owned(),
+                next_node: Some("a2".to_owned()),
+                output: out1.clone(),
+                lease_fence: 1,
+                created_at: 310,
+            }
+        );
+        let (second, outcome) = append_attempt(
+            &pool, &scope, OWNER, "a", 1, "s2", "a2", Some("j"), &out2, 320,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, GraphBranchStepAppend::Appended);
+        assert_eq!(second.seq, 2);
+        assert_eq!(second.join_id, "j");
+        assert_eq!(second.iteration, 0);
+        assert_eq!(second.branch_id, "a");
+        assert_eq!(
+            load_steps(&pool, &scope, "a").await.unwrap(),
+            vec![first.clone(), second.clone()]
+        );
+        assert!(load_steps(&pool, &scope, "b").await.unwrap().is_empty());
+        assert_eq!(
+            branch_steps(&pool, "company-1", "run-1", "j", 0, "a").await,
+            [
+                (1, "s1".to_owned(), "a".to_owned(), Some("a2".to_owned()), 1),
+                (2, "s2".to_owned(), "a2".to_owned(), Some("j".to_owned()), 1),
+            ]
+        );
+        let (replayed, outcome) = append_attempt(
+            &pool, &scope, OWNER, "a", 0, "s1", "a", Some("a2"), &out1, 330,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, GraphBranchStepAppend::Replayed);
+        assert_eq!(replayed, first);
+        assert_business(
+            append_attempt(&pool, &scope, OWNER, "a", 0, "s1", "a", Some("a2"), &out2, 331)
+                .await
+                .unwrap_err(),
+            "GRAPH_JOIN_STEP_CONFLICT",
+            FailureKind::Conflict,
+        );
+        assert_business(
+            append_attempt(&pool, &scope, OWNER, "a", 5, "s1", "a", Some("a2"), &out1, 332)
+                .await
+                .unwrap_err(),
+            "GRAPH_JOIN_STEP_CURSOR_CONFLICT",
+            FailureKind::Conflict,
+        );
+        assert_business(
+            append_attempt(&pool, &scope, OWNER, "a", 5, "s3", "a2", Some("j"), &out1, 333)
+                .await
+                .unwrap_err(),
+            "GRAPH_JOIN_STEP_CURSOR_CONFLICT",
+            FailureKind::Conflict,
+        );
+        assert_business(
+            append_attempt(&pool, &scope, OWNER, "a", 2, "s3", "a", Some("a2"), &out1, 334)
+                .await
+                .unwrap_err(),
+            "GRAPH_JOIN_STEP_INVALID",
+            FailureKind::InvalidInput,
+        );
+        assert_eq!(
+            load_steps(&pool, &scope, "a").await.unwrap(),
+            vec![first.clone(), second.clone()]
+        );
+        let (seeded_b, outcome) = append_attempt(
+            &pool, &scope, OWNER, "b", 0, "sb0", "b", Some("j"), &out1, 339,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, GraphBranchStepAppend::Appended);
+        assert_eq!(seeded_b.seq, 1);
+        let (joined, outcome) = receive_attempt(&pool, &scope, OWNER, 0, "b", "kb", 340)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphJoinReceive::Recorded);
+        assert_eq!(joined.revision, 1);
+        assert_business(
+            append_attempt(&pool, &scope, OWNER, "b", 0, "sb0", "b", Some("j"), &out1, 341)
+                .await
+                .unwrap_err(),
+            "GRAPH_JOIN_BRANCH_RECEIVED",
+            FailureKind::Conflict,
+        );
+        assert_eq!(
+            load_steps(&pool, &scope, "b").await.unwrap(),
+            vec![seeded_b.clone()]
+        );
+        assert_eq!(
+            branch_steps(&pool, "company-1", "run-1", "j", 0, "b").await,
+            [(1, "sb0".to_owned(), "b".to_owned(), Some("j".to_owned()), 1)]
+        );
+        assert_business(
+            append_attempt(&pool, &scope, OWNER, "b", 1, "sb1", "b", Some("j"), &out1, 341)
+                .await
+                .unwrap_err(),
+            "GRAPH_JOIN_STEP_INVALID",
+            FailureKind::InvalidInput,
+        );
+        assert_eq!(
+            load_steps(&pool, &scope, "b").await.unwrap(),
+            vec![seeded_b.clone()]
+        );
+        let cases = [
+            (
+                join_scope("company-2", "run-1", "j", 0),
+                "GRAPH_JOIN_NOT_FOUND",
+                FailureKind::NotFound,
+            ),
+            (
+                join_scope("company-1", "run-2", "j", 0),
+                "GRAPH_JOIN_NOT_FOUND",
+                FailureKind::NotFound,
+            ),
+            (
+                join_scope("company-1", "run-1", "j", 1),
+                "GRAPH_JOIN_NOT_FOUND",
+                FailureKind::NotFound,
+            ),
+            (
+                join_scope("company-1", "run-1", "join-1", 0),
+                "GRAPH_JOIN_NOT_FOUND",
+                FailureKind::NotFound,
+            ),
+            (
+                join_scope("company-1", "run-ghost", "j", 0),
+                "GRAPH_JOIN_RUN_NOT_FOUND",
+                FailureKind::NotFound,
+            ),
+            (
+                scoped_join_scope("billing", "approve", "company-1", "run-1", "j", 0),
+                "GRAPH_JOIN_RUN_NOT_FOUND",
+                FailureKind::NotFound,
+            ),
+        ];
+        for (foreign, code, kind) in &cases {
+            assert_business(
+                append_attempt(&pool, foreign, OWNER, "a", 0, "sx", "a", Some("a2"), &out1, 350)
+                    .await
+                    .unwrap_err(),
+                *code,
+                *kind,
+            );
+        }
+        assert_business(
+            append_attempt(&pool, &scope, OWNER, "ghost", 0, "sx", "a", Some("a2"), &out1, 351)
+                .await
+                .unwrap_err(),
+            "GRAPH_JOIN_STEP_INVALID",
+            FailureKind::InvalidInput,
+        );
+        assert_business(
+            load_steps(&pool, &scope, "ghost").await.unwrap_err(),
+            "GRAPH_JOIN_STEP_INVALID",
+            FailureKind::InvalidInput,
+        );
+        assert_business(
+            load_steps(&pool, &cases[0].0, "a").await.unwrap_err(),
+            "GRAPH_JOIN_NOT_FOUND",
+            FailureKind::NotFound,
+        );
+        assert_business(
+            append_attempt(&pool, &scope, OTHER, "a", 2, "s3", "a2", Some("j"), &out1, 360)
+                .await
+                .unwrap_err(),
+            "GRAPH_JOIN_LEASE_STALE",
+            FailureKind::Conflict,
+        );
+        assert_business(
+            append_attempt(&pool, &scope, "short", "a", 2, "s3", "a2", Some("j"), &out1, 361)
+                .await
+                .unwrap_err(),
+            "GRAPH_JOIN_STEP_INVALID",
+            FailureKind::InvalidInput,
+        );
+        sqlx::query(
+            "UPDATE workflow_graph_runs \
+             SET lease_until=(extract(epoch FROM clock_timestamp()) * 1000)::bigint - 1000 \
+             WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4",
+        )
+        .bind(scope.company.as_str())
+        .bind(&scope.product)
+        .bind(&scope.workflow)
+        .bind(&scope.run_key)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_business(
+            append_attempt(&pool, &scope, OWNER, "a", 2, "s3", "a2", Some("j"), &out1, 362)
+                .await
+                .unwrap_err(),
+            "GRAPH_JOIN_LEASE_STALE",
+            FailureKind::Conflict,
+        );
+        let lease_until = db_now(&pool).await + LEASE_SPAN;
+        sqlx::query(
+            "UPDATE workflow_graph_runs SET lease_until=$5 \
+             WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4",
+        )
+        .bind(scope.company.as_str())
+        .bind(&scope.product)
+        .bind(&scope.workflow)
+        .bind(&scope.run_key)
+        .bind(lease_until)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_business(
+            append_attempt(&pool, &scope, OTHER, "a", 2, "s3", "a2", Some("j"), &out1, 363)
+                .await
+                .unwrap_err(),
+            "GRAPH_JOIN_LEASE_STALE",
+            FailureKind::Conflict,
+        );
+        assert_eq!(
+            load_steps(&pool, &scope, "a").await.unwrap(),
+            vec![first.clone(), second.clone()]
+        );
+        assert_eq!(load_steps(&pool, &scope, "b").await.unwrap(), vec![seeded_b]);
+        assert_eq!(load_join(&pool, &scope).await.unwrap(), joined);
+        complete_run(&pool, "company-1", "run-1").await;
+        assert_business(
+            append_attempt(&pool, &scope, OWNER, "a", 2, "s3", "a2", Some("j"), &out1, 370)
+                .await
+                .unwrap_err(),
+            "GRAPH_JOIN_RUN_TERMINATED",
+            FailureKind::InvalidInput,
+        );
+        assert_eq!(
+            load_steps(&pool, &scope, "a").await.unwrap(),
+            vec![first, second]
+        );
+        assert_eq!(graph_join_count(&pool, "company-1").await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn branch_steps_raw_guard_continuity_fence_immutable_and_foreign_denied() {
+    fixture::with_database(2, |pool| async move {
+        let scope = seed_parallel_fork(&pool, "run-1").await;
+        seed_parallel(&pool, "company-1", "run-2").await;
+        seed_parallel(&pool, "company-2", "run-1").await;
+        assert_eq!(
+            append_raw(&pool, "company-1", "run-1", "j", 0, "a", 1, "s1", "a", Some("a2"), 1, 300)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            append_raw(&pool, "company-1", "run-1", "j", 0, "a", 2, "s2", "a2", Some("j"), 1, 310)
+                .await
+                .unwrap(),
+            1
+        );
+        let rows = [
+            (1, "s1".to_owned(), "a".to_owned(), Some("a2".to_owned()), 1),
+            (2, "s2".to_owned(), "a2".to_owned(), Some("j".to_owned()), 1),
+        ];
+        assert_eq!(branch_steps(&pool, "company-1", "run-1", "j", 0, "a").await, rows);
+        assert_sql_error(
+            &append_raw(&pool, "company-1", "run-1", "j", 0, "a", 4, "s4", "j", None, 1, 320)
+                .await
+                .unwrap_err(),
+            "23514",
+            "WORKFLOW_GRAPH_BRANCH_STEP_SEQUENCE_INVALID",
+        );
+        assert_sql_error(
+            &append_raw(&pool, "company-1", "run-1", "j", 0, "a", 2, "sx", "a2", Some("j"), 1, 320)
+                .await
+                .unwrap_err(),
+            "23514",
+            "WORKFLOW_GRAPH_BRANCH_STEP_SEQUENCE_INVALID",
+        );
+        assert_sql_error(
+            &append_raw(&pool, "company-1", "run-1", "j", 0, "a", 0, "s0", "a", Some("a2"), 1, 320)
+                .await
+                .unwrap_err(),
+            "23514",
+            "WORKFLOW_GRAPH_BRANCH_STEP_SEQUENCE_INVALID",
+        );
+        assert_sql_error(
+            &append_raw(&pool, "company-1", "run-1", "j", 0, "a", 3, "s1", "a2", Some("j"), 1, 320)
+                .await
+                .unwrap_err(),
+            "23505",
+            "duplicate key value violates unique constraint",
+        );
+        assert_sql_error(
+            &append_raw(&pool, "company-1", "run-1", "j", 0, "a", 3, "s3", "a2", Some("j"), 2, 320)
+                .await
+                .unwrap_err(),
+            "23514",
+            "WORKFLOW_GRAPH_BRANCH_STEP_STALE_FENCE",
+        );
+        assert_sql_error(
+            &append_raw(&pool, "company-1", "run-1", "j", 0, "ghost", 1, "sg", "a", Some("a2"), 1, 320)
+                .await
+                .unwrap_err(),
+            "23514",
+            "WORKFLOW_GRAPH_BRANCH_STEP_BRANCH_UNKNOWN",
+        );
+        assert_sql_error(
+            &append_raw(&pool, "company-2", "run-1", "j", 0, "a", 1, "s1", "a", Some("a2"), 1, 320)
+                .await
+                .unwrap_err(),
+            "23514",
+            "WORKFLOW_GRAPH_BRANCH_STEP_JOIN_NOT_FOUND",
+        );
+        assert_sql_error(
+            &append_raw(&pool, "company-1", "run-2", "j", 0, "a", 1, "s1", "a", Some("a2"), 1, 320)
+                .await
+                .unwrap_err(),
+            "23514",
+            "WORKFLOW_GRAPH_BRANCH_STEP_JOIN_NOT_FOUND",
+        );
+        assert_sql_error(
+            &append_raw(&pool, "company-1", "run-1", "j", 1, "a", 1, "s1", "a", Some("a2"), 1, 320)
+                .await
+                .unwrap_err(),
+            "23514",
+            "WORKFLOW_GRAPH_BRANCH_STEP_JOIN_NOT_FOUND",
+        );
+        assert_sql_error(
+            &append_raw(&pool, "company-1", "run-1", "ghost", 0, "a", 1, "s1", "a", Some("a2"), 1, 320)
+                .await
+                .unwrap_err(),
+            "23514",
+            "WORKFLOW_GRAPH_BRANCH_STEP_JOIN_NOT_FOUND",
+        );
+        assert_sql_error(
+            &append_raw(&pool, "company-1", "run-ghost", "j", 0, "a", 1, "s1", "a", Some("a2"), 1, 320)
+                .await
+                .unwrap_err(),
+            "23514",
+            "WORKFLOW_GRAPH_BRANCH_STEP_RUN_NOT_FOUND",
+        );
+        assert_eq!(branch_steps(&pool, "company-1", "run-1", "j", 0, "a").await, rows);
+        sqlx::query(
+            "UPDATE workflow_graph_runs \
+             SET lease_until=(extract(epoch FROM clock_timestamp()) * 1000)::bigint - 1000 \
+             WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4",
+        )
+        .bind(scope.company.as_str())
+        .bind(&scope.product)
+        .bind(&scope.workflow)
+        .bind(&scope.run_key)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_sql_error(
+            &append_raw(&pool, "company-1", "run-1", "j", 0, "a", 3, "s3", "a2", Some("j"), 1, 330)
+                .await
+                .unwrap_err(),
+            "23514",
+            "WORKFLOW_GRAPH_BRANCH_STEP_LEASE_STALE",
+        );
+        let lease_until = db_now(&pool).await + LEASE_SPAN;
+        sqlx::query(
+            "UPDATE workflow_graph_runs SET lease_until=$5 \
+             WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4",
+        )
+        .bind(scope.company.as_str())
+        .bind(&scope.product)
+        .bind(&scope.workflow)
+        .bind(&scope.run_key)
+        .bind(lease_until)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            append_raw(&pool, "company-1", "run-1", "j", 0, "b", 1, "sb0", "b", Some("j"), 1, 339)
+                .await
+                .unwrap(),
+            1
+        );
+        receive_attempt(&pool, &scope, OWNER, 0, "b", "kb", 340)
+            .await
+            .unwrap();
+        assert_sql_error(
+            &append_raw(&pool, "company-1", "run-1", "j", 0, "b", 2, "sb1", "b", Some("j"), 1, 341)
+                .await
+                .unwrap_err(),
+            "23514",
+            "WORKFLOW_GRAPH_BRANCH_STEP_BRANCH_RECEIVED",
+        );
+        assert_eq!(
+            branch_steps(&pool, "company-1", "run-1", "j", 0, "b").await,
+            [(1, "sb0".to_owned(), "b".to_owned(), Some("j".to_owned()), 1)]
+        );
+        assert!(branch_steps(&pool, "company-2", "run-1", "j", 0, "a").await.is_empty());
+        let update = mutate_step(
+            &pool,
+            "UPDATE workflow_graph_branch_steps SET node_id='x' \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' \
+             AND run_key='run-1' AND join_id='j' AND iteration=0 AND branch_id='a' AND seq=1",
+        )
+        .await
+        .unwrap_err();
+        assert_sql_error(&update, "23514", "WORKFLOW_GRAPH_BRANCH_STEP_IMMUTABLE");
+        let delete = mutate_step(
+            &pool,
+            "DELETE FROM workflow_graph_branch_steps \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' \
+             AND run_key='run-1' AND join_id='j' AND iteration=0 AND branch_id='a' AND seq=1",
+        )
+        .await
+        .unwrap_err();
+        assert_sql_error(&delete, "23514", "WORKFLOW_GRAPH_BRANCH_STEP_IMMUTABLE");
+        assert_eq!(branch_steps(&pool, "company-1", "run-1", "j", 0, "a").await, rows);
+        assert_eq!(load_steps(&pool, &scope, "a").await.unwrap().len(), 2);
+        assert_eq!(graph_join_count(&pool, "company-1").await, 1);
+    })
+    .await;
+}
+
+async fn join_state_snapshot(pool: &DatabasePool, run_key: &str) -> (String, i64, i64, String) {
+    sqlx::query_as::<_, (String, i64, i64, String)>(
+        "SELECT state::text,revision,version,status FROM workflow_graph_joins \
+         WHERE company_id='company-1' AND product='finance' AND workflow='approve' \
+         AND run_key=$1 AND node_id='j' AND iteration=0",
+    )
+    .bind(run_key)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn branch_step_guard_malformed_join_state_appends_roll_back() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let cases = [
+            (
+                "scope_scalar",
+                "run-scope-scalar",
+                r#"{"version":1,"scope":"company-1","expected":["a","b"],"receipts":[{"branch":"a","key":"k1"}],"revision":1,"status":"pending"}"#,
+            ),
+            (
+                "scope_tenant_number",
+                "run-scope-tenant-number",
+                r#"{"version":1,"scope":{"tenantId":42,"runId":"run-scope-tenant-number","nodeId":"j","iteration":0},"expected":["a","b"],"receipts":[{"branch":"a","key":"k1"}],"revision":1,"status":"pending"}"#,
+            ),
+            (
+                "scope_iteration_string",
+                "run-scope-iteration-string",
+                r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-scope-iteration-string","nodeId":"j","iteration":"0"},"expected":["a","b"],"receipts":[{"branch":"a","key":"k1"}],"revision":1,"status":"pending"}"#,
+            ),
+            (
+                "receipt_scalar",
+                "run-receipt-scalar",
+                r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-receipt-scalar","nodeId":"j","iteration":0},"expected":["a","b"],"receipts":["k1"],"revision":1,"status":"pending"}"#,
+            ),
+            (
+                "receipt_branch_number",
+                "run-receipt-branch-number",
+                r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-receipt-branch-number","nodeId":"j","iteration":0},"expected":["a","b"],"receipts":[{"branch":7,"key":"k1"}],"revision":1,"status":"pending"}"#,
+            ),
+            (
+                "receipt_key_object",
+                "run-receipt-key-object",
+                r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-receipt-key-object","nodeId":"j","iteration":0},"expected":["a","b"],"receipts":[{"branch":"a","key":{"v":"k1"}}],"revision":1,"status":"pending"}"#,
+            ),
+        ];
+        for (label, run_key, state) in cases {
+            seed_parallel(&pool, "company-1", run_key).await;
+            let scope = join_scope("company-1", run_key, "j", 0);
+            let (_, outcome) = fork_attempt(&pool, &scope, OWNER, &["b", "a"], 200)
+                .await
+                .unwrap();
+            assert_eq!(outcome, GraphJoinFork::Forked, "{label}");
+            let updated = sqlx::query(
+                "UPDATE workflow_graph_joins \
+                 SET state=$1::jsonb,revision=revision+1,version=version+1,updated_at=updated_at+1 \
+                 WHERE company_id='company-1' AND product='finance' AND workflow='approve' \
+                 AND run_key=$2 AND node_id='j' AND iteration=0",
+            )
+            .bind(state)
+            .bind(run_key)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(updated.rows_affected(), 1, "{label}");
+            let before = join_state_snapshot(&pool, run_key).await;
+            assert_sql_error(
+                &append_raw(
+                    &pool, "company-1", run_key, "j", 0, "b", 1, "s1", "b", Some("j"), 1, 300,
+                )
+                .await
+                .unwrap_err(),
+                "23514",
+                "WORKFLOW_GRAPH_BRANCH_STEP_JOIN_STATE_INVALID",
+            );
+            assert_eq!(join_state_snapshot(&pool, run_key).await, before, "{label}");
+            assert!(
+                branch_steps(&pool, "company-1", run_key, "j", 0, "b")
+                    .await
+                    .is_empty(),
+                "{label}"
+            );
+        }
+        assert_eq!(graph_join_count(&pool, "company-1").await, 6);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn receive_without_complete_pinned_branch_steps_denied() {
+    fixture::with_database(2, |pool| async move {
+        let scope = seed_parallel_fork(&pool, "run-1").await;
+        let forked = load_join(&pool, &scope).await.unwrap();
+        for branch in ["a", "b"] {
+            assert_business(
+                receive_attempt(&pool, &scope, OWNER, 0, branch, "k0", 300)
+                    .await
+                    .unwrap_err(),
+                "GRAPH_JOIN_STEP_INVALID",
+                FailureKind::InvalidInput,
+            );
+        }
+        assert_eq!(load_join(&pool, &scope).await.unwrap(), forked);
+        assert!(load_steps(&pool, &scope, "a").await.unwrap().is_empty());
+        assert!(load_steps(&pool, &scope, "b").await.unwrap().is_empty());
+        let out = serde_json::json!({"ok": true});
+        let (partial, outcome) = append_attempt(
+            &pool, &scope, OWNER, "a", 0, "s1", "a", Some("a2"), &out, 301,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, GraphBranchStepAppend::Appended);
+        assert_business(
+            receive_attempt(&pool, &scope, OWNER, 0, "a", "k-a", 302)
+                .await
+                .unwrap_err(),
+            "GRAPH_JOIN_STEP_INVALID",
+            FailureKind::InvalidInput,
+        );
+        assert_business(
+            receive_attempt(&pool, &scope, OWNER, 0, "b", "k-b", 303)
+                .await
+                .unwrap_err(),
+            "GRAPH_JOIN_STEP_INVALID",
+            FailureKind::InvalidInput,
+        );
+        assert_eq!(load_join(&pool, &scope).await.unwrap(), forked);
+        let (second, outcome) = append_attempt(
+            &pool, &scope, OWNER, "a", 1, "s2", "a2", Some("j"), &out, 304,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, GraphBranchStepAppend::Appended);
+        assert_eq!(second.seq, 2);
+        let (only_b, outcome) = append_attempt(
+            &pool, &scope, OWNER, "b", 0, "sb1", "b", Some("j"), &out, 305,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, GraphBranchStepAppend::Appended);
+        assert_eq!(only_b.next_node.as_deref(), Some("j"));
+        let (first, outcome) = receive_attempt(&pool, &scope, OWNER, 0, "a", "k-a", 306)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphJoinReceive::Recorded);
+        assert_eq!(first.revision, 1);
+        assert_eq!(first.state.pending_branches(), ["b"]);
+        let (joined, outcome) = receive_attempt(&pool, &scope, OWNER, 1, "b", "k-b", 307)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphJoinReceive::Joined);
+        assert!(joined.state.is_joined());
+        assert_eq!(joined.joined_at, Some(307));
+        assert_eq!(
+            load_steps(&pool, &scope, "a").await.unwrap(),
+            vec![partial, second]
+        );
+        assert_eq!(load_steps(&pool, &scope, "b").await.unwrap(), vec![only_b]);
+        assert_eq!(graph_join_count(&pool, "company-1").await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn malformed_branch_state_persisted_rows_rejected_on_load_and_replay() {
+    fixture::with_database(2, |pool| async move {
+        let scope = seed_forked(&pool, "run-1").await;
+        let malformed = [
+            (
+                "duplicate_branch",
+                r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1","nodeId":"join-1","iteration":0},"expected":["a","b","c"],"receipts":[{"branch":"a","key":"k1"},{"branch":"a","key":"k2"}],"revision":2,"status":"pending"}"#,
+                "a",
+                "k1",
+            ),
+            (
+                "duplicate_key",
+                r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1","nodeId":"join-1","iteration":0},"expected":["a","b","c"],"receipts":[{"branch":"a","key":"k1"},{"branch":"b","key":"k1"}],"revision":2,"status":"pending"}"#,
+                "b",
+                "k1",
+            ),
+            (
+                "ghost_branch",
+                r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1","nodeId":"join-1","iteration":0},"expected":["a","b","c"],"receipts":[{"branch":"ghost","key":"k9"}],"revision":1,"status":"pending"}"#,
+                "ghost",
+                "k9",
+            ),
+            (
+                "receipts_exceed_expected",
+                r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1","nodeId":"join-1","iteration":0},"expected":["a","b"],"receipts":[{"branch":"a","key":"k1"},{"branch":"b","key":"k2"},{"branch":"c","key":"k3"}],"revision":3,"status":"joined"}"#,
+                "a",
+                "k1",
+            ),
+            (
+                "duplicate_expected",
+                r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1","nodeId":"join-1","iteration":0},"expected":["a","a","b"],"receipts":[],"revision":0,"status":"pending"}"#,
+                "a",
+                "k1",
+            ),
+            (
+                "empty_expected",
+                r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1","nodeId":"join-1","iteration":0},"expected":[],"receipts":[],"revision":0,"status":"joined"}"#,
+                "a",
+                "k1",
+            ),
+            (
+                "revision_mismatch",
+                r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1","nodeId":"join-1","iteration":0},"expected":["a","b","c"],"receipts":[{"branch":"a","key":"k1"}],"revision":5,"status":"pending"}"#,
+                "a",
+                "k1",
+            ),
+            (
+                "invalid_expected_id",
+                r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1","nodeId":"join-1","iteration":0},"expected":["a b","b","c"],"receipts":[],"revision":0,"status":"pending"}"#,
+                "a",
+                "k1",
+            ),
+            (
+                "invalid_receipt_key",
+                r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1","nodeId":"join-1","iteration":0},"expected":["a","b","c"],"receipts":[{"branch":"a","key":"k 1"}],"revision":1,"status":"pending"}"#,
+                "a",
+                "k 1",
+            ),
+            (
+                "unknown_top_field",
+                r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1","nodeId":"join-1","iteration":0},"expected":["a","b","c"],"receipts":[],"revision":0,"status":"pending","surprise":true}"#,
+                "a",
+                "k1",
+            ),
+            (
+                "unknown_receipt_field",
+                r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1","nodeId":"join-1","iteration":0},"expected":["a","b","c"],"receipts":[{"branch":"a","key":"k1","extra":1}],"revision":1,"status":"pending"}"#,
+                "a",
+                "k1",
+            ),
+            (
+                "unknown_scope_field",
+                r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1","nodeId":"join-1","iteration":0,"surprise":true},"expected":["a","b","c"],"receipts":[],"revision":0,"status":"pending"}"#,
+                "a",
+                "k1",
+            ),
+            (
+                "missing_expected",
+                r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1","nodeId":"join-1","iteration":0},"receipts":[],"revision":0,"status":"pending"}"#,
+                "a",
+                "k1",
+            ),
+            (
+                "unsupported_version",
+                r#"{"version":99,"scope":{"tenantId":"company-1","runId":"run-1","nodeId":"join-1","iteration":0},"expected":["a","b","c"],"receipts":[],"revision":0,"status":"pending"}"#,
+                "a",
+                "k1",
+            ),
+            (
+                "invalid_scope_id",
+                r#"{"version":1,"scope":{"tenantId":"has space","runId":"run-1","nodeId":"join-1","iteration":0},"expected":["a","b","c"],"receipts":[],"revision":0,"status":"pending"}"#,
+                "a",
+                "k1",
+            ),
+            (
+                "tenant_drift",
+                r#"{"version":1,"scope":{"tenantId":"company-2","runId":"run-1","nodeId":"join-1","iteration":0},"expected":["a","b","c"],"receipts":[],"revision":0,"status":"pending"}"#,
+                "a",
+                "k1",
+            ),
+            (
+                "iteration_drift",
+                r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1","nodeId":"join-1","iteration":1},"expected":["a","b","c"],"receipts":[],"revision":0,"status":"pending"}"#,
+                "a",
+                "k1",
+            ),
+        ];
+        for (label, state, branch, key) in malformed {
+            persist_state(&pool, "run-1", state).await;
+            let before = join_snapshot(&pool, "run-1").await;
+            assert_business(
+                load_attempt(&pool, &scope).await.unwrap_err(),
+                "GRAPH_JOIN_SOURCE_INVALID",
+                FailureKind::Unavailable,
+            );
+            assert_business(
+                receive_attempt(&pool, &scope, OWNER, 0, branch, key, 400)
+                    .await
+                    .unwrap_err(),
+                "GRAPH_JOIN_SOURCE_INVALID",
+                FailureKind::Unavailable,
+            );
+            assert_eq!(join_snapshot(&pool, "run-1").await, before, "{label}");
+        }
+        assert_eq!(graph_join_count(&pool, "company-1").await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn canonical_branch_state_persisted_row_loads_and_replays() {
+    fixture::with_database(2, |pool| async move {
+        let scope = seed_forked(&pool, "run-1").await;
+        let (applied, outcome) = receive_attempt(&pool, &scope, OWNER, 0, "a", "k1", 210)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphJoinReceive::Recorded);
+        assert_eq!(applied.revision, 1);
+        persist_state(
+            &pool,
+            "run-1",
+            r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1","nodeId":"join-1","iteration":0},"expected":["a","b","c"],"receipts":[{"branch":"a","key":"k1"},{"branch":"b","key":"k2"}],"revision":2,"status":"pending"}"#,
+        )
+        .await;
+        let stored: Value = sqlx::query_scalar(
+            "SELECT state FROM workflow_graph_joins \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' \
+             AND run_key='run-1' AND node_id='join-1' AND iteration=0",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            stored,
+            serde_json::json!({
+                "version": 1,
+                "scope": {"tenantId": "company-1", "runId": "run-1", "nodeId": "join-1", "iteration": 0},
+                "expected": ["a", "b", "c"],
+                "receipts": [{"branch": "a", "key": "k1"}, {"branch": "b", "key": "k2"}],
+                "revision": 2,
+                "status": "pending",
+            })
+        );
+        let loaded = load_join(&pool, &scope).await.unwrap();
+        assert_eq!(loaded.state.expected(), ["a", "b", "c"]);
+        assert_eq!(loaded.state.pending_branches(), ["c"]);
+        assert_eq!(loaded.state.revision(), 2);
+        assert_eq!(loaded.revision, 2);
+        assert_eq!(loaded.version, 3);
+        assert_eq!(loaded.status, "pending");
+        let branches: Vec<&str> = loaded
+            .state
+            .receipts()
+            .iter()
+            .map(|receipt| receipt.branch())
+            .collect();
+        assert_eq!(branches, ["a", "b"]);
+        let row_before = graph_join_row(&pool, "company-1", "run-1", "join-1", 0).await;
+        for (branch, key, expected) in [("b", "k2", 0), ("a", "k1", 999)] {
+            let (replayed, outcome) =
+                receive_attempt(&pool, &scope, OWNER, expected, branch, key, 220)
+                    .await
+                    .unwrap();
+            assert_eq!(outcome, GraphJoinReceive::Replayed);
+            assert_eq!(replayed, loaded);
+        }
+        assert_eq!(
+            graph_join_row(&pool, "company-1", "run-1", "join-1", 0).await,
+            row_before
+        );
+        let (joined, outcome) = receive_attempt(&pool, &scope, OWNER, 2, "c", "k3", 230)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphJoinReceive::Joined);
+        assert!(joined.state.is_joined());
+        assert_eq!(graph_join_count(&pool, "company-1").await, 1);
+        let scope = seed_forked(&pool, "run-2").await;
+        receive_attempt(&pool, &scope, OWNER, 0, "a", "k1", 210)
+            .await
+            .unwrap();
+        persist_state(
+            &pool,
+            "run-2",
+            r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-2","nodeId":"join-1","iteration":0},"expected":["c","a","b"],"receipts":[{"branch":"b","key":"k2"},{"branch":"a","key":"k1"}],"revision":2,"status":"joined"}"#,
+        )
+        .await;
+        let loaded = load_join(&pool, &scope).await.unwrap();
+        assert_eq!(loaded.state.expected(), ["a", "b", "c"]);
+        assert_eq!(loaded.status, "pending");
+        assert_eq!(loaded.state.pending_branches(), ["c"]);
+        let branches: Vec<&str> = loaded
+            .state
+            .receipts()
+            .iter()
+            .map(|receipt| receipt.branch())
+            .collect();
+        assert_eq!(branches, ["a", "b"]);
+        let (joined, outcome) = receive_attempt(&pool, &scope, OWNER, 2, "c", "k3", 230)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphJoinReceive::Joined);
+        assert!(joined.state.is_joined());
     })
     .await;
 }
