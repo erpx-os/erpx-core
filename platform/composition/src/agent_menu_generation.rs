@@ -1,7 +1,7 @@
 use crate::agent_ai_transport::AiTransport;
 use crate::agent_supplementary_menu::{
     ApprovedByScope, CONTEXT_COMPANY, CONTEXT_ROLES, CONTEXT_USER, MENU_MONEY_READ_PERMISSION,
-    MENU_PUBLISH_PERMISSION, approved_for, parse_roles, permission_set, sanitize, single_header,
+    MENU_PUBLISH_PERMISSION, approved_for, parse_roles, permission_set, single_header,
 };
 use erpx_agent_server::public::credential::CredentialKeys;
 use erpx_agent_server::public::guided_intake_ports::{AiProviderEnv, GuidedIntakeError};
@@ -14,8 +14,9 @@ use erpx_agent_server::public::menu_generation_http::{
     menu_generation_http_router,
 };
 use erpx_agent_server::public::supplementary_menu::{
-    FieldAccess, MenuDefinition, MenuDraftRecord, MenuGenerationRecord, MenuPublishGate,
-    PgSupplementaryMenu, SupplementaryMenuError, SupplementaryMenuPorts, parse_menu_definition,
+    ApprovedFields, FieldAccess, MenuDefinition, MenuDraftRecord, MenuFieldKind,
+    MenuGenerationRecord, MenuPublishGate, PgSupplementaryMenu, SupplementaryMenuError,
+    SupplementaryMenuPorts, parse_menu_definition,
 };
 use erpx_agent_server::public::transport::{AiEndpoint, AiMessage, generate_provider_json};
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, Router};
@@ -133,17 +134,20 @@ fn generation_field_access(
     approved_extension_fields: &BTreeSet<String>,
     company_id: &str,
     roles: &BTreeSet<String>,
+    money_read: bool,
 ) -> BTreeMap<String, FieldAccess> {
-    let Ok(definition) = parse_menu_definition(source, approved_extension_fields) else {
+    let Ok(mut definition) = parse_menu_definition(source, approved_extension_fields) else {
         return BTreeMap::new();
     };
     if definition.company_id != company_id {
         return BTreeMap::new();
     }
+    definition.materialize_audiences();
     definition
         .fields
         .iter()
         .filter(|field| field.read_permitted(roles))
+        .filter(|field| field.kind != MenuFieldKind::Money || money_read)
         .map(|field| {
             (
                 field.name.clone(),
@@ -289,6 +293,19 @@ async fn holding_id(pool: &DatabasePool) -> Result<String, BusinessError> {
     })
 }
 
+fn sanitize(scoped: ApprovedByScope) -> ApprovedByScope {
+    scoped
+        .into_iter()
+        .filter_map(|((slug, company), fields)| {
+            if slug.is_empty() || company.is_empty() {
+                return None;
+            }
+            let fields = ApprovedFields::new(fields).fields().clone();
+            (!fields.is_empty()).then_some(((slug, company), fields))
+        })
+        .collect()
+}
+
 pub struct MenuGenerationHttpBackendImpl {
     holdings: BTreeMap<String, DatabasePool>,
     env: AiProviderEnv,
@@ -332,6 +349,7 @@ impl MenuGenerationHttpBackend for MenuGenerationHttpBackendImpl {
                 request.holding_slug,
                 &company_id,
             );
+            let money_read = generation_money_read(&permissions);
             let context = MenuGenerationContext {
                 actor_id: Some(verified.actor_id.clone()),
                 approved_extension_fields: approved.clone(),
@@ -345,8 +363,9 @@ impl MenuGenerationHttpBackend for MenuGenerationHttpBackendImpl {
                     &approved,
                     &company_id,
                     &roles,
+                    money_read,
                 ),
-                money_read: generation_money_read(&permissions),
+                money_read,
             };
             let mut generation = PgMenuGeneration::new(
                 pool.clone(),
@@ -383,10 +402,10 @@ pub fn supplementary_menu_generation_router(
 
 #[cfg(test)]
 mod tests {
-    use super::{generation_field_access, generation_money_read, verified_generation_scope};
-    use erpx_agent_server::public::supplementary_menu::project_schema;
+    use super::{generation_field_access, generation_money_read, sanitize, verified_generation_scope};
+    use erpx_agent_server::public::supplementary_menu::{ApprovedFields, project_schema};
     use serde_json::{Value, json};
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn set(values: &[&str]) -> BTreeSet<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
@@ -414,22 +433,46 @@ mod tests {
 
     #[test]
     fn field_access_grants_only_read_permitted_fields() {
-        let managers = generation_field_access(&source(), &approved(), "co-1", &set(&["managers"]));
+        let managers =
+            generation_field_access(&source(), &approved(), "co-1", &set(&["managers"]), true);
         assert_eq!(managers.keys().cloned().collect::<BTreeSet<_>>(), set(&["cost", "note"]));
         assert!(managers.values().all(|access| !access.locked && access.readable));
-        let anonymous = generation_field_access(&source(), &approved(), "co-1", &BTreeSet::new());
+        let anonymous = generation_field_access(&source(), &approved(), "co-1", &BTreeSet::new(), true);
         assert_eq!(anonymous.keys().cloned().collect::<BTreeSet<_>>(), set(&["note"]));
-        let auditors = generation_field_access(&source(), &approved(), "co-1", &set(&["auditors"]));
+        let auditors =
+            generation_field_access(&source(), &approved(), "co-1", &set(&["auditors"]), true);
+        assert_eq!(auditors.keys().cloned().collect::<BTreeSet<_>>(), set(&["audit", "note"]));
+        let managers_without_money =
+            generation_field_access(&source(), &approved(), "co-1", &set(&["managers"]), false);
+        assert_eq!(
+            managers_without_money.keys().cloned().collect::<BTreeSet<_>>(),
+            set(&["note"])
+        );
+    }
+
+    #[test]
+    fn field_access_materializes_legacy_audience_before_filtering() {
+        let mut legacy = source();
+        legacy["fields"][2].as_object_mut().unwrap().remove("readAudience");
+        legacy["fields"][2]["audience"] = json!(["auditors"]);
+        let managers = generation_field_access(&legacy, &approved(), "co-1", &set(&["managers"]), true);
+        assert_eq!(managers.keys().cloned().collect::<BTreeSet<_>>(), set(&["cost", "note"]));
+        let anonymous = generation_field_access(&legacy, &approved(), "co-1", &BTreeSet::new(), true);
+        assert_eq!(anonymous.keys().cloned().collect::<BTreeSet<_>>(), set(&["note"]));
+        let auditors = generation_field_access(&legacy, &approved(), "co-1", &set(&["auditors"]), true);
         assert_eq!(auditors.keys().cloned().collect::<BTreeSet<_>>(), set(&["audit", "note"]));
     }
 
     #[test]
     fn field_access_fails_closed_for_foreign_or_invalid_source() {
-        assert!(generation_field_access(&source(), &approved(), "co-2", &set(&["managers"])).is_empty());
+        assert!(generation_field_access(&source(), &approved(), "co-2", &set(&["managers"]), true).is_empty());
         let mut executable = source();
         executable["fields"][0]["script"] = json!("alert(1)");
-        assert!(generation_field_access(&executable, &approved(), "co-1", &set(&["managers"])).is_empty());
-        assert!(generation_field_access(&source(), &BTreeSet::new(), "co-1", &set(&["managers"])).is_empty());
+        assert!(generation_field_access(&executable, &approved(), "co-1", &set(&["managers"]), true).is_empty());
+        assert!(generation_field_access(&source(), &BTreeSet::new(), "co-1", &set(&["managers"]), true).is_empty());
+        let mut unapproved = source();
+        unapproved["fields"][0]["extensionField"] = json!("shift.unknown");
+        assert!(generation_field_access(&unapproved, &approved(), "co-1", &set(&["managers"]), true).is_empty());
     }
 
     fn scoped_headers(pairs: &[(&str, &str)]) -> erpx_platform_runtime_server::public::http_support::HeaderMap {
@@ -533,19 +576,51 @@ mod tests {
     fn money_read_requires_the_money_permission() {
         assert!(generation_money_read(&set(&["agent.menu.money.read"])));
         assert!(!generation_money_read(&set(&["agent.menu.publish"])));
+        assert!(!generation_money_read(&set(&["agent.menu.money.write"])));
+        assert!(!generation_money_read(&set(&["agent.menu.money.read.extra"])));
+        assert!(!generation_money_read(&set(&["Agent.Menu.Money.Read"])));
         assert!(!generation_money_read(&BTreeSet::new()));
     }
 
     #[test]
     fn projected_schema_honours_derived_access_and_money_gate() {
         use erpx_agent_server::public::supplementary_menu::parse_menu_definition;
-        let definition = parse_menu_definition(&source(), &approved()).unwrap();
-        let access = generation_field_access(&source(), &approved(), "co-1", &set(&["managers"]));
-        let without_money = project_schema(&definition, &access, false).unwrap();
+        let mut with_default = source();
+        with_default["fields"][0]["default"] = json!("live-note-value");
+        let definition = parse_menu_definition(&with_default, &approved()).unwrap();
+        let access = generation_field_access(&with_default, &approved(), "co-1", &set(&["managers"]), true);
+        let approved_fields = ApprovedFields::new(approved());
+        let without_money = project_schema(&definition, &approved_fields, &access, false).unwrap();
         let names: Vec<_> = without_money.fields.iter().map(|field| field.name.as_str()).collect();
         assert_eq!(names, vec!["note"]);
-        let with_money = project_schema(&definition, &access, true).unwrap();
+        let with_money = project_schema(&definition, &approved_fields, &access, true).unwrap();
         let names: Vec<_> = with_money.fields.iter().map(|field| field.name.as_str()).collect();
         assert_eq!(names, vec!["note", "cost"]);
+        let payload = serde_json::to_string(&with_money).unwrap();
+        for forbidden in ["live-note-value", "audit", "shift.audit", "auditors"] {
+            assert!(!payload.contains(forbidden), "{forbidden} in {payload}");
+        }
+        assert!(with_money.fields.iter().all(|field| field.default.is_none()));
+    }
+
+    #[test]
+    fn sanitize_keeps_only_owner_registry_fields_per_scope() {
+        let scoped = BTreeMap::from([
+            (
+                ("acme".to_owned(), "co-1".to_owned()),
+                set(&["shift.note", "shift.core.note", "core_shift.note", "Bad Field"]),
+            ),
+            (
+                ("acme".to_owned(), "co-2".to_owned()),
+                set(&["shift.core.note"]),
+            ),
+            (("".to_owned(), "co-1".to_owned()), set(&["shift.note"])),
+        ]);
+        let sanitized = sanitize(scoped);
+        assert_eq!(sanitized.len(), 1);
+        assert_eq!(
+            sanitized[&("acme".to_owned(), "co-1".to_owned())],
+            set(&["shift.note"])
+        );
     }
 }

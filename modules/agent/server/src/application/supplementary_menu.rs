@@ -6,8 +6,8 @@ use crate::domain::menu_impact::{
 use crate::domain::quota::FundingSource;
 use crate::domain::schema_projection::{FieldAccess, ProjectedSchema, project_schema};
 use crate::domain::supplementary_menu::{
-    MenuDefinition, MenuDefinitionState, MenuFieldKind, MenuSubmission, MenuSubmissionValue,
-    ValidatedMenuSubmission,
+    ApprovedFields, MAX_FIELDS, MenuDefinition, MenuDefinitionState, MenuFieldKind,
+    MenuSubmission, MenuSubmissionValue, ValidatedMenuSubmission, identifier,
 };
 use crate::domain::synthetic_rows::{SyntheticRow, synthetic_rows};
 use crate::domain::transport::{AiEndpoint, AiGatewayScope, AiMessage, loopback_base_url};
@@ -664,7 +664,13 @@ pub async fn generate_menu_draft<M: MenuGenerationPorts, S: SupplementaryMenuPor
                 .into(),
         );
     }
-    let projected = project_schema(&input.source, &input.field_access, input.money_read)?;
+    let approved = ApprovedFields::new(input.approved_extension_fields.iter().cloned());
+    let projected = project_schema(
+        &input.source,
+        &approved,
+        &input.field_access,
+        input.money_read,
+    )?;
     if projected.fields.is_empty() {
         return Err(BusinessError::new(
             FailureKind::Forbidden,
@@ -719,7 +725,8 @@ pub async fn generate_menu_draft<M: MenuGenerationPorts, S: SupplementaryMenuPor
     if !generation.snapshot_holds(&resolved.snapshot).await? {
         return Err(snapshot_changed().into());
     }
-    let mut draft = parse_menu_definition(&generated.result, &input.approved_extension_fields)?;
+    let draft = MenuDefinition::parse(&generated.result)?;
+    draft.validate_approved(&approved)?;
     if draft.id != input.source.id || draft.company_id != input.company_id {
         return Err(BusinessError::new(
             FailureKind::Conflict,
@@ -728,24 +735,23 @@ pub async fn generate_menu_draft<M: MenuGenerationPorts, S: SupplementaryMenuPor
         )
         .into());
     }
-    let projected_fields: BTreeMap<String, MenuFieldKind> = projected
+    let permitted: BTreeMap<String, MenuFieldKind> = projected
         .fields
         .iter()
         .map(|field| (field.extension_field.clone(), field.kind))
         .collect();
-    if draft
-        .fields
-        .iter()
-        .any(|field| projected_fields.get(&field.extension_field) != Some(&field.kind))
-    {
-        return Err(BusinessError::new(
-            FailureKind::Forbidden,
-            "MENU_GENERATION_UNPROJECTED_FIELD",
-            "The generated draft references a field outside the permitted projected schema.",
-        )
-        .into());
+    if let Err(error) = draft.validate_generated_draft(&approved, &permitted) {
+        let error = if error.code == "MENU_DEFINITION_UNAPPROVED_FIELD" {
+            BusinessError::new(
+                FailureKind::Forbidden,
+                "MENU_GENERATION_UNPROJECTED_FIELD",
+                "The generated draft references a field outside the permitted projected schema.",
+            )
+        } else {
+            error
+        };
+        return Err(error.into());
     }
-    draft.state = MenuDefinitionState::Draft;
     let provenance = MenuDraftProvenance {
         snapshot_id: resolved.snapshot.snapshot_id.clone(),
         funding: resolved.snapshot.funding,
@@ -1171,15 +1177,6 @@ fn submission_invalid(message: &'static str) -> BusinessError {
     BusinessError::invalid("MENU_SUBMISSION_INVALID", message)
 }
 
-fn authorized_field_name(value: &str) -> bool {
-    !value.is_empty()
-        && value.chars().count() <= 64
-        && value.as_bytes()[0].is_ascii_lowercase()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-}
-
 pub async fn validate_menu_submission<P: SupplementaryMenuPorts>(
     ports: &mut P,
     input: &MenuSubmissionInput,
@@ -1193,11 +1190,11 @@ pub async fn validate_menu_submission<P: SupplementaryMenuPorts>(
         )
         .into());
     }
-    if input.authorized_fields.len() > 100
+    if input.authorized_fields.len() > MAX_FIELDS
         || input
             .authorized_fields
             .iter()
-            .any(|field| !authorized_field_name(field))
+            .any(|field| !identifier(field))
     {
         return Err(
             submission_invalid("Provide bounded supplementary menu authorized fields.").into(),
@@ -1370,11 +1367,11 @@ pub async fn edit_menu_submission<P: SupplementaryMenuPorts>(
         )
         .into());
     }
-    if input.authorized_fields.len() > 100
+    if input.authorized_fields.len() > MAX_FIELDS
         || input
             .authorized_fields
             .iter()
-            .any(|field| !authorized_field_name(field))
+            .any(|field| !identifier(field))
     {
         return Err(
             submission_invalid("Provide bounded supplementary menu authorized fields.").into(),
@@ -1469,11 +1466,11 @@ async fn visible_menu_submissions<P: SupplementaryMenuPorts>(
         )
         .into());
     }
-    if input.authorized_fields.len() > 100
+    if input.authorized_fields.len() > MAX_FIELDS
         || input
             .authorized_fields
             .iter()
-            .any(|field| !authorized_field_name(field))
+            .any(|field| !identifier(field))
     {
         return Err(
             submission_invalid("Provide bounded supplementary menu authorized fields.").into(),
@@ -4264,6 +4261,80 @@ mod tests {
         assert_eq!(generation.transport.finish_calls, 1);
         let published = reread_published(&mut store).await;
         assert_eq!(published.version, 1);
+    }
+
+    #[tokio::test]
+    async fn generate_rejects_non_draft_payload_and_saves_nothing() {
+        let mut published = provider_draft();
+        published["state"] = json!("published");
+        let mut generation =
+            FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], published);
+        let mut store = store();
+        let error = generate_menu_draft(
+            &mut generation,
+            &mut store,
+            &generation_input(false),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "MENU_DEFINITION_NOT_DRAFT");
+        assert!(store.draft.is_none());
+        assert_eq!(generation.transport.finish_calls, 1);
+    }
+
+    #[tokio::test]
+    async fn generate_rejects_unregistered_field_and_saves_nothing() {
+        let mut unregistered = provider_draft();
+        unregistered["fields"][0]["extensionField"] = json!("shift.sneaky");
+        let mut generation =
+            FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], unregistered);
+        let mut store = store();
+        let error = generate_menu_draft(
+            &mut generation,
+            &mut store,
+            &generation_input(false),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "MENU_DEFINITION_UNAPPROVED_FIELD");
+        assert!(store.draft.is_none());
+        assert_eq!(generation.transport.finish_calls, 1);
+    }
+
+    #[tokio::test]
+    async fn generate_rejects_kind_mismatch_against_projected_schema() {
+        let mut mismatched = provider_draft();
+        mismatched["fields"][0]["kind"] = json!("number");
+        let mut generation =
+            FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], mismatched);
+        let mut store = store();
+        let error = generate_menu_draft(
+            &mut generation,
+            &mut store,
+            &generation_input(false),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "MENU_GENERATION_UNPROJECTED_FIELD");
+        assert!(store.draft.is_none());
+    }
+
+    #[tokio::test]
+    async fn generate_rejects_source_outside_registry_without_provider_call() {
+        let mut input = generation_input(false);
+        input.approved_extension_fields.remove("shift.hours");
+        let mut generation =
+            FakeGeneration::new(Ok(resolved_erpx()), vec![true, true], provider_draft());
+        let mut store = store();
+        let error = generate_menu_draft(&mut generation, &mut store, &input)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MENU_DEFINITION_UNAPPROVED_FIELD");
+        assert!(store.draft.is_none());
+        assert!(generation.transport.bodies.is_empty());
+        assert_eq!(generation.transport.reserve_calls, 0);
+        assert_eq!(generation.transport.finish_calls, 0);
+        assert_eq!(generation.holds_calls, 0);
     }
 
     #[tokio::test]

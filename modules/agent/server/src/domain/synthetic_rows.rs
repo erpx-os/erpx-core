@@ -1,5 +1,7 @@
-use super::schema_projection::{DATE_LENGTH, MAX_MENU_FIELDS, field_name, field_type};
-use super::supplementary_menu::{MenuField, MenuFieldKind, core_reference};
+use super::schema_projection::{DATE_LENGTH, field_type};
+use super::supplementary_menu::{
+    MAX_FIELDS, MenuField, MenuFieldKind, core_reference, identifier, rule_valid,
+};
 use erpx_platform_shared_server::public::BusinessError;
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::Value;
@@ -49,9 +51,9 @@ impl<'de> Deserialize<'de> for SyntheticRow {
                     && format!("{SYNTHETIC_ROW_ID_PREFIX}{row:04}") == raw.id
             });
         let valid_values = !raw.values.is_empty()
-            && raw.values.len() <= MAX_MENU_FIELDS
+            && raw.values.len() <= MAX_FIELDS
             && raw.values.iter().all(|(name, value)| {
-                field_name(name) && (value.is_string() || value.is_i64() || value.is_boolean())
+                identifier(name) && (value.is_string() || value.is_i64() || value.is_boolean())
             });
         if !raw.synthetic || !valid_id || !valid_values {
             return Err(D::Error::custom("Invalid synthetic row."));
@@ -135,7 +137,7 @@ pub fn synthetic_rows(
     if count > MAX_SYNTHETIC_ROWS {
         return Err(invalid("Provide at most 100 synthetic rows."));
     }
-    if fields.is_empty() || fields.len() > MAX_MENU_FIELDS {
+    if fields.is_empty() || fields.len() > MAX_FIELDS {
         return Err(invalid(
             "Provide between 1 and 100 fields for synthetic rows.",
         ));
@@ -151,7 +153,7 @@ pub fn synthetic_rows(
                 "Provide schema-only fields without user data for synthetic rows.",
             ));
         }
-        if !field_name(&field.name) || !names.insert(field.name.as_str()) {
+        if !identifier(&field.name) || !names.insert(field.name.as_str()) {
             return Err(invalid(
                 "Provide unique snake_case fields for synthetic rows.",
             ));
@@ -160,24 +162,7 @@ pub fn synthetic_rows(
             return Err(core_binding());
         }
         if let Some(rule) = &field.validation {
-            let negative = [
-                rule.min_length,
-                rule.max_length,
-                rule.min_value,
-                rule.max_value,
-            ]
-            .into_iter()
-            .flatten()
-            .any(|value| value < 0);
-            let inverted = rule
-                .min_length
-                .zip(rule.max_length)
-                .is_some_and(|(min, max)| min > max)
-                || rule
-                    .min_value
-                    .zip(rule.max_value)
-                    .is_some_and(|(min, max)| min > max);
-            if negative || inverted {
+            if !rule_valid(rule) {
                 return Err(invalid("Provide valid field bounds for synthetic rows."));
             }
             let descriptor = field_type(field.kind);
@@ -222,7 +207,7 @@ mod tests {
     use super::*;
     use crate::domain::schema_projection::{FieldAccess, project_schema};
     use crate::domain::supplementary_menu::{
-        MenuDefinition, MenuDefinitionState, MenuFieldRule, MenuStorageBinding,
+        ApprovedFields, MenuDefinition, MenuDefinitionState, MenuFieldRule, MenuStorageBinding,
     };
     use serde_json::json;
 
@@ -502,7 +487,12 @@ mod tests {
                 },
             ),
         ]);
-        let projected = project_schema(&definition, &access, false).unwrap();
+        let approved = ApprovedFields::new([
+            "shift.note".to_owned(),
+            "shift.secret".to_owned(),
+            "shift.amount".to_owned(),
+        ]);
+        let projected = project_schema(&definition, &approved, &access, false).unwrap();
         let rows = synthetic_rows(&projected.fields, 2).unwrap();
         let payload = serde_json::to_string(&rows).unwrap();
         assert!(payload.contains("note"));

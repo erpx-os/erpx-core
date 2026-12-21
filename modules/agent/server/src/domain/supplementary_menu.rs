@@ -8,9 +8,10 @@ const MAX_TITLE_LEN: usize = 200;
 const MAX_LABEL_LEN: usize = 120;
 const MAX_NAME_LEN: usize = 64;
 const MAX_BINDING_LEN: usize = 80;
-const MAX_FIELDS: usize = 100;
+pub(crate) const MAX_FIELDS: usize = 100;
 const MAX_AUDIENCE: usize = 8;
 const MAX_AUDIENCE_LEN: usize = 64;
+const MAX_APPROVED_FIELDS: usize = 100;
 
 fn invalid(message: &'static str) -> BusinessError {
     BusinessError::invalid("MENU_DEFINITION_INVALID", message)
@@ -30,11 +31,18 @@ fn unapproved_field() -> BusinessError {
     )
 }
 
+fn not_draft() -> BusinessError {
+    BusinessError::invalid(
+        "MENU_DEFINITION_NOT_DRAFT",
+        "A generated supplementary menu draft must remain in draft state.",
+    )
+}
+
 fn bounded(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
 }
 
-fn identifier(value: &str) -> bool {
+pub(crate) fn identifier(value: &str) -> bool {
     !value.is_empty()
         && value.chars().count() <= MAX_NAME_LEN
         && value.as_bytes()[0].is_ascii_lowercase()
@@ -59,7 +67,63 @@ fn binding(value: &str) -> bool {
 }
 
 pub(crate) fn core_reference(value: &str) -> bool {
-    value.split(['.', '_', '-']).next() == Some("core")
+    value.split('.').enumerate().any(|(index, segment)| {
+        segment == "core"
+            || (index == 0 && segment.split(['_', '-']).next() == Some("core"))
+    })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ApprovedFields {
+    fields: BTreeSet<String>,
+}
+
+impl ApprovedFields {
+    pub fn new(fields: impl IntoIterator<Item = String>) -> Self {
+        let fields: BTreeSet<String> = fields
+            .into_iter()
+            .filter(|field| binding(field) && !core_reference(field))
+            .collect();
+        Self {
+            fields: if fields.len() > MAX_APPROVED_FIELDS {
+                BTreeSet::new()
+            } else {
+                fields
+            },
+        }
+    }
+
+    pub fn contains(&self, field: &str) -> bool {
+        self.fields.contains(field)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.fields.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.fields.len()
+    }
+
+    pub fn fields(&self) -> &BTreeSet<String> {
+        &self.fields
+    }
+}
+
+pub(crate) fn rule_valid(rule: &MenuFieldRule) -> bool {
+    let negative = [rule.min_length, rule.max_length, rule.min_value, rule.max_value]
+        .into_iter()
+        .flatten()
+        .any(|value| value < 0);
+    let inverted = rule
+        .min_length
+        .zip(rule.max_length)
+        .is_some_and(|(min, max)| min > max)
+        || rule
+            .min_value
+            .zip(rule.max_value)
+            .is_some_and(|(min, max)| min > max);
+    !negative && !inverted
 }
 
 fn default_matches(kind: MenuFieldKind, value: &Value) -> bool {
@@ -220,6 +284,34 @@ impl MenuDefinition {
         &self,
         approved_extension_fields: &BTreeSet<String>,
     ) -> Result<(), BusinessError> {
+        self.validate_fields(|field| approved_extension_fields.contains(field))
+    }
+
+    pub fn validate_approved(&self, approved: &ApprovedFields) -> Result<(), BusinessError> {
+        self.validate_fields(|field| approved.contains(field))
+    }
+
+    pub fn validate_generated_draft(
+        &self,
+        approved: &ApprovedFields,
+        permitted: &BTreeMap<String, MenuFieldKind>,
+    ) -> Result<(), BusinessError> {
+        self.validate_approved(approved)?;
+        if self.state != MenuDefinitionState::Draft {
+            return Err(not_draft());
+        }
+        for field in &self.fields {
+            if permitted.get(&field.extension_field) != Some(&field.kind) {
+                return Err(unapproved_field());
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_fields(
+        &self,
+        approved: impl Fn(&str) -> bool,
+    ) -> Result<(), BusinessError> {
         if !bounded(&self.id, MAX_ID_LEN)
             || !bounded(&self.company_id, MAX_ID_LEN)
             || !bounded(&self.title, MAX_TITLE_LEN)
@@ -268,7 +360,7 @@ impl MenuDefinition {
             if core_reference(&field.extension_field) {
                 return Err(core_binding());
             }
-            if !approved_extension_fields.contains(&field.extension_field) {
+            if !approved(&field.extension_field) {
                 return Err(unapproved_field());
             }
             if !bindings.insert(field.extension_field.as_str()) {
@@ -297,24 +389,7 @@ impl MenuDefinition {
                 }
             }
             if let Some(rule) = &field.validation {
-                let negative = [
-                    rule.min_length,
-                    rule.max_length,
-                    rule.min_value,
-                    rule.max_value,
-                ]
-                .into_iter()
-                .flatten()
-                .any(|value| value < 0);
-                let inverted = rule
-                    .min_length
-                    .zip(rule.max_length)
-                    .is_some_and(|(min, max)| min > max)
-                    || rule
-                        .min_value
-                        .zip(rule.max_value)
-                        .is_some_and(|(min, max)| min > max);
-                if negative || inverted {
+                if !rule_valid(rule) {
                     return Err(invalid(
                         "Provide valid supplementary menu field validation bounds.",
                     ));
@@ -1546,5 +1621,180 @@ mod tests {
             .form_fields(&approved(), &roles(&["auditors"]), &all, false)
             .unwrap();
         assert!(no_money[1].default.is_none());
+    }
+
+    fn registry() -> ApprovedFields {
+        ApprovedFields::new(approved())
+    }
+
+    fn permitted() -> BTreeMap<String, MenuFieldKind> {
+        BTreeMap::from([
+            ("shift.note".to_owned(), MenuFieldKind::Text),
+            ("shift.hours".to_owned(), MenuFieldKind::Number),
+            ("shift.amount".to_owned(), MenuFieldKind::Money),
+            ("shift.reviewed".to_owned(), MenuFieldKind::Boolean),
+            ("shift.starts_on".to_owned(), MenuFieldKind::Date),
+        ])
+    }
+
+    #[test]
+    fn approved_registry_drops_core_malformed_and_duplicate_entries() {
+        let registry = ApprovedFields::new([
+            "shift.note".to_owned(),
+            "shift.note".to_owned(),
+            "core.shift.note".to_owned(),
+            "shift.core.note".to_owned(),
+            "Shift.note".to_owned(),
+            "shift..note".to_owned(),
+            "shift.note-".to_owned(),
+            " shift.hours".to_owned(),
+            "shift.hours".to_owned(),
+        ]);
+        assert_eq!(registry.len(), 2);
+        assert!(registry.contains("shift.note"));
+        assert!(registry.contains("shift.hours"));
+        assert!(!registry.contains("core.shift.note"));
+        assert!(!registry.contains("shift.core.note"));
+        assert!(!registry.contains("shift.other"));
+    }
+
+    #[test]
+    fn approved_registry_over_the_cap_fails_closed() {
+        let fields: Vec<String> = (0..=MAX_APPROVED_FIELDS)
+            .map(|index| format!("shift.f{index}"))
+            .collect();
+        let registry = ApprovedFields::new(fields);
+        assert!(registry.is_empty());
+        assert_eq!(
+            valid().validate_approved(&registry).unwrap_err().code,
+            "MENU_DEFINITION_UNAPPROVED_FIELD"
+        );
+        assert_eq!(
+            valid()
+                .validate_generated_draft(&registry, &permitted())
+                .unwrap_err()
+                .code,
+            "MENU_DEFINITION_UNAPPROVED_FIELD"
+        );
+    }
+
+    #[test]
+    fn generated_draft_allows_registered_permitted_custom_fields() {
+        let mut definition = valid();
+        definition.fields[0].required = true;
+        definition.fields[0].validation = Some(MenuFieldRule {
+            min_length: Some(1),
+            max_length: Some(200),
+            min_value: None,
+            max_value: None,
+        });
+        definition.fields[0].default = Some(json!("n/a"));
+        definition.fields[0].audience = vec!["managers".to_owned()];
+        definition.fields[0].read_audience = vec!["auditors".to_owned()];
+        definition.fields[1].default = Some(json!(0));
+        definition
+            .validate_generated_draft(&registry(), &permitted())
+            .unwrap();
+        definition.validate_approved(&registry()).unwrap();
+    }
+
+    #[test]
+    fn generated_draft_rejects_arbitrary_unpermitted_and_mismatched_fields() {
+        let mut arbitrary = valid();
+        arbitrary.fields[0].extension_field = "shift.other".to_owned();
+        let mut wide_permitted = permitted();
+        wide_permitted.insert("shift.other".to_owned(), MenuFieldKind::Text);
+        assert_eq!(
+            arbitrary
+                .validate_generated_draft(&registry(), &wide_permitted)
+                .unwrap_err()
+                .code,
+            "MENU_DEFINITION_UNAPPROVED_FIELD"
+        );
+        let wide_registry = ApprovedFields::new(
+            approved()
+                .into_iter()
+                .chain(std::iter::once("shift.extra".to_owned())),
+        );
+        let mut unpermitted = valid();
+        unpermitted.fields[0].extension_field = "shift.extra".to_owned();
+        assert_eq!(
+            unpermitted
+                .validate_generated_draft(&wide_registry, &permitted())
+                .unwrap_err()
+                .code,
+            "MENU_DEFINITION_UNAPPROVED_FIELD"
+        );
+        let mut mismatched = valid();
+        mismatched.fields[1].kind = MenuFieldKind::Text;
+        assert_eq!(
+            mismatched
+                .validate_generated_draft(&registry(), &permitted())
+                .unwrap_err()
+                .code,
+            "MENU_DEFINITION_UNAPPROVED_FIELD"
+        );
+        let mut shrunk = permitted();
+        shrunk.remove("shift.note");
+        assert_eq!(
+            valid()
+                .validate_generated_draft(&registry(), &shrunk)
+                .unwrap_err()
+                .code,
+            "MENU_DEFINITION_UNAPPROVED_FIELD"
+        );
+    }
+
+    #[test]
+    fn generated_draft_rejects_non_draft_states() {
+        for state in [MenuDefinitionState::Published, MenuDefinitionState::Disabled] {
+            let mut definition = valid();
+            definition.state = state;
+            assert_eq!(
+                definition
+                    .validate_generated_draft(&registry(), &permitted())
+                    .unwrap_err()
+                    .code,
+                "MENU_DEFINITION_NOT_DRAFT"
+            );
+        }
+    }
+
+    #[test]
+    fn core_segment_anywhere_in_a_field_binding_is_rejected() {
+        for extension_field in ["shift.core.note", "shift.note.core"] {
+            let mut definition = valid();
+            definition.fields[0].extension_field = extension_field.to_owned();
+            let mut approved = approved();
+            approved.insert(extension_field.to_owned());
+            assert_eq!(
+                definition.validate(&approved).unwrap_err().code,
+                "MENU_DEFINITION_CORE_BINDING",
+                "{extension_field}"
+            );
+            assert_eq!(
+                definition
+                    .validate_generated_draft(
+                        &ApprovedFields::new(approved.clone()),
+                        &permitted(),
+                    )
+                    .unwrap_err()
+                    .code,
+                "MENU_DEFINITION_CORE_BINDING",
+                "{extension_field}"
+            );
+        }
+        let mut definition = valid();
+        definition.storage.collection = "records.core".to_owned();
+        assert_eq!(
+            definition.validate(&approved()).unwrap_err().code,
+            "MENU_DEFINITION_CORE_BINDING"
+        );
+        let mut definition = valid();
+        definition.storage.collection = "ext_core_records".to_owned();
+        definition.validate(&approved()).unwrap();
+        definition
+            .validate_generated_draft(&registry(), &permitted())
+            .unwrap();
     }
 }

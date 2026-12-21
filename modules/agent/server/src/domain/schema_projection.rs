@@ -1,19 +1,9 @@
-use super::supplementary_menu::{MenuDefinition, MenuField, MenuFieldKind, MenuFieldRule};
+use super::supplementary_menu::{
+    ApprovedFields, MAX_FIELDS, MenuDefinition, MenuField, MenuFieldKind, MenuFieldRule,
+};
 use erpx_platform_shared_server::public::BusinessError;
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use std::collections::BTreeMap;
-
-pub(crate) const MAX_MENU_FIELDS: usize = 100;
-pub(crate) const MAX_FIELD_NAME_LEN: usize = 64;
-
-pub(crate) fn field_name(value: &str) -> bool {
-    !value.is_empty()
-        && value.chars().count() <= MAX_FIELD_NAME_LEN
-        && value.as_bytes()[0].is_ascii_lowercase()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -178,7 +168,7 @@ impl<'de> Deserialize<'de> for ProjectedSchema {
             field_types: Option<Vec<FieldTypeDescriptor>>,
         }
         let raw = Raw::deserialize(deserializer)?;
-        let schema_only = raw.fields.len() <= MAX_MENU_FIELDS
+        let schema_only = raw.fields.len() <= MAX_FIELDS
             && raw.fields.iter().all(|field| {
                 field.default.is_none()
                     && field.audience.is_empty()
@@ -214,15 +204,11 @@ fn present_descriptors(fields: &[MenuField]) -> Vec<FieldTypeDescriptor> {
 
 pub fn project_schema(
     definition: &MenuDefinition,
+    approved: &ApprovedFields,
     access: &BTreeMap<String, FieldAccess>,
     money_read: bool,
 ) -> Result<ProjectedSchema, BusinessError> {
-    let approved = definition
-        .fields
-        .iter()
-        .map(|field| field.extension_field.clone())
-        .collect();
-    definition.validate(&approved)?;
+    definition.validate_approved(approved)?;
     let fields: Vec<MenuField> = definition
         .fields
         .iter()
@@ -341,6 +327,17 @@ mod tests {
         ])
     }
 
+    fn approved() -> ApprovedFields {
+        ApprovedFields::new([
+            "shift.note".to_owned(),
+            "shift.locked".to_owned(),
+            "shift.amount".to_owned(),
+            "shift.hours".to_owned(),
+            "shift.flag".to_owned(),
+            "shift.starts_on".to_owned(),
+        ])
+    }
+
     #[test]
     fn emits_only_the_readable_unlocked_field_without_money_permission() {
         let mut definition = source();
@@ -352,7 +349,7 @@ mod tests {
             min_value: None,
             max_value: None,
         });
-        let projected = project_schema(&definition, &access(), false).unwrap();
+        let projected = project_schema(&definition, &approved(), &access(), false).unwrap();
         assert_eq!(projected.fields.len(), 1);
         let note = &projected.fields[0];
         assert_eq!(note.name, "note");
@@ -381,7 +378,7 @@ mod tests {
 
     #[test]
     fn emits_the_money_field_only_with_money_read_permission() {
-        let projected = project_schema(&source(), &access(), true).unwrap();
+        let projected = project_schema(&source(), &approved(), &access(), true).unwrap();
         let names: Vec<&str> = projected
             .fields
             .iter()
@@ -392,11 +389,11 @@ mod tests {
 
     #[test]
     fn defaults_to_deny_for_missing_and_unreadable_grants() {
-        let projected = project_schema(&source(), &BTreeMap::new(), true).unwrap();
+        let projected = project_schema(&source(), &approved(), &BTreeMap::new(), true).unwrap();
         assert!(projected.fields.is_empty());
         let mut grants = access();
         grants.remove("note");
-        let projected = project_schema(&source(), &grants, true).unwrap();
+        let projected = project_schema(&source(), &approved(), &grants, true).unwrap();
         assert!(projected.fields.iter().all(|field| field.name != "note"));
         assert!(projected.fields.iter().all(|field| field.name == "amount"));
     }
@@ -411,20 +408,20 @@ mod tests {
             MenuFieldKind::Text,
             "shift.hours",
         ));
-        let error = project_schema(&definition, &access(), true).unwrap_err();
+        let error = project_schema(&definition, &approved(), &access(), true).unwrap_err();
         assert_eq!(error.code, "MENU_DEFINITION_INVALID");
         assert!(!format!("{error:?}").contains("Production Secret Label"));
 
         let mut definition = source();
         definition.fields[0].extension_field = "core.shift.note".to_owned();
-        let error = project_schema(&definition, &access(), true).unwrap_err();
+        let error = project_schema(&definition, &approved(), &access(), true).unwrap_err();
         assert_eq!(error.code, "MENU_DEFINITION_CORE_BINDING");
         assert!(!format!("{error:?}").contains("core.shift.note"));
 
         let mut definition = source();
         definition.storage.collection = "core_shift_records".to_owned();
         assert_eq!(
-            project_schema(&definition, &access(), true)
+            project_schema(&definition, &approved(), &access(), true)
                 .unwrap_err()
                 .code,
             "MENU_DEFINITION_CORE_BINDING"
@@ -432,7 +429,7 @@ mod tests {
 
         let mut definition = source();
         definition.version = 0;
-        assert!(project_schema(&definition, &access(), true).is_err());
+        assert!(project_schema(&definition, &approved(), &access(), true).is_err());
     }
 
     #[test]
@@ -445,8 +442,8 @@ mod tests {
                 readable: true,
             },
         );
-        let first = project_schema(&source(), &grants, true).unwrap();
-        let second = project_schema(&source(), &grants, true).unwrap();
+        let first = project_schema(&source(), &approved(), &grants, true).unwrap();
+        let second = project_schema(&source(), &approved(), &grants, true).unwrap();
         assert_eq!(first, second);
         assert_eq!(
             serde_json::to_string(&first).unwrap(),
@@ -462,7 +459,7 @@ mod tests {
 
     #[test]
     fn projected_fields_still_pass_definition_validation() {
-        let projected = project_schema(&source(), &access(), true).unwrap();
+        let projected = project_schema(&source(), &approved(), &access(), true).unwrap();
         let mut definition = source();
         definition.fields = projected.fields;
         let approved: BTreeSet<String> = ["shift.note", "shift.amount"]
@@ -532,13 +529,13 @@ mod tests {
 
     #[test]
     fn projected_field_types_cover_only_present_kinds_in_catalog_order() {
-        let projected = project_schema(&source(), &access(), true).unwrap();
+        let projected = project_schema(&source(), &approved(), &access(), true).unwrap();
         let kinds: Vec<MenuFieldKind> = projected.field_types.iter().map(|d| d.kind).collect();
         assert_eq!(kinds, [MenuFieldKind::Text, MenuFieldKind::Money]);
-        let projected = project_schema(&source(), &access(), false).unwrap();
+        let projected = project_schema(&source(), &approved(), &access(), false).unwrap();
         let kinds: Vec<MenuFieldKind> = projected.field_types.iter().map(|d| d.kind).collect();
         assert_eq!(kinds, [MenuFieldKind::Text]);
-        let empty = project_schema(&source(), &BTreeMap::new(), true).unwrap();
+        let empty = project_schema(&source(), &approved(), &BTreeMap::new(), true).unwrap();
         assert!(empty.field_types.is_empty());
     }
 
@@ -593,7 +590,7 @@ mod tests {
                 readable: true,
             },
         );
-        let projected = project_schema(&definition, &grants, true).unwrap();
+        let projected = project_schema(&definition, &approved(), &grants, true).unwrap();
         let by_name: BTreeMap<&str, &MenuField> = projected
             .fields
             .iter()
@@ -649,7 +646,7 @@ mod tests {
 
     #[test]
     fn wire_projected_schema_must_be_schema_only_and_consistent() {
-        let projected = project_schema(&source(), &access(), true).unwrap();
+        let projected = project_schema(&source(), &approved(), &access(), true).unwrap();
         let wire = serde_json::to_string(&projected).unwrap();
         let round_trip: ProjectedSchema = serde_json::from_str(&wire).unwrap();
         assert_eq!(round_trip, projected);
@@ -687,5 +684,36 @@ mod tests {
         let legacy: ProjectedSchema = serde_json::from_value(value).unwrap();
         assert!(legacy.field_types.is_empty());
         assert_eq!(legacy.fields, projected.fields);
+    }
+
+    #[test]
+    fn rejects_source_fields_outside_the_owner_registry() {
+        let registry = ApprovedFields::new([
+            "shift.note".to_owned(),
+            "shift.locked".to_owned(),
+            "shift.amount".to_owned(),
+        ]);
+        let error = project_schema(&source(), &registry, &access(), true).unwrap_err();
+        assert_eq!(error.code, "MENU_DEFINITION_UNAPPROVED_FIELD");
+        assert!(!format!("{error:?}").contains("shift.hours"));
+    }
+
+    #[test]
+    fn never_self_approves_core_segment_fields_even_if_registered() {
+        let mut definition = source();
+        definition.fields[0].extension_field = "shift.core.note".to_owned();
+        let error = project_schema(&definition, &approved(), &access(), true).unwrap_err();
+        assert_eq!(error.code, "MENU_DEFINITION_CORE_BINDING");
+        let poisoned = ApprovedFields::new(["shift.core.note".to_owned()]);
+        let error = project_schema(&definition, &poisoned, &access(), true).unwrap_err();
+        assert_eq!(error.code, "MENU_DEFINITION_CORE_BINDING");
+    }
+
+    #[test]
+    fn over_cap_registry_fails_closed_through_projection() {
+        let fields: Vec<String> = (0..=100).map(|index| format!("shift.f{index}")).collect();
+        let registry = ApprovedFields::new(fields);
+        let error = project_schema(&source(), &registry, &access(), true).unwrap_err();
+        assert_eq!(error.code, "MENU_DEFINITION_UNAPPROVED_FIELD");
     }
 }
