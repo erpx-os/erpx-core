@@ -169,40 +169,40 @@ async fn legacy_sales_approval_orders_credit_assertion_before_version_guard() {
         "actual Commerce/Finance TS oracle: {}",
         String::from_utf8_lossy(&oracle.stderr)
     );
+    use erpx_finance_server::public::native_finance_lock_sql::{
+        FINANCE_LOCK_PARTIES_ROWU, lock_statement,
+    };
+    use erpx_finance_server::public::native_finance_read::{
+        FINANCE_GUARD_COMMERCE_PARTY_CREDIT_LIMIT, guard_statement,
+    };
     let steps: serde_json::Value = serde_json::from_slice(&oracle.stdout).unwrap();
     assert_eq!(steps.as_array().unwrap().len(), 4);
-    assert!(
-        steps[0]["sql"]
-            .as_str()
-            .unwrap()
-            .contains("finance_parties")
-    );
+    assert_eq!(steps[0], serde_json::json!({"__nativeWrite": true}));
+    let lock = lock_statement(FINANCE_LOCK_PARTIES_ROWU).unwrap();
+    assert_eq!(lock.bind_count, 2);
     assert_eq!(
-        steps[1]["values"],
-        serde_json::json!([
-            "credit-oracle",
-            "customer-credit-limit",
-            "party-limited",
-            "company",
-            35001
-        ])
+        lock.sql,
+        "SELECT id FROM finance_parties WHERE id=? AND company_id=? FOR UPDATE"
     );
+    assert_eq!(steps[1], serde_json::json!({"__nativeWrite": true}));
     assert_eq!(steps[2]["marker"], "version");
     assert_eq!(steps[3]["marker"], "update");
-    let sql = steps[1]["sql"].as_str().unwrap();
+    let guard = guard_statement(FINANCE_GUARD_COMMERCE_PARTY_CREDIT_LIMIT).unwrap();
+    assert_eq!(guard.bind_count, 3);
+    let values = serde_json::json!([
+        "credit-oracle",
+        "customer-credit-limit",
+        "party-limited",
+        "company",
+        35001
+    ]);
+    assert_eq!(values.as_array().unwrap().len(), 2 + guard.bind_count);
+    let sql = format!(
+        "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({}) THEN 1 ELSE 0 END)",
+        guard.condition.replace("\\\"", "\"")
+    );
     assert_eq!(sql.matches('?').count(), 5);
-    let mut n = 0;
-    let sql: String = sql
-        .chars()
-        .flat_map(|c| {
-            if c == '?' {
-                n += 1;
-                format!("${n}").chars().collect::<Vec<_>>()
-            } else {
-                vec![c]
-            }
-        })
-        .collect();
+    let sql = erpx_finance_server::public::finance_plan_execute::pg_sql(&sql);
     fixture::with_database(2,|pool|async move {
         setup(&pool).await;let mut tx=pool.raw().begin().await.unwrap();serial(&mut tx).await;
         for (amount,allowed) in [(35_000_i64,true),(35_001_i64,false)] {
@@ -241,19 +241,26 @@ async fn commerce_order_party_guard_matches_actual_typescript_sql() {
         "actual Finance TS oracle: {}",
         String::from_utf8_lossy(&oracle.stderr)
     );
+    use erpx_finance_server::public::native_finance_read::{
+        FINANCE_GUARD_COMMERCE_PARTY_ACTIVE_CURRENCY, guard_statement,
+    };
     let step: serde_json::Value = serde_json::from_slice(&oracle.stdout).unwrap();
-    assert_eq!(
-        step["values"],
-        serde_json::json!([
-            "party-oracle",
-            "party",
-            "party-limited",
-            "company",
-            "customer",
-            "USD"
-        ])
+    assert_eq!(step, serde_json::json!({"__nativeWrite": true}));
+    let guard = guard_statement(FINANCE_GUARD_COMMERCE_PARTY_ACTIVE_CURRENCY).unwrap();
+    assert_eq!(guard.bind_count, 4);
+    let values = serde_json::json!([
+        "party-oracle",
+        "party",
+        "party-limited",
+        "company",
+        "customer",
+        "USD"
+    ]);
+    assert_eq!(values.as_array().unwrap().len(), 2 + guard.bind_count);
+    let raw = format!(
+        "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({}) THEN 1 ELSE 0 END)",
+        guard.condition
     );
-    let raw = step["sql"].as_str().unwrap();
     assert_eq!(raw.matches('?').count(), 6);
     let mut n = 0;
     let sql: String = raw
