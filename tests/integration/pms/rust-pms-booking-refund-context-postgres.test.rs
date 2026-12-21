@@ -26,6 +26,15 @@ const PORT: u16 = 44991;
 const TOKEN_PARENT: &str = "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp";
 const TOKEN_CHILD: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 
+struct ServerChild(std::process::Child);
+
+impl Drop for ServerChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -141,7 +150,7 @@ async fn refund_context_end_to_end_against_native_service() {
     let token: String = uuid::Uuid::new_v4().simple().to_string()[..10].to_string();
     let control_name = format!("erpx_test_{token}_control_db");
     let holding_name = format!("erpx_test_{token}_h001_db");
-    let pos_name = format!("erpx_test_{token}_pos_db");
+    let pos_name = format!("erpx_test_{token}_h001_pos_db");
     let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
     let mut admin = sqlx::PgConnection::connect_with(&admin_options)
         .await
@@ -248,7 +257,11 @@ async fn refund_context_end_to_end_against_native_service() {
             "writeBinding": "HOLDING_H001_DB",
             "readBinding": "HOLDING_H001_READ_DB",
             "filesBinding": "HOLDING_H001_FILES",
-            "database": { "url": format!("postgresql://erpx_test_admin:{db_password}@127.0.0.1:5432/{holding_name}") }
+            "database": { "url": format!("postgresql://erpx_test_admin:{db_password}@127.0.0.1:5432/{holding_name}") },
+            "productDatabases": [{
+                "product": "pos",
+                "database": { "url": format!("postgresql://erpx_test_admin:{db_password}@127.0.0.1:5432/{pos_name}") }
+            }]
         }],
         "operationsCompanies": [{ "holdingId": "h001", "companyId": COMPANY }],
         "posCompanies": [{ "holdingId": "h001", "companyId": COMPANY }],
@@ -263,19 +276,72 @@ async fn refund_context_end_to_end_against_native_service() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
+    let socket_path = dir.path().join("clamd.sock");
+    let definitions = dir.path().join("clamav-definitions");
+    std::fs::create_dir(&definitions).unwrap();
+    std::fs::write(definitions.join("daily.cvd"), b"synthetic").unwrap();
+    let clamd = tokio::net::UnixListener::bind(&socket_path).unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = clamd.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut request_bytes = Vec::new();
+                let mut buf = [0u8; 64];
+                loop {
+                    let Ok(n) = stream.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    request_bytes.extend_from_slice(&buf[..n]);
+                    if request_bytes.contains(&0) || request_bytes.len() > 64 {
+                        break;
+                    }
+                }
+                let request = String::from_utf8_lossy(&request_bytes);
+                let response: &[u8] = if request.contains("PING") {
+                    b"PONG\0"
+                } else {
+                    b"ClamAV 1.5.4/1\0"
+                };
+                let _ = stream.write_all(response).await;
+            });
+        }
+    });
+    let preview_bin = std::env::current_exe().unwrap();
     let binary =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/debug/erpx-server");
-    let mut child = std::process::Command::new(&binary)
+    assert!(
+        std::net::TcpStream::connect(("127.0.0.1", PORT)).is_err(),
+        "port {PORT} already listening before spawn; stale native test service"
+    );
+    let mut child = ServerChild(std::process::Command::new(&binary)
         .arg("private-api")
         .arg("--test-config")
         .arg(&path)
+        .env("ERPX_CLAMD_SOCKET", &socket_path)
+        .env("ERPX_CLAMAV_DATABASE_DIR", &definitions)
+        .env("ERPX_CLAMAV_VERSION", "1.5.4")
+        .env("ERPX_FILES_PREVIEW_BIN", &preview_bin)
+        .env("ERPX_HEIF_CONVERT", &preview_bin)
+        .env("ERPX_PDFTOPPM_BIN", &preview_bin)
+        .env("ERPX_ATTACHMENTS_V2", "false")
+        .env("ERPX_ATTACHMENT_UPLOAD_FREEZE", "false")
+        .env_remove("ERPX_DATA_DIR")
+        .env_remove("ERPX_DATABASE_MANIFEST")
+        .env_remove("ERPX_RESTORE_BARRIER_CONFIG")
+        .env_remove("ERPX_CLAMD_COMMAND_TIMEOUT_MS")
+        .env_remove("ERPX_CLAMAV_MAX_DEFINITION_AGE_MS")
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .expect("native test service spawns");
+        .expect("native test service spawns"));
     let stderr = Arc::new(std::sync::Mutex::new(String::new()));
     {
         let stderr = stderr.clone();
-        let mut err = child.stderr.take();
+        let mut err = child.0.stderr.take();
         std::thread::spawn(move || {
             use std::io::Read;
             let mut buf = [0u8; 4096];
@@ -297,7 +363,7 @@ async fn refund_context_end_to_end_against_native_service() {
     let dead = Arc::new(AtomicBool::new(false));
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     loop {
-        if let Ok(Some(_)) = child.try_wait() {
+        if let Ok(Some(_)) = child.0.try_wait() {
             let log = stderr.lock().unwrap().clone();
             panic!("native test service exited during boot: {log}");
         }
@@ -310,12 +376,21 @@ async fn refund_context_end_to_end_against_native_service() {
         }
     }
     assert!(
+        matches!(child.0.try_wait(), Ok(None)),
+        "native test service exited during boot"
+    );
+    assert!(
         !dead.load(Ordering::SeqCst),
         "native test service exited during boot"
     );
+    {
+        let mut c = control.raw().acquire().await.unwrap();
+        sqlx::query("INSERT INTO runtime_health(service,heartbeat_at,details_json) VALUES('jobs',$1,'{\"attachments\":{\"ready\":true,\"uploadFrozen\":false}}') ON CONFLICT (service) DO UPDATE SET heartbeat_at=EXCLUDED.heartbeat_at,details_json=EXCLUDED.details_json")
+            .bind(now_ms()).execute(&mut *c).await.unwrap();
+    }
     // Health gate before exercising the route.
-    let (health, _, _) = call(PORT, "/api/health", None).await;
-    assert_eq!(health, 200);
+    let (health, health_body, _) = call(PORT, "/api/health", None).await;
+    assert_eq!(health, 200, "{health_body}");
 
     let (status, value, head) = call(
         PORT,
@@ -443,8 +518,8 @@ async fn refund_context_end_to_end_against_native_service() {
         assert_eq!(pos_account, "acct-pos");
     }
 
-    let _ = child.kill();
-    let _ = child.wait();
+    let _ = child.0.kill();
+    let _ = child.0.wait();
     control.close().await;
     holding.close().await;
     pos.close().await;

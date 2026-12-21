@@ -3,7 +3,7 @@ mod fixture;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, load_migrations, migrate_database,
 };
-use sqlx::{AssertSqlSafe, Row, postgres::PgConnectOptions};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Row, postgres::PgConnectOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -359,6 +359,37 @@ async fn present_table_count(pool: &DatabasePool) -> i64 {
     .unwrap()
 }
 
+async fn provision_restore_roles(superuser_url: &str, password: &str) {
+    let options =
+        PgConnectOptions::from_str(superuser_url).expect("invalid ERPX_TEST_SUPERUSER_URL");
+    let mut connection = PgConnection::connect_with(&options)
+        .await
+        .expect("ERPX_TEST_SUPERUSER_URL unavailable");
+    let escaped = password.replace('\'', "''");
+    for role in [DST_ROLE, SRC_ROLE] {
+        let created = sqlx::raw_sql(AssertSqlSafe(format!(
+            "CREATE ROLE {role} LOGIN PASSWORD '{escaped}'"
+        )))
+        .execute(&mut connection)
+        .await;
+        match created {
+            Ok(_) => {}
+            Err(error)
+                if error
+                    .as_database_error()
+                    .and_then(|database| database.code())
+                    .is_some_and(|code| code == "42710") => {}
+            Err(error) => panic!("provision restore role {role}: {error}"),
+        }
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "ALTER ROLE {role} WITH LOGIN PASSWORD '{escaped}'"
+        )))
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn restore_revocations_cli_two_database_drill() {
     fixture::with_database_pair(2, |authoritative, restored, _restorer| async move {
@@ -371,17 +402,27 @@ async fn restore_revocations_cli_two_database_drill() {
         let authoritative_db = current_database(&authoritative).await;
         let restored_db = current_database(&restored).await;
         assert_ne!(authoritative_db, restored_db);
-        let roles: Vec<String> = sqlx::query_scalar::<_, String>(
-            "SELECT rolname FROM pg_roles WHERE rolname=$1 OR rolname=$2 ORDER BY rolname",
-        )
-        .bind(DST_ROLE)
-        .bind(SRC_ROLE)
-        .fetch_all(authoritative.raw())
-        .await
-        .unwrap();
+        let expected_roles = vec![DST_ROLE.to_owned(), SRC_ROLE.to_owned()];
+        let load_roles = |pool: DatabasePool| async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT rolname FROM pg_roles WHERE rolname=$1 OR rolname=$2 ORDER BY rolname",
+            )
+            .bind(DST_ROLE)
+            .bind(SRC_ROLE)
+            .fetch_all(pool.raw())
+            .await
+            .unwrap()
+        };
+        let mut roles = load_roles(authoritative.clone()).await;
+        if roles != expected_roles
+            && let Ok(superuser_url) = std::env::var("ERPX_TEST_SUPERUSER_URL")
+        {
+            provision_restore_roles(&superuser_url, &password).await;
+            roles = load_roles(authoritative.clone()).await;
+        }
         assert_eq!(
             roles,
-            vec![DST_ROLE.to_owned(), SRC_ROLE.to_owned()],
+            expected_roles,
             "provision {DST_ROLE} and {SRC_ROLE} as LOGIN roles via the cluster superuser with the canonical ERPX_TEST_ADMIN_URL password before running this drill"
         );
         grant_connect(&authoritative, &authoritative_db, SRC_ROLE).await;

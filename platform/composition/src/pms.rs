@@ -120,7 +120,8 @@ use erpx_pms_server::public::refund::{
     PgPmsRefundRepository, PmsBoardFuture, PmsPosting, PmsProviderReceipt, PmsProviderRefund,
     PmsRefundEffects, PmsRefundEffectsOut, PmsRefundMail, PmsRefundPart, PmsRefundPayment,
     PmsRefundProperty, PmsRefundProvider, PmsRefundPurchaseGuard, PmsRefundRepository,
-    PmsRefundRequest, PmsRefundResult, PmsRefundSelection, RetryRefund, approve_refund, parse_parts,
+    PmsRefundRequest, PmsRefundRequestContext, PmsRefundResult, PmsRefundSelection, RetryRefund,
+    approve_refund, parse_parts,
     recover_receipt, refunds_for_finance, request_refund, retry_refund, settle_refund,
 };
 use erpx_pms_server::public::report::{
@@ -4441,7 +4442,9 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
             .await
     }
     /// Native PMS refund request-context read (request + payment property,
-    /// account and livemode) over the caller's owner connection. Read-only;
+    /// account and livemode). With a scoped POS pool the payment facts read
+    /// from POS while the request reads on the caller's owner connection;
+    /// legacy deployments join both on that connection. Read-only;
     /// no unit, lock or write. The mutation that consumes the context keeps
     /// its own permission and transaction in the caller.
     pub async fn refund_context<Input>(
@@ -4456,6 +4459,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
     {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
+        let pos_pool = self.pos_pool.clone();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -4467,6 +4471,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                     let holding = holding.clone();
                     let company = company.clone();
                     let selection = selection.clone();
+                    let pos_pool = pos_pool.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
                             || current.selection().workspace().company_id != company
@@ -4474,17 +4479,50 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                             return Err(scope().into());
                         }
                         current.require_permission("pms.read")?;
+                        let absent = || {
+                            BusinessError::new(
+                                FailureKind::NotFound,
+                                "PMS_REFUND_CONTEXT_ABSENT",
+                                "No such refund request for the current Company.",
+                            )
+                        };
                         let mut repository = PgPmsRefundRepository::new(connection);
-                        let refund_context = repository
-                            .request_with_payment_context(&selection.request_id, company.as_str())
-                            .await?
-                            .ok_or_else(|| {
-                                BusinessError::new(
-                                    FailureKind::NotFound,
-                                    "PMS_REFUND_CONTEXT_ABSENT",
-                                    "No such refund request for the current Company.",
+                        let refund_context = match &pos_pool {
+                            Some(pool) => {
+                                let request = repository
+                                    .request(&selection.request_id)
+                                    .await?
+                                    .ok_or_else(absent)?;
+                                let mut pos_connection = pool.raw().acquire().await?;
+                                let payment =
+                                    PgPmsRefundRepository::new(&mut pos_connection)
+                                        .payment_by_id(&request.payment_id)
+                                        .await?
+                                        .ok_or_else(|| {
+                                            BusinessError::new(
+                                                FailureKind::Unavailable,
+                                                "PMS_REFUND_CONTEXT_UNAVAILABLE",
+                                                "The refund payment context is unavailable.",
+                                            )
+                                        })?;
+                                if payment.company_id != company.as_str() {
+                                    return Err(absent().into());
+                                }
+                                PmsRefundRequestContext {
+                                    property_id: payment.property_id,
+                                    account_id: payment.account_id,
+                                    livemode: payment.livemode,
+                                    request,
+                                }
+                            }
+                            None => repository
+                                .request_with_payment_context(
+                                    &selection.request_id,
+                                    company.as_str(),
                                 )
-                            })?;
+                                .await?
+                                .ok_or_else(absent)?,
+                        };
                         Ok(PmsHttpResponse {
                             data: serde_json::to_value(&refund_context)
                                 .map_err(|_| Error::from(unavailable()))?,

@@ -1580,8 +1580,20 @@ fn exit_post_migration_verify_and_drain_resolve_caller_exactly_once() {
                     "cmd-exit33-4"
                 )
                 .await,
-                0
+                1
             );
+            let conflict_row = sqlx::query(
+                "SELECT outcome,reason,pair_id FROM installation_pair_command_receipts WHERE command_id='cmd-exit33-4'",
+            )
+            .fetch_one(centre.raw())
+            .await
+            .unwrap();
+            assert_eq!(conflict_row.get::<String, _>("outcome"), "conflicted");
+            assert_eq!(
+                conflict_row.get::<String, _>("reason"),
+                "PAIR_COMMAND_CONFLICTED"
+            );
+            assert_eq!(conflict_row.get::<String, _>("pair_id"), "pair-1");
 
             assert_eq!(
                 count_arg(

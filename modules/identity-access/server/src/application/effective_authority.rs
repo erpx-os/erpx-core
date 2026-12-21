@@ -34,7 +34,8 @@ pub(crate) fn inspect_selected_work(
     let deadline = facts
         .selection
         .expires_at()
-        .min(evaluated.fresh_until.unwrap_or(i64::MAX));
+        .min(evaluated.fresh_until.unwrap_or(i64::MAX))
+        .min(evaluated.emergency_until.unwrap_or(i64::MAX));
     if now >= deadline {
         return Err(authority_error(
             "WORK_AUTHORITY_EXPIRED",
@@ -273,7 +274,8 @@ pub(crate) fn authorize_effective_work_tagged(
     let expires_at = facts
         .selection
         .expires_at()
-        .min(evaluated.fresh_until.unwrap_or(i64::MAX));
+        .min(evaluated.fresh_until.unwrap_or(i64::MAX))
+        .min(evaluated.emergency_until.unwrap_or(i64::MAX));
     let command_iam = current_iam_metadata(request, &facts, &evaluated);
     let permissions = evaluated.permissions;
     let effective_modules = modules.effective_modules(

@@ -2162,11 +2162,37 @@ pub async fn management_command(
     if !preview && token != Some(stamp.as_str()) {
         return Err(preview_changed().into());
     }
-    let id = apply_change(connection, actor, &change, now).await?;
+    if preview {
+        sqlx::query("SAVEPOINT um_preview")
+            .execute(&mut *connection)
+            .await?;
+        let outcome = apply_and_impact(connection, actor, &change, &stamp, &before, now).await;
+        sqlx::query("ROLLBACK TO SAVEPOINT um_preview")
+            .execute(&mut *connection)
+            .await?;
+        sqlx::query("RELEASE SAVEPOINT um_preview")
+            .execute(&mut *connection)
+            .await?;
+        return outcome;
+    }
+    let result = apply_and_impact(connection, actor, &change, &stamp, &before, now).await?;
+    record_receipt(connection, actor, key, &operation, &digest, &result, now).await?;
+    Ok(result)
+}
+
+async fn apply_and_impact(
+    connection: &mut PgConnection,
+    actor: &UserManagementActor,
+    change: &ManagementChange,
+    stamp: &str,
+    before: &Value,
+    now: i64,
+) -> Result<Value, Error> {
+    let id = apply_change(connection, actor, change, now).await?;
     reconcile(connection, &actor.company_id, now).await?;
-    let after = command_snapshot(connection, actor, &change, now).await?;
-    let mut impact = management_impact(&before, &after);
-    if let ManagementChange::Group(input) = &change
+    let after = command_snapshot(connection, actor, change, now).await?;
+    let mut impact = management_impact(before, &after);
+    if let ManagementChange::Group(input) = change
         && let Some(rule) = &input.rule
             && let Some(object) = impact.as_object_mut() {
                 object.insert(
@@ -2174,11 +2200,7 @@ pub async fn management_command(
                     json!(matching_people(&after, &id, rule)),
                 );
             }
-    let result = json!({"id": id, "previewToken": stamp, "impact": impact});
-    if !preview {
-        record_receipt(connection, actor, key, &operation, &digest, &result, now).await?;
-    }
-    Ok(result)
+    Ok(json!({"id": id, "previewToken": stamp, "impact": impact}))
 }
 
 pub async fn management_read(

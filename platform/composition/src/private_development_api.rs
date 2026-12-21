@@ -1299,6 +1299,7 @@ pub(crate) struct HoldingConfiguration {
     read_database: Option<RuntimeDatabase>,
     projection_database: Option<RuntimeDatabase>,
     product_databases: Vec<ScopedProductDatabaseBinding>,
+    test_product_databases: Vec<(String, RuntimeDatabase)>,
 }
 /// Only a bounded explicit parser can construct this configuration. Debug never
 /// exposes database credentials, key material, cookies or private file contents.
@@ -1552,10 +1553,13 @@ fn test_database(url: &str) -> Result<RuntimeDatabase, &'static str> {
                         | "control_read_db"
                         | "h001_db"
                         | "h001_read_db"
+                        | "h001_pos_db"
                         | "h002_db"
                         | "h002_read_db"
+                        | "h002_pos_db"
                         | "h003_db"
                         | "h003_read_db"
+                        | "h003_pos_db"
                 )
         });
     if !matches!(endpoint.scheme(), "postgres" | "postgresql")
@@ -2058,6 +2062,7 @@ impl DevelopmentApiConfiguration {
         let doc: ConfigurationDocument =
             serde_json::from_str(json).map_err(|_| "PRIVATE_API_CONFIGURATION_INVALID")?;
         if profile != Profile::Development
+            && profile != Profile::Test
             && doc
                 .holdings
                 .iter()
@@ -2461,7 +2466,36 @@ impl DevelopmentApiConfiguration {
             {
                 scoped_names.insert(name.to_owned());
             }
+            let mut test_product_databases = Vec::new();
             let product_databases = if h.product_databases.is_empty() {
+                Vec::new()
+            } else if profile == Profile::Test {
+                for entry in &h.product_databases {
+                    if crate::module_assembly::canonical_product_modules(&entry.product).is_none()
+                        || test_product_databases
+                            .iter()
+                            .any(|(product, _)| product == &entry.product)
+                        || !urls.insert(entry.database.url.clone())
+                    {
+                        return Err("SCOPED_PRODUCT_DATABASE_INVALID");
+                    }
+                    let selected = runtime_database(
+                        &entry.database,
+                        profile,
+                        "EXACT_TEST_DATABASE_REQUIRED",
+                        browser_run,
+                        None,
+                    )?;
+                    let name = selected
+                        .database_name()
+                        .ok_or("SCOPED_PRODUCT_DATABASE_INVALID")?;
+                    if !name.ends_with(&format!("_{}_{}_db", h.holding_id, entry.product))
+                        || !scoped_names.insert(name.to_owned())
+                    {
+                        return Err("SCOPED_PRODUCT_DATABASE_INVALID");
+                    }
+                    test_product_databases.push((entry.product.clone(), selected));
+                }
                 Vec::new()
             } else {
                 if profile != Profile::Development || !h.database.direct {
@@ -2527,6 +2561,7 @@ impl DevelopmentApiConfiguration {
                 read_database,
                 projection_database,
                 product_databases,
+                test_product_databases,
             });
         }
         let two_ids = BTreeSet::from(["h001".to_owned(), "h002".to_owned()]);
@@ -3706,7 +3741,7 @@ impl DevelopmentApiConfiguration {
             commercial_package_grants,
             account_security_keys,
             directory,
-            local_health: false,
+            local_health: profile == Profile::Test,
             installation: None,
             supplementary_menu_extension_fields,
             #[cfg(feature = "existing-business")]
@@ -4958,6 +4993,7 @@ impl LocalApiConfiguration {
                 read_database: self.holding_read_database,
                 projection_database: None,
                 product_databases: Vec::new(),
+                test_product_databases: Vec::new(),
             }],
             products: Vec::new(),
             finance_journal_reads: BTreeMap::from([(
@@ -6543,6 +6579,50 @@ pub async fn assemble_development_api(
                         holding.registration.holding_id.clone(),
                         binding.scope().product().to_owned(),
                     );
+                    if let Some(duplicate) = holding_product_pools.insert(key, pool) {
+                        duplicate.close().await;
+                        for p in &pools {
+                            p.close().await;
+                        }
+                        if let Some(read) = &control_read {
+                            read.close().await;
+                        }
+                        for pool in holding_reads.values() {
+                            pool.close().await;
+                        }
+                        for pool in holding_projections.values() {
+                            pool.close().await;
+                        }
+                        for pool in holding_product_pools.values() {
+                            pool.close().await;
+                        }
+                        return Err("SCOPED_PRODUCT_DATABASE_INVALID");
+                    }
+                }
+                Err(_) => {
+                    for p in &pools {
+                        p.close().await;
+                    }
+                    if let Some(read) = &control_read {
+                        read.close().await;
+                    }
+                    for pool in holding_reads.values() {
+                        pool.close().await;
+                    }
+                    for pool in holding_projections.values() {
+                        pool.close().await;
+                    }
+                    for pool in holding_product_pools.values() {
+                        pool.close().await;
+                    }
+                    return Err("PRIVATE_API_DATABASE_UNAVAILABLE");
+                }
+            }
+        }
+        for (product, database) in &holding.test_product_databases {
+            match database.connect(limits).await {
+                Ok(pool) => {
+                    let key = (holding.registration.holding_id.clone(), product.clone());
                     if let Some(duplicate) = holding_product_pools.insert(key, pool) {
                         duplicate.close().await;
                         for p in &pools {
@@ -16105,19 +16185,32 @@ async fn assemble_checked(
                     pms_service = pms_service.with_booking_mail_config(booking_mail);
                 }
                 pms_service = pms_service.with_pool(pms_pool.clone());
-                match config.scoped_product_database(&holding.registration.holding_id, "pos") {
-                    Ok(_) => {
-                        let pos_pool = selected_product_pool(
-                            config,
-                            holding_product_pools,
+                match holding_product_pools
+                    .get(&(holding.registration.holding_id.clone(), "pos".to_owned()))
+                {
+                    Some(pos_pool) => {
+                        pms_service = pms_service.with_pos_pool(pos_pool.clone());
+                    }
+                    None => {
+                        match config.scoped_product_database(
                             &holding.registration.holding_id,
                             "pos",
-                            pms_pool.clone(),
-                        )?;
-                        pms_service = pms_service.with_pos_pool(pos_pool);
+                        ) {
+                            Ok(_) => {
+                                let pos_pool = selected_product_pool(
+                                    config,
+                                    holding_product_pools,
+                                    &holding.registration.holding_id,
+                                    "pos",
+                                    pms_pool.clone(),
+                                )?;
+                                pms_service = pms_service.with_pos_pool(pos_pool);
+                            }
+                            Err(error)
+                                if error.code == "SCOPED_PRODUCT_DATABASE_REQUIRED" => {}
+                            Err(_) => return Err("SCOPED_PRODUCT_DATABASE_MISMATCH"),
+                        }
                     }
-                    Err(error) if error.code == "SCOPED_PRODUCT_DATABASE_REQUIRED" => {}
-                    Err(_) => return Err("SCOPED_PRODUCT_DATABASE_MISMATCH"),
                 }
                 let pms_service = Arc::new(pms_service);
                 if let Some(target) = pms_night_jobs::Target::installed(
@@ -37506,6 +37599,68 @@ mod development_binding_tests {
     }
 
     #[test]
+    fn test_profile_accepts_exact_pos_product_database_and_local_health() {
+        let document = |pos_database: &str| {
+            serde_json::json!({
+                "version": 1,
+                "mode": "test",
+                "environment": "development",
+                "transport": "direct-loopback",
+                "listen": "127.0.0.1:44991",
+                "accountHost": "account.e2e.test",
+                "requireEmailVerification": false,
+                "passwordWorkers": 1,
+                "maximumRequests": 16,
+                "requestTimeoutMs": 10000,
+                "control": {"url": "postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_test_0123456789_control_db"},
+                "holdings": [{
+                    "holdingId": "h001",
+                    "slug": "acme",
+                    "host": "acme.e2e.test",
+                    "writeBinding": "HOLDING_H001_DB",
+                    "readBinding": "HOLDING_H001_READ_DB",
+                    "filesBinding": "HOLDING_H001_FILES",
+                    "database": {"url": "postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_test_0123456789_h001_db"},
+                    "productDatabases": [{
+                        "product": "pos",
+                        "database": {"url": format!("postgres://erpx_test_admin:synthetic@127.0.0.1:5432/{pos_database}")}
+                    }]
+                }],
+                "operationsCompanies": [{"holdingId": "h001", "companyId": "acme-co"}],
+                "posCompanies": [{"holdingId": "h001", "companyId": "acme-co"}],
+                "crmCompanies": [{"holdingId": "h001", "companyId": "acme-co"}],
+                "commerceCompanies": [{"holdingId": "h001", "companyId": "acme-co"}]
+            })
+        };
+        let parsed =
+            DevelopmentApiConfiguration::parse_test(&document("erpx_test_0123456789_h001_pos_db").to_string())
+                .unwrap();
+        assert!(parsed.local_health);
+        assert_eq!(parsed.holdings[0].test_product_databases.len(), 1);
+        assert_eq!(parsed.holdings[0].test_product_databases[0].0, "pos");
+        assert_eq!(
+            parsed.holdings[0].test_product_databases[0]
+                .1
+                .database_name(),
+            Some("erpx_test_0123456789_h001_pos_db")
+        );
+        assert_eq!(
+            DevelopmentApiConfiguration::parse_test(
+                &document("erpx_test_0123456789_h002_pos_db").to_string()
+            )
+            .err(),
+            Some("SCOPED_PRODUCT_DATABASE_INVALID")
+        );
+        assert_eq!(
+            DevelopmentApiConfiguration::parse_test(
+                &document("erpx_test_0123456789_pos_db").to_string()
+            )
+            .err(),
+            Some("EXACT_TEST_DATABASE_REQUIRED")
+        );
+    }
+
+    #[test]
     fn selected_product_pool_never_falls_back_when_configured() {
         let binding = |product: &str, database: &str| {
             serde_json::json!({"product": product, "database": direct(database, "app")})
@@ -39181,6 +39336,18 @@ mod local_configuration_tests {
             );
             assert!(test_database(&url).is_ok(), "{url}");
         }
+        for slot in ["h001_pos_db", "h002_pos_db", "h003_pos_db"] {
+            let url = format!(
+                "postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_test_0123456789_{slot}"
+            );
+            assert!(test_database(&url).is_ok(), "{url}");
+        }
+        assert!(matches!(
+            test_database(
+                "postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_test_0123456789_pos_db"
+            ),
+            Err("EXACT_TEST_DATABASE_REQUIRED")
+        ));
         assert!(matches!(
             test_database(
                 "postgres://erpx_test_admin:synthetic@127.0.0.1:49153/erpx_test_0123456789_control_db"

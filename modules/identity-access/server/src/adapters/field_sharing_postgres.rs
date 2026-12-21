@@ -1007,6 +1007,10 @@ impl InstallationPairRepository for PgFieldSharing<'_> {
         Box::pin(async move {
             self.ready().await?;
             let stored = Self::fetch_pair(&mut *self.connection, pair.id.as_str(), true).await?;
+            let stored_terminal = stored
+                .as_ref()
+                .is_some_and(|row| row.state.is_terminal());
+            let stored_version = stored.as_ref().map(|row| row.version);
             let tombstone = if pair.state.is_terminal() {
                 let Some(stored) = stored else {
                     return Err(revocation_tombstone_invalid().into());
@@ -1027,6 +1031,12 @@ impl InstallationPairRepository for PgFieldSharing<'_> {
             } else {
                 None
             };
+            if stored_terminal
+                || stored_version
+                    .is_some_and(|version| pair.version.checked_sub(1) != Some(version))
+            {
+                return Err(pair_revision_stale().into());
+            }
             let written = sqlx::query(
                 "INSERT INTO installation_pairs(id,holding_id,company_id,initiator_company_id,\
                  peer_company_id,initiator_installation_id,peer_installation_id,peer_fingerprint,\
