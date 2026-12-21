@@ -28780,7 +28780,7 @@ mod tests {
     ) {
         let page = r#"{"data":{"items":[{"id":"n-1","eventId":"e-1","category":"work","message":"Approve the March payroll run","href":"/payroll/runs/pr-9","createdAt":1710000000,"readAt":null,"archivedAt":null,"sourceType":"payroll_run","sourceId":"pr-9","source":null},{"id":"n-2","eventId":"e-2","category":"records","message":"File the signed contract","href":"/records/rc-7","createdAt":1710000001,"readAt":null,"archivedAt":null,"sourceType":"record","sourceId":"rc-7","source":null}],"nextCursor":null,"hasMore":false}}"#;
         let context_body = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["records.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000000,"sections":[{"id":"records","label":"Records","permission":"records.read"},{"id":"payroll","label":"Payroll","permission":"payroll.read"}]}}}"#;
-        let mut gets = vec![ok(page), ok(context_body)];
+        let mut gets = vec![ok(context_body), ok(page)];
         if saved {
             gets.push(ok(r#"{"data":{"sectionId":"records","revision":3}}"#));
         }
@@ -28790,8 +28790,8 @@ mod tests {
             Vec::new(),
             Mock::new(gets, vec![]),
         );
-        let _ = http.refresh();
         let _ = http.fetch_work_context();
+        let _ = http.refresh();
         let mut inbox = erpx_client::Inbox::new(http);
         if saved {
             let _ = inbox.fetch_preference();
@@ -28848,6 +28848,100 @@ mod tests {
         assert!(!links
             .iter()
             .any(|href| href.contains("pr-9") || href.contains("rc-7")));
+    }
+
+    const USER_A_PAGE: &str = r#"{"data":{"items":[{"id":"n-a1","eventId":"ea-1","category":"records","message":"Alpha first task","href":"/alpha/a1","createdAt":1710000000,"readAt":null,"archivedAt":null,"sourceType":"record","sourceId":"a1","source":null},{"id":"n-a2","eventId":"ea-2","category":"records","message":"Alpha second task","href":"/alpha/a2","createdAt":1710000001,"readAt":null,"archivedAt":null,"sourceType":"record","sourceId":"a2","source":null}],"nextCursor":null,"hasMore":false}}"#;
+
+    const USER_B_PAGE: &str = r#"{"data":{"items":[{"id":"n-b1","eventId":"eb-1","category":"records","message":"Beta first task","href":"/beta/b1","createdAt":1710000000,"readAt":null,"archivedAt":null,"sourceType":"record","sourceId":"b1","source":null},{"id":"n-b2","eventId":"eb-2","category":"records","message":"Beta second task","href":"/beta/b2","createdAt":1710000001,"readAt":null,"archivedAt":null,"sourceType":"record","sourceId":"b2","source":null}],"nextCursor":null,"hasMore":false}}"#;
+
+    fn user_context(user: &str) -> String {
+        r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"__USER__","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000000,"branchSlug":null,"departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["records.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["people_payroll"],"beta":false,"expiresAt":1893456000000,"sections":[{"id":"records","label":"Records","permission":"records.read"},{"id":"payroll","label":"Payroll","permission":"payroll.read"}]}}}"#
+            .replace("__USER__", user)
+    }
+
+    fn deep_link_state(
+        page: String,
+        context: String,
+    ) -> (
+        erpx_client::Inbox<erpx_client::HttpInbox<Mock>>,
+        Option<String>,
+        String,
+        Option<erpx_client::Context>,
+    ) {
+        let mut http = erpx_client::HttpInbox::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            Mock::new(vec![ok(&context), ok(&page)], vec![]),
+        );
+        let _ = http.fetch_work_context();
+        let _ = http.refresh();
+        (erpx_client::Inbox::new(http), None, "acme".to_owned(), None)
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct DeepLinkProps {
+        search: String,
+        page: String,
+        context: String,
+    }
+
+    fn deep_link_root(props: DeepLinkProps) -> Element {
+        let page = props.page.clone();
+        let context = props.context.clone();
+        let state = use_signal(move || deep_link_state(page.clone(), context.clone()));
+        screen_with(state, props.search.clone())
+    }
+
+    fn deep_link_user(page: &str, user: &str, task: &str) -> PanelLive {
+        PanelLive::start(
+            deep_link_root,
+            DeepLinkProps {
+                search: format!("?task={task}"),
+                page: page.to_owned(),
+                context: user_context(user),
+            },
+        )
+    }
+
+    #[test]
+    fn deep_link_own_task_opens_for_each_user() {
+        let alpha = deep_link_user(USER_A_PAGE, "us-a", "n-a2");
+        let text = alpha.text();
+        assert!(text.contains("Alpha second task"), "{text}");
+        assert!(!text.contains("Select a task from the inbox to see its details here."), "{text}");
+        assert!(!text.contains(TASK_GONE_TEXT), "{text}");
+        assert!(hrefs(&alpha).iter().any(|href| href == "/alpha/a2"));
+
+        let beta = deep_link_user(USER_B_PAGE, "us-b", "n-b1");
+        let text = beta.text();
+        assert!(text.contains("Beta first task"), "{text}");
+        assert!(!text.contains("Select a task from the inbox to see its details here."), "{text}");
+        assert!(!text.contains(TASK_GONE_TEXT), "{text}");
+        assert!(hrefs(&beta).iter().any(|href| href == "/beta/b1"));
+    }
+
+    #[test]
+    fn deep_link_foreign_task_is_gone_and_leaks_no_foreign_data() {
+        let beta = deep_link_user(USER_B_PAGE, "us-b", "n-a2");
+        let text = beta.text();
+        assert!(text.contains("Task not found"), "{text}");
+        assert!(text.contains(TASK_GONE_TEXT), "{text}");
+        assert!(text.contains("Beta first task"), "{text}");
+        assert!(!text.contains("Alpha second task"), "{text}");
+        assert!(!text.contains("Alpha first task"), "{text}");
+        assert!(!text.contains("n-a2"), "{text}");
+        assert!(!hrefs(&beta).iter().any(|href| href.contains("/alpha/")));
+
+        let alpha = deep_link_user(USER_A_PAGE, "us-a", "n-b2");
+        let text = alpha.text();
+        assert!(text.contains("Task not found"), "{text}");
+        assert!(text.contains(TASK_GONE_TEXT), "{text}");
+        assert!(text.contains("Alpha first task"), "{text}");
+        assert!(!text.contains("Beta second task"), "{text}");
+        assert!(!text.contains("Beta first task"), "{text}");
+        assert!(!text.contains("n-b2"), "{text}");
+        assert!(!hrefs(&alpha).iter().any(|href| href.contains("/beta/")));
     }
 
     #[test]
