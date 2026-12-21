@@ -209,9 +209,14 @@ fn confirmed_selector(
         .map(str::to_owned)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Confirmed {
     company: String,
+    company_slug: Option<String>,
+    company_name: Option<String>,
+    role: Option<String>,
+    branch_slug: Option<String>,
+    department_slug: Option<String>,
     expires_at: i64,
 }
 
@@ -235,6 +240,14 @@ impl CompanySelector {
             confirmed.set(next);
         }
     }
+
+    fn snapshot(&self) -> Option<Confirmed> {
+        self.confirmed
+            .read()
+            .as_ref()
+            .filter(|confirmed| confirmed_live(confirmed, now_millis()).is_some())
+            .cloned()
+    }
 }
 
 pub fn provide_company_selector() -> CompanySelector {
@@ -244,6 +257,10 @@ pub fn provide_company_selector() -> CompanySelector {
 
 pub fn company_selector() -> Option<String> {
     try_consume_context::<CompanySelector>().and_then(|selector| selector.get())
+}
+
+fn company_snapshot() -> Option<Confirmed> {
+    try_consume_context::<CompanySelector>().and_then(|selector| selector.snapshot())
 }
 
 fn selector_next(
@@ -257,8 +274,14 @@ fn selector_next(
     }
     let company = confirmed_selector(work, false, now_ms)?;
     let expires_at = work.and_then(|work| work.expires_at())?;
+    let work = work?;
     (expires_at > now_ms).then_some(Confirmed {
         company,
+        company_slug: work.company_slug().map(str::to_owned),
+        company_name: work.company_name().map(str::to_owned),
+        role: work.role().map(str::to_owned),
+        branch_slug: work.branch_slug().map(str::to_owned),
+        department_slug: work.department_slug().map(str::to_owned),
         expires_at,
     })
 }
@@ -266,6 +289,19 @@ fn selector_next(
 fn confirmed_live(confirmed: &Confirmed, now_ms: i64) -> Option<String> {
     (now_ms > 0 && confirmed.expires_at > now_ms && valid_company_selector(&confirmed.company))
         .then(|| confirmed.company.clone())
+}
+
+fn selector_stamp(confirmed: Option<&Confirmed>) -> String {
+    confirmed.map_or_else(String::new, |confirmed| {
+        format!(
+            "{}/{}/{}/{}/{}",
+            confirmed.company,
+            confirmed.company_slug.as_deref().unwrap_or_default(),
+            confirmed.role.as_deref().unwrap_or_default(),
+            confirmed.branch_slug.as_deref().unwrap_or_default(),
+            confirmed.department_slug.as_deref().unwrap_or_default()
+        )
+    })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -309,7 +345,12 @@ fn stored_company_selector() -> Option<String> {
     let storage =
         web_sys::window().and_then(|window| window.session_storage().ok().flatten())?;
     let value = storage.get_item(SELECTOR_KEY).ok().flatten()?;
-    valid_company_selector(&value).then_some(value)
+    if valid_company_selector(&value) {
+        Some(value)
+    } else {
+        clear_company_selector();
+        None
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -328,15 +369,14 @@ fn apply_selector(
     expired: bool,
     denied: bool,
 ) {
-    let Some(selector) = selector else {
-        return;
-    };
     let next = selector_next(work, expired, denied, now_millis());
     match &next {
         Some(confirmed) => store_company_selector(&confirmed.company),
         None => clear_company_selector(),
     }
-    selector.set(next);
+    if let Some(selector) = selector {
+        selector.set(next);
+    }
 }
 
 fn landing(
@@ -865,18 +905,54 @@ fn needs_recovery(work: Option<&erpx_client::WorkContext>) -> bool {
     work.is_some_and(|work| !context_live(work))
 }
 
+fn join_display(parts: [Option<&str>; 3]) -> Option<String> {
+    let parts: Vec<&str> = parts
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+fn snapshot_label(confirmed: &Confirmed) -> Option<String> {
+    let company = confirmed
+        .company_name
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            confirmed
+                .company_slug
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+        })
+        .unwrap_or(confirmed.company.as_str());
+    join_display([
+        Some(company),
+        confirmed.role.as_deref(),
+        confirmed.branch_slug.as_deref(),
+    ])
+}
+
 fn workspace_label(work: Option<&erpx_client::WorkContext>) -> Option<String> {
     let work = work.filter(|work| context_live(work))?;
     let company = work
         .company_name()
-        .or_else(|| work.company_slug())
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| work.company_slug().filter(|value| !value.trim().is_empty()))
         .or_else(|| work.company_id());
-    let parts: Vec<&str> = [company, work.role(), work.branch_slug()]
-        .into_iter()
-        .flatten()
-        .filter(|part| !part.is_empty())
-        .collect();
-    (!parts.is_empty()).then(|| parts.join(" · "))
+    join_display([company, work.role(), work.branch_slug()])
+}
+
+fn workspace_label_from(
+    work: Option<&erpx_client::WorkContext>,
+    snapshot: Option<&Confirmed>,
+) -> Option<String> {
+    workspace_label(work).or_else(|| {
+        snapshot
+            .filter(|confirmed| confirmed_live(confirmed, now_millis()).is_some())
+            .and_then(snapshot_label)
+    })
 }
 
 fn last_checked_line(checked: Option<i64>) -> Option<String> {
@@ -1135,7 +1211,7 @@ type LinkStamp = (
 );
 
 fn stamp_of(work: Option<&erpx_client::WorkContext>) -> Option<LinkStamp> {
-    let work = work.filter(|work| work.valid())?;
+    let work = work.filter(|work| context_live(work))?;
     Some((
         work.company_id().map(str::to_owned),
         work.company_slug().map(str::to_owned),
@@ -1147,6 +1223,22 @@ fn stamp_of(work: Option<&erpx_client::WorkContext>) -> Option<LinkStamp> {
 
 fn link_stale(bound: Option<&LinkStamp>, now: Option<&LinkStamp>) -> bool {
     matches!((bound, now), (Some(bound), Some(now)) if bound != now)
+}
+
+fn rows_visible(bound: Option<&LinkStamp>, now: Option<&LinkStamp>) -> bool {
+    bound == now
+}
+
+fn visible_rows(
+    rows: Vec<Row>,
+    bound: Option<&LinkStamp>,
+    now: Option<&LinkStamp>,
+) -> Vec<Row> {
+    if rows_visible(bound, now) {
+        rows
+    } else {
+        Vec::new()
+    }
 }
 
 fn ports_stale(bound: Option<&str>, now: Option<&str>) -> bool {
@@ -1347,8 +1439,9 @@ fn refresh_task<P: erpx_client::InboxPort + 'static>(
     error: Signal<Option<String>>,
     notice: Signal<Option<String>>,
     gone: Signal<Option<String>>,
+    rows_stamp: Signal<Option<LinkStamp>>,
 ) {
-    refresh_task_ctx(state, selected, error, notice, gone, false);
+    refresh_task_ctx(state, selected, error, notice, gone, rows_stamp, false);
 }
 
 fn refresh_context_task<P: erpx_client::InboxPort + 'static>(
@@ -1362,8 +1455,9 @@ fn refresh_context_task<P: erpx_client::InboxPort + 'static>(
     error: Signal<Option<String>>,
     notice: Signal<Option<String>>,
     gone: Signal<Option<String>>,
+    rows_stamp: Signal<Option<LinkStamp>>,
 ) {
-    refresh_task_ctx(state, selected, error, notice, gone, true);
+    refresh_task_ctx(state, selected, error, notice, gone, rows_stamp, true);
 }
 
 fn refresh_inbox_task<P: erpx_client::InboxPort + 'static>(
@@ -1376,8 +1470,10 @@ fn refresh_inbox_task<P: erpx_client::InboxPort + 'static>(
     mut selected: Signal<Option<u64>>,
     mut error: Signal<Option<String>>,
     mut notice: Signal<Option<String>>,
+    mut rows_stamp: Signal<Option<LinkStamp>>,
 ) {
     let result = state.write().0.refresh();
+    let stamp_at_refresh = stamp_of(state.read().0.work_context());
     let denied = result
         .as_ref()
         .is_err_and(|message| is_denial_message(message));
@@ -1387,6 +1483,7 @@ fn refresh_inbox_task<P: erpx_client::InboxPort + 'static>(
     }
     match result {
         Ok(()) => {
+            rows_stamp.set(stamp_at_refresh);
             state.write().1 = None;
             error.set(None);
             notice.set(None);
@@ -1416,14 +1513,16 @@ fn refresh_task_ctx<P: erpx_client::InboxPort + 'static>(
     mut error: Signal<Option<String>>,
     mut notice: Signal<Option<String>>,
     mut gone: Signal<Option<String>>,
+    mut rows_stamp: Signal<Option<LinkStamp>>,
     force_context: bool,
 ) {
-    let result = {
+    let (result, stamp_at_refresh) = {
         let mut inbox = state.write();
         if force_context || inbox.0.work_context().is_none_or(|work| !context_live(work)) {
             let _ = inbox.0.fetch_work_context();
         }
         let result = inbox.0.refresh();
+        let stamp_at_refresh = stamp_of(inbox.0.work_context());
         let conflict = result
             .as_ref()
             .is_err_and(|message| is_context_conflict_message(message));
@@ -1441,10 +1540,11 @@ fn refresh_task_ctx<P: erpx_client::InboxPort + 'static>(
                 || inbox.0.work_error().is_some_and(is_denial_message),
         );
         inbox.3 = inbox.0.context().cloned();
-        result
+        (result, stamp_at_refresh)
     };
     match result {
         Ok(()) => {
+            rows_stamp.set(stamp_at_refresh);
             state.write().1 = None;
             error.set(None);
             notice.set(None);
@@ -1553,10 +1653,26 @@ fn save_choice<P: erpx_client::InboxPort + 'static>(
     mut draft_origin: Signal<Option<String>>,
     mut draft_base: Signal<u64>,
     mut message: Signal<Option<String>>,
+    mut rows_stamp: Signal<Option<LinkStamp>>,
 ) {
     let choice = draft.read().clone();
     {
         let guard = state.read();
+        let bound = rows_stamp.read().clone();
+        if !rows_visible(bound.as_ref(), stamp_of(guard.0.work_context()).as_ref()) {
+            let latest = landing(guard.0.work_context(), guard.0.preference());
+            let revision = guard
+                .0
+                .preference()
+                .map(|saved| saved.revision())
+                .unwrap_or(0);
+            drop(guard);
+            draft_origin.set(latest.clone());
+            draft.set(latest);
+            draft_base.set(revision);
+            message.set(Some(STALE_CHOICE_TEXT.to_owned()));
+            return;
+        }
         if draft_is_stale(*draft_base.read(), guard.0.preference()) {
             let latest = guard
                 .0
@@ -3096,6 +3212,15 @@ fn held_for_selector(
     confirmed: Option<&str>,
 ) -> Option<erpx_client::Context> {
     held.filter(|context| Some(context.company()) == confirmed)
+}
+
+fn held_for_snapshot(
+    held: Option<erpx_client::Context>,
+    snapshot: Option<&Confirmed>,
+) -> Option<erpx_client::Context> {
+    let snapshot = snapshot?;
+    held_for_selector(held, Some(snapshot.company.as_str()))
+        .filter(|context| context.branch() == snapshot.branch_slug.as_deref())
 }
 
 fn live_inbox_with(selector: Option<CompanySelector>) -> (
@@ -19689,6 +19814,8 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let mut gone = use_signal(|| None::<String>);
     let mut link_pages = use_signal(|| 0usize);
     let mut link_stamp = use_signal(|| None::<LinkStamp>);
+    let mut context_stamp = use_signal(|| stamp_of(state.read().0.work_context()));
+    let mut rows_stamp = use_signal(|| stamp_of(state.read().0.work_context()));
     let mut filter = use_signal(|| initial_filter);
     let mut query = use_signal(|| initial_q);
     let mut composing = use_signal(|| false);
@@ -19817,7 +19944,13 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         let (task, land_now) = {
             let guard = state.read();
             let pending_now = guard.0.pending_completions();
-            let rows_now = wire_rows(&guard.0, &pending_now);
+            let bound = rows_stamp.read().clone();
+            let now_stamp = stamp_of(guard.0.work_context());
+            let rows_now = visible_rows(
+                wire_rows(&guard.0, &pending_now),
+                bound.as_ref(),
+                now_stamp.as_ref(),
+            );
             (
                 task_param(&rows_now, current_selected, current_want.as_deref()),
                 landing(guard.0.work_context(), guard.0.preference()),
@@ -19861,6 +19994,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 stamp_of(guard.0.work_context()),
             )
         };
+        let rows_bound = rows_stamp.read().clone();
+        if !rows_visible(rows_bound.as_ref(), stamp_now.as_ref()) {
+            return;
+        }
         let bound = link_stamp.read().clone();
         if link_stale(bound.as_ref(), stamp_now.as_ref()) {
             cancel_link(want, link_pages, link_stamp);
@@ -19933,7 +20070,10 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                         )
                     };
                     let effective = bound.as_ref().or(stamp_now.as_ref());
-                    if link_stale(effective, stamp_next.as_ref()) {
+                    let loop_bound = rows_stamp.read().clone();
+                    if link_stale(effective, stamp_next.as_ref())
+                        || !rows_visible(loop_bound.as_ref(), stamp_next.as_ref())
+                    {
                         cancel_link(want, link_pages, link_stamp);
                         break;
                     }
@@ -19970,7 +20110,14 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     });
 
     let pending_ids = state.read().0.pending_completions();
-    let rows = wire_rows(&state.read().0, &pending_ids);
+    let rows_stamp_now = stamp_of(state.read().0.work_context());
+    let rows_bound = rows_stamp.read().clone();
+    let rows_ok = rows_visible(rows_bound.as_ref(), rows_stamp_now.as_ref());
+    let rows = visible_rows(
+        wire_rows(&state.read().0, &pending_ids),
+        rows_bound.as_ref(),
+        rows_stamp_now.as_ref(),
+    );
     let load_error = state.read().1.clone();
     let checked_line = last_checked_line(state.read().0.last_checked());
     let probe_text = probe_line(state.read().0.probe());
@@ -20035,12 +20182,38 @@ fn screen<P: erpx_client::InboxPort + 'static>(
             )
         };
         apply_company_selector(work_now.as_ref(), expired_now, denied_now);
-        let confirmed_now = company_selector();
-        let held_now = held_for_selector(held_now, confirmed_now.as_deref());
+        let stamp_now = stamp_of(work_now.as_ref());
+        let bound_stamp = context_stamp.read().clone();
+        if stamp_now != bound_stamp {
+            context_stamp.set(stamp_now);
+            if bound_stamp.is_some() {
+                selected.set(None);
+                gone.set(None);
+                notice.set(None);
+                drawer_open.set(false);
+                cancel_link(want, link_pages, link_stamp);
+                let (land_now, land_rev_now) = {
+                    let guard = state.read();
+                    (
+                        landing(guard.0.work_context(), guard.0.preference()),
+                        guard
+                            .0
+                            .preference()
+                            .map(|saved| saved.revision())
+                            .unwrap_or(0),
+                    )
+                };
+                draft.set(land_now.clone());
+                draft_origin.set(land_now);
+                draft_base.set(land_rev_now);
+            }
+        }
+        let snapshot_now = company_snapshot();
+        let held_now = held_for_snapshot(held_now, snapshot_now.as_ref());
         let learn_now = held_now.clone();
-        let people_now = held_for_selector(
+        let people_now = held_for_snapshot(
             state.read().0.context().cloned(),
-            confirmed_now.as_deref(),
+            snapshot_now.as_ref(),
         );
         let legal_user_now = work_now
             .as_ref()
@@ -20054,7 +20227,11 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         let support_user_now = work_now
             .as_ref()
             .and_then(|work| work.user_id().map(str::to_owned));
-        let ports_key = people_key(&held_now);
+        let ports_key = format!(
+            "{}|{}",
+            people_key(&held_now),
+            selector_stamp(snapshot_now.as_ref())
+        );
         let bound_now = ports_bound.read().clone();
         if ports_stale(bound_now.as_deref(), Some(&ports_key)) {
             ports_bound.set(Some(ports_key));
@@ -20184,11 +20361,15 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let agent_on = agent_active(area_now.as_deref(), &sections, &tiles);
     let agent = agent_port.read().clone();
     let catalog_on = catalog_active(area_now.as_deref(), &sections, &tiles);
-    let draft_choice = visible_draft(
-        draft.read().as_deref(),
-        work.as_ref(),
-        held_preference.as_ref(),
-    );
+    let draft_choice = if rows_ok {
+        visible_draft(
+            draft.read().as_deref(),
+            work.as_ref(),
+            held_preference.as_ref(),
+        )
+    } else {
+        None
+    };
     let recovery = needs_recovery(work.as_ref());
     let ctx_nav = nav_items(work.as_ref(), held_preference.as_ref());
     let denied = denied_area(area.read().as_deref(), work.as_ref(), held_preference.as_ref());
@@ -20223,13 +20404,17 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     } else {
         slug
     };
-    let workspace = workspace_label(work.as_ref());
+    let workspace = workspace_label_from(work.as_ref(), company_snapshot().as_ref());
     let total = rows.len();
     let done_count = rows.iter().filter(|row| row.done).count();
     let open_count = total - done_count;
     let pct = (done_count * 100).checked_div(total).unwrap_or_default();
-    let loaded = state.read().0.counts().loaded;
-    let partial = state.read().0.has_more();
+    let loaded = if rows_ok {
+        state.read().0.counts().loaded
+    } else {
+        0
+    };
+    let partial = rows_ok && state.read().0.has_more();
     let meta = meta_line(open_count, done_count, loaded, partial);
     let all_caption = partial_caption(pct, partial);
     let progress = progress_line(done_count, total, pct, partial);
@@ -20284,11 +20469,16 @@ fn screen<P: erpx_client::InboxPort + 'static>(
     let detail_error = preserved_error(error.read().clone().as_deref());
     let load_retry = preserved_error(load_error.as_deref())
         .filter(|message| Some(message.as_str()) != conflict_message.as_deref());
+    let notice_now = if rows_ok {
+        notice.read().clone()
+    } else {
+        None
+    };
     let retry: Option<EventHandler<MouseEvent>> = Some(EventHandler::new(move |_| {
-        refresh_inbox_task(state, selected, error, notice)
+        refresh_inbox_task(state, selected, error, notice, rows_stamp)
     }));
     let context_retry: Option<EventHandler<MouseEvent>> = Some(EventHandler::new(move |_| {
-        refresh_context_task(state, selected, error, notice, gone)
+        refresh_context_task(state, selected, error, notice, gone, rows_stamp)
     }));
     let view_label: Option<String> = (total > 0).then(|| "View all tasks".to_owned());
     let view_all: Option<EventHandler<MouseEvent>> = (total > 0).then(move || {
@@ -20371,7 +20561,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             onfocus: move |_| ctx_focus.set(i + 1),
                             onclick: move |_| {
                                 cancel_link(want, link_pages, link_stamp);
-                                refresh_context_task(state, selected, error, notice, gone);
+                                refresh_context_task(state, selected, error, notice, gone, rows_stamp);
                                 projects_port.set(live_projects_port(state.read().3.clone()));
                                 projects_bound.set(state.read().0.context().cloned());
                                 people_port.set(live_people_port(state.read().3.clone()));
@@ -20450,7 +20640,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     p { class: "fx-muted", "Your saved workspace is no longer valid. Choose a workspace to continue." }
                     button {
                         class: "fx-btn fx-btn-ghost",
-                        onclick: move |_| refresh_task(state, selected, error, notice, gone),
+                        onclick: move |_| refresh_task(state, selected, error, notice, gone, rows_stamp),
                         "Try again"
                     }
                 }
@@ -20507,7 +20697,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             onfocus: move |_| area_focus.set(i),
                             onclick: move |_| {
                                 cancel_link(want, link_pages, link_stamp);
-                                refresh_context_task(state, selected, error, notice, gone);
+                                refresh_context_task(state, selected, error, notice, gone, rows_stamp);
                                 projects_port.set(live_projects_port(state.read().3.clone()));
                                 projects_bound.set(state.read().0.context().cloned());
                                 people_port.set(live_people_port(state.read().3.clone()));
@@ -20547,7 +20737,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             onfocus: move |_| sec_focus.set(i),
                             onclick: move |_| {
                                 cancel_link(want, link_pages, link_stamp);
-                                refresh_context_task(state, selected, error, notice, gone);
+                                refresh_context_task(state, selected, error, notice, gone, rows_stamp);
                                 projects_port.set(live_projects_port(state.read().3.clone()));
                                 projects_bound.set(state.read().0.context().cloned());
                                 people_port.set(live_people_port(state.read().3.clone()));
@@ -20596,7 +20786,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     }
                     button {
                         class: "fx-btn",
-                        onclick: move |_| save_choice(state, draft, draft_origin, draft_base, choice_message),
+                        onclick: move |_| save_choice(state, draft, draft_origin, draft_base, choice_message, rows_stamp),
                         "Save start page"
                     }
                     if let Some(text) = choice_message.read().clone() {
@@ -20613,7 +20803,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                     busy: false,
                 }
             }
-            if let Some(message) = notice.read().clone() {
+            if let Some(message) = notice_now.clone() {
                 p { class: "fx-notice", role: "status", aria_live: "polite", "{message}" }
             }
             main { class: "fx-main",
@@ -20714,7 +20904,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             p { class: "fx-muted", "{SIGN_IN_TEXT}" }
                             button {
                                 class: "fx-btn fx-btn-ghost",
-                                onclick: move |_| refresh_task(state, selected, error, notice, gone),
+                                onclick: move |_| refresh_task(state, selected, error, notice, gone, rows_stamp),
                                 "Try again"
                             }
                         }
@@ -20739,7 +20929,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             busy: false,
                         }
                     }
-                    if gone.read().is_some() {
+                    if rows_ok && gone.read().is_some() {
                         div { class: "fx-signin", role: "alert",
                             p { class: "fx-signin-title", "Task not found" }
                             p { class: "fx-muted", "{TASK_GONE_TEXT}" }
@@ -20796,7 +20986,13 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                             match evt.key() {
                                 Key::Named(NamedKey::ArrowDown) => {
                                     evt.prevent_default();
-                                    let rows_now = snapshot(state.read().0.items());
+                                    let bound = rows_stamp.read().clone();
+                                    let now_stamp = stamp_of(state.read().0.work_context());
+                                    let rows_now = visible_rows(
+                                        snapshot(state.read().0.items()),
+                                        bound.as_ref(),
+                                        now_stamp.as_ref(),
+                                    );
                                     let vis_now = visible(&rows_now, *filter.read(), &query.read());
                                     let next = step(&vis_now, active_id, true);
                                     selected.set(next);
@@ -20808,7 +21004,13 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                                 }
                                 Key::Named(NamedKey::ArrowUp) => {
                                     evt.prevent_default();
-                                    let rows_now = snapshot(state.read().0.items());
+                                    let bound = rows_stamp.read().clone();
+                                    let now_stamp = stamp_of(state.read().0.work_context());
+                                    let rows_now = visible_rows(
+                                        snapshot(state.read().0.items()),
+                                        bound.as_ref(),
+                                        now_stamp.as_ref(),
+                                    );
                                     let vis_now = visible(&rows_now, *filter.read(), &query.read());
                                     let next = step(&vis_now, active_id, false);
                                     selected.set(next);
@@ -20882,10 +21084,14 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                         button {
                             class: "fx-btn fx-btn-ghost",
                             onclick: move |_| {
-                                let mut state = state;
-                                match state.write().0.load_more() {
-                                    Ok(_) => error.set(None),
-                                    Err(message) => error.set(Some(message)),
+                                let bound = rows_stamp.read().clone();
+                                let now_stamp = stamp_of(state.read().0.work_context());
+                                if rows_visible(bound.as_ref(), now_stamp.as_ref()) {
+                                    let mut state = state;
+                                    match state.write().0.load_more() {
+                                        Ok(_) => error.set(None),
+                                        Err(message) => error.set(Some(message)),
+                                    }
                                 }
                             },
                             "Load more"
@@ -20963,7 +21169,7 @@ fn screen<P: erpx_client::InboxPort + 'static>(
                 }
                 }
             }
-            if *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on {
+            if rows_ok && *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on {
                 div {
                     class: "fx-backdrop",
                     aria_hidden: "true",
@@ -25351,6 +25557,7 @@ mod tests {
         let stale = Confirmed {
             company: "co-acme ".to_owned(),
             expires_at: 1893456000000,
+            ..Confirmed::default()
         };
         assert_eq!(confirmed_live(&stale, 1700000000000), None);
         let switched = work_context(true, &["finance.read"]).with_company(
@@ -25364,6 +25571,349 @@ mod tests {
             confirmed_live(&next, 1700000000000).as_deref(),
             Some("co-northstar")
         );
+    }
+
+    #[test]
+    fn selector_next_carries_company_branch_role_and_department() {
+        let work = work_context(true, &["finance.read"]).with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            Some("Acme Corporation".to_owned()),
+        );
+        let confirmed = selector_next(Some(&work), false, false, 1700000000000)
+            .expect("live context must confirm");
+
+        assert_eq!(confirmed.company, "co-acme");
+        assert_eq!(confirmed.company_slug.as_deref(), Some("acme"));
+        assert_eq!(
+            confirmed.company_name.as_deref(),
+            Some("Acme Corporation")
+        );
+        assert_eq!(confirmed.role.as_deref(), Some("payroll_approver"));
+        assert_eq!(confirmed.branch_slug.as_deref(), Some("bangkok"));
+        assert_eq!(confirmed.department_slug.as_deref(), Some("payroll"));
+
+        let other_branch = erpx_client::WorkContext::new(
+            true,
+            vec!["finance.read".to_owned()],
+            Vec::new(),
+            Some("payroll_approver".to_owned()),
+            Some("chiangmai".to_owned()),
+            Some("payroll".to_owned()),
+            Some(1893456000000),
+        )
+        .with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            Some("Acme Corporation".to_owned()),
+        );
+        let switched = selector_next(Some(&other_branch), false, false, 1700000000000)
+            .expect("live switched context must confirm");
+
+        assert_eq!(
+            confirmed_live(&switched, 1700000000000).as_deref(),
+            Some("co-acme")
+        );
+        assert_ne!(confirmed, switched);
+        assert_ne!(
+            selector_stamp(Some(&confirmed)),
+            selector_stamp(Some(&switched))
+        );
+    }
+
+    #[test]
+    fn selector_next_fails_closed_when_context_expires() {
+        let expired = erpx_client::WorkContext::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            Some("payroll_approver".to_owned()),
+            Some("bangkok".to_owned()),
+            None,
+            Some(1700000000000),
+        )
+        .with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            None,
+        );
+
+        assert_eq!(
+            selector_next(Some(&expired), false, false, 1700000000000),
+            None
+        );
+        assert_eq!(
+            selector_next(Some(&expired), false, false, 1700000000001),
+            None
+        );
+        assert_eq!(selector_stamp(None), String::new());
+    }
+
+    #[test]
+    fn held_for_snapshot_drops_stale_company_and_branch_contexts() {
+        let work = work_context(true, &[]).with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            None,
+        );
+        let snapshot = selector_next(Some(&work), false, false, 1700000000000)
+            .expect("live context must confirm");
+        let matching = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            42,
+            3,
+            Some("bangkok".to_owned()),
+            None,
+        )
+        .expect("held");
+        let other_branch = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            42,
+            3,
+            Some("chiangmai".to_owned()),
+            None,
+        )
+        .expect("held");
+        let other_company = erpx_client::Context::new(
+            "co-other",
+            "as-7",
+            42,
+            3,
+            Some("bangkok".to_owned()),
+            None,
+        )
+        .expect("held");
+        let unbranched =
+            erpx_client::Context::new("co-acme", "as-7", 42, 3, None, None).expect("held");
+
+        assert_eq!(
+            held_for_snapshot(Some(matching.clone()), Some(&snapshot)),
+            Some(matching.clone())
+        );
+        assert_eq!(held_for_snapshot(Some(other_branch), Some(&snapshot)), None);
+        assert_eq!(
+            held_for_snapshot(Some(other_company), Some(&snapshot)),
+            None
+        );
+        assert_eq!(held_for_snapshot(Some(unbranched), Some(&snapshot)), None);
+        assert_eq!(held_for_snapshot(Some(matching), None), None);
+    }
+
+    #[test]
+    fn workspace_label_falls_back_to_the_live_window_snapshot() {
+        let work = work_context(true, &[]).with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            Some("Acme Corporation".to_owned()),
+        );
+        let snapshot = selector_next(Some(&work), false, false, 1700000000000)
+            .expect("live context must confirm");
+        let expired = Confirmed {
+            expires_at: 1700000000000,
+            ..snapshot.clone()
+        };
+        let blank_name = work_context(true, &[]).with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            Some("  ".to_owned()),
+        );
+
+        assert_eq!(
+            workspace_label_from(Some(&work), Some(&snapshot)).as_deref(),
+            Some("Acme Corporation · payroll_approver · bangkok")
+        );
+        assert_eq!(
+            workspace_label_from(None, Some(&snapshot)).as_deref(),
+            Some("Acme Corporation · payroll_approver · bangkok")
+        );
+        assert_eq!(workspace_label_from(None, Some(&expired)), None);
+        assert_eq!(workspace_label_from(None, None), None);
+        assert_eq!(
+            workspace_label(Some(&blank_name)).as_deref(),
+            Some("acme · payroll_approver · bangkok")
+        );
+    }
+
+    #[test]
+    fn stamp_of_is_absent_for_an_expired_context() {
+        let expired = erpx_client::WorkContext::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            Some("payroll_approver".to_owned()),
+            Some("bangkok".to_owned()),
+            None,
+            Some(1700000000000),
+        )
+        .with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            None,
+        );
+        let live = work_context(true, &[]).with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            None,
+        );
+
+        assert_eq!(stamp_of(Some(&expired)), None);
+        assert!(stamp_of(Some(&live)).is_some());
+        assert!(!link_stale(stamp_of(Some(&live)).as_ref(), None));
+    }
+
+    #[test]
+    fn shell_ports_key_tracks_the_confirmed_snapshot_stamp() {
+        let source = include_str!("foundation.rs");
+        let key = source.find("people_key(&held_now)").expect("held key");
+        let stamp = source
+            .find("selector_stamp(snapshot_now.as_ref())")
+            .expect("snapshot stamp");
+        let stale = source
+            .find("ports_stale(bound_now.as_deref(), Some(&ports_key))")
+            .expect("ports stale");
+        assert!(key < stamp && stamp < stale);
+    }
+
+    #[test]
+    fn context_switch_clears_shell_selection_draft_and_link() {
+        let source = include_str!("foundation.rs");
+        let bind = source
+            .find("let mut context_stamp = use_signal")
+            .expect("context stamp");
+        let compare = source[bind..]
+            .find("if stamp_now != bound_stamp {")
+            .expect("stamp compare")
+            + bind;
+        let clear = source[bind..]
+            .find("selected.set(None);")
+            .expect("clear selection")
+            + bind;
+        let link = source[clear..]
+            .find("cancel_link(want, link_pages, link_stamp);")
+            .expect("clear link")
+            + clear;
+        let draft = source[link..]
+            .find("draft_origin.set(land_now);")
+            .expect("reset draft")
+            + link;
+        assert!(bind < compare && compare < clear && clear < link && link < draft);
+    }
+
+    #[test]
+    fn rows_visible_requires_the_refresh_stamp_to_match_the_live_context() {
+        let work = work_context(true, &[]).with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            None,
+        );
+        let other_branch = erpx_client::WorkContext::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            Some("payroll_approver".to_owned()),
+            Some("chiangmai".to_owned()),
+            Some("payroll".to_owned()),
+            Some(1893456000000),
+        )
+        .with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            None,
+        );
+        let bound = stamp_of(Some(&work));
+        let switched = stamp_of(Some(&other_branch));
+
+        assert!(bound.is_some() && switched.is_some() && bound != switched);
+        assert!(rows_visible(bound.as_ref(), bound.as_ref()));
+        assert!(!rows_visible(bound.as_ref(), switched.as_ref()));
+        assert!(!rows_visible(switched.as_ref(), bound.as_ref()));
+        assert!(!rows_visible(bound.as_ref(), None));
+        assert!(!rows_visible(None, bound.as_ref()));
+        assert!(rows_visible(None, None));
+    }
+
+    #[test]
+    fn visible_rows_hides_previous_context_rows_until_a_matching_refresh() {
+        let work = work_context(true, &[]).with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            None,
+        );
+        let other_branch = erpx_client::WorkContext::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            Some("payroll_approver".to_owned()),
+            Some("chiangmai".to_owned()),
+            Some("payroll".to_owned()),
+            Some(1893456000000),
+        )
+        .with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            None,
+        );
+        let bound = stamp_of(Some(&work));
+        let switched = stamp_of(Some(&other_branch));
+        let rows = sample_rows();
+        assert!(!rows.is_empty());
+
+        let after_switch = visible_rows(rows.clone(), bound.as_ref(), switched.as_ref());
+        assert!(after_switch.is_empty());
+        assert_eq!(counts(&after_switch), (0, 0, 0));
+
+        let failed_refresh = visible_rows(rows.clone(), bound.as_ref(), switched.as_ref());
+        assert!(failed_refresh.is_empty());
+
+        let matching_refresh = visible_rows(rows.clone(), switched.as_ref(), switched.as_ref());
+        assert_eq!(matching_refresh.len(), rows.len());
+        assert_eq!(counts(&matching_refresh), counts(&rows));
+
+        let same_context = visible_rows(rows.clone(), bound.as_ref(), bound.as_ref());
+        assert_eq!(same_context.len(), rows.len());
+
+        let no_context_port = visible_rows(rows, None, None);
+        assert!(!no_context_port.is_empty());
+    }
+
+    #[test]
+    fn shell_gates_inbox_rendering_on_the_refresh_stamp() {
+        let source = include_str!("foundation.rs");
+        assert!(source.contains(
+            "let mut rows_stamp = use_signal(|| stamp_of(state.read().0.work_context()));"
+        ));
+        let production = &source[..source.find("mod tests {").expect("tests")];
+        assert_eq!(
+            production.matches("rows_stamp.set(stamp_at_refresh);").count(),
+            2
+        );
+        assert!(source.contains("let rows = visible_rows("));
+        assert!(source.contains("let draft_choice = if rows_ok {"));
+        assert!(source.contains("let loaded = if rows_ok {"));
+        assert!(source.contains("if !rows_visible(rows_bound.as_ref(), stamp_now.as_ref()) {"));
+        assert!(source.contains("let notice_now = if rows_ok {"));
+    }
+
+    #[test]
+    fn apply_selector_syncs_window_storage_without_a_provider() {
+        let source = include_str!("foundation.rs");
+        let apply = source.find("fn apply_selector(").expect("apply");
+        let landing_at = source[apply..]
+            .find("fn landing(")
+            .expect("landing")
+            + apply;
+        let segment = &source[apply..landing_at];
+        let store = segment
+            .find("store_company_selector(&confirmed.company)")
+            .expect("store");
+        let clear = segment
+            .find("clear_company_selector()")
+            .expect("clear");
+        let set = segment.find("selector.set(next);").expect("set");
+        assert!(store < clear && clear < set);
+        assert!(segment.contains("if let Some(selector) = selector"));
     }
 
     #[test]
@@ -25494,7 +26044,7 @@ mod tests {
         for site in [ctx, first, second] {
             let before = &source[..site];
             let refresh = before
-                .rfind("refresh_context_task(state, selected, error, notice, gone);")
+                .rfind("refresh_context_task(state, selected, error, notice, gone, rows_stamp);")
                 .expect("tile refresh");
             let tail = &before[refresh..];
             let projects = tail
