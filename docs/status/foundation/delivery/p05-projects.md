@@ -369,3 +369,7 @@ Supporting crate evidence already recorded in §7 refresh (not re-run in this la
 **GO to release review of this submission pack. NO-GO for release of the Projects product, for route retirement, and for any certification claim.**
 
 Grounds, strictly from the records above: `-02` gate execution is green and committed (`13fff9cc9f`, lane 292) and `-03` wiring is recorded integrated — enough to submit the pack for release review. `-04` is incomplete with every live leg TBD (lane 265), tier-2 acceptance is held at the P08 gate, the §7 refresh pendings in residual 3 and the owed candidate-binary rerun in residual 4 keep Projects itself out of release and keep every legacy Projects route retained (§4). Reviewer next action: run the owed lane 265 resume-2 re-drive first, then the pending executions in residual 3 and the §3 `-05` rerun on the candidate binary against a restored backup, before any readiness status changes.
+
+#### Rebuilt-bundle browser drive (lane 537, 2026-12-21)
+
+Lane 537 drove Projects on the lane 524 bundles: Shell + standalone home/list/detail PASS (`GET /projects` + detail `200`, 6 rows), handoffs PASS via gateway (lane 512 registration live in-browser), signed-out denied, 0 pageerrors. One defect D1: `GET /projects/{id}/members` `404` (absent gateway entry; PDA owner + port caller exist) — lane 552 registering. `-04` witnessed: live allowed reads (home/list/detail/handoffs) + signed-out denied. Writes/replay, J12–J17, denied matrix, Blitz/widths remain owed. Evidence: `.scratch/dev/ember-native/lane537/REPORT.md`.

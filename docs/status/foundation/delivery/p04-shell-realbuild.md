@@ -115,3 +115,7 @@ Row 7 is now PASS on both renderers at the registered origin (DOM lane 480, Blit
 #### Rebuilt-bundle spot-drive (lane 519, 2026-12-21)
 
 Lane 519 drove the lane 517 bundles (bind `f2d25afd4c`, lead-repointed and restarted) in a real browser: Shell row 7 PASS on both renderers (29 tiles, finance reads 200, Blitz signed-in identical to DOM, gateway sign-out `200`, 0 pageerrors); People leave PASS (leave click renders the assigned-policy surface with `GET /leave/summary 200`); Legal home PASS (`legal/records 200`). Canvas-0 risk retired: no canvas element exists in DOM/Blitz surfaces to sample; non-blank render proven by inspected screenshots. Assets data legs FAIL via gateway (`405`/`404`, lane 520 tracing). Evidence: `.scratch/dev/ember-native/lane519/REPORT.md`.
+
+#### Quality standalone PASS, Shell mount wired (lanes 540/547, 2026-12-21)
+
+Lane 540 drove Quality standalone PASS (workspace `200` with 32 holds rendered, hold detail `200`, signed-out denied) but the Shell Quality tile/area FAILed data: no foundation mount existed, so it rendered chrome only with zero `/quality` calls. Lane 547 wired the foundation seam (`live_quality_port` + `quality_active` + dispatch, `f988b3195e`); browser re-drive owed after the next bundle rebuild. Evidence: `.scratch/dev/ember-native/lane540/REPORT.md`, `.scratch/dev/ember-native/lane547/REPORT.md`.
