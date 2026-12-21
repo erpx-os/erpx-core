@@ -2,6 +2,7 @@ pub mod http;
 pub mod legal_wire;
 pub mod outbox;
 pub mod wire;
+pub mod workspace_submission;
 
 pub use http::{
     CLIENT_MAX_API_VERSION, CLIENT_MIN_API_VERSION, ClientProbe, HttpError, HttpInbox, HttpSession,
@@ -25,6 +26,29 @@ pub fn now_ms() -> Option<i64> {
     let clock = web_sys::window()?.performance()?;
     let millis = clock.time_origin() + clock.now();
     (0.0..i64::MAX as f64).contains(&millis).then_some(millis as i64)
+}
+
+pub(crate) fn trusted_max(first: Option<i64>, second: Option<i64>) -> Option<i64> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(first.max(second)),
+        (Some(first), None) => Some(first),
+        (None, Some(second)) => Some(second),
+        (None, None) => None,
+    }
+}
+
+pub(crate) fn lease_expired_at(
+    expires: Option<i64>,
+    now: Option<i64>,
+    last_checked: Option<i64>,
+) -> bool {
+    let Some(expires) = expires else {
+        return false;
+    };
+    match trusted_max(now, last_checked) {
+        Some(trusted) => expires <= trusted,
+        None => true,
+    }
 }
 
 pub fn new_intent_nonce() -> Option<String> {
@@ -138,6 +162,7 @@ pub(crate) const DEPARTMENT_HEADER: &str = "x-erpx-workspace-department";
 pub(crate) const MODULE_HEADER: &str = "x-erpx-context-module";
 pub(crate) const DESTINATION_HEADER: &str = "x-erpx-context-destination";
 pub(crate) const PROOF_HEADER: &str = "x-erpx-context-proof";
+pub(crate) const REQUESTED_COMPANY_HEADER: &str = "x-erpx-requested-company";
 pub(crate) const HEADER_NAMES: [&str; 9] = [
     COMPANY_HEADER,
     ASSIGNMENT_HEADER,
@@ -342,6 +367,134 @@ impl Context {
             headers.push((PROOF_HEADER.to_owned(), proof.clone()));
         }
         headers
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ContextIdentity {
+    company: String,
+    assignment: String,
+    revision: u64,
+    assignment_version: u64,
+    branch: Option<String>,
+    department: Option<String>,
+    module: Option<String>,
+    destination: Option<String>,
+    proof_present: bool,
+}
+
+impl ContextIdentity {
+    pub fn of(context: &Context) -> Self {
+        Self {
+            company: context.company.clone(),
+            assignment: context.assignment.clone(),
+            revision: context.revision,
+            assignment_version: context.assignment_version,
+            branch: context.branch.clone(),
+            department: context.department.clone(),
+            module: context.module.clone(),
+            destination: context.destination.clone(),
+            proof_present: context.proof.is_some(),
+        }
+    }
+
+    pub fn stamp_of(held: &Option<Context>) -> String {
+        held.as_ref()
+            .map_or_else(String::new, |context| Self::of(context).stamp())
+    }
+
+    pub fn stamp_with_user(held: &Option<Context>, user: Option<&str>) -> String {
+        format!("{}|{}", Self::stamp_of(held), user.unwrap_or_default())
+    }
+
+    pub fn stamp_with_selector(base: &str, headers: &[(String, String)]) -> String {
+        let count = headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case(REQUESTED_COMPANY_HEADER))
+            .count();
+        let mut out = format!("{}:{}|{}|", base.len(), base, count);
+        for (_, value) in headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case(REQUESTED_COMPANY_HEADER))
+        {
+            out.push_str(&value.len().to_string());
+            out.push(':');
+            out.push_str(value);
+            out.push(';');
+        }
+        out
+    }
+
+    pub fn matches(&self, context: &Context) -> bool {
+        *self == Self::of(context)
+    }
+
+    pub fn stamp(&self) -> String {
+        fn push(out: &mut String, value: &str) {
+            out.push_str(&value.len().to_string());
+            out.push(':');
+            out.push_str(value);
+            out.push(';');
+        }
+        fn push_opt(out: &mut String, value: &Option<String>) {
+            match value {
+                Some(value) => push(out, value),
+                None => out.push_str("-;"),
+            }
+        }
+        let mut out = String::new();
+        push(&mut out, &self.company);
+        push(&mut out, &self.assignment);
+        push(&mut out, &self.revision.to_string());
+        push(&mut out, &self.assignment_version.to_string());
+        push_opt(&mut out, &self.branch);
+        push_opt(&mut out, &self.department);
+        push_opt(&mut out, &self.module);
+        push_opt(&mut out, &self.destination);
+        out.push_str(if self.proof_present { "1" } else { "0" });
+        out
+    }
+
+    pub fn company(&self) -> &str {
+        &self.company
+    }
+
+    pub fn assignment(&self) -> &str {
+        &self.assignment
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn assignment_version(&self) -> u64 {
+        self.assignment_version
+    }
+
+    pub fn branch(&self) -> Option<&str> {
+        self.branch.as_deref()
+    }
+
+    pub fn department(&self) -> Option<&str> {
+        self.department.as_deref()
+    }
+
+    pub fn module(&self) -> Option<&str> {
+        self.module.as_deref()
+    }
+
+    pub fn destination(&self) -> Option<&str> {
+        self.destination.as_deref()
+    }
+
+    pub fn proof_present(&self) -> bool {
+        self.proof_present
+    }
+}
+
+impl From<&Context> for ContextIdentity {
+    fn from(context: &Context) -> Self {
+        Self::of(context)
     }
 }
 
@@ -831,7 +984,7 @@ impl<P: InboxPort> Inbox<P> {
     }
 
     pub fn session_expired(&self) -> bool {
-        self.inner.session_expired()
+        self.inner.session_expired() || self.lease_expired()
     }
 
     pub fn probe(&self) -> Option<&ClientProbe> {
@@ -843,13 +996,21 @@ impl<P: InboxPort> Inbox<P> {
     }
 
     pub fn writes_allowed(&self) -> bool {
-        if self.reconnect || self.inner.context_conflict() {
+        if self.reconnect || self.inner.context_conflict() || self.lease_expired() {
             return false;
         }
         match self.inner.probe() {
             Some(probe) => probe.allows_writes(),
             None => !self.inner.probe_required(),
         }
+    }
+
+    fn lease_expired(&self) -> bool {
+        lease_expired_at(
+            self.inner.work_context().and_then(WorkContext::expires_at),
+            now_ms(),
+            self.inner.last_checked(),
+        )
     }
 
     fn gate_stale(&self) -> Result<(), String> {
@@ -870,6 +1031,11 @@ impl<P: InboxPort> Inbox<P> {
 
     fn gate_write(&self) -> Result<(), String> {
         self.gate_stale()?;
+        if self.lease_expired() {
+            return Err(
+                "writes blocked: work context expired: reload before writing".to_owned(),
+            );
+        }
         match self.inner.probe() {
             Some(probe) if probe.allows_writes() => Ok(()),
             Some(probe) => Err(format!("writes blocked: {}", probe.reason)),
@@ -978,9 +1144,11 @@ impl<P: InboxPort> Inbox<P> {
 mod tests {
     use super::{
         ApiMatch, CLIENT_MAX_API_VERSION, CLIENT_MIN_API_VERSION, ClientProbe, Context,
-        DESTINATION_HEADER, Inbox, InboxPort, Item, MODULE_HEADER, MemoryInbox, PROOF_HEADER,
-        Preference, Section, SessionPort, WorkContext, fingerprint_matches, negotiate_api,
-        negotiate_server_api, new_intent_nonce, normalize_fingerprint, slug_for_host, slug_from,
+        ContextIdentity, DESTINATION_HEADER, Inbox, InboxPort, Item, MODULE_HEADER, MemoryInbox,
+        PROOF_HEADER,
+        Preference, Section, SessionPort, WorkContext, fingerprint_matches, lease_expired_at,
+        negotiate_api, negotiate_server_api, new_intent_nonce, now_ms, normalize_fingerprint,
+        slug_for_host, slug_from,
     };
 
     #[test]
@@ -1296,6 +1464,228 @@ mod tests {
         assert_eq!(context.module(), None);
         assert_eq!(context.destination(), None);
         assert_eq!(context.proof(), None);
+    }
+
+    #[test]
+    fn context_identity_binds_every_context_field() {
+        let base = ContextIdentity::of(
+            &Context::new(
+                "co-acme",
+                "as-7",
+                42,
+                3,
+                Some("bangkok".to_owned()),
+                Some("payroll".to_owned()),
+            )
+            .unwrap()
+            .with_module("pos")
+            .with_destination("pos")
+            .with_proof("proof-1"),
+        );
+        assert_eq!(base.company(), "co-acme");
+        assert_eq!(base.assignment(), "as-7");
+        assert_eq!(base.revision(), 42);
+        assert_eq!(base.assignment_version(), 3);
+        assert_eq!(base.branch(), Some("bangkok"));
+        assert_eq!(base.department(), Some("payroll"));
+        assert_eq!(base.module(), Some("pos"));
+        assert_eq!(base.destination(), Some("pos"));
+        assert!(base.proof_present());
+        fn make(
+            company: &str,
+            assignment: &str,
+            revision: u64,
+            version: u64,
+            branch: Option<&str>,
+            department: Option<&str>,
+            module: &str,
+            destination: &str,
+            proof: Option<&str>,
+        ) -> Context {
+            let context = Context::new(
+                company,
+                assignment,
+                revision,
+                version,
+                branch.map(str::to_owned),
+                department.map(str::to_owned),
+            )
+            .unwrap()
+            .with_module(module)
+            .with_destination(destination);
+            match proof {
+                Some(proof) => context.with_proof(proof),
+                None => context,
+            }
+        }
+        let same = make(
+            "co-acme",
+            "as-7",
+            42,
+            3,
+            Some("bangkok"),
+            Some("payroll"),
+            "pos",
+            "pos",
+            Some("proof-1"),
+        );
+        assert_eq!(base, ContextIdentity::of(&same));
+        assert!(base.matches(&same));
+        let variants = [
+            make("co-other", "as-7", 42, 3, Some("bangkok"), Some("payroll"), "pos", "pos", Some("proof-1")),
+            make("co-acme", "as-8", 42, 3, Some("bangkok"), Some("payroll"), "pos", "pos", Some("proof-1")),
+            make("co-acme", "as-7", 43, 3, Some("bangkok"), Some("payroll"), "pos", "pos", Some("proof-1")),
+            make("co-acme", "as-7", 42, 4, Some("bangkok"), Some("payroll"), "pos", "pos", Some("proof-1")),
+            make("co-acme", "as-7", 42, 3, Some("sin"), Some("payroll"), "pos", "pos", Some("proof-1")),
+            make("co-acme", "as-7", 42, 3, None, Some("payroll"), "pos", "pos", Some("proof-1")),
+            make("co-acme", "as-7", 42, 3, Some("bangkok"), Some("ops"), "pos", "pos", Some("proof-1")),
+            make("co-acme", "as-7", 42, 3, Some("bangkok"), None, "pos", "pos", Some("proof-1")),
+            make("co-acme", "as-7", 42, 3, Some("bangkok"), Some("payroll"), "crm", "pos", Some("proof-1")),
+            make("co-acme", "as-7", 42, 3, Some("bangkok"), Some("payroll"), "pos", "crm", Some("proof-1")),
+            make("co-acme", "as-7", 42, 3, Some("bangkok"), Some("payroll"), "pos", "pos", None),
+        ];
+        for variant in &variants {
+            assert_ne!(base, ContextIdentity::of(variant));
+            assert_ne!(base.stamp(), ContextIdentity::of(variant).stamp());
+            assert!(!base.matches(variant));
+        }
+    }
+
+    #[test]
+    fn context_identity_stamp_hides_proof_and_separators() {
+        let first = ContextIdentity::of(
+            &Context::new("a/b", "c", 1, 1, None, None)
+                .unwrap()
+                .with_proof("secret-token-1"),
+        );
+        let shifted = ContextIdentity::of(
+            &Context::new("a", "b/c", 1, 1, None, None)
+                .unwrap()
+                .with_proof("secret-token-2"),
+        );
+        let reproved = ContextIdentity::of(
+            &Context::new("a/b", "c", 1, 1, None, None)
+                .unwrap()
+                .with_proof("secret-token-9"),
+        );
+        assert_ne!(first, shifted);
+        assert_ne!(first.stamp(), shifted.stamp());
+        assert_eq!(first, reproved);
+        assert!(!first.stamp().contains("secret-token"));
+        assert!(!shifted.stamp().contains("secret-token"));
+    }
+
+    #[test]
+    fn context_identity_stamps_option_and_user() {
+        let held = Context::new("co-acme", "as-7", 42, 3, None, None)
+            .unwrap()
+            .with_module("pos")
+            .with_destination("pos")
+            .with_proof("proof-1");
+        assert_eq!(ContextIdentity::stamp_of(&None), "");
+        assert_eq!(
+            ContextIdentity::stamp_of(&Some(held.clone())),
+            ContextIdentity::of(&held).stamp()
+        );
+        assert_eq!(ContextIdentity::stamp_with_user(&None, None), "|");
+        assert_eq!(
+            ContextIdentity::stamp_with_user(&Some(held.clone()), Some("us-1")),
+            format!("{}|us-1", ContextIdentity::of(&held).stamp())
+        );
+        assert_ne!(
+            ContextIdentity::stamp_with_user(&Some(held.clone()), Some("us-1")),
+            ContextIdentity::stamp_with_user(&Some(held), Some("us-2"))
+        );
+    }
+
+    #[test]
+    fn context_identity_stamp_with_selector_binds_requested_company_only() {
+        let owned = |headers: &[(&str, &str)]| -> Vec<(String, String)> {
+            headers
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect()
+        };
+        let stamp = |headers: &[(&str, &str)]| {
+            ContextIdentity::stamp_with_selector("base", &owned(headers))
+        };
+        assert_eq!(stamp(&[]), "4:base|0|");
+        assert_eq!(
+            stamp(&[
+                ("authorization", "secret-token"),
+                ("cookie", "secret-token"),
+                ("x-erpx-context-company", "co-other"),
+            ]),
+            "4:base|0|"
+        );
+        let selected = stamp(&[("x-erpx-requested-company", "co-acme")]);
+        assert_eq!(selected, "4:base|1|7:co-acme;");
+        assert_eq!(
+            stamp(&[("X-ERPX-Requested-Company", "co-acme")]),
+            selected
+        );
+        assert_ne!(
+            stamp(&[("x-erpx-requested-company", "co-other")]),
+            selected
+        );
+        assert!(!selected.contains("secret-token"));
+        assert_eq!(
+            stamp(&[
+                ("x-erpx-requested-company", "co-acme"),
+                ("authorization", "secret-token"),
+            ]),
+            selected
+        );
+        assert_ne!(stamp(&[("x-erpx-requested-company", "")]), "4:base|0|");
+        assert_ne!(
+            stamp(&[
+                ("x-erpx-requested-company", "a"),
+                ("x-erpx-requested-company", "b"),
+            ]),
+            stamp(&[
+                ("x-erpx-requested-company", "b"),
+                ("x-erpx-requested-company", "a"),
+            ])
+        );
+        assert_ne!(
+            stamp(&[("x-erpx-requested-company", "a")]),
+            stamp(&[
+                ("x-erpx-requested-company", "a"),
+                ("x-erpx-requested-company", "a"),
+            ])
+        );
+        assert_ne!(
+            stamp(&[
+                ("x-erpx-requested-company", "ab"),
+                ("x-erpx-requested-company", "c"),
+            ]),
+            stamp(&[
+                ("x-erpx-requested-company", "a"),
+                ("x-erpx-requested-company", "bc"),
+            ])
+        );
+        assert_ne!(
+            stamp(&[("x-erpx-requested-company", "a;1:b")]),
+            stamp(&[
+                ("x-erpx-requested-company", "a"),
+                ("x-erpx-requested-company", "b"),
+            ])
+        );
+        assert_ne!(
+            stamp(&[("x-erpx-requested-company", "a|1:b;")]),
+            stamp(&[("x-erpx-requested-company", "a")])
+        );
+        assert_ne!(
+            ContextIdentity::stamp_with_selector("x|1|1:a;", &owned(&[])),
+            ContextIdentity::stamp_with_selector(
+                "x",
+                &owned(&[("x-erpx-requested-company", "a")])
+            )
+        );
+        assert_eq!(
+            ContextIdentity::stamp_with_selector("base", &owned(&[])),
+            ContextIdentity::stamp_with_selector("base", &owned(&[]))
+        );
     }
 
     #[test]
@@ -2051,5 +2441,104 @@ mod tests {
                     .to_string()
             )
         );
+    }
+
+    struct LeaseStub {
+        work: WorkContext,
+        checked: Option<i64>,
+        inner: MemoryInbox,
+    }
+
+    impl InboxPort for LeaseStub {
+        fn items(&self) -> &[Item] {
+            self.inner.items()
+        }
+
+        fn complete(&mut self, id: u64) -> Result<(), String> {
+            self.inner.complete(id)
+        }
+
+        fn work_context(&self) -> Option<&WorkContext> {
+            Some(&self.work)
+        }
+
+        fn last_checked(&self) -> Option<i64> {
+            self.checked
+        }
+    }
+
+    fn lease_stub(expires: i64, checked: Option<i64>) -> LeaseStub {
+        LeaseStub {
+            work: WorkContext::new(
+                true,
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                None,
+                Some(expires),
+            ),
+            checked,
+            inner: MemoryInbox::sample(),
+        }
+    }
+
+    #[test]
+    fn lease_stays_expired_when_clock_rolls_back_before_expiry() {
+        let Some(now) = now_ms() else { return };
+        let expires = now + 60_000;
+        let mut inbox = Inbox::new(lease_stub(expires, Some(expires + 60_000)));
+
+        assert!(inbox.session_expired());
+        assert!(!inbox.writes_allowed());
+        assert_eq!(
+            inbox.complete(1),
+            Err("writes blocked: work context expired: reload before writing".to_string())
+        );
+        assert!(!inbox.items()[0].done);
+    }
+
+    #[test]
+    fn lease_boundary_expires_at_expires_at_and_allows_before() {
+        let Some(now) = now_ms() else { return };
+        let expires = now + 60_000;
+        let at = Inbox::new(lease_stub(expires, Some(expires)));
+        let before = Inbox::new(lease_stub(expires, Some(expires - 1)));
+
+        assert!(at.session_expired());
+        assert!(!before.session_expired());
+        assert!(before.writes_allowed());
+    }
+
+    #[test]
+    fn lease_expired_at_denies_when_both_times_missing_and_allows_unleased() {
+        assert!(lease_expired_at(Some(100), None, None));
+        assert!(!lease_expired_at(None, None, None));
+        assert!(!lease_expired_at(None, Some(200), Some(200)));
+    }
+
+    #[test]
+    fn lease_expired_at_uses_last_trusted_when_clock_missing() {
+        assert!(!lease_expired_at(Some(100), None, Some(99)));
+        assert!(lease_expired_at(Some(100), None, Some(100)));
+        assert!(lease_expired_at(Some(100), None, Some(101)));
+        assert!(!lease_expired_at(Some(100), Some(99), None));
+        assert!(lease_expired_at(Some(100), Some(101), None));
+    }
+
+    #[test]
+    fn lease_expired_at_stays_expired_when_clock_rolls_back() {
+        assert!(lease_expired_at(Some(100), Some(50), Some(150)));
+        assert!(lease_expired_at(Some(100), Some(50), Some(100)));
+        assert!(!lease_expired_at(Some(100), Some(50), Some(99)));
+    }
+
+    #[test]
+    fn lease_expired_at_expires_exactly_at_deadline() {
+        assert!(lease_expired_at(Some(100), Some(100), None));
+        assert!(lease_expired_at(Some(100), None, Some(100)));
+        assert!(lease_expired_at(Some(100), Some(99), Some(100)));
+        assert!(lease_expired_at(Some(100), Some(100), Some(99)));
+        assert!(!lease_expired_at(Some(100), Some(99), Some(99)));
     }
 }
