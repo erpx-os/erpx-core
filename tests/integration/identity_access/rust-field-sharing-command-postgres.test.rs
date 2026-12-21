@@ -1,12 +1,14 @@
 use erpx_identity_access_server::public::field_sharing::{
-    AppGrantBatch, AppGrantChange, CommandEnvelope, CommandInput, CommandIntent, CommandReceipt,
-    CommandStatus, CommandTransportOutcome, DecidePair, FieldAccess, FieldAccessGrant, FieldClass,
-    FieldDisposition, FieldSharingError, FieldSharingKey, FieldSharingPolicy, InstallationId,
-    InstallationPair, PairCommandRepository, PairCommandTransport, PairDirection, PairFuture,
-    PairState, PgFieldSharing, ProjectedField, ProposePair, ReceiptOutcome, SharingDisposition,
-    TransportReply, apply_pair_app_grant_batch, command_payload_hash, decide_installation_pair,
-    pair_app_grant_revision, prepare_and_send_pair_command, propose_installation_pair,
-    verify_pair_command,
+    AppGrantBatch, AppGrantChange, CentralCopyRetention, CommandCallerBinding, CommandEnvelope,
+    CommandInput, CommandIntent, CommandReceipt, CommandStatus, CommandTransportOutcome,
+    DecidePair, FieldAccess, FieldAccessGrant, FieldClass, FieldDisposition,
+    FieldRevocationTombstone, FieldSharingError, FieldSharingKey, FieldSharingPolicy,
+    InstallationId, InstallationPair, PairCommandRepository, PairCommandTransport, PairDirection,
+    PairFuture, PairState, PgFieldSharing, ProjectedField, ProposePair, QueuedReplayReport,
+    QueuedReplayTrigger, ReceiptOutcome, RestoreBarrierRepository, RevocationScope,
+    SharingDisposition, TransportReply, apply_pair_app_grant_batch, command_payload_hash,
+    decide_installation_pair, drain_pair_command_queue, pair_app_grant_revision,
+    prepare_and_send_pair_command, propose_installation_pair, verify_pair_command,
 };
 use erpx_identity_access_server::public::permission_catalog::{
     PermissionAvailability, PermissionCatalog, PermissionEdition, PermissionMetadata,
@@ -435,6 +437,133 @@ async fn save_intent(pool: &DatabasePool, intent: CommandIntent) {
         .unwrap();
 }
 
+fn binding(command_id: &str, submitted_at: i64) -> CommandCallerBinding {
+    CommandCallerBinding {
+        command_id: command_id.to_owned(),
+        pair_id: pair_id(),
+        company_id: CompanyId::new("company-1").unwrap(),
+        holding_id: HoldingId::new("holding-1").unwrap(),
+        branch_id: RecordId::new("branch-1").unwrap(),
+        user_id: UserId::new("user-original").unwrap(),
+        submitted_at,
+    }
+}
+
+async fn save_binding(pool: &DatabasePool, value: CommandCallerBinding) {
+    PgUnitOfWork::new(pool.clone())
+        .run::<(), BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let value = value.clone();
+            Box::pin(async move {
+                let mut repository = PgFieldSharing::new(connection);
+                repository.save_command_caller_binding(&value).await
+            })
+        })
+        .await
+        .unwrap();
+}
+
+async fn run_drain(
+    pool: &DatabasePool,
+    transport: &mut FakeTransport,
+    now: i64,
+) -> Result<QueuedReplayReport, FieldSharingError> {
+    PgUnitOfWork::new(pool.clone())
+        .run_with_context::<QueuedReplayReport, BusinessError, FakeTransport, _>(
+            TransactionOptions::default(),
+            transport,
+            move |connection, transport| {
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    drain_pair_command_queue(
+                        &mut repository,
+                        transport,
+                        "pair-1",
+                        QueuedReplayTrigger::NetworkRecovered,
+                        now,
+                    )
+                    .await
+                })
+            },
+        )
+        .await
+}
+
+async fn load_tombstones(pool: &DatabasePool) -> Vec<FieldRevocationTombstone> {
+    PgUnitOfWork::new(pool.clone())
+        .run::<Vec<FieldRevocationTombstone>, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    repository.load_revocation_tombstones("pair-1").await
+                })
+            },
+        )
+        .await
+        .unwrap()
+}
+
+async fn revoke_amount_field(pool: &DatabasePool) {
+    let tombstone = FieldRevocationTombstone::for_field(
+        &policy("room_charge.amount"),
+        "person-peer",
+        "withdrawn",
+        300,
+        CentralCopyRetention::RevokeCentralCopy,
+        false,
+    )
+    .unwrap();
+    PgUnitOfWork::new(pool.clone())
+        .run::<FieldRevocationTombstone, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let tombstone = tombstone.clone();
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    RestoreBarrierRepository::record_tombstone(&mut repository, &tombstone).await
+                })
+            },
+        )
+        .await
+        .unwrap();
+}
+
+async fn save_successor(pool: &DatabasePool, version: i64, effective_at: i64) {
+    let mut successor = policy("room_charge.amount");
+    successor.version = version;
+    successor.effective_at = effective_at;
+    let policies = vec![successor];
+    let grants = vec![accesses()[0].clone()];
+    PgUnitOfWork::new(pool.clone())
+        .run::<(), BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let policies = policies.clone();
+            let grants = grants.clone();
+            Box::pin(async move {
+                let mut repository = PgFieldSharing::new(connection);
+                repository
+                    .save_field_sharing_policies(&policies, &grants)
+                    .await
+            })
+        })
+        .await
+        .unwrap();
+}
+
+async fn count_arg(pool: &DatabasePool, sql: &'static str, arg: &str) -> i64 {
+    sqlx::query_scalar(sql)
+        .bind(arg)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+}
+
+async fn count_all(pool: &DatabasePool, sql: &'static str) -> i64 {
+    sqlx::query_scalar(sql)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+}
+
 fn with_database<F, Fut>(test: F)
 where
     F: FnOnce(DatabasePool) -> Fut,
@@ -680,6 +809,200 @@ fn pair_command_persists_intent_and_receipt_across_restarts() {
             assert_eq!(stored.payload_hash, first.payload_hash);
             assert_eq!(transport.sent.len(), 2);
             assert_eq!(transport.lookups, lookups_before + 1);
+        })
+    });
+}
+
+#[test]
+fn field_revocation_holds_stale_queue_and_receipt_replay() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+            run_propose(&pool, propose()).await.unwrap();
+            assert_eq!(
+                run_decide(&pool, decide()).await.unwrap().state,
+                PairState::Active
+            );
+            seed_grant(&pool).await;
+            seed_policies(&pool).await;
+
+            let mut t_ok = FakeTransport::default();
+            let confirmed = run_prepare(
+                &pool,
+                &mut t_ok,
+                cmd_input("cmd-rv-ok", "room_charge.amount", 1500),
+                200,
+            )
+            .await
+            .unwrap();
+            assert_eq!(confirmed.status, CommandStatus::Confirmed);
+
+            let mut t_lost = FakeTransport {
+                lose_receipt: true,
+                ..Default::default()
+            };
+            let lost = run_prepare(
+                &pool,
+                &mut t_lost,
+                cmd_input("cmd-rv-lost", "room_charge.amount", 1500),
+                210,
+            )
+            .await
+            .unwrap();
+            assert_eq!(lost.status, CommandStatus::AwaitingOutcome);
+            let lost_receipt = t_lost.dest[0].clone();
+            save_binding(&pool, binding("cmd-rv-lost", 180)).await;
+
+            let mut t_lost2 = FakeTransport {
+                lose_receipt: true,
+                ..Default::default()
+            };
+            let lost2 = run_prepare(
+                &pool,
+                &mut t_lost2,
+                cmd_input("cmd-rv-lost2", "room_charge.amount", 1500),
+                220,
+            )
+            .await
+            .unwrap();
+            assert_eq!(lost2.status, CommandStatus::AwaitingOutcome);
+            save_binding(&pool, binding("cmd-rv-lost2", 190)).await;
+
+            revoke_amount_field(&pool).await;
+            let tombstones = load_tombstones(&pool).await;
+            assert_eq!(tombstones.len(), 1);
+            assert_eq!(
+                tombstones[0].scope,
+                RevocationScope::Field {
+                    key: cmd_key("room_charge.amount")
+                }
+            );
+            assert_eq!(tombstones[0].field_version, Some(1));
+            assert_eq!(tombstones[0].revoked_at, 300);
+            assert_eq!(tombstones[0].approver_person_id, "person-peer");
+
+            let mut t_drain = FakeTransport::default();
+            let report = run_drain(&pool, &mut t_drain, 400).await.unwrap();
+            assert_eq!(report.outcomes.len(), 2);
+            assert_eq!(report.outcomes[0].command_id, "cmd-rv-lost");
+            assert_eq!(report.outcomes[1].command_id, "cmd-rv-lost2");
+            for outcome in &report.outcomes {
+                assert_eq!(outcome.status, CommandStatus::AwaitingOutcome);
+                assert_eq!(outcome.held.as_deref(), Some("FIELD_SHARING_REVOKED"));
+                assert!(!outcome.resent);
+                assert!(outcome.receipt.is_none());
+            }
+            assert_eq!(t_drain.sent.len(), 0);
+            assert_eq!(t_drain.lookups, 2);
+            assert_eq!(load_receipt(&pool, "cmd-rv-lost").await, None);
+            assert_eq!(load_receipt(&pool, "cmd-rv-lost2").await, None);
+
+            let mut t_verify = FakeTransport::default();
+            let verified = run_verify(&pool, &mut t_verify, "cmd-rv-ok", 410)
+                .await
+                .unwrap();
+            assert_eq!(verified.status, CommandStatus::Confirmed);
+            assert_eq!(verified.held.as_deref(), Some("FIELD_SHARING_REVOKED"));
+            assert!(verified.receipt.is_some());
+            assert_eq!(t_verify.sent.len(), 0);
+            assert_eq!(t_verify.lookups, 0);
+
+            let mut t_replay = FakeTransport::default();
+            let replayed = run_prepare(
+                &pool,
+                &mut t_replay,
+                cmd_input("cmd-rv-ok", "room_charge.amount", 1500),
+                420,
+            )
+            .await
+            .unwrap();
+            assert_eq!(replayed.status, CommandStatus::Confirmed);
+            assert_eq!(replayed.payload_hash, confirmed.payload_hash);
+            assert_eq!(replayed.held.as_deref(), Some("FIELD_SHARING_REVOKED"));
+            assert_eq!(t_replay.sent.len(), 0);
+
+            let mut t_new = FakeTransport::default();
+            let denied = run_prepare(
+                &pool,
+                &mut t_new,
+                cmd_input("cmd-rv-new", "room_charge.amount", 1500),
+                430,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(business_code(&denied), "FIELD_SHARING_REVOKED");
+            assert_eq!(t_new.sent.len(), 0);
+            assert_eq!(load_intent(&pool, "cmd-rv-new").await, None);
+            assert_eq!(
+                count_arg(
+                    &pool,
+                    "SELECT count(*) FROM installation_pair_commands WHERE pair_id=$1",
+                    "pair-1"
+                )
+                .await,
+                3
+            );
+            assert_eq!(
+                count_all(&pool, "SELECT count(*) FROM installation_pair_command_receipts").await,
+                1
+            );
+
+            let mut t_peer = FakeTransport::default();
+            t_peer.dest.push(lost_receipt);
+            let late = run_verify(&pool, &mut t_peer, "cmd-rv-lost", 440)
+                .await
+                .unwrap();
+            assert_eq!(late.status, CommandStatus::Confirmed);
+            assert_eq!(late.held.as_deref(), Some("FIELD_SHARING_REVOKED"));
+            assert_eq!(t_peer.sent.len(), 0);
+            assert_eq!(t_peer.lookups, 1);
+            let stored_late = load_receipt(&pool, "cmd-rv-lost").await.unwrap();
+            assert_eq!(stored_late.outcome, ReceiptOutcome::Confirmed);
+            assert_eq!(stored_late.checked_at, 440);
+            assert_eq!(stored_late.payload_hash, lost.payload_hash);
+
+            save_successor(&pool, 2, 300).await;
+            let mut t_equal = FakeTransport::default();
+            let held_report = run_drain(&pool, &mut t_equal, 460).await.unwrap();
+            assert_eq!(held_report.outcomes.len(), 1);
+            assert_eq!(held_report.outcomes[0].command_id, "cmd-rv-lost2");
+            assert_eq!(held_report.outcomes[0].status, CommandStatus::AwaitingOutcome);
+            assert_eq!(
+                held_report.outcomes[0].held.as_deref(),
+                Some("FIELD_SHARING_REVOKED")
+            );
+            assert!(!held_report.outcomes[0].resent);
+            assert_eq!(t_equal.sent.len(), 0);
+            assert_eq!(load_receipt(&pool, "cmd-rv-lost2").await, None);
+
+            save_successor(&pool, 3, 400).await;
+            let mut t_released = FakeTransport::default();
+            let released = run_drain(&pool, &mut t_released, 470).await.unwrap();
+            assert_eq!(released.outcomes.len(), 1);
+            assert_eq!(released.outcomes[0].command_id, "cmd-rv-lost2");
+            assert_eq!(released.outcomes[0].held, None);
+            assert!(released.outcomes[0].resent);
+            assert_eq!(released.outcomes[0].status, CommandStatus::Confirmed);
+            assert_eq!(t_released.sent.len(), 1);
+            assert!(load_receipt(&pool, "cmd-rv-lost2").await.is_some());
+
+            assert_eq!(
+                count_all(&pool, "SELECT count(*) FROM installation_pair_commands").await,
+                3
+            );
+            assert_eq!(
+                count_all(&pool, "SELECT count(*) FROM installation_pair_command_receipts").await,
+                3
+            );
+            assert_eq!(
+                count_arg(
+                    &pool,
+                    "SELECT count(*) FROM installation_pair_field_revocations WHERE pair_id=$1",
+                    "pair-1"
+                )
+                .await,
+                1
+            );
         })
     });
 }

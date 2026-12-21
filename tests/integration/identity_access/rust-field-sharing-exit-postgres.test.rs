@@ -7,7 +7,7 @@ use erpx_identity_access_server::public::field_sharing::{
     DecidePair, DetachApproval, DetachWithClearanceOutcome, FieldAccess, FieldAccessGrant,
     FieldClass, FieldDisposition, FieldSharingError, FieldSharingKey, FieldSharingPolicy,
     InstallationId, InstallationPair, PairCommandRepository, PairCommandTransport, PairDirection,
-    PairFuture, PairState, PgFieldSharing, ProjectedField, ProposePair, ReceiptOutcome,
+    PairFuture, PairState, PgFieldSharing, ProposePair, ReceiptOutcome,
     SharingDisposition, TransportReply,pair_app_grant_revision, CommandCallerBinding,
     InstallationPairRepository, QueuedReplayReport, QueuedReplayTrigger,
 };
@@ -1563,6 +1563,167 @@ fn exit_post_migration_verify_and_drain_resolve_caller_exactly_once() {
                     &branch,
                     "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1",
                     "cmd-exit33-1"
+                )
+                .await,
+                0
+            );
+        })
+    });
+}
+
+#[test]
+fn exit_revoked_pair_holds_stale_queue_and_receipt_replay() {
+    with_two_databases(|centre, branch, _options, _name_a, _name_b| {
+        Box::pin(async move {
+            migrate(&centre).await;
+            migrate(&branch).await;
+            let active = seed_pos_pair(&centre, "pair-1").await;
+
+            let mut t1 = FakeTransport::default();
+            let confirmed = run_prepare(
+                &centre,
+                &mut t1,
+                cmd_input("cmd-rvx-ok", "pair-1", 1500),
+                400,
+            )
+            .await
+            .unwrap();
+            assert_eq!(confirmed.status, CommandStatus::Confirmed);
+
+            let mut t2 = FakeTransport {
+                lose_receipt: true,
+                ..Default::default()
+            };
+            let lost = run_prepare(
+                &centre,
+                &mut t2,
+                cmd_input("cmd-rvx-lost", "pair-1", 1500),
+                450,
+            )
+            .await
+            .unwrap();
+            assert_eq!(lost.status, CommandStatus::AwaitingOutcome);
+            let lost_receipt = t2.dest[0].clone();
+            save_binding(&centre, binding("cmd-rvx-lost", "pair-1", 425)).await;
+
+            let revoked = run_revoke(&centre, "pair-1", active.version, 500)
+                .await
+                .unwrap();
+            assert_eq!(revoked.state, PairState::Revoked);
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_field_revocations \
+                     WHERE pair_id=$1 AND scope='pair'",
+                    "pair-1"
+                )
+                .await,
+                1
+            );
+            assert!(load_pair(&branch, "pair-1").await.is_none());
+
+            let mut t_drain = FakeTransport::default();
+            let report = run_drain(&centre, &mut t_drain, "pair-1", 600)
+                .await
+                .unwrap();
+            assert_eq!(report.outcomes.len(), 1);
+            assert_eq!(report.outcomes[0].command_id, "cmd-rvx-lost");
+            assert_eq!(report.outcomes[0].status, CommandStatus::AwaitingOutcome);
+            assert_eq!(
+                report.outcomes[0].held.as_deref(),
+                Some("INSTALLATION_PAIR_REVOKED")
+            );
+            assert!(!report.outcomes[0].resent);
+            assert!(report.outcomes[0].receipt.is_none());
+            assert_eq!(t_drain.sent.len(), 0);
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1",
+                    "cmd-rvx-lost"
+                )
+                .await,
+                0
+            );
+
+            let mut t_peer = FakeTransport::default();
+            t_peer.dest.push(lost_receipt);
+            let late = run_drain(&centre, &mut t_peer, "pair-1", 610)
+                .await
+                .unwrap();
+            assert_eq!(late.outcomes.len(), 1);
+            assert_eq!(late.outcomes[0].command_id, "cmd-rvx-lost");
+            assert_eq!(late.outcomes[0].status, CommandStatus::Confirmed);
+            assert_eq!(
+                late.outcomes[0].held.as_deref(),
+                Some("INSTALLATION_PAIR_REVOKED")
+            );
+            assert!(!late.outcomes[0].resent);
+            assert!(late.outcomes[0].receipt.is_some());
+            assert_eq!(t_peer.sent.len(), 0);
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1",
+                    "cmd-rvx-lost"
+                )
+                .await,
+                1
+            );
+
+            let mut t_verify = FakeTransport::default();
+            let verified = run_verify(&centre, &mut t_verify, "cmd-rvx-ok", 620)
+                .await
+                .unwrap();
+            assert_eq!(verified.status, CommandStatus::Confirmed);
+            assert_eq!(
+                verified.held.as_deref(),
+                Some("INSTALLATION_PAIR_REVOKED")
+            );
+            assert!(verified.receipt.is_some());
+            assert_eq!(t_verify.sent.len(), 0);
+            assert_eq!(t_verify.lookups, 0);
+
+            let verified_lost = run_verify(&centre, &mut t_verify, "cmd-rvx-lost", 630)
+                .await
+                .unwrap();
+            assert_eq!(verified_lost.status, CommandStatus::Confirmed);
+            assert_eq!(
+                verified_lost.held.as_deref(),
+                Some("INSTALLATION_PAIR_REVOKED")
+            );
+            assert_eq!(t_verify.sent.len(), 0);
+            assert_eq!(t_verify.lookups, 0);
+
+            let mut t_new = FakeTransport::default();
+            let denied = run_prepare(
+                &centre,
+                &mut t_new,
+                cmd_input("cmd-rvx-new", "pair-1", 1500),
+                640,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(code_of(&denied), "INSTALLATION_PAIR_REVOKED");
+            assert_eq!(t_new.sent.len(), 0);
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_commands WHERE pair_id=$1",
+                    "pair-1"
+                )
+                .await,
+                2
+            );
+            assert_eq!(
+                count_all(&centre, "SELECT count(*) FROM installation_pair_command_receipts").await,
+                2
+            );
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_command_callers WHERE command_id=$1",
+                    "cmd-rvx-new"
                 )
                 .await,
                 0
