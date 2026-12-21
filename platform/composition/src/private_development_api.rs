@@ -8278,6 +8278,111 @@ fn pair_charge_backend(
     )))
 }
 
+const PAIR_PMS_OWNER_CONFIGURATION_INVALID: &str =
+    "PRIVATE_API_PAIR_PMS_OWNER_CONFIGURATION_INVALID";
+const PAIR_PMS_OWNER_CONFIG_ENV: &str = "ERPX_PAIR_PMS_OWNER_CONFIG";
+const POS_ROOM_CHARGE_PILOT_ENV: &str = "ERPX_POS_ROOM_CHARGE_PILOT_ENABLED";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PairPmsOwnerDocument {
+    company_id: String,
+    user_id: String,
+    assignment_id: String,
+    role: String,
+    #[serde(default)]
+    branch_id: Option<String>,
+    revision: i64,
+    assignment_version: i64,
+    expires_at: i64,
+    description: String,
+}
+
+struct PairPmsOwnerEntry {
+    user_id: String,
+    assignment_id: String,
+    role: String,
+    branch_id: Option<String>,
+    revision: i64,
+    assignment_version: i64,
+    expires_at: i64,
+    description: String,
+}
+
+fn pair_pms_owner_text(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 200
+        && !value.chars().any(char::is_control)
+}
+
+fn pair_pms_owner_from_json(
+    raw: &str,
+) -> Result<BTreeMap<CompanyId, PairPmsOwnerEntry>, &'static str> {
+    const INVALID: &str = PAIR_PMS_OWNER_CONFIGURATION_INVALID;
+    if raw.trim().is_empty() {
+        return Err(INVALID);
+    }
+    let documents: Vec<PairPmsOwnerDocument> = serde_json::from_str(raw).map_err(|_| INVALID)?;
+    if documents.is_empty() || documents.len() > 64 {
+        return Err(INVALID);
+    }
+    let mut entries: BTreeMap<CompanyId, PairPmsOwnerEntry> = BTreeMap::new();
+    for document in documents {
+        let company = CompanyId::new(&document.company_id).map_err(|_| INVALID)?;
+        if document.revision < 0
+            || document.assignment_version < 1
+            || document.expires_at <= 0
+            || !pair_pms_owner_text(&document.user_id)
+            || !pair_pms_owner_text(&document.assignment_id)
+            || !pair_pms_owner_text(&document.role)
+            || !pair_pms_owner_text(&document.description)
+            || document
+                .branch_id
+                .as_deref()
+                .is_some_and(|branch| !pair_pms_owner_text(branch))
+        {
+            return Err(INVALID);
+        }
+        let entry = PairPmsOwnerEntry {
+            user_id: document.user_id,
+            assignment_id: document.assignment_id,
+            role: document.role,
+            branch_id: document.branch_id,
+            revision: document.revision,
+            assignment_version: document.assignment_version,
+            expires_at: document.expires_at,
+            description: document.description,
+        };
+        if entries.insert(company, entry).is_some() {
+            return Err(INVALID);
+        }
+    }
+    Ok(entries)
+}
+
+fn pair_pms_owner_from_var(
+    value: Result<String, std::env::VarError>,
+) -> Result<BTreeMap<CompanyId, PairPmsOwnerEntry>, &'static str> {
+    match value {
+        Ok(raw) => pair_pms_owner_from_json(&raw),
+        Err(std::env::VarError::NotPresent) => Ok(BTreeMap::new()),
+        Err(_) => Err(PAIR_PMS_OWNER_CONFIGURATION_INVALID),
+    }
+}
+
+fn pair_pms_owner_from_env(
+) -> Result<BTreeMap<CompanyId, PairPmsOwnerEntry>, &'static str> {
+    pair_pms_owner_from_var(std::env::var(PAIR_PMS_OWNER_CONFIG_ENV))
+}
+
+fn pair_pms_pilot_enabled_from_var(value: Result<String, std::env::VarError>) -> bool {
+    matches!(value, Ok(raw) if raw == "true")
+}
+
+fn pair_pms_pilot_enabled() -> bool {
+    pair_pms_pilot_enabled_from_var(std::env::var(POS_ROOM_CHARGE_PILOT_ENV))
+}
+
 type PairReplayPollFuture = std::pin::Pin<
     Box<
         dyn std::future::Future<
@@ -24180,46 +24285,6 @@ if !finance_payment_export_stub_targets.is_empty() {
                 supplementary_menu_gate,
             ));
             router = router.merge(menu_router);
-            let pair_owner_pool = agent_pools
-                .values()
-                .next()
-                .cloned()
-                .ok_or(PAIR_PEER_CONFIGURATION_INVALID)?;
-            let pms_owner = crate::pair_pms_owner::PmsPairCommandOwner::new(
-                pair_owner_pool,
-                CompanyId::new("company-1").map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?,
-                erpx_pms_server::public::guest_account::PmsGuestAccountActor {
-                    board: erpx_pms_server::public::room_board::PmsBoardActor {
-                        user_id: "user".into(),
-                        company_id: "company-1".into(),
-                        branch_id: Some("north".into()),
-                        department_id: None,
-                        permissions: vec!["pms.read".into(), "pms.cashier".into()],
-                        modules: vec!["pms".into()],
-                        expires_at: 9_007_199_254_740_991,
-                    },
-                    assignment_id: "assignment-1".into(),
-                    role: "cashier".into(),
-                    revision: 1,
-                    assignment_version: 1,
-                },
-                crate::pair_pms_owner::PmsPairChargeTarget {
-                    property_id: "property-1".into(),
-                    account_id: "account-1".into(),
-                    stay_id: "stay-1".into(),
-                    description: "POS room charge".into(),
-                },
-            );
-            let pair_owner: Arc<dyn crate::pair_command_transport::PairCommandOwner> = Arc::new(
-                crate::pair_command_transport::ScopedPairCommandOwner::try_new(
-                    BTreeMap::from([(
-                        "charge_to_room".to_owned(),
-                        Arc::new(pms_owner)
-                            as Arc<dyn crate::pair_command_transport::PairCommandOwner>,
-                    )]),
-                )
-                .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?,
-            );
             let mut pos_pools: BTreeMap<String, DatabasePool> = BTreeMap::new();
             for (index, holding) in config.holdings.iter().enumerate() {
                 pos_pools.insert(
@@ -24233,6 +24298,76 @@ if !finance_payment_export_stub_targets.is_empty() {
                     )?,
                 );
             }
+            let mut pair_company_pools: BTreeMap<CompanyId, DatabasePool> = BTreeMap::new();
+            for holding in config.holdings.iter() {
+                if let Some(companies) =
+                    config.pos_companies.get(&holding.registration.holding_id)
+                {
+                    let pool = pos_pools
+                        .get(&holding.registration.slug)
+                        .cloned()
+                        .ok_or(PAIR_PEER_CONFIGURATION_INVALID)?;
+                    for company in companies {
+                        pair_company_pools.insert(company.clone(), pool.clone());
+                    }
+                }
+            }
+            let pair_pms_owners =
+                pair_pms_owner_from_env().map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?;
+            let pair_owner: Arc<dyn crate::pair_command_transport::PairCommandOwner> =
+                if pair_pms_pilot_enabled() && !pair_pms_owners.is_empty() {
+                    let mut tenants: BTreeMap<
+                        CompanyId,
+                        crate::pair_pms_owner::PmsPairTenant,
+                    > = BTreeMap::new();
+                    for (company, entry) in pair_pms_owners {
+                        let pool = pair_company_pools
+                            .get(&company)
+                            .cloned()
+                            .ok_or(PAIR_PEER_CONFIGURATION_INVALID)?;
+                        let actor =
+                            erpx_pms_server::public::guest_account::PmsGuestAccountActor {
+                                board: erpx_pms_server::public::room_board::PmsBoardActor {
+                                    user_id: entry.user_id,
+                                    company_id: company.as_str().to_owned(),
+                                    branch_id: entry.branch_id,
+                                    department_id: None,
+                                    permissions: vec![
+                                        "pms.read".into(),
+                                        "pms.charge.import_pos".into(),
+                                    ],
+                                    modules: vec!["pms".into()],
+                                    expires_at: entry.expires_at,
+                                },
+                                assignment_id: entry.assignment_id,
+                                role: entry.role,
+                                revision: entry.revision,
+                                assignment_version: entry.assignment_version,
+                            };
+                        tenants.insert(
+                            company,
+                            crate::pair_pms_owner::PmsPairTenant::new(
+                                pool,
+                                actor,
+                                entry.description,
+                            ),
+                        );
+                    }
+                    let pms_owner = crate::pair_pms_owner::PmsPairCommandOwner::try_new(tenants)
+                        .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?;
+                    Arc::new(
+                        crate::pair_command_transport::ScopedPairCommandOwner::try_new(
+                            BTreeMap::from([(
+                                crate::pair_command_transport::CHARGE_TO_ROOM_KIND.to_owned(),
+                                Arc::new(pms_owner)
+                                    as Arc<dyn crate::pair_command_transport::PairCommandOwner>,
+                            )]),
+                        )
+                        .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?,
+                    )
+                } else {
+                    Arc::new(crate::pair_command_transport::DeniedPairCommandOwner)
+                };
             let pair_backend_builder =
                 crate::pair_command_transport::PairCommandBackend::try_new(
                     pos_pools.clone(),
@@ -41433,6 +41568,71 @@ mod pair_transport_configuration_tests {
             pair_charge_backend(Some(&local), &self_pinned).err(),
             Some(PAIR_PEER_CONFIGURATION_INVALID)
         );
+    }
+
+    fn pms_owner_document(company: &str) -> String {
+        format!(
+            r#"{{"companyId":"{company}","userId":"cashier-{company}","assignmentId":"assignment-{company}","role":"cashier","branchId":"branch-3","revision":3,"assignmentVersion":2,"expiresAt":9007199254740991,"description":"POS room charge"}}"#
+        )
+    }
+
+    #[test]
+    fn pms_owner_config_absent_stays_unconfigured_and_present_binds_companies() {
+        assert!(matches!(
+            pair_pms_owner_from_var(Err(std::env::VarError::NotPresent)),
+            Ok(entries) if entries.is_empty()
+        ));
+        let entries = pair_pms_owner_from_json(&format!(
+            "[{},{}]",
+            pms_owner_document("company-9"),
+            pms_owner_document("company-8")
+        ))
+        .unwrap();
+        assert_eq!(entries.len(), 2);
+        let entry = entries.get(&CompanyId::new("company-9").unwrap()).unwrap();
+        assert_eq!(entry.user_id, "cashier-company-9");
+        assert_eq!(entry.assignment_id, "assignment-company-9");
+        assert_eq!(entry.role, "cashier");
+        assert_eq!(entry.branch_id.as_deref(), Some("branch-3"));
+        assert_eq!(entry.revision, 3);
+        assert_eq!(entry.assignment_version, 2);
+        assert_eq!(entry.description, "POS room charge");
+        assert!(!pair_pms_pilot_enabled_from_var(Err(
+            std::env::VarError::NotPresent
+        )));
+        assert!(!pair_pms_pilot_enabled_from_var(Ok("1".to_owned())));
+        assert!(pair_pms_pilot_enabled_from_var(Ok("true".to_owned())));
+    }
+
+    #[test]
+    fn malformed_pms_owner_config_is_rejected() {
+        let valid = pms_owner_document("company-9");
+        let documents = [
+            " ".to_owned(),
+            "not-json".to_owned(),
+            "[]".to_owned(),
+            format!("[{valid},{valid}]"),
+            format!(
+                r#"[{{"companyId":"company-9","userId":"","assignmentId":"a-9","role":"cashier","revision":0,"assignmentVersion":1,"expiresAt":9007199254740991,"description":"POS room charge"}}]"#
+            ),
+            format!(
+                r#"[{{"companyId":"company-9","userId":"u-9","assignmentId":"a-9","role":"cashier","revision":0,"assignmentVersion":1,"expiresAt":0,"description":"POS room charge"}}]"#
+            ),
+            format!(
+                r#"[{{"companyId":"company-9","userId":"u-9","assignmentId":"a-9","role":"cashier","revision":-1,"assignmentVersion":1,"expiresAt":9007199254740991,"description":"POS room charge"}}]"#
+            ),
+            format!("[{valid}]").replace(
+                "\"description\":\"POS room charge\"",
+                "\"description\":\"POS room charge\",\"unknown\":true",
+            ),
+        ];
+        for document in &documents {
+            assert_eq!(
+                pair_pms_owner_from_json(document).err(),
+                Some(PAIR_PMS_OWNER_CONFIGURATION_INVALID),
+                "{document}"
+            );
+        }
     }
 }
 

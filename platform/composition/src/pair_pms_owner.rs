@@ -12,7 +12,7 @@ use erpx_pms_server::public::guest_account::{
     PmsGuestAccountCommand, PmsGuestAccountInput, PmsGuestAccountOperation, pms_guest_account,
 };
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
-use erpx_platform_shared_server::public::{CommandKey, CompanyId};
+use erpx_platform_shared_server::public::{BusinessError, CommandKey, CompanyId};
 use std::{
     collections::{BTreeMap, VecDeque},
     future::Future,
@@ -34,47 +34,69 @@ pub struct PmsPairChargeTarget {
     pub description: String,
 }
 
-pub struct PmsPairCommandOwner {
+#[derive(Clone)]
+pub struct PmsPairTenant {
     pool: DatabasePool,
-    company_id: CompanyId,
     actor: PmsGuestAccountActor,
-    target: PmsPairChargeTarget,
+    description: String,
+}
+
+impl PmsPairTenant {
+    pub fn new(
+        pool: DatabasePool,
+        actor: PmsGuestAccountActor,
+        description: String,
+    ) -> Self {
+        Self {
+            pool,
+            actor,
+            description,
+        }
+    }
+}
+
+pub struct PmsPairCommandOwner {
+    tenants: BTreeMap<CompanyId, PmsPairTenant>,
     seen: Arc<Mutex<Seen>>,
 }
 
 impl PmsPairCommandOwner {
-    pub fn new(
-        pool: DatabasePool,
-        company_id: CompanyId,
-        actor: PmsGuestAccountActor,
-        target: PmsPairChargeTarget,
-    ) -> Self {
-        Self {
-            pool,
-            company_id,
-            actor,
-            target,
-            seen: Arc::new(Mutex::new(Seen::new())),
+    pub fn try_new(
+        tenants: BTreeMap<CompanyId, PmsPairTenant>,
+    ) -> Result<Self, BusinessError> {
+        if tenants.is_empty() {
+            return Err(transport_invalid());
         }
+        for (company, tenant) in &tenants {
+            validate_tenant(company, tenant)?;
+        }
+        Ok(Self {
+            tenants,
+            seen: Arc::new(Mutex::new(Seen::new())),
+        })
     }
 
     fn validate(
         &self,
         envelope: &CommandEnvelope,
         target: Option<&PairChargeTargetWire>,
-    ) -> Result<(i64, PmsPairChargeTarget), String> {
+    ) -> Result<(i64, PmsPairTenant, PmsPairChargeTarget), String> {
         let invalid = || transport_invalid().code.to_owned();
         if envelope.kind != crate::pair_command_transport::CHARGE_TO_ROOM_KIND {
             return Err(invalid());
         }
-        if envelope.company_id != self.company_id {
+        let tenant = self
+            .tenants
+            .get(&envelope.company_id)
+            .ok_or_else(|| cross_company_forbidden().code.to_owned())?;
+        if tenant.actor.board.company_id != envelope.company_id.as_str() {
             return Err(cross_company_forbidden().code.to_owned());
         }
         let amount = amount(envelope).ok_or_else(invalid)?;
         let signed = envelope.target.as_ref().map(domain_target_wire);
-        check_targets(&self.target, signed.as_ref(), target)?;
+        check_targets(signed.as_ref(), target)?;
         let effective = effective_charge_target(envelope, target);
-        let target = resolved_target(&self.target, effective.as_ref())?;
+        let target = resolved_target(&tenant.description, effective.as_ref())?;
         let recomputed = charge_payload_hash(
             &envelope.pair_id,
             &envelope.package_id,
@@ -87,11 +109,12 @@ impl PmsPairCommandOwner {
         if recomputed != envelope.payload_hash {
             return Err(invalid());
         }
-        Ok((amount, target))
+        Ok((amount, tenant.clone(), target))
     }
 
     async fn durable_outcome(
         &self,
+        tenant: &PmsPairTenant,
         envelope: &CommandEnvelope,
         target: &PmsPairChargeTarget,
         amount: i64,
@@ -105,9 +128,9 @@ impl PmsPairCommandOwner {
              LIMIT 1",
         )
         .bind(&envelope.command_id)
-        .bind(self.company_id.as_str())
+        .bind(envelope.company_id.as_str())
         .bind(&target.property_id)
-        .fetch_optional(self.pool.raw())
+        .fetch_optional(tenant.pool.raw())
         .await;
         match existing {
             Ok(Some((property_id, data_json))) => Some(durable_source_outcome(
@@ -124,20 +147,24 @@ impl PmsPairCommandOwner {
 
     async fn run(
         &self,
+        tenant: &PmsPairTenant,
         envelope: &CommandEnvelope,
         amount: i64,
         target: &PmsPairChargeTarget,
     ) -> (ReceiptOutcome, Option<String>) {
         let denied = |code: &str| (ReceiptOutcome::Denied, Some(code.to_owned()));
-        if let Some(outcome) = self.durable_outcome(envelope, target, amount).await {
+        if let Some(outcome) = self
+            .durable_outcome(tenant, envelope, target, amount)
+            .await
+        {
             return outcome;
         }
         let pair_row = sqlx::query_as::<_, (String, Option<i64>, i64)>(
             "SELECT state, expires_at, floor(extract(epoch from clock_timestamp())*1000)::bigint FROM installation_pairs WHERE id=$1 AND company_id=$2",
         )
         .bind(envelope.pair_id.as_str())
-        .bind(self.company_id.as_str())
-        .fetch_optional(self.pool.raw())
+        .bind(envelope.company_id.as_str())
+        .fetch_optional(tenant.pool.raw())
         .await;
         match pair_row {
             Ok(Some((state, expires_at, db_now))) => {
@@ -155,8 +182,8 @@ impl PmsPairCommandOwner {
         )
         .bind(&target.property_id)
         .bind(&target.stay_id)
-        .bind(self.company_id.as_str())
-        .fetch_optional(self.pool.raw())
+        .bind(envelope.company_id.as_str())
+        .fetch_optional(tenant.pool.raw())
         .await;
         match stay {
             Ok(Some(data_json)) => match stay_matches(&data_json, &target.account_id) {
@@ -171,8 +198,8 @@ impl PmsPairCommandOwner {
             "SELECT version FROM pms_properties WHERE id=$1 AND company_id=$2",
         )
         .bind(&target.property_id)
-        .bind(self.company_id.as_str())
-        .fetch_optional(self.pool.raw())
+        .bind(envelope.company_id.as_str())
+        .fetch_optional(tenant.pool.raw())
         .await;
         let expected = match version {
             Ok(Some(version)) => version,
@@ -201,7 +228,7 @@ impl PmsPairCommandOwner {
                 total: amount,
             }),
         };
-        let mut tx = match self.pool.raw().begin().await {
+        let mut tx = match tenant.pool.raw().begin().await {
             Ok(tx) => tx,
             Err(_) => return denied(UNAVAILABLE),
         };
@@ -214,7 +241,7 @@ impl PmsPairCommandOwner {
         }
         let mut repository = PgPmsGuestAccountRepository::new(&mut tx);
         let result = pms_guest_account(
-            &self.actor,
+            &tenant.actor,
             &key,
             &command,
             &mut repository,
@@ -264,7 +291,7 @@ impl PmsPairCommandOwner {
                 }
                 match tx.commit().await {
                     Ok(()) => (ReceiptOutcome::Confirmed, None),
-                    Err(_) => match self.durable_outcome(envelope, target, amount).await {
+                    Err(_) => match self.durable_outcome(tenant, envelope, target, amount).await {
                         Some(outcome) => outcome,
                         None => denied(UNAVAILABLE),
                     },
@@ -272,7 +299,7 @@ impl PmsPairCommandOwner {
             }
             Err(error) => {
                 drop(tx);
-                if let Some(outcome) = self.durable_outcome(envelope, target, amount).await {
+                if let Some(outcome) = self.durable_outcome(tenant, envelope, target, amount).await {
                     return outcome;
                 }
                 match error {
@@ -295,7 +322,7 @@ impl PairCommandOwner for PmsPairCommandOwner {
         target: Option<&'a PairChargeTargetWire>,
     ) -> PairOwnerFuture<'a> {
         Box::pin(async move {
-            let (amount, resolved) = match self.validate(envelope, target) {
+            let (amount, tenant, resolved) = match self.validate(envelope, target) {
                 Ok(resolved) => resolved,
                 Err(code) => return (ReceiptOutcome::Denied, Some(code)),
             };
@@ -304,7 +331,7 @@ impl PairCommandOwner for PmsPairCommandOwner {
                 &self.seen,
                 &envelope.command_id,
                 identity,
-                self.run(envelope, amount, &resolved),
+                self.run(&tenant, envelope, amount, &resolved),
             )
             .await
         })
@@ -479,27 +506,53 @@ where
     }
 }
 
+fn valid_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 200
+        && !value.chars().any(char::is_control)
+}
+
+fn validate_tenant(company: &CompanyId, tenant: &PmsPairTenant) -> Result<(), BusinessError> {
+    let invalid = || transport_invalid();
+    let board = &tenant.actor.board;
+    if board.company_id != company.as_str()
+        || !valid_id(&board.user_id)
+        || board.department_id.is_some()
+        || board.branch_id.as_deref().is_some_and(|branch| !valid_id(branch))
+        || !board.has("pms.read")
+        || !board.has("pms.charge.import_pos")
+        || !board.modules.iter().any(|module| module == "pms")
+        || board.expires_at <= 0
+        || !valid_id(&tenant.actor.assignment_id)
+        || !valid_id(&tenant.actor.role)
+        || tenant.actor.revision < 0
+        || tenant.actor.assignment_version < 1
+        || ecma_trim(&tenant.description).is_empty()
+        || tenant.description.chars().count() > 200
+        || tenant.description.chars().any(char::is_control)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn resolved_target(
-    bound: &PmsPairChargeTarget,
+    description: &str,
     target: Option<&PairChargeTargetWire>,
 ) -> Result<PmsPairChargeTarget, String> {
     let Some(target) = target else {
         return Err(PAIR_CHARGE_TARGET_REQUIRED.to_owned());
     };
     target.validate().map_err(|error| error.code.to_owned())?;
-    if target.property_id != bound.property_id {
-        return Err(PAIR_CHARGE_TARGET_MISMATCH.to_owned());
-    }
     Ok(PmsPairChargeTarget {
         property_id: target.property_id.clone(),
         account_id: target.account_id.clone(),
         stay_id: target.stay_id.clone(),
-        description: bound.description.clone(),
+        description: description.to_owned(),
     })
 }
 
 fn check_targets(
-    bound: &PmsPairChargeTarget,
     signed: Option<&PairChargeTargetWire>,
     explicit: Option<&PairChargeTargetWire>,
 ) -> Result<(), String> {
@@ -510,9 +563,9 @@ fn check_targets(
     }
     if let Some(signed) = signed {
         signed.validate().map_err(|error| error.code.to_owned())?;
-        if signed.property_id != bound.property_id {
-            return Err(PAIR_CHARGE_TARGET_MISMATCH.to_owned());
-        }
+    }
+    if let Some(explicit) = explicit {
+        explicit.validate().map_err(|error| error.code.to_owned())?;
     }
     Ok(())
 }
@@ -691,7 +744,7 @@ mod tests {
     #[test]
     fn legacy_charge_without_target_is_denied() {
         assert_eq!(
-            resolved_target(&bound(), None).unwrap_err(),
+            resolved_target("POS room charge", None).unwrap_err(),
             PAIR_CHARGE_TARGET_REQUIRED
         );
         assert_eq!(
@@ -705,9 +758,9 @@ mod tests {
     }
 
     #[test]
-    fn addressed_charge_resolves_within_bound_property() {
+    fn addressed_charge_resolves_within_tenant_property() {
         let resolved = resolved_target(
-            &bound(),
+            "POS room charge",
             Some(&addressed("property-1", "account-2", "stay-2")),
         )
         .unwrap();
@@ -721,27 +774,25 @@ mod tests {
         );
         assert_eq!(
             resolved_target(
-                &bound(),
+                "POS room charge",
                 Some(&addressed("property-1", "account-1", "stay-1"))
             )
             .unwrap(),
             bound()
         );
+        let other = resolved_target(
+            "POS room charge",
+            Some(&addressed("property-9", "account-1", "stay-1")),
+        )
+        .unwrap();
+        assert_eq!(other.property_id, "property-9");
     }
 
     #[test]
-    fn addressed_charge_to_other_property_is_denied_not_rerouted() {
+    fn addressed_charge_property_text_still_validated() {
         assert_eq!(
             resolved_target(
-                &bound(),
-                Some(&addressed("property-2", "account-1", "stay-1"))
-            )
-            .unwrap_err(),
-            PAIR_CHARGE_TARGET_MISMATCH
-        );
-        assert_eq!(
-            resolved_target(
-                &bound(),
+                "POS room charge",
                 Some(&addressed("property 1", "account-1", "stay-1"))
             )
             .unwrap_err(),
@@ -1328,37 +1379,171 @@ mod tests {
     }
 
     #[test]
-    fn cross_property_folio_authority_is_denied_even_when_masked_by_bound_address() {
+    fn signed_and_explicit_targets_must_agree() {
         let signed_cross = addressed("property-2", "account-1", "stay-1");
         let masked = addressed("property-1", "account-1", "stay-1");
-        assert!(resolved_target(&bound(), Some(&masked)).is_ok());
+        assert!(resolved_target("POS room charge", Some(&masked)).is_ok());
         assert_eq!(
-            check_targets(&bound(), Some(&signed_cross), Some(&masked)).unwrap_err(),
+            check_targets(Some(&signed_cross), Some(&masked)).unwrap_err(),
             transport_invalid().code
         );
+        assert_eq!(check_targets(Some(&signed_cross), None), Ok(()));
         assert_eq!(
-            check_targets(&bound(), Some(&signed_cross), None).unwrap_err(),
-            PAIR_CHARGE_TARGET_MISMATCH
-        );
-        assert_eq!(
-            check_targets(&bound(), Some(&signed_cross), Some(&signed_cross.clone()))
-                .unwrap_err(),
-            PAIR_CHARGE_TARGET_MISMATCH
+            check_targets(Some(&signed_cross), Some(&signed_cross.clone())),
+            Ok(())
         );
         let signed_same = addressed("property-1", "account-2", "stay-2");
         assert_eq!(
             check_targets(
-                &bound(),
                 Some(&signed_same),
                 Some(&addressed("property-1", "account-2", "stay-2"))
             ),
             Ok(())
         );
         assert_eq!(
-            check_targets(&bound(), Some(&signed_same), Some(&masked)).unwrap_err(),
+            check_targets(Some(&signed_same), Some(&masked)).unwrap_err(),
             transport_invalid().code
         );
-        assert_eq!(check_targets(&bound(), None, Some(&masked)), Ok(()));
-        assert_eq!(check_targets(&bound(), None, None), Ok(()));
+        assert_eq!(check_targets(None, Some(&masked)), Ok(()));
+        assert_eq!(check_targets(None, None), Ok(()));
+    }
+
+    fn pool() -> DatabasePool {
+        erpx_platform_runtime_server::public::postgres::connect_pool_lazy(
+            &erpx_platform_runtime_server::public::postgres::DatabaseConfig::from_url(
+                "postgres://erpx_test_admin@127.0.0.1:5432/postgres",
+            )
+            .unwrap(),
+            erpx_platform_runtime_server::public::postgres::PoolLimits::default(),
+        )
+        .unwrap()
+    }
+
+    fn tenant(company: &str) -> PmsPairTenant {
+        PmsPairTenant::new(
+            pool(),
+            PmsGuestAccountActor {
+                board: erpx_pms_server::public::room_board::PmsBoardActor {
+                    user_id: "cashier-9".to_owned(),
+                    company_id: company.to_owned(),
+                    branch_id: Some("branch-3".to_owned()),
+                    department_id: None,
+                    permissions: vec![
+                        "pms.read".to_owned(),
+                        "pms.charge.import_pos".to_owned(),
+                    ],
+                    modules: vec!["pms".to_owned()],
+                    expires_at: 9_007_199_254_740_991,
+                },
+                assignment_id: "assignment-9".to_owned(),
+                role: "cashier".to_owned(),
+                revision: 3,
+                assignment_version: 2,
+            },
+            "POS room charge".to_owned(),
+        )
+    }
+
+    fn charge_envelope(
+        company: &str,
+        kind: &str,
+        target: Option<&PairChargeTargetWire>,
+    ) -> CommandEnvelope {
+        use erpx_identity_access_server::public::field_sharing::ProjectedField;
+        use erpx_platform_shared_server::public::RecordId;
+        let fields = vec![ProjectedField {
+            key: key(),
+            value: 1500,
+            masked: false,
+        }];
+        let pair_id = RecordId::new("pair-9").unwrap();
+        CommandEnvelope {
+            command_id: "cmd-9001".to_owned(),
+            pair_id: pair_id.clone(),
+            company_id: CompanyId::new(company).unwrap(),
+            package_id: "pos".to_owned(),
+            kind: kind.to_owned(),
+            purpose: "charge".to_owned(),
+            payload_hash: charge_payload_hash(
+                &pair_id,
+                "pos",
+                kind,
+                "charge",
+                &fields,
+                target,
+            )
+            .unwrap(),
+            grant_revision: "a".repeat(64),
+            prepared_at: 200,
+            fields,
+            target: None,
+        }
+    }
+
+    fn owner() -> PmsPairCommandOwner {
+        PmsPairCommandOwner::try_new(BTreeMap::from([(
+            CompanyId::new("company-9").unwrap(),
+            tenant("company-9"),
+        )]))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn tenant_dispatch_rejects_empty_and_mismatched_actor_company() {
+        assert!(PmsPairCommandOwner::try_new(BTreeMap::new()).is_err());
+        let rejected = PmsPairCommandOwner::try_new(BTreeMap::from([(
+            CompanyId::new("company-9").unwrap(),
+            tenant("company-8"),
+        )]));
+        assert!(rejected.is_err());
+    }
+
+    #[tokio::test]
+    async fn configured_company_resolves_any_property_target() {
+        let explicit = addressed("property-9", "account-9", "stay-9");
+        let (amount, found, resolved) = owner()
+            .validate(
+                &charge_envelope("company-9", "charge_to_room", Some(&explicit)),
+                Some(&explicit),
+            )
+            .unwrap();
+        assert_eq!(amount, 1500);
+        assert_eq!(found.actor.board.company_id, "company-9");
+        assert_eq!(resolved.property_id, "property-9");
+        assert_eq!(resolved.account_id, "account-9");
+        assert_eq!(resolved.stay_id, "stay-9");
+        assert_eq!(resolved.description, "POS room charge");
+    }
+
+    #[tokio::test]
+    async fn unconfigured_company_unknown_kind_and_target_mismatch_deny() {
+        let explicit = addressed("property-9", "account-9", "stay-9");
+        let foreign = charge_envelope("company-8", "charge_to_room", Some(&explicit));
+        assert_eq!(
+            owner().execute_addressed(&foreign, Some(&explicit)).await,
+            (
+                ReceiptOutcome::Denied,
+                Some(cross_company_forbidden().code.to_owned())
+            )
+        );
+        let unknown = charge_envelope("company-9", "other_kind", Some(&explicit));
+        assert_eq!(
+            owner().execute_addressed(&unknown, Some(&explicit)).await,
+            (
+                ReceiptOutcome::Denied,
+                Some(transport_invalid().code.to_owned())
+            )
+        );
+        let mismatched = addressed("property-8", "account-9", "stay-9");
+        let envelope = charge_envelope("company-9", "charge_to_room", Some(&explicit));
+        assert_eq!(
+            owner()
+                .execute_addressed(&envelope, Some(&mismatched))
+                .await,
+            (
+                ReceiptOutcome::Denied,
+                Some(transport_invalid().code.to_owned())
+            )
+        );
     }
 }
