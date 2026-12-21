@@ -643,12 +643,8 @@ pub fn CustomerStandalone() -> Element {
         page_origin().unwrap_or_default(),
         crate::select::account_origin().unwrap_or_default()
     );
-    let port_key_now = port_key(
-        &boot_key_now,
-        opened.as_ref(),
-        held_user.as_ref().map(String::as_str),
-        &transport,
-    );
+    let port_key_now = port_key(&boot_key_now, opened.as_ref(),
+        held_user.as_ref().map(String::as_str), &transport);
     let mut port_memo = use_signal({
         let key = port_key_now.clone();
         move || (key, None::<Arc<dyn CustomerPort>>)

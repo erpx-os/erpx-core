@@ -334,15 +334,14 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         "contract" => record_entry("contract", id.to_owned(), section),
         "license" => record_entry("license", id.to_owned(), section),
         "template" => record_entry("template", id.to_owned(), section),
-        kind if valid_kind(kind) => record_entry(
-            KINDS
+        kind if valid_kind(kind) => {
+            let kind = KINDS
                 .iter()
                 .copied()
                 .find(|known| *known == kind)
-                .unwrap_or("request"),
-            id.to_owned(),
-            section,
-        ),
+                .unwrap_or("request");
+            record_entry(kind, id.to_owned(), section)
+        }
         _ => Entry::Unavailable,
     }
 }

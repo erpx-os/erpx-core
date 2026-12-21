@@ -2092,7 +2092,9 @@ mod tests {
     #[test]
     fn route_tick_is_unconditional_and_rechecks_entry_without_a_popstate_watcher() {
         let source = include_str!("manufacturing.rs");
-        assert!(!source.contains("watch_popstate"));
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let production = &source[..tests_at];
+        assert!(!production.contains("watch_popstate"));
         let start = source
             .find("pub fn ManufacturingStandalone")
             .expect("mount");

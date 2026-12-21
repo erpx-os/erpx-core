@@ -69,10 +69,7 @@ fn port_scope(
 }
 
 fn workspace_actor(scope: &Scope) -> Option<(&erpx_client::Context, &str)> {
-    let actor = scope
-        .user
-        .as_deref()
-        .filter(|actor| !actor.trim().is_empty())?;
+    let actor = scope.user.as_deref().filter(|actor| !actor.trim().is_empty())?;
     Some((&scope.context, actor))
 }
 

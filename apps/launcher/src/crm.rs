@@ -302,11 +302,6 @@ fn ActivitiesView(port: Port, slug: String, lead_id: String) -> Element {
 }
 
 #[component]
-fn ActivityView(port: Port, slug: String, id: String) -> Element {
-    ActivityRecord(port.0, slug, id)
-}
-
-#[component]
 fn ActivityChangeView(port: Port, slug: String, activity_id: String) -> Element {
     ActivityChangePanel(port.0, slug, activity_id)
 }
@@ -678,6 +673,11 @@ pub fn CrmStandalone() -> Element {
         }
         { body }
     }
+}
+
+#[component]
+fn ActivityView(port: Port, slug: String, id: String) -> Element {
+    ActivityRecord(port.0, slug, id)
 }
 
 #[cfg(test)]

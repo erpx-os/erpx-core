@@ -1236,11 +1236,19 @@ pub fn SupplyStandalone() -> Element {
         };
         port_memo.set((key.clone(), Some(built)));
     }
-    let port_arc = port_memo
-        .read()
-        .clone()
-        .1
-        .expect("memoized supply port");
+    let port_arc = match port_memo.read().clone().1 {
+        Some(port) => port,
+        None => {
+            return rsx! {
+                div { class: "sup-root",
+                    section { class: "sup-card", aria_label: "Supply sign in required",
+                        h2 { class: "sup-h2", "Sign in required" }
+                        p { class: "sup-muted", "Sign in and choose a company workspace to open Supply." }
+                    }
+                }
+            };
+        }
+    };
     let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
     let linked_screen = match &entry {

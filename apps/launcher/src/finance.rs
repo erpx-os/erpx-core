@@ -642,8 +642,8 @@ fn entry_for_finance_group_source(path: &str, slug: &str) -> Option<Entry> {
     let parts: Vec<&str> = path.split('/').collect();
     let kind_at = parts.iter().position(|part| *part == "finance_group_source")?;
     if kind_at < 2
-        || parts[kind_at - 2] != "records"
-        || parts[kind_at - 1] != "accounting"
+        || parts[kind_at - 2] != "accounting"
+        || parts[kind_at - 1] != "records"
     {
         return None;
     }
