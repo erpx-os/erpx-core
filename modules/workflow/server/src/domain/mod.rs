@@ -1,5 +1,10 @@
 pub mod command_json;
 pub mod default_workflow;
+pub mod graph_branch;
+pub mod graph_condition;
+pub mod graph_document;
+pub mod graph_join;
+pub mod graph_loop;
 pub mod guest_account_compat;
 pub mod job_projector;
 pub mod pms_social_event;
