@@ -11,7 +11,6 @@ use crate::domain::command::{
     parse_receipt_result, readback_invalid, receipt_replay, source_invalid, valid_hash,
     version_conflict,
 };
-use crate::domain::evidence_transfer::evidence_store_unavailable;
 use crate::domain::forecast_read::billing_month;
 use crate::domain::target_evidence_command::{
     BillingTargetEvidenceCommand, ValidatedCapacity, ValidatedOperatingCost,
@@ -144,38 +143,6 @@ pub trait TargetEvidenceRepository: Send {
         &'a mut self,
         key: &'a str,
     ) -> BillingFuture<'a, Option<ReceiptSnapshot>, Self::Error>;
-}
-
-pub trait EvidenceBlobCleanup: Send + Sync {
-    fn remove_if_sha<'a>(
-        &'a self,
-        key: &'a str,
-        sha: &'a str,
-    ) -> BillingFuture<'a, bool, BusinessError>;
-}
-
-pub struct UnavailableEvidenceBlobCleanup;
-
-impl EvidenceBlobCleanup for UnavailableEvidenceBlobCleanup {
-    fn remove_if_sha<'a>(
-        &'a self,
-        _key: &'a str,
-        _sha: &'a str,
-    ) -> BillingFuture<'a, bool, BusinessError> {
-        Box::pin(async { Err(evidence_store_unavailable()) })
-    }
-}
-
-pub async fn rollback_created_blob<C: EvidenceBlobCleanup + ?Sized>(
-    cleanup: &C,
-    key: &str,
-    sha: &str,
-    created: bool,
-) -> Result<bool, BusinessError> {
-    if !created {
-        return Ok(false);
-    }
-    cleanup.remove_if_sha(key, sha).await
 }
 
 pub async fn execute_target_evidence<R: TargetEvidenceRepository>(
@@ -368,7 +335,40 @@ pub async fn execute_target_evidence<R: TargetEvidenceRepository>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::evidence_transfer::evidence_store_unavailable;
     use std::sync::Mutex;
+
+    trait EvidenceBlobCleanup: Send + Sync {
+        fn remove_if_sha<'a>(
+            &'a self,
+            key: &'a str,
+            sha: &'a str,
+        ) -> BillingFuture<'a, bool, BusinessError>;
+    }
+
+    struct UnavailableEvidenceBlobCleanup;
+
+    impl EvidenceBlobCleanup for UnavailableEvidenceBlobCleanup {
+        fn remove_if_sha<'a>(
+            &'a self,
+            _key: &'a str,
+            _sha: &'a str,
+        ) -> BillingFuture<'a, bool, BusinessError> {
+            Box::pin(async { Err(evidence_store_unavailable()) })
+        }
+    }
+
+    async fn rollback_created_blob<C: EvidenceBlobCleanup + ?Sized>(
+        cleanup: &C,
+        key: &str,
+        sha: &str,
+        created: bool,
+    ) -> Result<bool, BusinessError> {
+        if !created {
+            return Ok(false);
+        }
+        cleanup.remove_if_sha(key, sha).await
+    }
 
     struct FakeCleanup {
         head: Option<String>,

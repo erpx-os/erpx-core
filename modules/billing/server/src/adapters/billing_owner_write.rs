@@ -337,39 +337,38 @@ fn holding_value_indexes(kind: &str, raw_sql: &str) -> Vec<usize> {
     }
     if let Some(insert_at) = sql.find("INSERT INTO") {
         let tail = &sql[insert_at..];
-        if let (Some(open_rel), Some(values_rel)) = (tail.find('('), tail.find("VALUES")) {
-            if values_rel > open_rel {
-                let open = insert_at + open_rel;
-                if let Some(close_rel) = sql[open..].find(')') {
-                    let close = open + close_rel;
-                    let columns: Vec<&str> = sql[open + 1..close]
-                        .split(',')
-                        .map(|column| column.trim().trim_matches('"'))
-                        .collect();
-                    let values_at = insert_at + values_rel + "VALUES".len();
-                    if let Some(vopen_rel) = sql[values_at..].find('(') {
-                        let vopen = values_at + vopen_rel;
-                        if let Some(vclose_rel) = sql[vopen..].find(')') {
-                            let vclose = vopen + vclose_rel;
-                            let mut token_starts = Vec::new();
-                            let mut cursor = vopen + 1;
-                            for token in sql[vopen + 1..vclose].split(',') {
-                                let trimmed = token.trim();
-                                let start = sql[cursor..vclose]
-                                    .find(trimmed)
-                                    .map(|rel| cursor + rel)
-                                    .unwrap_or(cursor);
-                                token_starts.push(start);
-                                cursor = start + trimmed.len();
-                            }
-                            for (position, column) in columns.iter().enumerate() {
-                                if *column == "holding_id" || *column == "customer_holding_id" {
-                                    if let Some(start) = token_starts.get(position) {
-                                        if let Some(index) = placeholder_index(&sql, *start) {
-                                            indexes.push(index);
-                                        }
-                                    }
-                                }
+        if let (Some(open_rel), Some(values_rel)) = (tail.find('('), tail.find("VALUES"))
+            && values_rel > open_rel
+        {
+            let open = insert_at + open_rel;
+            if let Some(close_rel) = sql[open..].find(')') {
+                let close = open + close_rel;
+                let columns: Vec<&str> = sql[open + 1..close]
+                    .split(',')
+                    .map(|column| column.trim().trim_matches('"'))
+                    .collect();
+                let values_at = insert_at + values_rel + "VALUES".len();
+                if let Some(vopen_rel) = sql[values_at..].find('(') {
+                    let vopen = values_at + vopen_rel;
+                    if let Some(vclose_rel) = sql[vopen..].find(')') {
+                        let vclose = vopen + vclose_rel;
+                        let mut token_starts = Vec::new();
+                        let mut cursor = vopen + 1;
+                        for token in sql[vopen + 1..vclose].split(',') {
+                            let trimmed = token.trim();
+                            let start = sql[cursor..vclose]
+                                .find(trimmed)
+                                .map(|rel| cursor + rel)
+                                .unwrap_or(cursor);
+                            token_starts.push(start);
+                            cursor = start + trimmed.len();
+                        }
+                        for (position, column) in columns.iter().enumerate() {
+                            if (*column == "holding_id" || *column == "customer_holding_id")
+                                && let Some(start) = token_starts.get(position)
+                                && let Some(index) = placeholder_index(&sql, *start)
+                            {
+                                indexes.push(index);
                             }
                         }
                     }
@@ -650,14 +649,13 @@ mod tests {
     #[test]
     fn selected_target_price_reads_are_owner_authored_and_fully_bound() {
         let holding = HoldingId::new("h001").unwrap();
-        for (kind, sql, values, wrong) in [
-            (
+        {
+            let (kind, sql, values, wrong) = (
                 SELECTED_TARGET_PRICE,
                 "SELECT * FROM billing_target_prices WHERE id=$1 AND effective_month<=$2",
                 vec![serde_json::json!("price-1"), serde_json::json!("2027-02")],
                 vec![serde_json::json!("price-1")],
-            ),
-        ] {
+            );
             let statement = billing_owner_statement(&holding, &BillingOwnerWriteInput {
                 kind: kind.into(),
                 values: values.clone(),

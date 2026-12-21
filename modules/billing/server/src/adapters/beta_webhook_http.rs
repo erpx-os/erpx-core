@@ -1162,9 +1162,8 @@ mod tests {
 
         let (status, body) = http_raw(
             addr,
-            format!(
-                "GET /api/v1/stripe/webhook HTTP/1.1\r\nHost: admin.example.test\r\nConnection: close\r\n\r\n"
-            ),
+            "GET /api/v1/stripe/webhook HTTP/1.1\r\nHost: admin.example.test\r\nConnection: close\r\n\r\n"
+                .to_string(),
         )
         .await;
         assert_eq!((status, body.as_str()), (405, ""));

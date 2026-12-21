@@ -89,10 +89,7 @@ impl PgBillingJobRepository {
     }
 
     fn connection(&mut self) -> Result<&mut PgConnection, Error> {
-        self.connection
-            .as_mut()
-            .map(|connection| &mut **connection)
-            .ok_or_else(lock_required)
+        self.connection.as_deref_mut().ok_or_else(lock_required)
     }
 
     fn claim(&self, job_id: &str) -> Result<ClaimedJob, Error> {
@@ -106,10 +103,10 @@ impl PgBillingJobRepository {
 
 impl Drop for PgBillingJobRepository {
     fn drop(&mut self) {
-        if self.locked_key.is_some() {
-            if let Some(connection) = self.connection.as_mut() {
-                connection.close_on_drop();
-            }
+        if self.locked_key.is_some()
+            && let Some(connection) = self.connection.as_mut()
+        {
+            connection.close_on_drop();
         }
     }
 }

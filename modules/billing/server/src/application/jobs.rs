@@ -198,19 +198,6 @@ pub trait BillingJobProcessor: Send + Sync {
     ) -> BillingFuture<'a, JobProgress, BusinessError>;
 }
 
-pub struct FailClosedBillingJobProcessor;
-
-impl BillingJobProcessor for FailClosedBillingJobProcessor {
-    fn process<'a>(
-        &'a self,
-        _job: &'a BillingJobFacts,
-        _progress: &'a JobProgress,
-        _now: TimestampMillis,
-    ) -> BillingFuture<'a, JobProgress, BusinessError> {
-        Box::pin(async { Err(processor_unavailable()) })
-    }
-}
-
 fn unavailable(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Unavailable, code, message)
 }
@@ -1095,8 +1082,23 @@ mod tests {
         }
     }
 
+    struct FailClosedBillingJobProcessor;
+
+    impl BillingJobProcessor for FailClosedBillingJobProcessor {
+        fn process<'a>(
+            &'a self,
+            _job: &'a BillingJobFacts,
+            _progress: &'a JobProgress,
+            _now: TimestampMillis,
+        ) -> BillingFuture<'a, JobProgress, BusinessError> {
+            Box::pin(async { Err(processor_unavailable()) })
+        }
+    }
+
+    type Seen = Vec<(String, String, Option<i64>, u32)>;
+
     struct FakeProcessor {
-        seen: Mutex<Vec<(String, String, Option<i64>, u32)>>,
+        seen: Mutex<Seen>,
         fail: Option<BusinessError>,
         ret_expired: bool,
     }

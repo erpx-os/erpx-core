@@ -1444,8 +1444,10 @@ mod tests {
 
     #[tokio::test]
     async fn advance_missing_plan_and_latest_end_start() {
-        let mut repo = FakeRepo::default();
-        repo.enrollment = Some(enrollment("standard"));
+        let mut repo = FakeRepo {
+            enrollment: Some(enrollment("standard")),
+            ..Default::default()
+        };
         let err = advance_billing(
             &mut repo,
             &HoldingId::new("h001").unwrap(),
@@ -1459,9 +1461,11 @@ mod tests {
         assert_eq!(repo.closed, 0);
         // With a latest period end, creation starts there, not at started_at.
         let (oct_start, oct_end) = month_bounds("2026-10").unwrap();
-        let mut repo = FakeRepo::default();
-        repo.enrollment = Some(enrollment("standard"));
-        repo.latest_end = Some(oct_end);
+        let mut repo = FakeRepo {
+            enrollment: Some(enrollment("standard")),
+            latest_end: Some(oct_end),
+            ..Default::default()
+        };
         repo.plans.insert(
             "standard".into(),
             AdvancePlan {
