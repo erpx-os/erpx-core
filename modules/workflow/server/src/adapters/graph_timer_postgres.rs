@@ -14,25 +14,39 @@ const TIMER_FOR_UPDATE: &str = "SELECT company_id,product,workflow,run_key,timer
  FROM workflow_graph_timers WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND timer_key=$5 FOR UPDATE";
 const RUN_FOR_UPDATE: &str = "SELECT status FROM workflow_graph_runs \
  WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 FOR UPDATE";
-const INSERT_TIMER: &str = "INSERT INTO workflow_graph_timers(company_id,product,workflow,run_key,timer_key,node_id,due_at,payload,status,claim_token,claim_fence,claim_until,claim_count,version,created_at,updated_at,fired_at,cancelled_at) \
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending',NULL,0,NULL,0,1,$9,$9,NULL,NULL) \
- ON CONFLICT(company_id,product,workflow,run_key,timer_key) DO NOTHING";
+const INSERT_TIMER: &str = "WITH clock AS MATERIALIZED (SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint AS now_ms) \
+ INSERT INTO workflow_graph_timers(company_id,product,workflow,run_key,timer_key,node_id,due_at,payload,status,claim_token,claim_fence,claim_until,claim_count,version,created_at,updated_at,fired_at,cancelled_at) \
+ SELECT $1,$2,$3,$4,$5,$6,$7,$8,'pending',NULL,0,NULL,0,1,clock.now_ms,clock.now_ms,NULL,NULL FROM clock \
+ ON CONFLICT(company_id,product,workflow,run_key,timer_key) DO NOTHING RETURNING created_at,updated_at";
 const TIMERS_BY_RUN: &str = "SELECT company_id,product,workflow,run_key,timer_key,node_id,due_at,payload,status,claim_token,claim_fence,claim_until,claim_count,version,created_at,updated_at,fired_at,cancelled_at \
  FROM workflow_graph_timers WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 ORDER BY due_at,timer_key";
-const CLAIM_DUE: &str = "UPDATE workflow_graph_timers SET status='claimed',claim_token=$1,claim_fence=claim_fence+1,claim_until=$2,claim_count=claim_count+1,version=version+1,updated_at=$3 \
- WHERE (company_id,product,workflow,run_key,timer_key) IN (SELECT company_id,product,workflow,run_key,timer_key FROM workflow_graph_timers \
- WHERE (status='pending' OR (status='claimed' AND claim_until<=$3)) AND due_at<=$3 AND version<9007199254740991 \
- AND EXISTS(SELECT 1 FROM workflow_graph_runs WHERE company_id=workflow_graph_timers.company_id AND product=workflow_graph_timers.product \
- AND workflow=workflow_graph_timers.workflow AND run_key=workflow_graph_timers.run_key AND status IN ('pending','running','paused')) \
- ORDER BY due_at,company_id,product,workflow,run_key,timer_key LIMIT $4 FOR UPDATE SKIP LOCKED) \
- RETURNING company_id,product,workflow,run_key,timer_key,node_id,due_at,payload,status,claim_token,claim_fence,claim_until,claim_count,version,created_at,updated_at,fired_at,cancelled_at";
-const UPDATE_TIMER: &str = "UPDATE workflow_graph_timers SET status=$6,claim_token=$7,claim_until=$8,fired_at=$9,cancelled_at=$10,due_at=$11,version=$12,updated_at=$13 \
- WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND timer_key=$5 AND version=$14 AND claim_fence=$15 AND updated_at<=$13";
-const CANCEL_RUN_TIMERS: &str = "UPDATE workflow_graph_timers SET status='cancelled',claim_until=NULL,cancelled_at=$5,version=version+1,updated_at=$5 \
- WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND status IN ('pending','claimed') \
- AND version<9007199254740991 AND updated_at<=$5";
+const CLAIM_DUE: &str = "WITH clock AS MATERIALIZED (SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint AS now_ms) \
+ UPDATE workflow_graph_timers t SET status='claimed',claim_token=$1,claim_fence=t.claim_fence+1,claim_until=clock.now_ms+($2::bigint-$3::bigint),claim_count=t.claim_count+1,version=t.version+1,updated_at=clock.now_ms \
+ FROM clock \
+ WHERE (t.company_id,t.product,t.workflow,t.run_key,t.timer_key) IN (SELECT s.company_id,s.product,s.workflow,s.run_key,s.timer_key FROM workflow_graph_timers s \
+ WHERE (s.status='pending' OR (s.status='claimed' AND s.claim_until<=(SELECT now_ms FROM clock))) AND s.due_at<=(SELECT now_ms FROM clock) AND s.version<9007199254740991 AND s.updated_at<=(SELECT now_ms FROM clock) \
+ AND EXISTS(SELECT 1 FROM workflow_graph_runs r WHERE r.company_id=s.company_id AND r.product=s.product \
+ AND r.workflow=s.workflow AND r.run_key=s.run_key AND r.status IN ('pending','running','paused')) \
+ ORDER BY s.due_at,s.company_id,s.product,s.workflow,s.run_key,s.timer_key LIMIT $4 FOR UPDATE SKIP LOCKED) \
+ AND (t.status='pending' OR (t.status='claimed' AND t.claim_until<=clock.now_ms)) AND t.due_at<=clock.now_ms AND t.version<9007199254740991 AND t.updated_at<=clock.now_ms \
+ RETURNING t.company_id,t.product,t.workflow,t.run_key,t.timer_key,t.node_id,t.due_at,t.payload,t.status,t.claim_token,t.claim_fence,t.claim_until,t.claim_count,t.version,t.created_at,t.updated_at,t.fired_at,t.cancelled_at";
+const UPDATE_TIMER: &str = "WITH clock AS MATERIALIZED (SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint AS now_ms) \
+ UPDATE workflow_graph_timers t SET status=$6,claim_token=$7,claim_until=$8, \
+ fired_at=CASE WHEN $9::boolean THEN clock.now_ms ELSE t.fired_at END, \
+ cancelled_at=CASE WHEN $10::boolean THEN clock.now_ms ELSE t.cancelled_at END, \
+ due_at=$11,version=$12,updated_at=clock.now_ms \
+ FROM clock \
+ WHERE t.company_id=$1 AND t.product=$2 AND t.workflow=$3 AND t.run_key=$4 AND t.timer_key=$5 AND t.version=$13 AND t.claim_fence=$14 AND t.updated_at<=clock.now_ms AND t.claim_token IS NOT DISTINCT FROM $15 \
+ AND ($16::boolean IS FALSE OR (t.status='claimed' AND t.claim_until>clock.now_ms AND t.due_at<=clock.now_ms)) \
+ RETURNING t.fired_at,t.cancelled_at,t.updated_at,t.version";
+const CANCEL_RUN_TIMERS: &str = "WITH clock AS MATERIALIZED (SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint AS now_ms) \
+ UPDATE workflow_graph_timers t SET status='cancelled',claim_until=NULL,cancelled_at=clock.now_ms,version=t.version+1,updated_at=clock.now_ms \
+ FROM clock \
+ WHERE t.company_id=$1 AND t.product=$2 AND t.workflow=$3 AND t.run_key=$4 AND t.status IN ('pending','claimed') \
+ AND t.version<9007199254740991 AND t.updated_at<=clock.now_ms";
 const ACTIVE_FOR_RUN: &str = "SELECT count(*) FROM workflow_graph_timers \
  WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND status IN ('pending','claimed')";
+const DB_NOW: &str = "SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint";
 
 fn invalid() -> BusinessError {
     BusinessError::invalid(
@@ -141,6 +155,13 @@ fn next_version(expected: i64) -> Result<i64, BusinessError> {
 
 fn valid_payload(payload: &Value) -> bool {
     payload.to_string().len() <= MAX_PAYLOAD
+}
+
+async fn db_now(connection: &mut PgConnection) -> Result<i64, Error> {
+    sqlx::query_scalar(DB_NOW)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(Error::from)
 }
 
 fn require_transaction(connection: &PgConnection) -> Result<(), Error> {
@@ -454,6 +475,45 @@ async fn require_run(
     Ok(status)
 }
 
+fn settled_replay(
+    timer: &GraphTimer,
+    claim_token: &str,
+    claim_fence: i64,
+    expected_version: i64,
+    now: i64,
+) -> bool {
+    timer.status == "fired"
+        && timer.claim_token.as_deref() == Some(claim_token)
+        && timer.claim_fence == claim_fence
+        && (expected_version == timer.version
+            || expected_version.checked_add(1) == Some(timer.version))
+        && timer.due_at <= now
+        && timer.fired_at.is_some_and(|at| at <= now)
+}
+
+fn require_terminal_claim(
+    timer: &GraphTimer,
+    claim_token: &str,
+    claim_fence: i64,
+    expected_version: i64,
+    now: i64,
+) -> Result<(), Error> {
+    let authoritative = timer.claim_token.is_some() || timer.claim_fence > 0;
+    let matches = timer.claim_token.as_deref() == Some(claim_token)
+        && timer.claim_fence == claim_fence
+        && (expected_version == timer.version
+            || expected_version.checked_add(1) == Some(timer.version))
+        && timer
+            .fired_at
+            .or(timer.cancelled_at)
+            .is_some_and(|at| at <= now);
+    if !authoritative || matches {
+        Ok(())
+    } else {
+        Err(claim_stale().into())
+    }
+}
+
 fn require_claim(
     timer: &GraphTimer,
     claim_token: &str,
@@ -466,6 +526,7 @@ fn require_claim(
         && timer.claim_token.as_deref() == Some(claim_token)
         && timer.claim_fence == claim_fence
         && timer.version == expected_version
+        && timer.due_at <= now
         && held
     {
         Ok(())
@@ -481,13 +542,16 @@ async fn update_timer(
     status: &str,
     claim_token: Option<&str>,
     claim_until: Option<i64>,
-    fired_at: Option<i64>,
-    cancelled_at: Option<i64>,
+    set_fired: bool,
+    set_cancelled: bool,
     due_at: i64,
     new_version: i64,
-    now: i64,
-) -> Result<(), Error> {
-    let result = sqlx::query(UPDATE_TIMER)
+    expected_token: Option<&str>,
+    expected_version: i64,
+    expected_fence: i64,
+    require_lease: bool,
+) -> Result<Option<(Option<i64>, Option<i64>, i64, i64)>, Error> {
+    let row = sqlx::query(UPDATE_TIMER)
         .bind(timer.company.as_str())
         .bind(&timer.product)
         .bind(&timer.workflow)
@@ -496,20 +560,25 @@ async fn update_timer(
         .bind(status)
         .bind(claim_token)
         .bind(claim_until)
-        .bind(fired_at)
-        .bind(cancelled_at)
+        .bind(set_fired)
+        .bind(set_cancelled)
         .bind(due_at)
         .bind(new_version)
-        .bind(now)
-        .bind(timer.version)
-        .bind(timer.claim_fence)
-        .execute(&mut *connection)
+        .bind(expected_version)
+        .bind(expected_fence)
+        .bind(expected_token)
+        .bind(require_lease)
+        .fetch_optional(&mut *connection)
         .await?;
-    if result.rows_affected() == 1 {
-        Ok(())
-    } else {
-        Err(revision_conflict().into())
-    }
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    Ok(Some((
+        row.try_get("fired_at")?,
+        row.try_get("cancelled_at")?,
+        row.try_get("updated_at")?,
+        row.try_get("version")?,
+    )))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -569,7 +638,7 @@ impl PgGraphTimerStore {
             };
         }
         require_run(connection, scope, true).await?;
-        let result = sqlx::query(INSERT_TIMER)
+        let inserted = sqlx::query(INSERT_TIMER)
             .bind(scope.company.as_str())
             .bind(&scope.product)
             .bind(&scope.workflow)
@@ -578,10 +647,11 @@ impl PgGraphTimerStore {
             .bind(node_id)
             .bind(due_at)
             .bind(payload)
-            .bind(now)
-            .execute(&mut *connection)
+            .fetch_optional(&mut *connection)
             .await?;
-        if result.rows_affected() == 1 {
+        if let Some(row) = inserted {
+            let created_at: i64 = row.try_get("created_at")?;
+            let updated_at: i64 = row.try_get("updated_at")?;
             let timer = GraphTimer {
                 company: scope.company.clone(),
                 product: scope.product.clone(),
@@ -597,8 +667,8 @@ impl PgGraphTimerStore {
                 claim_until: None,
                 claim_count: 0,
                 version: 1,
-                created_at: now,
-                updated_at: now,
+                created_at,
+                updated_at,
                 fired_at: None,
                 cancelled_at: None,
             };
@@ -668,7 +738,9 @@ impl PgGraphTimerStore {
         require_transaction(connection)?;
         if !valid_id(claim_token)
             || now <= 0
-            || claim_until <= now
+            || !claim_until
+                .checked_sub(now)
+                .is_some_and(|span| (1..=MAX_VERSION).contains(&span))
             || !(1..=MAX_CLAIM).contains(&limit)
         {
             return Err(invalid().into());
@@ -729,39 +801,63 @@ impl PgGraphTimerStore {
         let Some(mut timer) = fetch_timer(connection, scope, timer_key, true).await? else {
             return Err(not_found().into());
         };
+        let authoritative = db_now(connection).await?;
         if timer.status == "fired" {
-            return if timer.claim_token.as_deref() == Some(claim_token)
-                && timer.claim_fence == claim_fence
-            {
+            return if settled_replay(
+                &timer,
+                claim_token,
+                claim_fence,
+                expected_version,
+                authoritative,
+            ) {
                 Ok((timer, GraphTimerComplete::Replayed))
             } else {
                 Err(claim_stale().into())
             };
         }
         if timer.status == "cancelled" {
+            require_terminal_claim(
+                &timer,
+                claim_token,
+                claim_fence,
+                expected_version,
+                authoritative,
+            )?;
             return Err(cancelled().into());
         }
-        require_claim(&timer, claim_token, claim_fence, expected_version, now)?;
+        require_claim(
+            &timer,
+            claim_token,
+            claim_fence,
+            expected_version,
+            authoritative,
+        )?;
         require_run(connection, scope, true).await?;
         let new_version = next_version(timer.version)?;
-        update_timer(
+        let Some((fired_at, cancelled_at, updated_at, version)) = update_timer(
             connection,
             &timer,
             "fired",
             Some(claim_token),
             None,
-            Some(now),
-            None,
+            true,
+            false,
             timer.due_at,
             new_version,
-            now,
+            Some(claim_token),
+            expected_version,
+            claim_fence,
+            true,
         )
-        .await?;
+        .await? else {
+            return Err(claim_stale().into());
+        };
         timer.status = "fired".to_owned();
         timer.claim_until = None;
-        timer.fired_at = Some(now);
-        timer.version = new_version;
-        timer.updated_at = now;
+        timer.fired_at = fired_at;
+        timer.cancelled_at = cancelled_at;
+        timer.version = version;
+        timer.updated_at = updated_at;
         timer.validate()?;
         Ok((timer, GraphTimerComplete::Fired))
     }
@@ -792,35 +888,63 @@ impl PgGraphTimerStore {
         let Some(mut timer) = fetch_timer(connection, scope, timer_key, true).await? else {
             return Err(not_found().into());
         };
+        let authoritative = db_now(connection).await?;
         if timer.status == "cancelled" {
+            require_terminal_claim(
+                &timer,
+                claim_token,
+                claim_fence,
+                expected_version,
+                authoritative,
+            )?;
             return Err(cancelled().into());
         }
         if timer.status == "fired" {
+            require_terminal_claim(
+                &timer,
+                claim_token,
+                claim_fence,
+                expected_version,
+                authoritative,
+            )?;
             return Err(fired().into());
         }
-        require_claim(&timer, claim_token, claim_fence, expected_version, now)?;
+        require_claim(
+            &timer,
+            claim_token,
+            claim_fence,
+            expected_version,
+            authoritative,
+        )?;
         require_run(connection, scope, true).await?;
         let due_at = new_due_at.unwrap_or(timer.due_at);
         let new_version = next_version(timer.version)?;
-        update_timer(
+        let Some((fired_at, cancelled_at, updated_at, version)) = update_timer(
             connection,
             &timer,
             "pending",
             None,
             None,
-            None,
-            None,
+            false,
+            false,
             due_at,
             new_version,
-            now,
+            Some(claim_token),
+            expected_version,
+            claim_fence,
+            true,
         )
-        .await?;
+        .await? else {
+            return Err(claim_stale().into());
+        };
         timer.status = "pending".to_owned();
         timer.claim_token = None;
         timer.claim_until = None;
         timer.due_at = due_at;
-        timer.version = new_version;
-        timer.updated_at = now;
+        timer.fired_at = fired_at;
+        timer.cancelled_at = cancelled_at;
+        timer.version = version;
+        timer.updated_at = updated_at;
         timer.validate()?;
         Ok(timer)
     }
@@ -847,24 +971,30 @@ impl PgGraphTimerStore {
             return Err(fired().into());
         }
         let new_version = next_version(timer.version)?;
-        update_timer(
+        let Some((fired_at, cancelled_at, updated_at, version)) = update_timer(
             connection,
             &timer,
             "cancelled",
             timer.claim_token.as_deref(),
             None,
-            None,
-            Some(now),
+            false,
+            true,
             timer.due_at,
             new_version,
-            now,
+            timer.claim_token.as_deref(),
+            timer.version,
+            timer.claim_fence,
+            false,
         )
-        .await?;
+        .await? else {
+            return Err(revision_conflict().into());
+        };
         timer.status = "cancelled".to_owned();
         timer.claim_until = None;
-        timer.cancelled_at = Some(now);
-        timer.version = new_version;
-        timer.updated_at = now;
+        timer.fired_at = fired_at;
+        timer.cancelled_at = cancelled_at;
+        timer.version = version;
+        timer.updated_at = updated_at;
         timer.validate()?;
         Ok((timer, GraphTimerCancel::Cancelled))
     }
@@ -886,7 +1016,6 @@ impl PgGraphTimerStore {
             .bind(&scope.product)
             .bind(&scope.workflow)
             .bind(&scope.run_key)
-            .bind(now)
             .execute(&mut *connection)
             .await?;
         let remaining: i64 = sqlx::query_scalar(ACTIVE_FOR_RUN)
@@ -1002,6 +1131,10 @@ mod tests {
         assert!(stored(&timer).is_ok());
         assert!(require_claim(&timer, "owner-1", 1, 2, 899).is_ok());
         assert_eq!(
+            code(require_claim(&timer, "owner-1", 1, 2, 499)),
+            "GRAPH_TIMER_CLAIM_STALE"
+        );
+        assert_eq!(
             code(require_claim(&timer, "owner-2", 1, 2, 150)),
             "GRAPH_TIMER_CLAIM_STALE"
         );
@@ -1027,6 +1160,31 @@ mod tests {
             code(require_claim(&expired_reclaim, "owner-1", 1, 2, 950)),
             "GRAPH_TIMER_CLAIM_STALE"
         );
+    }
+
+    #[test]
+    fn settled_replay_requires_matching_owner_version_and_time() {
+        let mut timer = pending();
+        timer.status = "fired".to_owned();
+        timer.claim_token = Some("owner-1".into());
+        timer.claim_fence = 1;
+        timer.claim_count = 1;
+        timer.version = 3;
+        timer.fired_at = Some(600);
+        timer.updated_at = 600;
+        assert!(stored(&timer).is_ok());
+        assert!(settled_replay(&timer, "owner-1", 1, 2, 1000));
+        assert!(settled_replay(&timer, "owner-1", 1, 3, 600));
+        assert!(!settled_replay(&timer, "owner-2", 1, 2, 1000));
+        assert!(!settled_replay(&timer, "owner-1", 2, 2, 1000));
+        assert!(!settled_replay(&timer, "owner-1", 1, 1, 1000));
+        assert!(!settled_replay(&timer, "owner-1", 1, 4, 1000));
+        assert!(!settled_replay(&timer, "owner-1", 1, 2, 599));
+        let mut unsettled = timer.clone();
+        unsettled.status = "claimed".to_owned();
+        unsettled.claim_until = Some(900);
+        unsettled.fired_at = None;
+        assert!(!settled_replay(&unsettled, "owner-1", 1, 2, 1000));
     }
 
     #[test]
@@ -1096,7 +1254,11 @@ mod tests {
             "{INSERT_TIMER}"
         );
         assert!(
-            INSERT_TIMER.contains("'pending',NULL,0,NULL,0,1,$9,$9,NULL,NULL"),
+            INSERT_TIMER.contains("clock.now_ms,clock.now_ms,NULL,NULL FROM clock"),
+            "{INSERT_TIMER}"
+        );
+        assert!(
+            INSERT_TIMER.contains("RETURNING created_at,updated_at"),
             "{INSERT_TIMER}"
         );
         assert!(CLAIM_DUE.contains("FOR UPDATE SKIP LOCKED"), "{CLAIM_DUE}");
@@ -1105,31 +1267,272 @@ mod tests {
             "{CLAIM_DUE}"
         );
         assert!(
-            CLAIM_DUE.contains("status='claimed' AND claim_until<=$3"),
+            CLAIM_DUE.contains("s.status='claimed' AND s.claim_until<=(SELECT now_ms FROM clock)"),
             "{CLAIM_DUE}"
         );
-        assert!(CLAIM_DUE.contains("due_at<=$3"), "{CLAIM_DUE}");
         assert!(
-            CLAIM_DUE.contains("claim_fence=claim_fence+1"),
+            CLAIM_DUE.contains("s.due_at<=(SELECT now_ms FROM clock)"),
             "{CLAIM_DUE}"
         );
-        assert!(CLAIM_DUE.contains("version=version+1"), "{CLAIM_DUE}");
-        assert!(UPDATE_TIMER.contains("version=$14"), "{UPDATE_TIMER}");
-        assert!(UPDATE_TIMER.contains("claim_fence=$15"), "{UPDATE_TIMER}");
-        assert!(UPDATE_TIMER.contains("updated_at<=$13"), "{UPDATE_TIMER}");
+        assert!(
+            CLAIM_DUE.contains("claim_until=clock.now_ms+($2::bigint-$3::bigint)"),
+            "{CLAIM_DUE}"
+        );
+        assert!(CLAIM_DUE.contains("updated_at=clock.now_ms"), "{CLAIM_DUE}");
+        assert!(
+            CLAIM_DUE.contains("claim_fence=t.claim_fence+1"),
+            "{CLAIM_DUE}"
+        );
+        assert!(CLAIM_DUE.contains("version=t.version+1"), "{CLAIM_DUE}");
+        assert!(
+            CLAIM_DUE.contains(
+                "t.status='pending' OR (t.status='claimed' AND t.claim_until<=clock.now_ms)"
+            ),
+            "{CLAIM_DUE}"
+        );
+        assert!(CLAIM_DUE.contains("t.due_at<=clock.now_ms"), "{CLAIM_DUE}");
+        assert!(
+            CLAIM_DUE.contains("t.version<9007199254740991"),
+            "{CLAIM_DUE}"
+        );
+        assert!(
+            CLAIM_DUE.contains("t.updated_at<=clock.now_ms"),
+            "{CLAIM_DUE}"
+        );
+        assert!(UPDATE_TIMER.contains("version=$13"), "{UPDATE_TIMER}");
+        assert!(UPDATE_TIMER.contains("claim_fence=$14"), "{UPDATE_TIMER}");
+        assert!(
+            UPDATE_TIMER.contains("claim_token IS NOT DISTINCT FROM $15"),
+            "{UPDATE_TIMER}"
+        );
+        assert!(
+            UPDATE_TIMER.contains("$16::boolean IS FALSE"),
+            "{UPDATE_TIMER}"
+        );
+        assert!(
+            UPDATE_TIMER.contains("t.updated_at<=clock.now_ms"),
+            "{UPDATE_TIMER}"
+        );
+        assert!(
+            UPDATE_TIMER.contains("t.claim_until>clock.now_ms"),
+            "{UPDATE_TIMER}"
+        );
+        assert!(
+            UPDATE_TIMER.contains("t.due_at<=clock.now_ms"),
+            "{UPDATE_TIMER}"
+        );
+        assert!(
+            UPDATE_TIMER.contains(
+                "fired_at=CASE WHEN $9::boolean THEN clock.now_ms ELSE t.fired_at END"
+            ),
+            "{UPDATE_TIMER}"
+        );
+        assert!(
+            UPDATE_TIMER.contains(
+                "cancelled_at=CASE WHEN $10::boolean THEN clock.now_ms ELSE t.cancelled_at END"
+            ),
+            "{UPDATE_TIMER}"
+        );
+        assert!(UPDATE_TIMER.contains("updated_at=clock.now_ms"), "{UPDATE_TIMER}");
+        assert!(
+            UPDATE_TIMER.contains("RETURNING t.fired_at,t.cancelled_at,t.updated_at,t.version"),
+            "{UPDATE_TIMER}"
+        );
         assert!(
             CANCEL_RUN_TIMERS.contains("status IN ('pending','claimed')"),
             "{CANCEL_RUN_TIMERS}"
         );
         assert!(
-            CANCEL_RUN_TIMERS.contains("version=version+1"),
+            CANCEL_RUN_TIMERS.contains("cancelled_at=clock.now_ms"),
             "{CANCEL_RUN_TIMERS}"
         );
+        assert!(
+            CANCEL_RUN_TIMERS.contains("t.updated_at<=clock.now_ms"),
+            "{CANCEL_RUN_TIMERS}"
+        );
+        assert!(
+            CANCEL_RUN_TIMERS.contains("version=t.version+1"),
+            "{CANCEL_RUN_TIMERS}"
+        );
+        for statement in [INSERT_TIMER, CLAIM_DUE, UPDATE_TIMER, CANCEL_RUN_TIMERS] {
+            assert!(statement.contains("clock_timestamp()"), "{statement}");
+            assert!(statement.contains("AS MATERIALIZED"), "{statement}");
+        }
+    }
+
+    #[test]
+    fn claim_due_lease_span_params_infer_bigint() {
+        assert!(
+            CLAIM_DUE.contains("clock.now_ms+($2::bigint-$3::bigint)"),
+            "{CLAIM_DUE}"
+        );
+        assert!(!CLAIM_DUE.contains("($2-$3)"), "{CLAIM_DUE}");
+        assert!(
+            CLAIM_DUE.contains("s.updated_at<=(SELECT now_ms FROM clock)"),
+            "{CLAIM_DUE}"
+        );
+        assert!(
+            CLAIM_DUE.contains("t.updated_at<=clock.now_ms"),
+            "{CLAIM_DUE}"
+        );
+        assert!(CLAIM_DUE.contains("LIMIT $4 FOR UPDATE SKIP LOCKED"), "{CLAIM_DUE}");
     }
 
     #[test]
     fn store_constructs_as_default() {
         assert_eq!(PgGraphTimerStore::new(), PgGraphTimerStore::default());
         assert!(scope().validate().is_ok());
+    }
+
+    #[test]
+    fn stale_holder_cannot_acknowledge_released_timer() {
+        let mut reclaimed = pending();
+        reclaimed.status = "claimed".to_owned();
+        reclaimed.claim_token = Some("owner-2".into());
+        reclaimed.claim_fence = 2;
+        reclaimed.claim_until = Some(2000);
+        reclaimed.claim_count = 2;
+        reclaimed.version = 3;
+        reclaimed.updated_at = 950;
+        assert!(stored(&reclaimed).is_ok());
+        assert!(require_claim(&reclaimed, "owner-2", 2, 3, 1500).is_ok());
+        assert_eq!(
+            code(require_claim(&reclaimed, "owner-1", 1, 2, 1500)),
+            "GRAPH_TIMER_CLAIM_STALE"
+        );
+        assert_eq!(
+            code(require_claim(&reclaimed, "owner-1", 1, 2, 800)),
+            "GRAPH_TIMER_CLAIM_STALE"
+        );
+        assert_eq!(
+            code(require_claim(&reclaimed, "owner-2", 2, 3, 2000)),
+            "GRAPH_TIMER_CLAIM_STALE"
+        );
+        let mut fired_timer = reclaimed.clone();
+        fired_timer.status = "fired".to_owned();
+        fired_timer.claim_until = None;
+        fired_timer.fired_at = Some(1600);
+        fired_timer.version = 4;
+        fired_timer.updated_at = 1600;
+        assert!(stored(&fired_timer).is_ok());
+        assert!(settled_replay(&fired_timer, "owner-2", 2, 3, 1700));
+        assert!(!settled_replay(&fired_timer, "owner-1", 1, 2, 1700));
+        assert!(!settled_replay(&fired_timer, "owner-1", 2, 3, 1700));
+    }
+
+    #[test]
+    fn terminal_paths_reject_stale_previous_lease() {
+        let mut fired_timer = pending();
+        fired_timer.status = "fired".to_owned();
+        fired_timer.claim_token = Some("owner-2".into());
+        fired_timer.claim_fence = 2;
+        fired_timer.claim_count = 2;
+        fired_timer.version = 5;
+        fired_timer.fired_at = Some(600);
+        fired_timer.updated_at = 600;
+        assert!(stored(&fired_timer).is_ok());
+        assert!(require_terminal_claim(&fired_timer, "owner-2", 2, 4, 700).is_ok());
+        assert!(require_terminal_claim(&fired_timer, "owner-2", 2, 5, 700).is_ok());
+        for (token, fence, version) in [
+            ("owner-1", 1, 2),
+            ("owner-2", 1, 4),
+            ("owner-2", 2, 3),
+            ("owner-2", 2, 6),
+        ] {
+            assert_eq!(
+                code(require_terminal_claim(&fired_timer, token, fence, version, 700)),
+                "GRAPH_TIMER_CLAIM_STALE"
+            );
+            assert!(!settled_replay(&fired_timer, token, fence, version, 700));
+        }
+        assert_eq!(
+            code(require_terminal_claim(&fired_timer, "owner-2", 2, 4, 599)),
+            "GRAPH_TIMER_CLAIM_STALE"
+        );
+        let mut cancelled_timer = pending();
+        cancelled_timer.status = "cancelled".to_owned();
+        cancelled_timer.claim_token = Some("owner-1".into());
+        cancelled_timer.claim_fence = 1;
+        cancelled_timer.claim_count = 1;
+        cancelled_timer.version = 3;
+        cancelled_timer.cancelled_at = Some(300);
+        cancelled_timer.updated_at = 300;
+        assert!(stored(&cancelled_timer).is_ok());
+        assert!(require_terminal_claim(&cancelled_timer, "owner-1", 1, 2, 400).is_ok());
+        assert!(require_terminal_claim(&cancelled_timer, "owner-1", 1, 3, 400).is_ok());
+        for (token, fence, version, now) in [
+            ("owner-2", 1, 2, 400),
+            ("owner-1", 2, 2, 400),
+            ("owner-1", 1, 1, 400),
+            ("owner-1", 1, 2, 299),
+        ] {
+            assert_eq!(
+                code(require_terminal_claim(
+                    &cancelled_timer, token, fence, version, now
+                )),
+                "GRAPH_TIMER_CLAIM_STALE"
+            );
+        }
+        let mut unclaimed = pending();
+        unclaimed.status = "cancelled".to_owned();
+        unclaimed.version = 2;
+        unclaimed.cancelled_at = Some(200);
+        unclaimed.updated_at = 200;
+        assert!(stored(&unclaimed).is_ok());
+        assert!(require_terminal_claim(&unclaimed, "worker-a", 1, 2, 300).is_ok());
+    }
+
+    #[test]
+    fn lease_expired_during_lock_wait_is_stale_at_authoritative_time() {
+        let mut timer = pending();
+        timer.status = "claimed".to_owned();
+        timer.claim_token = Some("owner-1".into());
+        timer.claim_fence = 1;
+        timer.claim_until = Some(900);
+        timer.claim_count = 1;
+        timer.version = 2;
+        timer.updated_at = 150;
+        assert!(stored(&timer).is_ok());
+        assert!(require_claim(&timer, "owner-1", 1, 2, 800).is_ok());
+        assert_eq!(
+            code(require_claim(&timer, "owner-1", 1, 2, 900)),
+            "GRAPH_TIMER_CLAIM_STALE"
+        );
+        assert_eq!(
+            code(require_claim(&timer, "owner-1", 1, 2, 950)),
+            "GRAPH_TIMER_CLAIM_STALE"
+        );
+        assert!(DB_NOW.contains("clock_timestamp()"), "{DB_NOW}");
+    }
+
+    #[test]
+    fn cancelled_after_lease_expiry_is_not_reclaimable() {
+        let mut timer = pending();
+        timer.status = "cancelled".to_owned();
+        timer.claim_token = Some("owner-1".into());
+        timer.claim_fence = 1;
+        timer.claim_count = 1;
+        timer.version = 3;
+        timer.cancelled_at = Some(950);
+        timer.updated_at = 950;
+        assert!(stored(&timer).is_ok());
+        let reclaimable = |status: &str, claim_until: Option<i64>| {
+            status == "pending"
+                || (status == "claimed" && claim_until.is_some_and(|until| until <= 1000))
+        };
+        assert!(!reclaimable(&timer.status, timer.claim_until));
+        assert!(reclaimable("pending", None));
+        assert!(reclaimable("claimed", Some(900)));
+        assert!(!reclaimable("claimed", Some(1500)));
+        assert_eq!(
+            code(require_claim(&timer, "owner-1", 1, 2, 1000)),
+            "GRAPH_TIMER_CLAIM_STALE"
+        );
+        assert_eq!(
+            code(require_claim(&timer, "owner-2", 2, 3, 1000)),
+            "GRAPH_TIMER_CLAIM_STALE"
+        );
+        assert!(require_terminal_claim(&timer, "owner-1", 1, 2, 1000).is_ok());
+        assert!(!settled_replay(&timer, "owner-1", 1, 2, 1000));
     }
 }
