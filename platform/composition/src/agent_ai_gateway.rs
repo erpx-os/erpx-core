@@ -36,7 +36,7 @@ use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgRequestLeas
 use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind, HoldingId};
 use serde_json::Value;
 use sqlx::PgConnection;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -177,10 +177,24 @@ fn rate_statement_rows(
     let mut count = 0usize;
     let mut verified_total = 0i128;
     let mut rated_total = 0i128;
+    let mut seen = BTreeSet::new();
     for row in rows
         .iter()
         .filter(|row| row.provider_statement_id.as_deref() == Some(statement_id))
     {
+        if !seen.insert(row.id.clone()) {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "AI_COST_PLUS_DUPLICATE_REQUEST",
+                "The provider statement repeats an AI request.",
+            ));
+        }
+        if row.usage_id.trim().is_empty() || row.input_tokens < 0 || row.output_tokens < 0 {
+            return Err(BusinessError::invalid(
+                "AI_COST_PLUS_USAGE_INVALID",
+                "Provider AI usage facts are malformed.",
+            ));
+        }
         let Some(verified) = row.thb_satang else {
             return Err(BusinessError::new(
                 FailureKind::Conflict,
@@ -192,6 +206,13 @@ fn rate_statement_rows(
             return Err(BusinessError::invalid(
                 "AI_COST_PLUS_VERIFIED_COST_INVALID",
                 "Verified ERPX AI provider cost must be a nonnegative safe integer.",
+            ));
+        }
+        if row.currency.is_none() || row.amount_minor.is_none() || row.verified_at.is_none() {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "AI_COST_PLUS_STATEMENT_EVIDENCE_MISSING",
+                "Reconciled AI cost evidence is incomplete.",
             ));
         }
         let funding = FundingSource::parse(&row.funding_source)?;
@@ -235,6 +256,12 @@ fn rate_statement_rows(
         verified_total as i64,
         price.map(|_| rated_total as i64),
     ))
+}
+
+fn normalized_fx(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
 }
 
 async fn owner_command(
@@ -281,10 +308,41 @@ async fn owner_command(
                 currency: input.currency,
                 amount_minor: input.amount_minor,
                 thb_satang: input.thb_satang,
-                fx_evidence_ref: input.fx_evidence_ref,
+                fx_evidence_ref: normalized_fx(input.fx_evidence_ref),
                 verified_by: user_id.to_owned(),
             };
             record_verified_ai_cost(&mut ports, now, &cost).await?;
+            let reconciled = ports
+                .existing_reconciliation(&cost.provider_statement_id)
+                .await?
+                .and_then(|fact| fact.reconciled_at)
+                .is_some();
+            let (rated_charge, rating_status) = if !reconciled {
+                (None, "awaiting_reconciliation")
+            } else {
+                match FundingSource::Erpx.rate_cost_plus(
+                    QuotaOutcome::Succeeded,
+                    true,
+                    &cost.request_id,
+                    &cost.provider_statement_id,
+                    cost.thb_satang,
+                    ai_cost_plus_price.map(|price| price.markup_percent),
+                    ai_cost_plus_price.map(|price| price.price_revision_id.as_str()),
+                ) {
+                    Ok(charge) => (Some(charge.rated_charge_satang), "rated"),
+                    Err(error)
+                        if ai_cost_plus_price.is_none()
+                            && matches!(
+                                error.code,
+                                "AI_COST_PLUS_PRICE_UNAVAILABLE"
+                                    | "AI_COST_PLUS_PRICE_REVISION_REQUIRED"
+                            ) =>
+                    {
+                        (None, "price_unavailable")
+                    }
+                    Err(error) => return Err(PgTransactionError::Business(error)),
+                }
+            };
             Ok(serde_json::json!({
                 "ok": true,
                 "requestId": cost.request_id,
@@ -294,11 +352,11 @@ async fn owner_command(
                 "verifiedProviderCostSatang": cost.thb_satang,
                 "fundingSource": FundingSource::Erpx.as_str(),
                 "requestStatus": QuotaOutcome::Succeeded.as_str(),
-                "reconciliationStatus": "pending",
-                "ratedChargeSatang": Value::Null,
+                "reconciliationStatus": if reconciled { "reconciled" } else { "pending" },
+                "ratedChargeSatang": rated_charge,
                 "priceRevisionId": ai_cost_plus_price.map(|price| price.price_revision_id.as_str()),
                 "markupPercent": ai_cost_plus_price.map(|price| price.markup_percent),
-                "ratingStatus": "awaiting_reconciliation",
+                "ratingStatus": rating_status,
             }))
         }
         OwnerCommand::Reconcile(statement_id) => {
@@ -638,6 +696,160 @@ mod tests {
                 .unwrap_err()
                 .code,
             "AI_COST_PLUS_STATEMENT_EVIDENCE_MISSING"
+        );
+    }
+
+    #[test]
+    fn statement_rows_with_duplicate_request_fail_closed() {
+        let rows = vec![
+            row("request-1", "erpx", "succeeded", Some(1_000), Some(4_000), Some("statement-1")),
+            row("request-1", "erpx", "succeeded", Some(1_000), Some(4_000), Some("statement-1")),
+        ];
+        assert_eq!(
+            rate_statement_rows(&rows, "statement-1", Some(&price()))
+                .unwrap_err()
+                .code,
+            "AI_COST_PLUS_DUPLICATE_REQUEST"
+        );
+        assert_eq!(
+            rate_statement_rows(&rows, "statement-1", None)
+                .unwrap_err()
+                .code,
+            "AI_COST_PLUS_DUPLICATE_REQUEST"
+        );
+    }
+
+    #[test]
+    fn statement_rows_with_malformed_usage_fail_closed() {
+        let mut negative_input = row(
+            "request-1",
+            "erpx",
+            "succeeded",
+            Some(1_000),
+            Some(4_000),
+            Some("statement-1"),
+        );
+        negative_input.input_tokens = -1;
+        let mut negative_output = row(
+            "request-1",
+            "erpx",
+            "succeeded",
+            Some(1_000),
+            Some(4_000),
+            Some("statement-1"),
+        );
+        negative_output.output_tokens = -1;
+        let mut blank_usage = row(
+            "request-1",
+            "erpx",
+            "succeeded",
+            Some(1_000),
+            Some(4_000),
+            Some("statement-1"),
+        );
+        blank_usage.usage_id = "  ".to_owned();
+        for rows in [
+            vec![negative_input],
+            vec![negative_output],
+            vec![blank_usage],
+        ] {
+            assert_eq!(
+                rate_statement_rows(&rows, "statement-1", Some(&price()))
+                    .unwrap_err()
+                    .code,
+                "AI_COST_PLUS_USAGE_INVALID"
+            );
+            assert_eq!(
+                rate_statement_rows(&rows, "statement-1", None)
+                    .unwrap_err()
+                    .code,
+                "AI_COST_PLUS_USAGE_INVALID"
+            );
+        }
+    }
+
+    #[test]
+    fn statement_rows_with_incomplete_cost_evidence_fail_closed() {
+        let mut no_currency = row(
+            "request-1",
+            "erpx",
+            "succeeded",
+            Some(1_000),
+            Some(4_000),
+            Some("statement-1"),
+        );
+        no_currency.currency = None;
+        let mut no_amount = row(
+            "request-1",
+            "erpx",
+            "succeeded",
+            Some(1_000),
+            Some(4_000),
+            Some("statement-1"),
+        );
+        no_amount.amount_minor = None;
+        let mut no_verified_at = row(
+            "request-1",
+            "erpx",
+            "succeeded",
+            Some(1_000),
+            Some(4_000),
+            Some("statement-1"),
+        );
+        no_verified_at.verified_at = None;
+        for rows in [vec![no_currency], vec![no_amount], vec![no_verified_at]] {
+            assert_eq!(
+                rate_statement_rows(&rows, "statement-1", Some(&price()))
+                    .unwrap_err()
+                    .code,
+                "AI_COST_PLUS_STATEMENT_EVIDENCE_MISSING"
+            );
+        }
+    }
+
+    #[test]
+    fn statement_rows_with_malformed_status_or_funding_fail_closed() {
+        for status in ["pending", "SUCCEEDED", ""] {
+            let rows = vec![row(
+                "request-1",
+                "erpx",
+                status,
+                Some(1_000),
+                Some(4_000),
+                Some("statement-1"),
+            )];
+            assert_eq!(
+                rate_statement_rows(&rows, "statement-1", Some(&price()))
+                    .unwrap_err()
+                    .code,
+                "AI_COST_PLUS_REQUEST_NOT_SUCCEEDED"
+            );
+        }
+        for funding in ["ERPX", "simulation"] {
+            let rows = vec![row(
+                "request-1",
+                funding,
+                "succeeded",
+                Some(1_000),
+                Some(4_000),
+                Some("statement-1"),
+            )];
+            assert_eq!(
+                rate_statement_rows(&rows, "statement-1", Some(&price()))
+                    .unwrap_err()
+                    .code,
+                "AI_QUOTA_INPUT_INVALID"
+            );
+        }
+    }
+
+    #[test]
+    fn fx_evidence_ref_is_canonicalized_for_replay_equality() {
+        assert_eq!(normalized_fx(None), None);
+        assert_eq!(normalized_fx(Some("  ".to_owned())), None);
+        assert_eq!(
+            normalized_fx(Some(" bank-rate-1 ".to_owned())),
+            Some("bank-rate-1".to_owned())
         );
     }
 
