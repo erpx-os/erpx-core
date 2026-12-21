@@ -1,5 +1,3 @@
-//! Per-Company AI request quota facts. The owner never stores prompts,
-//! completions or credentials in the quota ledger.
 use erpx_platform_shared_server::public::BusinessError;
 use std::collections::BTreeMap;
 
@@ -10,7 +8,10 @@ fn validation(message: &'static str) -> BusinessError {
 const MAX_SAFE_SATANG: i64 = 9_007_199_254_740_991;
 
 fn bounded_id(value: &str, max: usize) -> bool {
-    !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
+    value.trim() == value
+        && !value.trim().is_empty()
+        && value.chars().count() <= max
+        && !value.chars().any(char::is_control)
 }
 
 fn cost_plus_conflict(code: &'static str, message: &'static str) -> BusinessError {
@@ -19,6 +20,70 @@ fn cost_plus_conflict(code: &'static str, message: &'static str) -> BusinessErro
         code,
         message,
     )
+}
+
+fn ensure_erpx_funded(source: FundingSource) -> Result<(), BusinessError> {
+    if source.is_erpx_funded() {
+        Ok(())
+    } else {
+        Err(cost_plus_conflict(
+            "AI_COST_PLUS_FUNDING_NOT_CHARGEABLE",
+            "Only ERPX-funded AI provider cost can be rated as an ERPX AI charge.",
+        ))
+    }
+}
+
+fn ensure_request_and_statement_ids_bounded(
+    request_id: &str,
+    statement_id: &str,
+) -> Result<(), BusinessError> {
+    if bounded_id(request_id, 180) && bounded_id(statement_id, 180) {
+        Ok(())
+    } else {
+        Err(validation(
+            "Provide bounded AI cost-plus request and statement facts.",
+        ))
+    }
+}
+
+fn ensure_price_revision_id_bounded(price_revision_id: &str) -> Result<(), BusinessError> {
+    if bounded_id(price_revision_id, 180) {
+        Ok(())
+    } else {
+        Err(BusinessError::invalid(
+            "AI_COST_PLUS_PRICE_REVISION_REQUIRED",
+            "An approved price revision is required to rate ERPX AI cost.",
+        ))
+    }
+}
+
+fn compute_rated_charge_satang(
+    verified_provider_cost_satang: i64,
+    markup_percent: i64,
+) -> Result<i64, BusinessError> {
+    if !(0..=100).contains(&markup_percent) {
+        return Err(BusinessError::invalid(
+            "AI_COST_PLUS_MARKUP_INVALID",
+            "The ERPX AI cost-plus markup must be between 0 and 100 percent.",
+        ));
+    }
+    if !(0..=MAX_SAFE_SATANG).contains(&verified_provider_cost_satang) {
+        return Err(BusinessError::invalid(
+            "AI_COST_PLUS_VERIFIED_COST_INVALID",
+            "Verified ERPX AI provider cost must be a nonnegative safe integer.",
+        ));
+    }
+    let rated_charge_satang = (i128::from(verified_provider_cost_satang)
+        * i128::from(100 + markup_percent)
+        + 50)
+        / 100;
+    if rated_charge_satang > i128::from(MAX_SAFE_SATANG) {
+        return Err(BusinessError::invalid(
+            "AI_COST_PLUS_CHARGE_OUT_OF_RANGE",
+            "The rated ERPX AI charge exceeds the safe integer range.",
+        ));
+    }
+    Ok(rated_charge_satang as i64)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,12 +126,7 @@ impl FundingSource {
         markup_percent: Option<i64>,
         price_revision_id: Option<&str>,
     ) -> Result<AiRatedCostPlusCharge, BusinessError> {
-        if !self.is_erpx_funded() {
-            return Err(cost_plus_conflict(
-                "AI_COST_PLUS_FUNDING_NOT_CHARGEABLE",
-                "Only ERPX-funded AI provider cost can be rated as an ERPX AI charge.",
-            ));
-        }
+        ensure_erpx_funded(self)?;
         if outcome != QuotaOutcome::Succeeded {
             return Err(cost_plus_conflict(
                 "AI_COST_PLUS_REQUEST_NOT_SUCCEEDED",
@@ -79,56 +139,29 @@ impl FundingSource {
                 "ERPX AI cost can be rated only after complete statement reconciliation.",
             ));
         }
-        if !bounded_id(request_id, 180) || !bounded_id(provider_statement_id, 180) {
-            return Err(validation(
-                "Provide bounded AI cost-plus request and statement facts.",
-            ));
-        }
-        let price_revision_id = price_revision_id
-            .filter(|value| bounded_id(value, 180))
-            .ok_or_else(|| {
-                BusinessError::invalid(
-                    "AI_COST_PLUS_PRICE_REVISION_REQUIRED",
-                    "An approved price revision is required to rate ERPX AI cost.",
-                )
-            })?;
+        ensure_request_and_statement_ids_bounded(request_id, provider_statement_id)?;
+        let price_revision_id = price_revision_id.unwrap_or_default();
+        ensure_price_revision_id_bounded(price_revision_id)?;
         let markup_percent = markup_percent.ok_or_else(|| {
             BusinessError::invalid(
                 "AI_COST_PLUS_PRICE_UNAVAILABLE",
                 "The ERPX AI cost-plus markup is not defined by an approved price revision.",
             )
         })?;
-        if !(0..=100).contains(&markup_percent) {
-            return Err(BusinessError::invalid(
-                "AI_COST_PLUS_MARKUP_INVALID",
-                "The ERPX AI cost-plus markup must be between 0 and 100 percent.",
-            ));
-        }
-        if !(0..=MAX_SAFE_SATANG).contains(&verified_provider_cost_satang) {
-            return Err(BusinessError::invalid(
-                "AI_COST_PLUS_VERIFIED_COST_INVALID",
-                "Verified ERPX AI provider cost must be a nonnegative safe integer.",
-            ));
-        }
-        let rated = (i128::from(verified_provider_cost_satang)
-            * i128::from(100 + markup_percent)
-            + 50)
-            / 100;
-        if rated > i128::from(MAX_SAFE_SATANG) {
-            return Err(BusinessError::invalid(
-                "AI_COST_PLUS_CHARGE_OUT_OF_RANGE",
-                "The rated ERPX AI charge exceeds the safe integer range.",
-            ));
-        }
-        Ok(AiRatedCostPlusCharge {
+        let charge = AiRatedCostPlusCharge {
             request_id: request_id.to_owned(),
             provider_statement_id: provider_statement_id.to_owned(),
             funding_source: self,
             verified_provider_cost_satang,
             markup_percent,
             price_revision_id: price_revision_id.to_owned(),
-            rated_charge_satang: rated as i64,
-        })
+            rated_charge_satang: compute_rated_charge_satang(
+                verified_provider_cost_satang,
+                markup_percent,
+            )?,
+        };
+        charge.validate()?;
+        Ok(charge)
     }
 }
 
@@ -141,6 +174,29 @@ pub struct AiRatedCostPlusCharge {
     pub markup_percent: i64,
     pub price_revision_id: String,
     pub rated_charge_satang: i64,
+}
+
+impl AiRatedCostPlusCharge {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        ensure_erpx_funded(self.funding_source)?;
+        ensure_request_and_statement_ids_bounded(
+            &self.request_id,
+            &self.provider_statement_id,
+        )?;
+        ensure_price_revision_id_bounded(&self.price_revision_id)?;
+        if self.rated_charge_satang
+            != compute_rated_charge_satang(
+                self.verified_provider_cost_satang,
+                self.markup_percent,
+            )?
+        {
+            return Err(cost_plus_conflict(
+                "AI_COST_PLUS_CHARGE_MISMATCH",
+                "The rated ERPX AI charge does not match the verified provider cost and markup.",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -199,29 +255,26 @@ impl QuotaReservation {
     }
 
     pub fn validate(&self) -> Result<(), BusinessError> {
-        let bounded = |value: &str, max: usize| {
-            !value.trim().is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
-        };
-        if !bounded(&self.request_id, 180)
-            || !bounded(&self.usage_id, 180)
-            || !bounded(&self.holding_id, 180)
-            || !bounded(&self.company_id, 180)
-            || !bounded(&self.provider, 120)
-            || !bounded(&self.model, 200)
-            || !bounded(&self.feature, 120)
+        if !bounded_id(&self.request_id, 180)
+            || !bounded_id(&self.usage_id, 180)
+            || !bounded_id(&self.holding_id, 180)
+            || !bounded_id(&self.company_id, 180)
+            || !bounded_id(&self.provider, 120)
+            || !bounded_id(&self.model, 200)
+            || !bounded_id(&self.feature, 120)
             || self
                 .branch_id
                 .as_deref()
-                .is_some_and(|value| !bounded(value, 180))
+                .is_some_and(|value| !bounded_id(value, 180))
             || self
                 .connection_id
                 .as_deref()
-                .is_some_and(|value| !bounded(value, 180))
+                .is_some_and(|value| !bounded_id(value, 180))
         {
             return Err(validation("Provide bounded AI quota scope facts."));
         }
         if self.monthly_request_limit < 1
-            || self.reservation_satang < 0
+            || !(0..=MAX_SAFE_SATANG).contains(&self.reservation_satang)
             || self.window_start < 0
             || self.window_end <= self.window_start
         {
@@ -541,5 +594,168 @@ mod tests {
         reservation.funding_source = FundingSource::Local;
         assert!(reservation.validate().is_ok());
         assert_eq!(reservation.effective_reservation_satang(), 0);
+    }
+
+    #[test]
+    fn rated_charge_at_safe_range_boundary_is_valid() {
+        let charge = FundingSource::Erpx
+            .rate_cost_plus(
+                QuotaOutcome::Succeeded,
+                true,
+                "request-1",
+                "statement-1",
+                MAX_SAFE_SATANG,
+                Some(0),
+                Some("price-revision-1"),
+            )
+            .unwrap();
+        assert_eq!(charge.rated_charge_satang, MAX_SAFE_SATANG);
+        assert!(charge.validate().is_ok());
+        for markup in [1, 100] {
+            assert_eq!(
+                FundingSource::Erpx
+                    .rate_cost_plus(
+                        QuotaOutcome::Succeeded,
+                        true,
+                        "request-1",
+                        "statement-1",
+                        MAX_SAFE_SATANG,
+                        Some(markup),
+                        Some("price-revision-1"),
+                    )
+                    .unwrap_err()
+                    .code,
+                "AI_COST_PLUS_CHARGE_OUT_OF_RANGE"
+            );
+        }
+    }
+
+    #[test]
+    fn rated_charge_validate_recomputes_the_cost_plus_amount() {
+        let charge = FundingSource::Erpx
+            .rate_cost_plus(
+                QuotaOutcome::Succeeded,
+                true,
+                "request-1",
+                "statement-1",
+                1_000,
+                Some(10),
+                Some("price-revision-1"),
+            )
+            .unwrap();
+        let mut tampered = charge.clone();
+        tampered.rated_charge_satang = 1_101;
+        assert_eq!(
+            tampered.validate().unwrap_err().code,
+            "AI_COST_PLUS_CHARGE_MISMATCH"
+        );
+        tampered.rated_charge_satang = -1;
+        assert_eq!(
+            tampered.validate().unwrap_err().code,
+            "AI_COST_PLUS_CHARGE_MISMATCH"
+        );
+        let mut forged = charge.clone();
+        forged.funding_source = FundingSource::Byok;
+        assert_eq!(
+            forged.validate().unwrap_err().code,
+            "AI_COST_PLUS_FUNDING_NOT_CHARGEABLE"
+        );
+        let mut forged = charge.clone();
+        forged.markup_percent = 101;
+        assert_eq!(
+            forged.validate().unwrap_err().code,
+            "AI_COST_PLUS_MARKUP_INVALID"
+        );
+        let mut forged = charge.clone();
+        forged.verified_provider_cost_satang = MAX_SAFE_SATANG + 1;
+        assert_eq!(
+            forged.validate().unwrap_err().code,
+            "AI_COST_PLUS_VERIFIED_COST_INVALID"
+        );
+        let mut forged = charge.clone();
+        forged.verified_provider_cost_satang = MAX_SAFE_SATANG;
+        forged.rated_charge_satang = 1_000;
+        assert_eq!(
+            forged.validate().unwrap_err().code,
+            "AI_COST_PLUS_CHARGE_OUT_OF_RANGE"
+        );
+        let mut forged = charge.clone();
+        forged.request_id = " request-1".to_owned();
+        assert_eq!(
+            forged.validate().unwrap_err().code,
+            "AI_QUOTA_INPUT_INVALID"
+        );
+        let mut forged = charge;
+        forged.price_revision_id = " price-revision-1".to_owned();
+        assert_eq!(
+            forged.validate().unwrap_err().code,
+            "AI_COST_PLUS_PRICE_REVISION_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn padded_cost_plus_attribution_ids_are_rejected() {
+        for (request_id, statement_id) in [
+            (" request-1", "statement-1"),
+            ("request-1 ", "statement-1"),
+            ("request-1", " statement-1"),
+            ("request-1", "statement-1 "),
+        ] {
+            assert_eq!(
+                FundingSource::Erpx
+                    .rate_cost_plus(
+                        QuotaOutcome::Succeeded,
+                        true,
+                        request_id,
+                        statement_id,
+                        1_000,
+                        Some(10),
+                        Some("price-revision-1"),
+                    )
+                    .unwrap_err()
+                    .code,
+                "AI_QUOTA_INPUT_INVALID"
+            );
+        }
+        assert_eq!(
+            FundingSource::Erpx
+                .rate_cost_plus(
+                    QuotaOutcome::Succeeded,
+                    true,
+                    "request-1",
+                    "statement-1",
+                    1_000,
+                    Some(10),
+                    Some(" price-revision-1"),
+                )
+                .unwrap_err()
+                .code,
+            "AI_COST_PLUS_PRICE_REVISION_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn reservation_satang_above_safe_range_is_invalid() {
+        let mut reservation = QuotaReservation::new(
+            "request-1",
+            "usage-1",
+            "holding-1",
+            "company-1",
+            "openai",
+            "model-1",
+            "feature-1",
+            10,
+            0,
+            1_000,
+            500,
+        )
+        .unwrap();
+        reservation.reservation_satang = MAX_SAFE_SATANG;
+        assert!(reservation.validate().is_ok());
+        reservation.reservation_satang = MAX_SAFE_SATANG + 1;
+        assert_eq!(
+            reservation.validate().unwrap_err().code,
+            "AI_QUOTA_INPUT_INVALID"
+        );
     }
 }

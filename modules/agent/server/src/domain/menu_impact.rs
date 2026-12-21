@@ -297,7 +297,12 @@ pub fn permission_impact(
         || malformed(&before)
         || malformed(&after)
         || core_reference(&before.storage.collection)
+        || core_reference(&after.storage.collection)
         || before
+            .fields
+            .iter()
+            .any(|field| core_reference(&field.extension_field))
+        || after
             .fields
             .iter()
             .any(|field| core_reference(&field.extension_field))
@@ -410,6 +415,7 @@ fn malformed(definition: &MenuDefinition) -> bool {
     if blank(&definition.id)
         || blank(&definition.company_id)
         || blank(&definition.title)
+        || blank(&definition.storage.collection)
         || definition.version < 1
         || definition.fields.is_empty()
     {
@@ -418,16 +424,22 @@ fn malformed(definition: &MenuDefinition) -> bool {
     let mut names: BTreeSet<&str> = BTreeSet::new();
     let mut bindings: BTreeSet<&str> = BTreeSet::new();
     for field in &definition.fields {
-        if blank(&field.name) || blank(&field.label) {
+        if blank(&field.name) || blank(&field.label) || blank(&field.extension_field) {
             return true;
         }
         if !names.insert(field.name.as_str()) || !bindings.insert(field.extension_field.as_str()) {
             return true;
         }
-        let mut audience: BTreeSet<&str> = BTreeSet::new();
-        for tag in &field.audience {
-            if !audience.insert(tag.as_str()) {
-                return true;
+        for tags in [
+            &field.audience,
+            &field.read_audience,
+            &field.export_audience,
+        ] {
+            let mut audience: BTreeSet<&str> = BTreeSet::new();
+            for tag in tags {
+                if blank(tag) || !audience.insert(tag.as_str()) {
+                    return true;
+                }
             }
         }
     }
@@ -1441,5 +1453,82 @@ mod tests {
         let mut blank = draft();
         blank.id = "  ".to_owned();
         assert!(permission_impact(&published(), &blank).is_err());
+    }
+
+    #[test]
+    fn menu_impact_duplicate_read_export_audience_tags_are_malformed() {
+        let mut base = published();
+        base.fields[0].read_audience = vec!["auditors".to_owned()];
+        base.fields[0].export_audience = vec!["directors".to_owned()];
+        let mut duplicated = draft();
+        duplicated.fields[0].read_audience =
+            vec!["auditors".to_owned(), "auditors".to_owned()];
+        duplicated.fields[0].export_audience =
+            vec!["directors".to_owned(), "directors".to_owned()];
+        let assessment = classify_menu_impact(&base, &duplicated);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::MalformedDefinition));
+    }
+
+    #[test]
+    fn menu_impact_blank_audience_tag_is_malformed() {
+        let mut blank_read = draft();
+        blank_read.fields[0].read_audience = vec![" ".to_owned()];
+        let assessment = classify(&blank_read);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::MalformedDefinition));
+        let mut blank_write = draft();
+        blank_write.fields[0].audience = vec!["managers".to_owned(), " ".to_owned()];
+        let assessment = classify(&blank_write);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::MalformedDefinition));
+    }
+
+    #[test]
+    fn menu_impact_added_field_with_blank_binding_is_malformed() {
+        let mut changed = draft();
+        changed.fields.push(MenuField {
+            name: "extra".to_owned(),
+            label: "Extra".to_owned(),
+            kind: MenuFieldKind::Text,
+            required: false,
+            validation: None,
+            default: None,
+            audience: Vec::new(),
+            read_audience: Vec::new(),
+            export_audience: Vec::new(),
+            extension_field: " ".to_owned(),
+        });
+        let assessment = classify(&changed);
+        assert_eq!(assessment.impact.level, MenuImpactLevel::Unknown);
+        assert!(assessment
+            .impact
+            .contains(MenuImpactReason::MalformedDefinition));
+    }
+
+    #[test]
+    fn permission_impact_core_binding_draft_fails_closed() {
+        let mut core_storage = draft();
+        core_storage.storage.collection = "core_shift_records".to_owned();
+        assert_eq!(
+            permission_impact(&published(), &core_storage)
+                .unwrap_err()
+                .code,
+            "MENU_PERMISSION_IMPACT_INVALID_TARGET"
+        );
+        let mut core_field = draft();
+        core_field.fields[0].extension_field = "core.shift.note".to_owned();
+        assert_eq!(
+            permission_impact(&published(), &core_field)
+                .unwrap_err()
+                .code,
+            "MENU_PERMISSION_IMPACT_INVALID_TARGET"
+        );
     }
 }
