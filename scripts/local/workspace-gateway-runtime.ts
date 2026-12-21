@@ -623,11 +623,12 @@ const server = createServer(async (req, res) => {
         else if (cutover === "commerce-posting-setup") nativeApiError(res, 503, "COMMERCE_POSTING_SETUP_UNAVAILABLE", "The Commerce posting setup is unavailable.");
         else if (cutover === "manufacturing-posting-setup") nativeApiError(res, 503, "MANUFACTURING_POSTING_SETUP_UNAVAILABLE", "The Manufacturing posting setup is unavailable.");
         else if (cutover === "navigation-command") nativeApiError(res, 503, "NATIVE_WORK_NAVIGATION_UNAVAILABLE", "The native Work navigation is unavailable.");
+        else if (cutover === "crm-command") nativeApiError(res, 503, "NATIVE_CRM_UNAVAILABLE", "The native CRM service is unavailable.");
         else if (cutover === "quality-read" || cutover === "quality-command" || cutover === "quality-missing") nativeQualityUnavailable(res);
         else nativeApiError(res, 503, "NATIVE_RECORD_REGISTRY_UNAVAILABLE", "The native Records registry is unavailable.");
       } else {
         await proxyNativeApi({ base: nativeBase, environment, req, res, url: nativeUrl, workspace: cutover && scoped ? scoped.workspace : undefined,
-          contextGuard: cutover === "social" || cutover === "plugins" || cutover === "navigation-command" || cutover === "quotation-summary" || cutover === "commerce-order-transition" || cutover === "commerce-order-reservations" || cutover === "commerce-sales-service-products" || cutover === "commerce-posting-setup" || cutover === "manufacturing-posting-setup" || cutover === "request-preview" || cutover === "handover-ack" || cutover === "supplier-bill-policy" || cutover === "guided-intake" || cutover === "member-profile" || cutover === "member-profile-view" ? cutover : undefined,
+          contextGuard: cutover === "social" || cutover === "plugins" || cutover === "navigation-command" || cutover === "quotation-summary" || cutover === "commerce-order-transition" || cutover === "commerce-order-reservations" || cutover === "commerce-sales-service-products" || cutover === "commerce-posting-setup" || cutover === "manufacturing-posting-setup" || cutover === "request-preview" || cutover === "handover-ack" || cutover === "supplier-bill-policy" || cutover === "guided-intake" || cutover === "member-profile" || cutover === "member-profile-view" || cutover === "crm-command" ? cutover : undefined,
           requiresSession: (cutover === "routine-templates" || cutover === "routine-schedules") && ["GET", "HEAD"].includes(req.method ?? ""),
           recordAction: cutover === "record-action", routineCommand: cutover === "routine-command", qualityRead: cutover === "quality-read", qualityCommand: cutover === "quality-command", qualityMissing: cutover === "quality-missing" });
       }

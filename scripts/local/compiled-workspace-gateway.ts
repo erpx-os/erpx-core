@@ -417,7 +417,7 @@ export async function startCompiledWorkspaceGateway(routing: CompiledGatewayRout
         return;
       }
       void proxyNativeApi({ base: new URL(`http://127.0.0.1:${target.port}`), environment: process.env, req, res,
-        contextGuard: cutover === 'social' || cutover === 'plugins' || cutover === 'navigation-command' || cutover === 'quotation-summary' || cutover === 'commerce-order-transition' || cutover === 'commerce-order-reservations' || cutover === 'commerce-sales-service-products' || cutover === 'commerce-posting-setup' || cutover === 'manufacturing-posting-setup' || cutover === 'request-preview' ? cutover : undefined,
+        contextGuard: cutover === 'social' || cutover === 'plugins' || cutover === 'navigation-command' || cutover === 'quotation-summary' || cutover === 'commerce-order-transition' || cutover === 'commerce-order-reservations' || cutover === 'commerce-sales-service-products' || cutover === 'commerce-posting-setup' || cutover === 'manufacturing-posting-setup' || cutover === 'request-preview' || cutover === 'crm-command' ? cutover : undefined,
         url: cutover && scoped ? scoped.url : url, workspace: cutover && scoped ? scoped.workspace : undefined,
         requiresSession: (cutover === 'routine-templates' || cutover === 'routine-schedules') && ['GET', 'HEAD'].includes(req.method ?? ''),
         recordAction: cutover === 'record-action', routineCommand: cutover === 'routine-command', qualityRead: cutover === 'quality-read',

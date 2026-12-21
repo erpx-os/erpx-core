@@ -452,7 +452,7 @@ function provisionPreconditions(headers: IncomingHttpHeaders): IncomingHttpHeade
   };
 }
 
-export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.ProcessEnv; req: IncomingMessage; res: ServerResponse; url?: string; requiresSession?: boolean; recordAction?: boolean; routineCommand?: boolean; qualityRead?: boolean; qualityCommand?: boolean; qualityMissing?: boolean; workspace?: HoldingNativeWorkspace; brandingBrowser?: boolean; contextGuard?: "social" | "plugins" | "navigation-command" | "quotation-summary" | "commerce-order-transition" | "commerce-order-reservations" | "commerce-sales-service-products" | "commerce-posting-setup" | "manufacturing-posting-setup" | "request-preview" | "handover-ack" | "supplier-bill-policy" | "guided-intake" | "member-profile" | "member-profile-view"; shellPreference?: ShellPreference; portalTicketAcknowledgement?: boolean; directHoldingResource?: DirectHoldingResource }): Promise<void> {
+export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.ProcessEnv; req: IncomingMessage; res: ServerResponse; url?: string; requiresSession?: boolean; recordAction?: boolean; routineCommand?: boolean; qualityRead?: boolean; qualityCommand?: boolean; qualityMissing?: boolean; workspace?: HoldingNativeWorkspace; brandingBrowser?: boolean; contextGuard?: "social" | "plugins" | "navigation-command" | "quotation-summary" | "commerce-order-transition" | "commerce-order-reservations" | "commerce-sales-service-products" | "commerce-posting-setup" | "manufacturing-posting-setup" | "request-preview" | "handover-ack" | "supplier-bill-policy" | "guided-intake" | "member-profile" | "member-profile-view" | "crm-command"; shellPreference?: ShellPreference; portalTicketAcknowledgement?: boolean; directHoldingResource?: DirectHoldingResource }): Promise<void> {
   const { base, environment, req, res, recordAction, routineCommand, qualityRead, qualityCommand, qualityMissing, contextGuard } = options;
   const requestPath = (options.url ?? req.url ?? "/").split("?")[0];
   const leaveSummaryBase = (environment ?? process.env).ERPX_DEV_LEAVE_SUMMARY_API;
@@ -476,6 +476,7 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
     if (contextGuard === "commerce-posting-setup") return nativeApiError(res, 503, "COMMERCE_POSTING_SETUP_UNAVAILABLE", "The Commerce posting setup is unavailable.");
     if (contextGuard === "manufacturing-posting-setup") return nativeApiError(res, 503, "MANUFACTURING_POSTING_SETUP_UNAVAILABLE", "The Manufacturing posting setup is unavailable.");
     if (contextGuard === "navigation-command") return nativeApiError(res, 503, "NATIVE_WORK_NAVIGATION_UNAVAILABLE", "The native Work navigation is unavailable.");
+    if (contextGuard === "crm-command") return nativeApiError(res, 503, "NATIVE_CRM_UNAVAILABLE", "The native CRM service is unavailable.");
     return nativeApiError(res, 503, "PLUGINS_UNAVAILABLE", "The native plugin catalogue is unavailable.");
   };
   const url = options.url ?? req.url ?? "/";
@@ -602,13 +603,20 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
   const handoverVersion = contextGuard === "handover-ack" && req.method === "POST"
     ? req.headers["x-erpx-handover-version"]
     : undefined;
+  const crmCommand = contextGuard === "crm-command";
+  const upstreamContext = crmCommand
+    ? Object.fromEntries(Object.entries(context).filter(([name]) => !(commandContextAssertions as readonly string[]).includes(name)))
+    : context;
+  const clientContextAssertions = crmCommand
+    ? Object.fromEntries(commandContextAssertions.filter(name => typeof req.headers[name] === "string").map(name => [name, req.headers[name] as string]))
+    : {};
   await new Promise<void>(done => {
     const upstream = httpRequest({
       host: upstreamBase.hostname,
       port: Number(upstreamBase.port || 80),
       method: req.method,
       path: brandingBrowser || betaWebhook || platformForecast || options.shellPreference || options.portalTicketAcknowledgement || options.directHoldingResource || guidedIntake || memberProfile || contextGuard === "supplier-bill-policy" ? target : nativeApiRewrite(environment ?? process.env, target),
-      headers: { ...stripInternalHeaders(req.headers), ...context,
+      headers: { ...stripInternalHeaders(req.headers), ...upstreamContext, ...clientContextAssertions,
         ...(platformProvision ? provisionPreconditions(req.headers) : {}),
         ...(brandingBrowser ? {
           ...workspacePreferencePreconditions(req.headers),
