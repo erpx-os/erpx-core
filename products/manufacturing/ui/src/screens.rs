@@ -693,7 +693,10 @@ pub fn posting_note(view: &PostingView) -> Option<String> {
             Some("purchase-required") => {
                 "The Manufacturing posting purchase is required.".to_owned()
             }
-            _ => "A current finance.read and finance.write Company assignment is required to read production posting setup.".to_owned(),
+            Some("authority-required") => {
+                "A current finance.read and finance.write Company assignment is required to read production posting setup.".to_owned()
+            }
+            _ => "Manufacturing posting setup is unavailable.".to_owned(),
         });
     }
     if view.configured == Some(true) {
@@ -10863,6 +10866,63 @@ mod tests {
         assert_eq!(
             changed_version.kind,
             ExecKind::Reserve { expires_at: 9_999_999 }
+        );
+    }
+
+    fn unavailable_sample(reason: Option<&str>) -> PostingView {
+        PostingView {
+            company_id: "co1".to_owned(),
+            available: false,
+            configured: None,
+            version: None,
+            can_configure: false,
+            context_key: None,
+            configuration: None,
+            charts: Vec::new(),
+            accounts: Vec::new(),
+            expected_sales_defaults: None,
+            requires_approved_defaults: false,
+            unsupported_existing_mapping: false,
+            unavailable_reason: reason.map(str::to_owned),
+            access: Access::none(),
+        }
+    }
+
+    #[test]
+    fn posting_note_covers_unavailable_reasons() {
+        let mut history = unavailable_sample(Some("history-requires-review"));
+        history.available = true;
+        history.configured = Some(false);
+        assert!(
+            posting_note(&history)
+                .expect("history note")
+                .contains("history requires owner review")
+        );
+        let ready = unavailable_sample(None);
+        let ready_note = posting_note(&ready).expect("unavailable note");
+        assert_eq!(ready_note, "Manufacturing posting setup is unavailable.");
+        assert!(!ready_note.contains("prerequisites"));
+        assert!(!ready_note.contains("reload"));
+        let unknown = unavailable_sample(Some("sales-defaults-required"));
+        assert_eq!(
+            posting_note(&unknown).expect("unknown reason note"),
+            "Manufacturing posting setup is unavailable."
+        );
+        let authority = unavailable_sample(Some("authority-required"));
+        assert!(
+            posting_note(&authority)
+                .expect("authority note")
+                .contains("finance.read")
+        );
+        let purchase = unavailable_sample(Some("purchase-required"));
+        assert!(
+            posting_note(&purchase)
+                .expect("purchase note")
+                .contains("purchase is required")
+        );
+        assert_eq!(
+            error_line(&ManufacturingError::NotFound),
+            "That record was not found."
         );
     }
 }

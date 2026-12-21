@@ -37,6 +37,55 @@ pub struct AssetPage {
     pub items: Vec<Asset>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AssetQuery {
+    pub term: String,
+    pub category: String,
+    pub status: String,
+}
+
+fn asset_query_part(value: &str) -> Result<Option<String>, AssetsError> {
+    let trimmed = value.trim();
+    if trimmed.chars().count() > 200 {
+        return Err(AssetsError::Invalid(
+            "Register filters must be 200 characters or fewer.".into(),
+        ));
+    }
+    Ok(if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    })
+}
+
+impl AssetQuery {
+    pub fn suffix(&self) -> Result<String, AssetsError> {
+        asset_query_part(&self.term)?;
+        asset_query_part(&self.category)?;
+        asset_query_part(&self.status)?;
+        Ok("/assets".to_owned())
+    }
+}
+
+pub fn asset_matches_query(asset: &Asset, query: &AssetQuery) -> bool {
+    let want = query.term.trim().to_lowercase();
+    let found = want.is_empty()
+        || [
+            asset.code.as_str(),
+            asset.name.as_str(),
+            asset.category.as_str(),
+            asset.state.as_str(),
+            asset.condition.as_str(),
+            asset.placement.as_str(),
+            asset.custodian.as_str(),
+        ]
+        .iter()
+        .any(|text| text.to_lowercase().contains(&want));
+    found
+        && (query.category.trim().is_empty() || asset.category.trim() == query.category.trim())
+        && (query.status.trim().is_empty() || asset.state.trim() == query.status.trim())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkPage {
     pub items: Vec<Work>,
@@ -1076,6 +1125,20 @@ pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, AssetsError>> + Send
 
 pub trait AssetsPort: Send + Sync {
     fn list_assets<'a>(&'a self) -> Fut<'a, AssetPage>;
+
+    fn list_assets_filtered<'a>(&'a self, query: &'a AssetQuery) -> Fut<'a, AssetPage> {
+        Box::pin(async move {
+            query.suffix()?;
+            let page = self.list_assets().await?;
+            Ok(AssetPage {
+                items: page
+                    .items
+                    .into_iter()
+                    .filter(|asset| asset_matches_query(asset, query))
+                    .collect(),
+            })
+        })
+    }
 
     fn list_assets_page<'a>(&'a self, offset: usize) -> Fut<'a, AssetPage> {
         Box::pin(async move {
@@ -4491,6 +4554,22 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
         })
     }
 
+    fn list_assets_filtered<'a>(&'a self, query: &'a AssetQuery) -> Fut<'a, AssetPage> {
+        Box::pin(async move {
+            let suffix = query.suffix()?;
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let items = rows_of(&data, "asset")?
+                .iter()
+                .map(asset_of)
+                .collect::<Result<Vec<Asset>, AssetsError>>()?
+                .into_iter()
+                .filter(|asset| asset_matches_query(asset, query))
+                .collect();
+            Ok(AssetPage { items })
+        })
+    }
+
     fn get_asset<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Asset>> {
         Box::pin(async move {
             if id.is_empty() {
@@ -6976,5 +7055,293 @@ mod support_issue_tests {
         .support_issue_path("ast9", 1))
         .expect("missing asset reads none");
         assert_eq!(missing, None);
+    }
+}
+
+#[cfg(test)]
+mod asset_filter_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct Fake {
+        body: String,
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Fake {
+        fn new(body: &str) -> Self {
+            Self {
+                body: body.to_owned(),
+                calls: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+
+        fn urls(&self) -> Vec<String> {
+            self.calls.lock().expect("calls lock").clone()
+        }
+    }
+
+    impl Transport for Fake {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.calls.lock().expect("calls lock").push(url.to_owned());
+            Ok(TransportResponse {
+                status: 200,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("post is not used by asset filters".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used by asset filters".to_owned())
+        }
+    }
+
+    fn port(fake: Fake) -> HttpAssetsPort<Fake> {
+        HttpAssetsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            fake,
+        )
+    }
+
+    fn row(id: &str, name: &str, category: &str, state: &str) -> String {
+        format!(
+            "{{\"id\":\"{id}\",\"code\":\"{id}\",\"name\":\"{name}\",\"category\":\"{category}\",\"currency\":\"THB\",\"cost_minor\":100,\"condition\":\"good\",\"lifecycle_status\":\"{state}\",\"placement\":\"Bay 1\",\"custodian_name\":\"Nok\"}}"
+        )
+    }
+
+    fn page_body(rows: &[String]) -> String {
+        format!(
+            "{{\"data\":{{\"items\":[{}],\"canCreate\":false}},\"context\":{{}}}}",
+            rows.join(",")
+        )
+    }
+
+    fn asset(id: &str, name: &str, category: &str, state: &str) -> Asset {
+        Asset {
+            id: id.to_owned(),
+            code: id.to_owned(),
+            name: name.to_owned(),
+            category: category.to_owned(),
+            cost_minor: 100,
+            currency: "THB".to_owned(),
+            condition: "good".to_owned(),
+            state: state.to_owned(),
+            placement: "Bay 1".to_owned(),
+            custodian: "Nok".to_owned(),
+        }
+    }
+
+    #[test]
+    fn asset_query_suffix_validates_and_stays_bare() {
+        let query = AssetQuery {
+            term: "  pump & valve=1  ".to_owned(),
+            category: "machinery".to_owned(),
+            status: "in_service".to_owned(),
+        };
+        assert_eq!(query.suffix().expect("suffix"), "/assets");
+        assert_eq!(
+            AssetQuery::default().suffix().expect("bare suffix"),
+            "/assets"
+        );
+        let blanks = AssetQuery {
+            term: "   ".to_owned(),
+            category: String::new(),
+            status: String::new(),
+        };
+        assert_eq!(blanks.suffix().expect("blank suffix"), "/assets");
+    }
+
+    #[test]
+    fn asset_query_suffix_rejects_overlong_part() {
+        let query = AssetQuery {
+            term: "x".repeat(201),
+            ..AssetQuery::default()
+        };
+        let err = query.suffix().expect_err("overlong term must fail");
+        assert!(matches!(err, AssetsError::Invalid(_)));
+        let query = AssetQuery {
+            category: "x".repeat(201),
+            ..AssetQuery::default()
+        };
+        let err = query.suffix().expect_err("overlong category must fail");
+        assert!(matches!(err, AssetsError::Invalid(_)));
+        let query = AssetQuery {
+            status: "x".repeat(201),
+            ..AssetQuery::default()
+        };
+        let err = query.suffix().expect_err("overlong status must fail");
+        assert!(matches!(err, AssetsError::Invalid(_)));
+        let exact = AssetQuery {
+            term: "x".repeat(200),
+            ..AssetQuery::default()
+        };
+        assert_eq!(exact.suffix().expect("exact suffix"), "/assets");
+    }
+
+    #[test]
+    fn http_list_assets_filtered_requests_bare_and_filters_rows() {
+        let body = page_body(&[
+            row("ast1", "Pump", "machinery", "in_service"),
+            row("ast2", "Chair", "office", "in_service"),
+            row("ast3", "Valve pump", "machinery", "retired"),
+        ]);
+        let fake = Fake::new(&body);
+        let query = AssetQuery {
+            term: "pump".to_owned(),
+            category: "machinery".to_owned(),
+            status: "in_service".to_owned(),
+        };
+        let page = run(port(fake.clone()).list_assets_filtered(&query)).expect("filtered page");
+        assert_eq!(
+            fake.urls(),
+            vec!["http://127.0.0.1:4100/api/v1/holdings/acme/assets".to_owned()]
+        );
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<&str>>(),
+            vec!["ast1"]
+        );
+    }
+
+    #[test]
+    fn http_list_assets_filtered_returns_empty_when_nothing_matches() {
+        let body = page_body(&[row("ast1", "Pump", "machinery", "in_service")]);
+        let fake = Fake::new(&body);
+        let query = AssetQuery {
+            term: "zzz".to_owned(),
+            ..AssetQuery::default()
+        };
+        let page = run(port(fake.clone()).list_assets_filtered(&query)).expect("filtered page");
+        assert!(page.items.is_empty());
+        assert_eq!(
+            fake.urls(),
+            vec!["http://127.0.0.1:4100/api/v1/holdings/acme/assets".to_owned()]
+        );
+    }
+
+    #[test]
+    fn http_list_assets_filtered_rejects_overlong_without_request() {
+        let fake = Fake::new(&page_body(&[]));
+        let query = AssetQuery {
+            term: "x".repeat(201),
+            ..AssetQuery::default()
+        };
+        let err = run(port(fake.clone()).list_assets_filtered(&query))
+            .expect_err("overlong term must fail");
+        assert!(matches!(err, AssetsError::Invalid(_)));
+        assert!(fake.urls().is_empty());
+    }
+
+    #[test]
+    fn asset_matches_query_searches_fields_and_requires_exact_category_status() {
+        let item = asset("ast1", "Water Pump", "machinery", "in_service");
+        let by_term = AssetQuery {
+            term: "PUMP".to_owned(),
+            ..AssetQuery::default()
+        };
+        assert!(asset_matches_query(&item, &by_term));
+        let wrong_category = AssetQuery {
+            category: "office".to_owned(),
+            ..AssetQuery::default()
+        };
+        assert!(!asset_matches_query(&item, &wrong_category));
+        let wrong_status = AssetQuery {
+            status: "retired".to_owned(),
+            ..AssetQuery::default()
+        };
+        assert!(!asset_matches_query(&item, &wrong_status));
+        assert!(asset_matches_query(&item, &AssetQuery::default()));
+        let long = AssetQuery {
+            term: "x".repeat(201),
+            ..AssetQuery::default()
+        };
+        assert!(!asset_matches_query(&item, &long));
+        let padded = AssetQuery {
+            category: "  machinery  ".to_owned(),
+            status: "  in_service  ".to_owned(),
+            ..AssetQuery::default()
+        };
+        assert!(asset_matches_query(&item, &padded));
+    }
+
+    struct Stub {
+        items: Vec<Asset>,
+    }
+
+    impl AssetsPort for Stub {
+        fn list_assets<'a>(&'a self) -> Fut<'a, AssetPage> {
+            Box::pin(async move {
+                Ok(AssetPage {
+                    items: self.items.clone(),
+                })
+            })
+        }
+
+        fn get_asset<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Asset>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_work<'a>(&'a self) -> Fut<'a, WorkPage> {
+            Box::pin(async move { Ok(WorkPage { items: Vec::new() }) })
+        }
+
+        fn get_work<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Work>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    #[test]
+    fn default_filtered_list_reaches_matches_past_first_page() {
+        let items = (0..30)
+            .map(|index| {
+                let name = if index == 29 { "Pump" } else { "Desk" };
+                asset(&format!("ast{index}"), name, "office", "registered")
+            })
+            .collect::<Vec<Asset>>();
+        let page = run(Stub { items }.list_assets_filtered(&AssetQuery {
+            term: "pump".to_owned(),
+            ..AssetQuery::default()
+        }))
+        .expect("filtered page");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "ast29");
+        let first = page_items(&page.items, 0);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].id, "ast29");
     }
 }

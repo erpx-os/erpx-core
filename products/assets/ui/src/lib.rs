@@ -2,7 +2,8 @@ pub mod port;
 pub mod screens;
 
 pub use port::{
-    ASSET_DOCS, AccountOption, Asset, AssetDetailView, AssetEvent, AssetPage, AssetWorkspaceView,
+    ASSET_DOCS, AccountOption, Asset, AssetDetailView, AssetEvent, AssetPage, AssetQuery,
+    AssetWorkspaceView,
     AssetsError, AssetsPort, BytesTransport, ChartOption, CompleteRequest, ConditionOutcome,
     ConsumptionJournal,
     ConditionRequest, Consumption, CreateOutcome, CreatePlanRequest, CreateRequest,
@@ -23,7 +24,7 @@ pub use port::{
     RetireRequest, RevisePlanRequest, ScheduleRequest, SpareLotOption, SpareStockOption, Work,
     WORK_DOCS, WorkAssetOption, WorkChangeRequest, WorkDetail, WorkDetailView, WorkEvent,
     WorkOutcome,
-    WorkJournalView, WorkPage, WorkWorkspaceView, page_items,
+    WorkJournalView, WorkPage, WorkWorkspaceView, asset_matches_query, page_items,
 };
 pub use screens::{
     AssetList, AssetRecord, AssetsHome, AssetsStandalone, Custody,

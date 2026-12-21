@@ -6351,4 +6351,177 @@ mod tests {
             Err(ManufacturingError::Invalid(_))
         ));
     }
+
+    struct Routed {
+        posting: Option<(u16, String)>,
+        prereq: Option<(u16, String)>,
+        calls: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Routed {
+        fn get_calls(&self) -> Vec<String> {
+            self.calls.lock().expect("calls").clone()
+        }
+    }
+
+    impl Transport for Routed {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.calls.lock().expect("calls").push(url.to_owned());
+            let reply = if url.ends_with("/prerequisites") {
+                &self.prereq
+            } else {
+                &self.posting
+            };
+            match reply {
+                Some((status, body)) => Ok(TransportResponse {
+                    status: *status,
+                    body: body.clone(),
+                }),
+                None => Err("connection refused".to_owned()),
+            }
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("unexpected post".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("unexpected patch".to_owned())
+        }
+    }
+
+    fn routed_port(
+        posting: Option<(u16, String)>,
+        prereq: Option<(u16, String)>,
+    ) -> HttpManufacturingPort<Routed> {
+        HttpManufacturingPort::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            Routed {
+                posting,
+                prereq,
+                calls: std::sync::Mutex::new(Vec::new()),
+            },
+        )
+    }
+
+    fn prereq_ready_body() -> String {
+        format!(
+            r#"{{"data":{{"companyId":"co1","available":true,"configured":false,"functionalCurrency":"THB","contextKey":"{}","unavailableReason":null,"unsupportedExistingMapping":false,"canCreateChart":true,"canCreateAccount":false,"canCreatePeriod":false,"canConfirmRate":false,"charts":[{{"id":"chart1","name":"Main THB chart","baseCurrency":"THB"}}],"accounts":[],"periods":[],"rates":[]}}}}"#,
+            "a".repeat(64)
+        )
+    }
+
+    fn prereq_purchase_body() -> String {
+        r#"{"data":{"companyId":"co1","available":false,"configured":null,"functionalCurrency":"THB","contextKey":null,"unavailableReason":"purchase-required","unsupportedExistingMapping":false,"canCreateChart":false,"canCreateAccount":false,"canCreatePeriod":false,"canConfirmRate":false,"charts":[],"accounts":[],"periods":[],"rates":[]}}"#
+            .to_owned()
+    }
+
+    #[test]
+    fn posting_view_404_and_503_surface_without_prereq_call() {
+        let ready = routed_port(
+            Some((404, "missing".to_owned())),
+            Some((200, prereq_ready_body())),
+        );
+        assert_eq!(
+            run(ready.posting_view()).expect_err("404 posting view"),
+            ManufacturingError::NotFound
+        );
+        let calls = ready.transport.get_calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].ends_with("/production/posting-setup"));
+        let purchase = routed_port(
+            Some((503, "down".to_owned())),
+            Some((200, prereq_purchase_body())),
+        );
+        assert!(matches!(
+            run(purchase.posting_view()).expect_err("503 posting view"),
+            ManufacturingError::Unavailable(_)
+        ));
+        assert_eq!(purchase.transport.get_calls().len(), 1);
+    }
+
+    #[test]
+    fn posting_view_prereq_denied_does_not_mask_posting_error() {
+        let denied = routed_port(
+            Some((404, "missing".to_owned())),
+            Some((403, "no".to_owned())),
+        );
+        assert_eq!(
+            run(denied.posting_view()).expect_err("404 posting view"),
+            ManufacturingError::NotFound
+        );
+        assert_eq!(denied.transport.get_calls().len(), 1);
+        let stale = routed_port(Some((503, "down".to_owned())), Some((401, "no".to_owned())));
+        assert!(matches!(
+            run(stale.posting_view()).expect_err("503 posting view"),
+            ManufacturingError::Unavailable(_)
+        ));
+        assert_eq!(stale.transport.get_calls().len(), 1);
+    }
+
+    #[test]
+    fn posting_view_auth_conflict_and_malformed_surface_without_prereq_call() {
+        let denied = routed_port(
+            Some((403, "no".to_owned())),
+            Some((200, prereq_ready_body())),
+        );
+        assert_eq!(
+            run(denied.posting_view()).expect_err("403 posting view"),
+            ManufacturingError::Forbidden
+        );
+        assert_eq!(denied.transport.get_calls().len(), 1);
+        let stale = routed_port(
+            Some((401, "no".to_owned())),
+            Some((200, prereq_ready_body())),
+        );
+        assert_eq!(
+            run(stale.posting_view()).expect_err("401 posting view"),
+            ManufacturingError::Unauthorized
+        );
+        assert_eq!(stale.transport.get_calls().len(), 1);
+        let bad = routed_port(
+            Some((200, "{}".to_owned())),
+            Some((200, prereq_ready_body())),
+        );
+        assert!(matches!(
+            run(bad.posting_view()).expect_err("malformed posting view"),
+            ManufacturingError::Unavailable(_)
+        ));
+        assert_eq!(bad.transport.get_calls().len(), 1);
+        let changed = routed_port(
+            Some((409, "changed".to_owned())),
+            Some((200, prereq_ready_body())),
+        );
+        assert!(matches!(
+            run(changed.posting_view()).expect_err("409 posting view"),
+            ManufacturingError::Conflict(_)
+        ));
+        assert_eq!(changed.transport.get_calls().len(), 1);
+    }
+
+    #[test]
+    fn posting_view_down_surfaces_unavailable_with_single_call() {
+        let down = routed_port(None, None);
+        assert_eq!(
+            run(down.posting_view()).expect_err("down posting view"),
+            ManufacturingError::Unavailable("connection refused".to_owned())
+        );
+        assert_eq!(down.transport.get_calls().len(), 1);
+    }
 }

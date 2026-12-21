@@ -385,22 +385,14 @@ pub fn custody_assets<'a>(page: &'a AssetPage, filter: Custody) -> Vec<&'a Asset
 }
 
 pub fn asset_matches(asset: &Asset, term: &str, category: &str, status: &str) -> bool {
-    let want = term.trim().to_lowercase();
-    let found = want.is_empty()
-        || [
-            asset.code.as_str(),
-            asset.name.as_str(),
-            asset.category.as_str(),
-            asset.state.as_str(),
-            asset.condition.as_str(),
-            asset.placement.as_str(),
-            asset.custodian.as_str(),
-        ]
-        .iter()
-        .any(|text| text.to_lowercase().contains(&want));
-    found
-        && (category.trim().is_empty() || asset.category.trim() == category.trim())
-        && (status.trim().is_empty() || asset.state.trim() == status.trim())
+    crate::port::asset_matches_query(
+        asset,
+        &crate::port::AssetQuery {
+            term: term.to_owned(),
+            category: category.to_owned(),
+            status: status.to_owned(),
+        },
+    )
 }
 
 pub fn register_assets<'a>(
@@ -10962,6 +10954,31 @@ mod register_filter_tests {
             vec!["1", "2"]
         );
         assert!(asset_page_rows_filtered(&page(), Custody::All, "zzz", "", "", 25).is_empty());
+    }
+
+    #[test]
+    fn filtered_empty_keeps_register_facets() {
+        let source = page();
+        assert!(register_assets(&source, Custody::All, "zzz", "", "").is_empty());
+        assert_eq!(source.items.len(), 5);
+        assert_eq!(register_categories(&source), vec!["pump", "motor"]);
+        assert_eq!(
+            register_statuses(&source),
+            vec!["in_service", "registered", "retired"]
+        );
+        assert_eq!(custody_counts(&source), (3, 2));
+        assert!(register_assets(&source, Custody::Named, "", "pump", "retired").is_empty());
+        assert_eq!(register_categories(&source), vec!["pump", "motor"]);
+    }
+
+    #[test]
+    fn overlong_term_filters_locally_without_failing() {
+        let source = page();
+        let long = "x".repeat(201);
+        assert!(!asset_matches(&source.items[0], &long, "", ""));
+        assert!(register_assets(&source, Custody::All, &long, "", "").is_empty());
+        assert_eq!(register_categories(&source), vec!["pump", "motor"]);
+        assert_eq!(source.items.len(), 5);
     }
 }
 
