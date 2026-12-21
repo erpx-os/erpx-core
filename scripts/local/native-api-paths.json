@@ -749,6 +749,10 @@
     },
     {
       "method": "GET",
+      "path": "page"
+    },
+    {
+      "method": "GET",
       "path": "page-layouts/{pageKey}"
     },
     {
