@@ -1,8 +1,8 @@
 use erpx_agent_server::public::supplementary_menu::{
-    MENU_PUBLISHED_MAX_BATCHES, MENU_PUBLISHED_PAGE_SIZE, MENU_PUBLISHED_RAW_BATCH, MenuDefinitionState,
-    MenuPublishGate, MenuPublishedSummary, PermissionImpact, PgSupplementaryMenu,
-    SupplementaryMenuError, SupplementaryMenuPorts, ValidatedMenuSubmission,
-    VisibleMenuSubmission, encode_menu_cursor, parse_menu_definition,
+    ApprovedFields, MENU_PUBLISHED_MAX_BATCHES, MENU_PUBLISHED_PAGE_SIZE, MENU_PUBLISHED_RAW_BATCH,
+    MenuDefinitionState, MenuPublishGate, MenuPublishedSummary, PermissionImpact, PgSupplementaryMenu,
+    SupplementaryMenuError, SupplementaryMenuPorts, ValidatedMenuSubmission, VisibleMenuSubmission,
+    encode_menu_cursor, parse_menu_definition,
 };
 use erpx_agent_server::public::supplementary_menu_http::{
     MenuPermissionImpactHttpInput, MenuPublishContext, MenuPublishedListPage, MenuReadContext,
@@ -101,22 +101,7 @@ pub(crate) const MAX_APPROVED_FIELDS: usize = 100;
 pub(crate) type ApprovedByScope = BTreeMap<(String, String), BTreeSet<String>>;
 
 pub(crate) fn valid_extension_field(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 80
-        && value
-            .bytes()
-            .next()
-            .is_some_and(|byte| byte.is_ascii_lowercase())
-        && !matches!(value.chars().next_back(), Some('.' | '_' | '-'))
-        && !value.contains("..")
-        && value.bytes().all(|byte| {
-            byte.is_ascii_lowercase()
-                || byte.is_ascii_digit()
-                || byte == b'_'
-                || byte == b'.'
-                || byte == b'-'
-        })
-        && value.split(['.', '_', '-']).next() != Some("core")
+    ApprovedFields::new(std::iter::once(value.to_owned())).contains(value)
 }
 
 pub(crate) fn sanitize(scoped: ApprovedByScope) -> ApprovedByScope {
@@ -126,12 +111,8 @@ pub(crate) fn sanitize(scoped: ApprovedByScope) -> ApprovedByScope {
             if slug.is_empty() || company.is_empty() {
                 return None;
             }
-            let fields: BTreeSet<String> = fields
-                .into_iter()
-                .filter(|field| valid_extension_field(field))
-                .collect();
-            (fields.len() <= MAX_APPROVED_FIELDS && !fields.is_empty())
-                .then_some(((slug, company), fields))
+            let fields = ApprovedFields::new(fields).fields().clone();
+            (!fields.is_empty()).then_some(((slug, company), fields))
         })
         .collect()
 }
@@ -1089,9 +1070,10 @@ pub fn supplementary_menu_router(
 #[cfg(test)]
 mod submission_context_tests {
     use super::{
-        MenuPublishContext, SupplementaryMenuBackend, authorized_fields, collect_published_page,
-        parse_permissions, parse_roles, pending_hidden, permitted_fields, placements, read_context,
-        redact_published, require_approved, run_permission_impact, visible_grants,
+        ApprovedFields, MenuPublishContext, SupplementaryMenuBackend, authorized_fields,
+        collect_published_page, parse_permissions, parse_roles, pending_hidden, permitted_fields,
+        placements, read_context, redact_published, require_approved, run_permission_impact,
+        sanitize, valid_extension_field, visible_grants,
     };
     use erpx_agent_server::public::supplementary_menu_http::MenuPermissionImpactHttpInput;
     use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, HeaderValue};
@@ -1281,6 +1263,139 @@ mod submission_context_tests {
         );
         let context = backend.context(&headers, "acme").unwrap();
         assert_eq!(context.approved_extension_fields.len(), 100);
+    }
+
+    #[test]
+    fn valid_extension_field_matches_shared_registry() {
+        let cases: Vec<(String, bool)> = vec![
+            ("shift.note".to_owned(), true),
+            ("a".to_owned(), true),
+            ("a1.b_c-d".to_owned(), true),
+            ("score.note".to_owned(), true),
+            ("shift.core_note".to_owned(), true),
+            ("shift.notecore".to_owned(), true),
+            ("core".to_owned(), false),
+            ("core.note".to_owned(), false),
+            ("core_shift.note".to_owned(), false),
+            ("core-shift.note".to_owned(), false),
+            ("core_note".to_owned(), false),
+            ("shift.core".to_owned(), false),
+            ("shift.core.note".to_owned(), false),
+            ("a.core.b".to_owned(), false),
+            ("".to_owned(), false),
+            ("Shift.note".to_owned(), false),
+            ("shift.Note".to_owned(), false),
+            ("shift..note".to_owned(), false),
+            ("shift.note-".to_owned(), false),
+            ("shift.note.".to_owned(), false),
+            ("shift.note_".to_owned(), false),
+            ("1shift.note".to_owned(), false),
+            ("_shift.note".to_owned(), false),
+            ("-shift.note".to_owned(), false),
+            (".shift.note".to_owned(), false),
+            ("shift note".to_owned(), false),
+            ("shift.note!".to_owned(), false),
+            (format!("a{}", "b".repeat(79)), true),
+            (format!("a{}", "b".repeat(80)), false),
+        ];
+        for (value, expected) in &cases {
+            assert_eq!(valid_extension_field(value), *expected, "{value}");
+            assert_eq!(
+                ApprovedFields::new(std::iter::once(value.clone())).contains(value),
+                *expected,
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitize_strips_core_paths_and_keeps_owner_scope() {
+        use std::collections::BTreeMap;
+        let scoped = BTreeMap::from([
+            (
+                ("acme".to_owned(), "co-1".to_owned()),
+                set(&[
+                    "shift.note",
+                    "shift.core.note",
+                    "a.core.b",
+                    "core_shift.note",
+                    "Bad Field",
+                    "shift..note",
+                ]),
+            ),
+            (
+                ("acme".to_owned(), "co-2".to_owned()),
+                set(&["core.note"]),
+            ),
+            (
+                ("northstar".to_owned(), "co-1".to_owned()),
+                set(&["shift.note"]),
+            ),
+            (("".to_owned(), "co-1".to_owned()), set(&["shift.note"])),
+            (("acme".to_owned(), "".to_owned()), set(&["shift.note"])),
+        ]);
+        assert_eq!(
+            sanitize(scoped),
+            BTreeMap::from([
+                (
+                    ("acme".to_owned(), "co-1".to_owned()),
+                    set(&["shift.note"])
+                ),
+                (
+                    ("northstar".to_owned(), "co-1".to_owned()),
+                    set(&["shift.note"])
+                ),
+            ])
+        );
+    }
+
+    #[test]
+    fn sanitize_filters_before_applying_field_cap() {
+        use std::collections::BTreeMap;
+        let mut fields: BTreeSet<String> = (0..100)
+            .map(|index| format!("shift.f{index:03}"))
+            .collect();
+        fields.insert("Bad Field".to_owned());
+        let sanitized = sanitize(BTreeMap::from([(
+            ("acme".to_owned(), "co-1".to_owned()),
+            fields,
+        )]));
+        assert_eq!(
+            sanitized[&("acme".to_owned(), "co-1".to_owned())].len(),
+            100
+        );
+        let oversize: BTreeSet<String> = (0..101)
+            .map(|index| format!("shift.f{index:03}"))
+            .collect();
+        assert!(sanitize(BTreeMap::from([(
+            ("acme".to_owned(), "co-1".to_owned()),
+            oversize
+        )]))
+        .is_empty());
+    }
+
+    #[test]
+    fn backend_context_uses_shared_sanitized_registry() {
+        use std::collections::BTreeMap;
+        let scoped = BTreeMap::from([(
+            ("acme".to_owned(), "co-1".to_owned()),
+            set(&["shift.note", "shift.core.note", "core.note"]),
+        )]);
+        let shared = sanitize(scoped.clone());
+        let backend = SupplementaryMenuBackend::new([], scoped);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_static("co-1"),
+        );
+        let context = backend.context(&headers, "acme").unwrap();
+        assert_eq!(context.approved_extension_fields, set(&["shift.note"]));
+        assert_eq!(
+            context.approved_extension_fields,
+            shared[&("acme".to_owned(), "co-1".to_owned())]
+        );
+        let submission = backend.submission_context(&headers, "acme").unwrap();
+        assert_eq!(submission.approved_extension_fields, set(&["shift.note"]));
     }
 
     #[test]

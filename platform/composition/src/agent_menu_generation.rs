@@ -1,7 +1,7 @@
 use crate::agent_ai_transport::AiTransport;
 use crate::agent_supplementary_menu::{
     ApprovedByScope, CONTEXT_COMPANY, CONTEXT_ROLES, CONTEXT_USER, MENU_MONEY_READ_PERMISSION,
-    MENU_PUBLISH_PERMISSION, approved_for, parse_roles, permission_set, single_header,
+    MENU_PUBLISH_PERMISSION, approved_for, parse_roles, permission_set, sanitize, single_header,
 };
 use erpx_agent_server::public::credential::CredentialKeys;
 use erpx_agent_server::public::guided_intake_ports::{AiProviderEnv, GuidedIntakeError};
@@ -14,9 +14,9 @@ use erpx_agent_server::public::menu_generation_http::{
     menu_generation_http_router,
 };
 use erpx_agent_server::public::supplementary_menu::{
-    ApprovedFields, FieldAccess, MenuDefinition, MenuDraftRecord, MenuFieldKind,
-    MenuGenerationRecord, MenuPublishGate, PgSupplementaryMenu, SupplementaryMenuError,
-    SupplementaryMenuPorts, parse_menu_definition,
+    FieldAccess, MenuDefinition, MenuDraftRecord, MenuFieldKind, MenuGenerationRecord,
+    MenuPublishGate, PgSupplementaryMenu, SupplementaryMenuError, SupplementaryMenuPorts,
+    parse_menu_definition,
 };
 use erpx_agent_server::public::transport::{AiEndpoint, AiMessage, generate_provider_json};
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, Router};
@@ -293,19 +293,6 @@ async fn holding_id(pool: &DatabasePool) -> Result<String, BusinessError> {
     })
 }
 
-fn sanitize(scoped: ApprovedByScope) -> ApprovedByScope {
-    scoped
-        .into_iter()
-        .filter_map(|((slug, company), fields)| {
-            if slug.is_empty() || company.is_empty() {
-                return None;
-            }
-            let fields = ApprovedFields::new(fields).fields().clone();
-            (!fields.is_empty()).then_some(((slug, company), fields))
-        })
-        .collect()
-}
-
 pub struct MenuGenerationHttpBackendImpl {
     holdings: BTreeMap<String, DatabasePool>,
     env: AiProviderEnv,
@@ -402,7 +389,11 @@ pub fn supplementary_menu_generation_router(
 
 #[cfg(test)]
 mod tests {
-    use super::{generation_field_access, generation_money_read, sanitize, verified_generation_scope};
+    use super::{
+        MenuGenerationHttpBackendImpl, generation_field_access, generation_money_read,
+        verified_generation_scope,
+    };
+    use crate::agent_supplementary_menu::sanitize;
     use erpx_agent_server::public::supplementary_menu::{ApprovedFields, project_schema};
     use serde_json::{Value, json};
     use std::collections::{BTreeMap, BTreeSet};
@@ -621,6 +612,53 @@ mod tests {
         assert_eq!(
             sanitized[&("acme".to_owned(), "co-1".to_owned())],
             set(&["shift.note"])
+        );
+    }
+
+    #[test]
+    fn field_access_fails_closed_for_core_extension_even_if_approved() {
+        for core_field in ["shift.core.note", "core_shift.note", "shift.core", "a.core.b"] {
+            let mut core_source = source();
+            core_source["fields"][0]["extensionField"] = json!(core_field);
+            let mut core_approved = approved();
+            core_approved.insert(core_field.to_owned());
+            assert!(
+                generation_field_access(
+                    &core_source,
+                    &core_approved,
+                    "co-1",
+                    &set(&["managers"]),
+                    true
+                )
+                .is_empty(),
+                "{core_field}"
+            );
+        }
+    }
+
+    #[test]
+    fn generation_backend_uses_shared_sanitized_registry() {
+        use erpx_agent_server::public::guided_intake_ports::AiProviderEnv;
+        let oversize: BTreeSet<String> =
+            (0..101).map(|index| format!("shift.f{index:03}")).collect();
+        let scoped = BTreeMap::from([
+            (
+                ("acme".to_owned(), "co-1".to_owned()),
+                set(&["shift.note", "shift.core.note", "Bad Field"]),
+            ),
+            (("acme".to_owned(), "co-9".to_owned()), oversize),
+            (("".to_owned(), "co-1".to_owned()), set(&["shift.note"])),
+        ]);
+        let backend = MenuGenerationHttpBackendImpl::new(
+            [],
+            AiProviderEnv::default(),
+            None,
+            scoped.clone(),
+        );
+        assert_eq!(backend.approved_extension_fields, sanitize(scoped));
+        assert_eq!(
+            backend.approved_extension_fields,
+            BTreeMap::from([(("acme".to_owned(), "co-1".to_owned()), set(&["shift.note"]))])
         );
     }
 }
