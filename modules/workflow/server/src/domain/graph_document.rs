@@ -387,6 +387,20 @@ fn check_loop_config(node_id: &str, config: &Value) -> Result<(), BusinessError>
     Ok(())
 }
 
+fn check_split_config<'a>(node_id: &str, config: &'a Value) -> Result<&'a str, BusinessError> {
+    check_object_config(config)?;
+    let fields = config.as_object().ok_or_else(invalid)?;
+    if fields.len() != 1 {
+        return Err(invalid());
+    }
+    let join = fields.get("join").ok_or_else(invalid)?;
+    let join = join.as_str().ok_or_else(invalid)?;
+    if !valid_id(join) || join == node_id {
+        return Err(invalid());
+    }
+    Ok(join)
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NodeKind {
@@ -396,6 +410,8 @@ pub enum NodeKind {
     Approval,
     Condition,
     Loop,
+    Split,
+    Join,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -455,6 +471,104 @@ fn reachable<'a>(
     seen
 }
 
+fn check_parallel<'a>(
+    nodes: &HashMap<&'a str, &'a GraphNode>,
+    edges: &[GraphEdge],
+    next_out: &HashMap<&'a str, Vec<&'a str>>,
+    split_join: &HashMap<&'a str, &'a str>,
+    join_split: &HashMap<&'a str, &'a str>,
+) -> Result<(), BusinessError> {
+    let mut owner: HashMap<&str, (&str, &str)> = HashMap::new();
+    for (split, join) in split_join.iter() {
+        let split = *split;
+        let join = *join;
+        let heads = next_out.get(split).ok_or_else(invalid)?;
+        if heads.len() < 2 {
+            return Err(invalid());
+        }
+        let mut distinct: HashSet<&str> = HashSet::new();
+        for head in heads {
+            if !distinct.insert(*head) {
+                return Err(invalid());
+            }
+        }
+        for &head in heads {
+            if head == join {
+                continue;
+            }
+            let mut visited: HashSet<&str> = HashSet::new();
+            let mut queue: VecDeque<&str> = VecDeque::new();
+            visited.insert(head);
+            queue.push_back(head);
+            let mut converged = false;
+            while let Some(current) = queue.pop_front() {
+                if current == join {
+                    converged = true;
+                    continue;
+                }
+                let node = nodes.get(current).ok_or_else(invalid)?;
+                match node.kind {
+                    NodeKind::Task | NodeKind::Approval | NodeKind::Condition => {}
+                    _ => return Err(invalid()),
+                }
+                if let Some(next) = next_out.get(current) {
+                    for &target in next {
+                        if visited.insert(target) {
+                            queue.push_back(target);
+                        }
+                    }
+                }
+            }
+            if !converged {
+                return Err(invalid());
+            }
+            for &member in visited.iter() {
+                if member == join {
+                    continue;
+                }
+                if owner.insert(member, (split, head)).is_some() {
+                    return Err(invalid());
+                }
+            }
+        }
+    }
+    for edge in edges {
+        let from_owner = owner.get(edge.from.as_str()).copied();
+        let to_owner = owner.get(edge.to.as_str()).copied();
+        match edge.kind {
+            EdgeKind::Next => {
+                if let Some((split, head)) = to_owner {
+                    let allowed = from_owner == Some((split, head))
+                        || (edge.from.as_str() == split && edge.to.as_str() == head);
+                    if !allowed {
+                        return Err(invalid());
+                    }
+                }
+                if let Some((split, head)) = from_owner {
+                    let join = split_join.get(split).ok_or_else(invalid)?;
+                    if edge.to.as_str() != *join && to_owner != Some((split, head)) {
+                        return Err(invalid());
+                    }
+                }
+                if nodes.get(edge.to.as_str()).map(|node| node.kind) == Some(NodeKind::Join) {
+                    let split = join_split.get(edge.to.as_str()).ok_or_else(invalid)?;
+                    let allowed = edge.from.as_str() == *split
+                        || from_owner.map(|(owner_split, _)| owner_split) == Some(*split);
+                    if !allowed {
+                        return Err(invalid());
+                    }
+                }
+            }
+            EdgeKind::Back => {
+                if from_owner.is_some() || to_owner.is_some() {
+                    return Err(invalid());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 impl GraphDocument {
     pub fn new(nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> Result<Self, BusinessError> {
         let document = Self {
@@ -502,6 +616,14 @@ impl GraphDocument {
         entry
     }
 
+    pub fn join_target(&self, split_id: &str) -> Option<&str> {
+        let node = self.node(split_id)?;
+        if node.kind != NodeKind::Split {
+            return None;
+        }
+        node.config.as_ref()?.get("join")?.as_str()
+    }
+
     pub fn validate(&self) -> Result<(), BusinessError> {
         if self.schema_version != SCHEMA_VERSION {
             return Err(unsupported());
@@ -513,6 +635,8 @@ impl GraphDocument {
         let mut by_id: HashMap<&str, &GraphNode> = HashMap::new();
         let mut starts = 0usize;
         let mut ends: Vec<&str> = Vec::new();
+        let mut split_join: HashMap<&str, &str> = HashMap::new();
+        let mut join_split: HashMap<&str, &str> = HashMap::new();
         for node in &self.nodes {
             if !valid_id(&node.id) || !ids.insert(node.id.as_str()) {
                 return Err(invalid());
@@ -548,11 +672,34 @@ impl GraphDocument {
                         check_object_config(config)?;
                     }
                 }
+                NodeKind::Split => {
+                    let config = node.config.as_ref().ok_or_else(invalid)?;
+                    let join = check_split_config(&node.id, config)?;
+                    split_join.insert(node.id.as_str(), join);
+                }
+                NodeKind::Join => {
+                    if node.config.is_some() {
+                        return Err(invalid());
+                    }
+                }
             }
             by_id.insert(node.id.as_str(), node);
         }
         if starts != 1 || ends.is_empty() {
             return Err(invalid());
+        }
+        for (split, join) in split_join.iter() {
+            if by_id.get(*join).map(|node| node.kind) != Some(NodeKind::Join) {
+                return Err(invalid());
+            }
+            if join_split.insert(*join, *split).is_some() {
+                return Err(invalid());
+            }
+        }
+        for node in &self.nodes {
+            if node.kind == NodeKind::Join && !join_split.contains_key(node.id.as_str()) {
+                return Err(invalid());
+            }
         }
         let start = self
             .nodes
@@ -636,6 +783,10 @@ impl GraphDocument {
                 NodeKind::Loop => {
                     in_next[id] == 1 && in_back[id] == 1 && out_next[id] == 1 && out_back[id] == 0
                 }
+                NodeKind::Split => out_next[id] >= 2 && out_back[id] == 0,
+                NodeKind::Join => {
+                    in_next[id] >= 2 && in_back[id] == 0 && out_next[id] == 1 && out_back[id] == 0
+                }
             };
             if !valid_ports {
                 return Err(invalid());
@@ -663,6 +814,7 @@ impl GraphDocument {
         if visited != self.nodes.len() {
             return Err(invalid());
         }
+        check_parallel(&by_id, &self.edges, &next_out, &split_join, &join_split)?;
         Ok(())
     }
 }
@@ -990,6 +1142,119 @@ mod tests {
         }
     }
 
+    fn split_node(id: &str, join: &str) -> GraphNode {
+        let mut split = node(id, NodeKind::Split);
+        split.config = Some(json!({ "join": join }));
+        split
+    }
+
+    fn parallel() -> GraphDocument {
+        doc(
+            vec![
+                node("s", NodeKind::Start),
+                split_node("p", "j"),
+                node("a", NodeKind::Task),
+                node("a2", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "p"),
+                edge("e2", "p", "a"),
+                edge("e3", "p", "b"),
+                edge("e4", "a", "a2"),
+                edge("e5", "a2", "j"),
+                edge("e6", "b", "j"),
+                edge("e7", "j", "e"),
+            ],
+        )
+    }
+
+    #[test]
+    fn accepts_parallel_split_join() {
+        let document = parallel();
+        assert!(document.validate().is_ok());
+        let encoded = document.encode().unwrap();
+        assert!(encoded.contains("\"kind\":\"split\""));
+        assert!(encoded.contains("\"kind\":\"join\""));
+        assert_eq!(GraphDocument::parse(&encoded).unwrap(), document);
+        assert_eq!(document.join_target("p"), Some("j"));
+        assert_eq!(document.join_target("a"), None);
+        assert_eq!(document.join_target("ghost"), None);
+        let mut gate = node("a", NodeKind::Condition);
+        gate.config = Some(json!({ "conditionId": "route-1" }));
+        let branched = doc(
+            vec![
+                node("s", NodeKind::Start),
+                split_node("p", "j"),
+                gate,
+                node("a1", NodeKind::Task),
+                node("a2", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "p"),
+                edge("e2", "p", "a"),
+                edge("e3", "p", "b"),
+                edge("e4", "a", "a1"),
+                edge("e5", "a", "a2"),
+                edge("e6", "a1", "j"),
+                edge("e7", "a2", "j"),
+                edge("e8", "b", "j"),
+                edge("e9", "j", "e"),
+            ],
+        );
+        assert!(branched.validate().is_ok());
+        let sequential = doc(
+            vec![
+                node("s", NodeKind::Start),
+                split_node("p1", "j1"),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("j1", NodeKind::Join),
+                split_node("p2", "j2"),
+                node("c", NodeKind::Task),
+                node("d", NodeKind::Task),
+                node("j2", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "p1"),
+                edge("e2", "p1", "a"),
+                edge("e3", "p1", "b"),
+                edge("e4", "a", "j1"),
+                edge("e5", "b", "j1"),
+                edge("e6", "j1", "p2"),
+                edge("e7", "p2", "c"),
+                edge("e8", "p2", "d"),
+                edge("e9", "c", "j2"),
+                edge("f1", "d", "j2"),
+                edge("f2", "j2", "e"),
+            ],
+        );
+        assert!(sequential.validate().is_ok());
+        let empty_branch = doc(
+            vec![
+                node("s", NodeKind::Start),
+                split_node("p", "j"),
+                node("b", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "p"),
+                edge("e2", "p", "j"),
+                edge("e3", "p", "b"),
+                edge("e4", "b", "j"),
+                edge("e5", "j", "e"),
+            ],
+        );
+        assert!(empty_branch.validate().is_ok());
+    }
+
     #[test]
     fn rejects_invalid_loop_and_start_ports() {
         let mut document = valid();
@@ -1007,6 +1272,101 @@ mod tests {
         let mut document = valid();
         document.edges.push(edge("e9", "t", "e"));
         assert_eq!(code(&document), "GRAPH_DOCUMENT_INVALID");
+    }
+
+    #[test]
+    fn rejects_split_join_configs() {
+        for config in [
+            None,
+            Some(json!({})),
+            Some(json!({ "Join": "j" })),
+            Some(json!({ "JOIN": "j" })),
+            Some(json!({ "join": "j", "extra": 1 })),
+            Some(json!({ "join": 1 })),
+            Some(json!({ "join": "" })),
+            Some(json!({ "join": "has space" })),
+            Some(json!({ "join": "ghost" })),
+            Some(json!({ "join": "a" })),
+            Some(json!({ "join": "p" })),
+            Some(json!({ "join": "e" })),
+            Some(json!({ "join": "j " })),
+            Some(json!({ "join": ["j"] })),
+            Some(json!(["j"])),
+            Some(json!({ "join": "j", "script": "run()" })),
+        ] {
+            let mut document = parallel();
+            document.nodes[1].config = config;
+            assert_eq!(code(&document), "GRAPH_DOCUMENT_INVALID");
+        }
+        for config in [
+            json!({}),
+            json!({ "join": "p" }),
+            json!([]),
+            json!({ "label": "join" }),
+        ] {
+            let mut document = parallel();
+            document.nodes[5].config = Some(config);
+            assert_eq!(code(&document), "GRAPH_DOCUMENT_INVALID");
+        }
+    }
+
+    #[test]
+    fn rejects_unmatched_split_join() {
+        let shared = doc(
+            vec![
+                node("s", NodeKind::Start),
+                split_node("p1", "j"),
+                split_node("p2", "j"),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "p1"),
+                edge("e2", "p1", "a"),
+                edge("e3", "p1", "b"),
+                edge("e4", "a", "j"),
+                edge("e5", "b", "j"),
+                edge("e6", "j", "e"),
+            ],
+        );
+        assert_eq!(code(&shared), "GRAPH_DOCUMENT_INVALID");
+        let mut orphan = parallel();
+        orphan.nodes.push(node("j2", NodeKind::Join));
+        for edge in &mut orphan.edges {
+            if edge.id == "e7" {
+                edge.to = "j2".into();
+            }
+        }
+        orphan.edges.push(edge("e8", "j2", "e"));
+        assert_eq!(code(&orphan), "GRAPH_DOCUMENT_INVALID");
+        let mut gate = node("a", NodeKind::Condition);
+        gate.config = Some(json!({ "conditionId": "route-1" }));
+        let leak = doc(
+            vec![
+                node("s", NodeKind::Start),
+                split_node("p", "j"),
+                gate,
+                node("a1", NodeKind::Task),
+                node("a2", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "p"),
+                edge("e2", "p", "a"),
+                edge("e3", "p", "b"),
+                edge("e4", "a", "a1"),
+                edge("e5", "a", "a2"),
+                edge("e6", "a1", "j"),
+                edge("e7", "a2", "j"),
+                edge("e8", "b", "e"),
+                edge("e9", "j", "e"),
+            ],
+        );
+        assert_eq!(code(&leak), "GRAPH_DOCUMENT_INVALID");
     }
 
     #[test]
@@ -1030,6 +1390,211 @@ mod tests {
         let mut document = valid();
         document.edges[0].config = Some(json!({ "CODE": "x = 1" }));
         assert_eq!(code(&document), "GRAPH_DOCUMENT_INVALID");
+    }
+
+    #[test]
+    fn rejects_cross_branch_and_foreign_edges() {
+        let cross = doc(
+            vec![
+                node("s", NodeKind::Start),
+                split_node("p", "j"),
+                node("a", NodeKind::Task),
+                node("a2", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("c", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "p"),
+                edge("e2", "p", "a"),
+                edge("e3", "p", "b"),
+                edge("e4", "p", "c"),
+                edge("e5", "a", "a2"),
+                edge("e6", "a2", "b"),
+                edge("e7", "b", "j"),
+                edge("e8", "c", "j"),
+                edge("e9", "j", "e"),
+            ],
+        );
+        assert_eq!(code(&cross), "GRAPH_DOCUMENT_INVALID");
+        let mut gate = node("c", NodeKind::Condition);
+        gate.config = Some(json!({ "conditionId": "route-1" }));
+        let foreign_head = doc(
+            vec![
+                node("s", NodeKind::Start),
+                gate.clone(),
+                split_node("p", "j"),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "c"),
+                edge("e2", "c", "p"),
+                edge("e3", "c", "a"),
+                edge("e4", "p", "a"),
+                edge("e5", "p", "b"),
+                edge("e6", "a", "j"),
+                edge("e7", "b", "j"),
+                edge("e8", "j", "e"),
+            ],
+        );
+        assert_eq!(code(&foreign_head), "GRAPH_DOCUMENT_INVALID");
+        let foreign_join = doc(
+            vec![
+                node("s", NodeKind::Start),
+                gate,
+                split_node("p", "j"),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "c"),
+                edge("e2", "c", "p"),
+                edge("e3", "c", "j"),
+                edge("e4", "p", "a"),
+                edge("e5", "p", "b"),
+                edge("e6", "a", "j"),
+                edge("e7", "b", "j"),
+                edge("e8", "j", "e"),
+            ],
+        );
+        assert_eq!(code(&foreign_join), "GRAPH_DOCUMENT_INVALID");
+    }
+
+    #[test]
+    fn rejects_split_join_ports() {
+        let single = doc(
+            vec![
+                node("s", NodeKind::Start),
+                split_node("p", "j"),
+                node("a", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "p"),
+                edge("e2", "p", "a"),
+                edge("e3", "a", "j"),
+                edge("e4", "j", "e"),
+            ],
+        );
+        assert_eq!(code(&single), "GRAPH_DOCUMENT_INVALID");
+        let mut document = parallel();
+        document.edges.push(edge("e9", "p", "a"));
+        assert_eq!(code(&document), "GRAPH_DOCUMENT_INVALID");
+        let mut document = parallel();
+        document.edges.push(edge("e9", "j", "b"));
+        assert_eq!(code(&document), "GRAPH_DOCUMENT_INVALID");
+        let mut document = parallel();
+        document.edges.retain(|edge| edge.id != "e7");
+        assert_eq!(code(&document), "GRAPH_DOCUMENT_INVALID");
+    }
+
+    #[test]
+    fn rejects_unsupported_branch_shapes() {
+        let end_head = doc(
+            vec![
+                node("s", NodeKind::Start),
+                split_node("p", "j"),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "p"),
+                edge("e2", "p", "a"),
+                edge("e3", "p", "b"),
+                edge("e4", "p", "e"),
+                edge("e5", "a", "j"),
+                edge("e6", "b", "j"),
+                edge("e7", "j", "e"),
+            ],
+        );
+        assert_eq!(code(&end_head), "GRAPH_DOCUMENT_INVALID");
+        let nested = doc(
+            vec![
+                node("s", NodeKind::Start),
+                split_node("p1", "j1"),
+                split_node("p2", "j2"),
+                node("b", NodeKind::Task),
+                node("c", NodeKind::Task),
+                node("d", NodeKind::Task),
+                node("j2", NodeKind::Join),
+                node("j1", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "p1"),
+                edge("e2", "p1", "p2"),
+                edge("e3", "p1", "b"),
+                edge("e4", "p2", "c"),
+                edge("e5", "p2", "d"),
+                edge("e6", "c", "j2"),
+                edge("e7", "d", "j2"),
+                edge("e8", "j2", "j1"),
+                edge("e9", "b", "j1"),
+                edge("f1", "j1", "e"),
+            ],
+        );
+        assert_eq!(code(&nested), "GRAPH_DOCUMENT_INVALID");
+        let mut iteration = node("l", NodeKind::Loop);
+        iteration.config = Some(json!({ "maxIterations": 3 }));
+        let mut body = edge("e6", "t", "l");
+        body.kind = EdgeKind::Back;
+        let looped = doc(
+            vec![
+                node("s", NodeKind::Start),
+                split_node("p", "j"),
+                iteration,
+                node("t", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("c", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "p"),
+                edge("e2", "p", "l"),
+                edge("e3", "p", "b"),
+                edge("e4", "p", "c"),
+                edge("e5", "l", "t"),
+                body,
+                edge("e7", "b", "j"),
+                edge("e8", "c", "j"),
+                edge("e9", "j", "e"),
+            ],
+        );
+        assert_eq!(code(&looped), "GRAPH_DOCUMENT_INVALID");
+        let cyclic = doc(
+            vec![
+                node("s", NodeKind::Start),
+                split_node("p", "j"),
+                node("a", NodeKind::Task),
+                node("c", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("d", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "p"),
+                edge("e2", "p", "a"),
+                edge("e3", "p", "b"),
+                edge("e4", "p", "d"),
+                edge("e5", "a", "c"),
+                edge("e6", "c", "a"),
+                edge("e7", "b", "j"),
+                edge("e8", "d", "j"),
+                edge("e9", "j", "e"),
+            ],
+        );
+        assert_eq!(code(&cyclic), "GRAPH_DOCUMENT_INVALID");
     }
 
     #[test]

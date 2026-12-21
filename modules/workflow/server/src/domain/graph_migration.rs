@@ -204,6 +204,59 @@ fn loop_limit(document: &GraphDocument, node_id: &str) -> Option<u32> {
     u32::try_from(limit).ok()
 }
 
+fn split_join<'a>(document: &'a GraphDocument, node_id: &str) -> Option<&'a str> {
+    document
+        .node(node_id)?
+        .config
+        .as_ref()?
+        .get("join")?
+        .as_str()
+}
+
+fn next_targets<'a>(document: &'a GraphDocument, node_id: &str) -> HashSet<&'a str> {
+    document
+        .edges
+        .iter()
+        .filter(|edge| edge.kind == EdgeKind::Next && edge.from == node_id)
+        .map(|edge| edge.to.as_str())
+        .collect()
+}
+
+fn branch_region<'a>(
+    document: &'a GraphDocument,
+    entry: &'a str,
+    join: &'a str,
+) -> HashSet<&'a str> {
+    let adjacency = next_adjacency(document);
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut queue: VecDeque<&str> = VecDeque::new();
+    seen.insert(entry);
+    queue.push_back(entry);
+    while let Some(current) = queue.pop_front() {
+        if current == join {
+            continue;
+        }
+        if let Some(next) = adjacency.get(current) {
+            for &node in next {
+                if seen.insert(node) {
+                    queue.push_back(node);
+                }
+            }
+        }
+    }
+    seen
+}
+
+fn split_region<'a>(document: &'a GraphDocument, node_id: &str) -> Option<HashSet<&'a str>> {
+    let join = split_join(document, node_id)?;
+    let mut region: HashSet<&str> = HashSet::new();
+    region.insert(join);
+    for entry in next_targets(document, node_id) {
+        region.extend(branch_region(document, entry, join));
+    }
+    Some(region)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", try_from = "RawMigrationPlan")]
 pub struct MigrationPlan {
@@ -451,6 +504,67 @@ pub fn plan_migration(
         }
         let limit = loop_limit(new_document, id).ok_or_else(incompatible)?;
         if entry.iteration() > limit {
+            return Err(incompatible());
+        }
+    }
+    for node in &old_document.nodes {
+        if node.kind != NodeKind::Split {
+            continue;
+        }
+        let id = node.id.as_str();
+        let join_id = split_join(old_document, id)
+            .ok_or_else(incompatible)?
+            .to_owned();
+        let old_region = split_region(old_document, id).ok_or_else(incompatible)?;
+        let affected = completed.contains(id)
+            || id == current.as_str()
+            || old_region.contains(current.as_str())
+            || completed.iter().any(|done| old_region.contains(done));
+        match new_document.node(id) {
+            Some(new_node) if new_node.kind == NodeKind::Split => {
+                if !affected {
+                    continue;
+                }
+                if split_join(new_document, id) != Some(join_id.as_str()) {
+                    return Err(incompatible());
+                }
+                let old_branches = next_targets(old_document, id);
+                if next_targets(new_document, id) != old_branches {
+                    return Err(incompatible());
+                }
+                let new_join = new_document.node(&join_id).ok_or_else(incompatible)?;
+                if new_join.kind != NodeKind::Join {
+                    return Err(incompatible());
+                }
+                for entry in &old_branches {
+                    let old_entry = old_document.node(entry).ok_or_else(incompatible)?;
+                    let new_entry = new_document.node(entry).ok_or_else(incompatible)?;
+                    if new_entry.kind != old_entry.kind {
+                        return Err(incompatible());
+                    }
+                    let new_branch = branch_region(new_document, entry, &join_id);
+                    for member in branch_region(old_document, entry, &join_id) {
+                        if !new_branch.contains(member) || new_document.node(member).is_none() {
+                            return Err(incompatible());
+                        }
+                    }
+                }
+            }
+            Some(_) | None => {
+                if affected {
+                    return Err(incompatible());
+                }
+            }
+        }
+    }
+    for node in &new_document.nodes {
+        if node.kind != NodeKind::Split || old_document.node(node.id.as_str()).is_some() {
+            continue;
+        }
+        let region = split_region(new_document, node.id.as_str()).ok_or_else(incompatible)?;
+        if region.contains(current.as_str())
+            || completed.iter().any(|done| region.contains(done))
+        {
             return Err(incompatible());
         }
     }
@@ -1834,5 +1948,211 @@ mod tests {
             code(MigrationPlan::parse(&wrong_direction)),
             "GRAPH_MIGRATION_PLAN_INVALID"
         );
+    }
+
+    fn split_node(id: &str, join: &str) -> GraphNode {
+        let mut gate = node(id, NodeKind::Split);
+        gate.config = Some(serde_json::json!({ "join": join }));
+        gate
+    }
+
+    fn parallel_old() -> GraphDocument {
+        doc(
+            vec![
+                node("s", NodeKind::Start),
+                split_node("sp", "j"),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("appr", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "sp"),
+                edge("e2", "sp", "a"),
+                edge("e3", "sp", "b"),
+                edge("e4", "a", "j"),
+                edge("e5", "b", "j"),
+                edge("e6", "j", "appr"),
+                edge("e7", "appr", "e"),
+            ],
+        )
+    }
+
+    fn parallel_state() -> CheckpointState {
+        let scope = scope();
+        CheckpointState::for_document(scope.clone(), "graph-1", 7, &parallel_old(), "s")
+            .unwrap()
+            .acquire_lease(0, &scope)
+            .unwrap()
+            .complete_step(1, &scope, 1, "s", "ks", "out-s", Some("sp"))
+            .unwrap()
+            .complete_step(2, &scope, 1, "sp", "ksp", "out-sp", Some("a"))
+            .unwrap()
+            .complete_step(3, &scope, 1, "a", "ka", "out-a", Some("b"))
+            .unwrap()
+            .release_lease(4, &scope, 1)
+            .unwrap()
+    }
+
+    fn parallel_branch_changed() -> GraphDocument {
+        doc(
+            vec![
+                node("s", NodeKind::Start),
+                split_node("sp", "j"),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("c", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("appr", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "sp"),
+                edge("e2", "sp", "a"),
+                edge("e9", "sp", "c"),
+                edge("e4", "a", "b"),
+                edge("e5", "b", "j"),
+                edge("e8", "c", "j"),
+                edge("e6", "j", "appr"),
+                edge("e7", "appr", "e"),
+            ],
+        )
+    }
+
+    #[test]
+    fn denies_executed_split_branch_and_join_changes_but_preserves_safe_paths() {
+        let state = parallel_state();
+        let same = plan_migration(&state, &parallel_old(), &parallel_old(), 8, "mig-par")
+            .unwrap();
+        assert!(same.added_approvals().is_empty());
+        assert_eq!(same.steps(), state.steps());
+        assert_eq!(same.current_node(), Some("b"));
+        let migrated = apply_migration(&state, &same).unwrap();
+        assert_eq!(migrated.steps(), state.steps());
+        migrated.verify_document(&parallel_old()).unwrap();
+        assert_eq!(
+            code(plan_migration(
+                &state,
+                &parallel_old(),
+                &parallel_branch_changed(),
+                8,
+                "mig-par"
+            )),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+        let join_changed = doc(
+            vec![
+                node("s", NodeKind::Start),
+                split_node("sp", "j2"),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("j2", NodeKind::Join),
+                node("appr", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "sp"),
+                edge("e2", "sp", "a"),
+                edge("e3", "sp", "b"),
+                edge("e4", "a", "j2"),
+                edge("e5", "b", "j2"),
+                edge("e6", "j2", "appr"),
+                edge("e7", "appr", "e"),
+            ],
+        );
+        assert_eq!(
+            code(plan_migration(
+                &state,
+                &parallel_old(),
+                &join_changed,
+                8,
+                "mig-par"
+            )),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+        let approval_in_branch = doc(
+            vec![
+                node("s", NodeKind::Start),
+                split_node("sp", "j"),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                node("appr2", NodeKind::Approval),
+                node("j", NodeKind::Join),
+                node("appr", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "sp"),
+                edge("e2", "sp", "a"),
+                edge("e3", "sp", "b"),
+                edge("e4", "a", "j"),
+                edge("e5", "b", "appr2"),
+                edge("e8", "appr2", "j"),
+                edge("e6", "j", "appr"),
+                edge("e7", "appr", "e"),
+            ],
+        );
+        let plan = plan_migration(
+            &state,
+            &parallel_old(),
+            &approval_in_branch,
+            8,
+            "mig-par",
+        )
+        .unwrap();
+        assert_eq!(plan.added_approvals(), ["appr2"]);
+        assert_eq!(plan.steps(), state.steps());
+    }
+
+    #[test]
+    fn denies_current_split_topology_change_and_future_split_insertion_only() {
+        let scope = scope();
+        let at_split = CheckpointState::for_document(scope.clone(), "graph-1", 7, &parallel_old(), "s")
+            .unwrap()
+            .acquire_lease(0, &scope)
+            .unwrap()
+            .complete_step(1, &scope, 1, "s", "ks", "out-s", Some("sp"))
+            .unwrap()
+            .release_lease(2, &scope, 1)
+            .unwrap();
+        assert_eq!(
+            code(plan_migration(
+                &at_split,
+                &parallel_old(),
+                &parallel_branch_changed(),
+                8,
+                "mig-par"
+            )),
+            "GRAPH_MIGRATION_INCOMPATIBLE"
+        );
+        let future_split = doc(
+            vec![
+                node("s", NodeKind::Start),
+                node("a", NodeKind::Task),
+                node("b", NodeKind::Task),
+                split_node("sp", "j"),
+                node("x", NodeKind::Task),
+                node("y", NodeKind::Task),
+                node("j", NodeKind::Join),
+                node("appr", NodeKind::Approval),
+                node("e", NodeKind::End),
+            ],
+            vec![
+                edge("e1", "s", "a"),
+                edge("e2", "a", "b"),
+                edge("e3", "b", "sp"),
+                edge("e4", "sp", "x"),
+                edge("e5", "sp", "y"),
+                edge("e6", "x", "j"),
+                edge("e7", "y", "j"),
+                edge("e8", "j", "appr"),
+                edge("e9", "appr", "e"),
+            ],
+        );
+        let plan = plan_migration(&linear_state(), &linear(), &future_split, 8, "mig-future-par")
+            .unwrap();
+        assert_eq!(plan.added_approvals(), ["appr"]);
+        assert_eq!(plan.current_node(), Some("b"));
     }
 }
