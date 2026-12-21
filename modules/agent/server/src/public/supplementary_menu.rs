@@ -36,6 +36,12 @@ pub use crate::application::workspace_form::{
     WorkspaceFormEditInput, WorkspaceFormInput, WorkspaceFormSubmitInput, edit_workspace_form,
     submit_workspace_form, workspace_form_fields,
 };
+pub use crate::application::workspace_generation::{
+    WORKSPACE_GENERATION_FEATURE, WorkspaceDraftProvenance, WorkspaceDraftRecord,
+    WorkspaceGenerationInput, WorkspaceGenerationRecord, WorkspaceGenerationStore,
+    generate_workspace_draft, validate_workspace_draft, workspace_generation_messages,
+    workspace_generation_request,
+};
 pub use crate::domain::synthetic_rows::{SyntheticRow, synthetic_rows};
 pub use crate::domain::workspace_collection::CollectionRecord;
 pub use crate::domain::workspace_relation::{

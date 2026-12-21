@@ -10,3 +10,4 @@ pub mod transport;
 pub mod supplementary_menu;
 pub mod workspace_projection;
 pub mod workspace_form;
+pub mod workspace_generation;
