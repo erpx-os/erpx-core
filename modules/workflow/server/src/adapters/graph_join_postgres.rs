@@ -134,6 +134,14 @@ fn source_invalid() -> BusinessError {
     )
 }
 
+fn legacy_receipts_blocked() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "GRAPH_JOIN_LEGACY_RECEIPTS_BLOCKED",
+        "A durable graph join has persisted branch receipts without branch-step proof under the pinned revision; cutover is blocked for this scope until the receipts are reconciled.",
+    )
+}
+
 fn valid_id(value: &str) -> bool {
     !value.is_empty() && value.encode_utf16().count() <= 200 && !value.chars().any(char::is_control)
 }
@@ -953,7 +961,7 @@ async fn fetch_pinned_document(
 async fn fetch_run_pin(
     connection: &mut PgConnection,
     scope: &GraphJoinScope,
-) -> Result<i64, Error> {
+) -> Result<(i64, i64), Error> {
     let row = sqlx::query(RUN_PIN)
         .bind(scope.company.as_str())
         .bind(&scope.product)
@@ -969,7 +977,7 @@ async fn fetch_run_pin(
     if !valid_version(version) || lease_fence < 0 || lease_fence > MAX_VERSION {
         return Err(source_invalid().into());
     }
-    Ok(version)
+    Ok((version, lease_fence))
 }
 
 async fn require_steps_complete(
@@ -1001,6 +1009,10 @@ fn receipt_branches(state: &JoinState) -> Vec<&str> {
         .iter()
         .map(|receipt| receipt.branch())
         .collect()
+}
+
+fn legacy_receipt_blocked(join: &GraphJoin, branch: &str, steps: &[GraphBranchStep]) -> bool {
+    steps.is_empty() && join.state.branch_received(branch)
 }
 
 async fn require_receipts_proven(
@@ -1143,6 +1155,28 @@ impl PgGraphJoinStore {
         Ok(joins)
     }
 
+    pub async fn require_cutover_ready(
+        &self,
+        connection: &mut PgConnection,
+        scope: &GraphJoinScope,
+    ) -> Result<(), Error> {
+        require_transaction(connection)?;
+        scope.validate()?;
+        let (version, lease_fence) = fetch_run_pin(connection, scope).await?;
+        let document = fetch_pinned_document(connection, scope, version).await?;
+        for join in self.list_for_run(connection, scope).await? {
+            require_replayable(&join)?;
+            for branch in receipt_branches(&join.state) {
+                let steps = fetch_branch_steps(connection, &join.scope(), branch).await?;
+                if legacy_receipt_blocked(&join, branch, &steps) {
+                    return Err(legacy_receipts_blocked().into());
+                }
+                steps_proven(&document, &join.node_id, branch, &steps, lease_fence)?;
+            }
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn append_branch_step(
         &self,
@@ -1262,7 +1296,7 @@ impl PgGraphJoinStore {
         if !join.state.expected().iter().any(|branch| branch == branch_id) {
             return Err(step_invalid().into());
         }
-        let version = fetch_run_pin(connection, scope).await?;
+        let (version, _) = fetch_run_pin(connection, scope).await?;
         let document = fetch_pinned_document(connection, scope, version).await?;
         let steps = fetch_branch_steps(connection, scope, branch_id).await?;
         for step in &steps {
@@ -2106,6 +2140,36 @@ mod tests {
             .unwrap();
         assert_eq!(receipt_branches(&received), ["b"]);
         assert_eq!(receipt_branches(&joined().state), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn legacy_receipt_detector_blocks_only_receipts_without_steps() {
+        let steps = [branch_step(1, "k1", "a", Some("a2"))];
+        assert!(!legacy_receipt_blocked(&pending(), "a", &[]));
+        assert!(!legacy_receipt_blocked(&pending(), "a", &steps));
+        let mut legacy = pending();
+        legacy.state = pending()
+            .state
+            .receive(0, &domain(), "a", "k1")
+            .unwrap();
+        legacy.revision = 1;
+        legacy.version = 2;
+        legacy.updated_at = 150;
+        assert_eq!(legacy.state.receipts().len(), 1);
+        assert!(legacy_receipt_blocked(&legacy, "a", &[]));
+        assert!(!legacy_receipt_blocked(&legacy, "a", &steps));
+        assert!(!legacy_receipt_blocked(&legacy, "b", &[]));
+        for branch in ["a", "b", "c"] {
+            assert!(legacy_receipt_blocked(&joined(), branch, &[]), "{branch}");
+            assert!(!legacy_receipt_blocked(&joined(), branch, &steps), "{branch}");
+        }
+        let blocked = business(Err::<(), Error>(legacy_receipts_blocked().into()).unwrap_err());
+        assert_eq!(blocked.kind, FailureKind::Conflict);
+        assert_eq!(blocked.code, "GRAPH_JOIN_LEGACY_RECEIPTS_BLOCKED");
+        assert_eq!(
+            code(steps_proven(&parallel_doc(), "join-1", "a", &[], 1)),
+            "GRAPH_JOIN_STEP_INVALID"
+        );
     }
 
     #[test]

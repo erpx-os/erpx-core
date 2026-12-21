@@ -3053,3 +3053,602 @@ async fn canonical_branch_state_persisted_row_loads_and_replays() {
     })
     .await;
 }
+
+#[allow(clippy::too_many_arguments)]
+async fn append_raced(
+    raw: PgPool,
+    scope: GraphJoinScope,
+    owner_token: &'static str,
+    branch_id: &'static str,
+    expected_seq: i64,
+    step_key: &'static str,
+    node_id: &'static str,
+    next_node: Option<&'static str>,
+    output: Value,
+    now: i64,
+    barrier: Arc<tokio::sync::Barrier>,
+) -> Result<(GraphBranchStep, GraphBranchStepAppend), Error> {
+    barrier.wait().await;
+    let mut connection = raw.acquire().await.unwrap();
+    let mut tx = connection.begin().await.unwrap();
+    let store = PgGraphJoinStore::new();
+    let result = store
+        .append_branch_step(
+            &mut *tx,
+            &scope,
+            owner_token,
+            branch_id,
+            expected_seq,
+            step_key,
+            node_id,
+            next_node,
+            &output,
+            now,
+        )
+        .await;
+    match result {
+        Ok(value) => {
+            tx.commit().await.unwrap();
+            Ok(value)
+        }
+        Err(error) => {
+            tx.rollback().await.unwrap();
+            Err(error)
+        }
+    }
+}
+
+fn append_outcome_name(
+    outcome: &Result<(GraphBranchStep, GraphBranchStepAppend), Error>,
+) -> String {
+    match outcome {
+        Ok((_, GraphBranchStepAppend::Appended)) => "appended".to_owned(),
+        Ok((_, GraphBranchStepAppend::Replayed)) => "replayed".to_owned(),
+        Err(error) => format!(
+            "error:{}",
+            match error {
+                Error::Business(inner) => inner.code,
+                Error::Persistence(inner) => panic!("expected business error, got {inner:?}"),
+            }
+        ),
+    }
+}
+
+#[tokio::test]
+async fn concurrent_identical_append_branch_step_stored_once_and_releases_once() {
+    fixture::with_database(4, |pool| async move {
+        let scope = seed_parallel_fork(&pool, "run-1").await;
+        let raw = pool.raw().clone();
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            handles.push(tokio::spawn(append_raced(
+                raw.clone(),
+                scope.clone(),
+                OWNER,
+                "a",
+                0,
+                "s1",
+                "a",
+                Some("a2"),
+                serde_json::json!({"ok": true}),
+                300,
+                Arc::clone(&barrier),
+            )));
+        }
+        let mut results = Vec::new();
+        for handle in handles {
+            results.push(handle.await.unwrap());
+        }
+        let mut outcomes: Vec<String> = results.iter().map(append_outcome_name).collect();
+        outcomes.sort();
+        assert_eq!(outcomes, ["appended", "replayed"]);
+        let winner = results
+            .iter()
+            .find_map(|result| result.as_ref().ok())
+            .unwrap()
+            .0
+            .clone();
+        for result in &results {
+            assert_eq!(result.as_ref().unwrap().0, winner);
+        }
+        assert_eq!(winner.seq, 1);
+        assert_eq!(
+            load_steps(&pool, &scope, "a").await.unwrap(),
+            vec![winner.clone()]
+        );
+        assert_eq!(
+            branch_steps(&pool, "company-1", "run-1", "j", 0, "a").await,
+            [(1, "s1".to_owned(), "a".to_owned(), Some("a2".to_owned()), 1)]
+        );
+        assert_eq!(load_join(&pool, &scope).await.unwrap().revision, 0);
+        let out2 = serde_json::json!({"ok": 2});
+        let (second, outcome) = append_attempt(
+            &pool,
+            &scope,
+            OWNER,
+            "a",
+            1,
+            "s2",
+            "a2",
+            Some("j"),
+            &out2,
+            310,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, GraphBranchStepAppend::Appended);
+        assert_eq!(second.seq, 2);
+        let (seeded_b, outcome) = append_attempt(
+            &pool,
+            &scope,
+            OWNER,
+            "b",
+            0,
+            "sb1",
+            "b",
+            Some("j"),
+            &out2,
+            311,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, GraphBranchStepAppend::Appended);
+        assert_eq!(seeded_b.seq, 1);
+        let mut releases = 0;
+        let (first, outcome) = receive_attempt(&pool, &scope, OWNER, 0, "a", "k-a", 320)
+            .await
+            .unwrap();
+        if outcome == GraphJoinReceive::Joined {
+            releases += 1;
+        }
+        assert_eq!(outcome, GraphJoinReceive::Recorded);
+        assert_eq!(first.revision, 1);
+        let (joined, outcome) = receive_attempt(&pool, &scope, OWNER, 1, "b", "k-b", 321)
+            .await
+            .unwrap();
+        if outcome == GraphJoinReceive::Joined {
+            releases += 1;
+        }
+        assert_eq!(outcome, GraphJoinReceive::Joined);
+        assert!(joined.state.is_joined());
+        assert_eq!(joined.joined_at, Some(321));
+        let row_before =
+            graph_join_row_in(&pool, "finance", "approve", "company-1", "run-1", "j", 0).await;
+        for (expected, branch, key) in [(0u64, "a", "k-a"), (1, "b", "k-b")] {
+            let (replayed, outcome) =
+                receive_attempt(&pool, &scope, OWNER, expected, branch, key, 330)
+                    .await
+                    .unwrap();
+            if outcome == GraphJoinReceive::Joined {
+                releases += 1;
+            }
+            assert_eq!(outcome, GraphJoinReceive::Replayed);
+            assert_eq!(replayed, joined);
+        }
+        assert_eq!(releases, 1);
+        assert_eq!(
+            graph_join_row_in(&pool, "finance", "approve", "company-1", "run-1", "j", 0).await,
+            row_before
+        );
+        assert_eq!(
+            load_steps(&pool, &scope, "a").await.unwrap(),
+            vec![winner, second]
+        );
+        assert_eq!(load_steps(&pool, &scope, "b").await.unwrap(), vec![seeded_b]);
+        assert_eq!(graph_join_count(&pool, "company-1").await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn concurrent_conflicting_append_branch_step_denied_once() {
+    fixture::with_database(4, |pool| async move {
+        let scope = seed_parallel_fork(&pool, "run-1").await;
+        let raw = pool.raw().clone();
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let outputs = [serde_json::json!({"ok": 1}), serde_json::json!({"ok": 2})];
+        let mut handles = Vec::new();
+        for output in outputs {
+            handles.push(tokio::spawn(append_raced(
+                raw.clone(),
+                scope.clone(),
+                OWNER,
+                "a",
+                0,
+                "s1",
+                "a",
+                Some("a2"),
+                output,
+                300,
+                Arc::clone(&barrier),
+            )));
+        }
+        let mut results = Vec::new();
+        for handle in handles {
+            results.push(handle.await.unwrap());
+        }
+        let mut outcomes: Vec<String> = results.iter().map(append_outcome_name).collect();
+        outcomes.sort();
+        assert_eq!(outcomes, ["appended", "error:GRAPH_JOIN_STEP_CONFLICT"]);
+        let winner = results
+            .iter()
+            .find_map(|result| result.as_ref().ok())
+            .unwrap()
+            .0
+            .clone();
+        for result in &results {
+            match result {
+                Ok((step, outcome)) => {
+                    assert_eq!(*outcome, GraphBranchStepAppend::Appended);
+                    assert_eq!(step, &winner);
+                }
+                Err(Error::Business(error)) => {
+                    assert_eq!(error.code, "GRAPH_JOIN_STEP_CONFLICT");
+                    assert_eq!(error.kind, FailureKind::Conflict);
+                }
+                Err(Error::Persistence(error)) => {
+                    panic!("expected business error, got {error:?}")
+                }
+            }
+        }
+        assert_eq!(
+            load_steps(&pool, &scope, "a").await.unwrap(),
+            vec![winner.clone()]
+        );
+        assert_eq!(
+            branch_steps(&pool, "company-1", "run-1", "j", 0, "a").await,
+            [(1, "s1".to_owned(), "a".to_owned(), Some("a2".to_owned()), 1)]
+        );
+        assert_eq!(load_join(&pool, &scope).await.unwrap().revision, 0);
+        let loser_output = if winner.output == serde_json::json!({"ok": 1}) {
+            serde_json::json!({"ok": 2})
+        } else {
+            serde_json::json!({"ok": 1})
+        };
+        assert_business(
+            append_attempt(
+                &pool,
+                &scope,
+                OWNER,
+                "a",
+                0,
+                "s1",
+                "a",
+                Some("a2"),
+                &loser_output,
+                310,
+            )
+            .await
+            .unwrap_err(),
+            "GRAPH_JOIN_STEP_CONFLICT",
+            FailureKind::Conflict,
+        );
+        let (replayed, outcome) = append_attempt(
+            &pool,
+            &scope,
+            OWNER,
+            "a",
+            0,
+            "s1",
+            "a",
+            Some("a2"),
+            &winner.output,
+            311,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, GraphBranchStepAppend::Replayed);
+        assert_eq!(replayed, winner);
+        assert_eq!(
+            load_steps(&pool, &scope, "a").await.unwrap(),
+            vec![winner.clone()]
+        );
+        assert_eq!(load_join(&pool, &scope).await.unwrap().revision, 0);
+        assert_eq!(graph_join_count(&pool, "company-1").await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn legacy_receipt_without_branch_steps_denied_without_release() {
+    fixture::with_database(2, |pool| async move {
+        let scope = seed_parallel_fork(&pool, "run-1").await;
+        let updated = sqlx::query(
+            "UPDATE workflow_graph_joins \
+             SET state=$1::jsonb,revision=revision+1,version=version+1,updated_at=updated_at+1 \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' \
+             AND run_key='run-1' AND node_id='j' AND iteration=0",
+        )
+        .bind(r#"{"version":1,"scope":{"tenantId":"company-1","runId":"run-1","nodeId":"j","iteration":0},"expected":["a","b"],"receipts":[{"branch":"a","key":"k-a"}],"revision":1,"status":"pending"}"#)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(updated.rows_affected(), 1);
+        let loaded = load_join(&pool, &scope).await.unwrap();
+        assert_eq!(loaded.revision, 1);
+        assert_eq!(loaded.version, 2);
+        assert_eq!(loaded.status, "pending");
+        assert_eq!(loaded.state.pending_branches(), ["b"]);
+        assert!(load_steps(&pool, &scope, "a").await.unwrap().is_empty());
+        assert!(load_steps(&pool, &scope, "b").await.unwrap().is_empty());
+        let before = join_state_snapshot(&pool, "run-1").await;
+        assert_business(
+            receive_attempt(&pool, &scope, OWNER, 0, "a", "k-a", 300)
+                .await
+                .unwrap_err(),
+            "GRAPH_JOIN_STEP_INVALID",
+            FailureKind::InvalidInput,
+        );
+        assert_business(
+            receive_attempt(&pool, &scope, OWNER, 1, "b", "k-b", 301)
+                .await
+                .unwrap_err(),
+            "GRAPH_JOIN_STEP_INVALID",
+            FailureKind::InvalidInput,
+        );
+        assert_business(
+            fork_attempt(&pool, &scope, OWNER, &["a", "b"], 302)
+                .await
+                .unwrap_err(),
+            "GRAPH_JOIN_STEP_INVALID",
+            FailureKind::InvalidInput,
+        );
+        assert_eq!(join_state_snapshot(&pool, "run-1").await, before);
+        assert_eq!(
+            graph_join_row_in(&pool, "finance", "approve", "company-1", "run-1", "j", 0).await,
+            Some(GraphJoinRow {
+                status: "pending".to_owned(),
+                revision: 1,
+                version: 2,
+                joined_at: None,
+                updated_at: 201,
+                receipts: 1,
+            })
+        );
+        assert_eq!(load_join(&pool, &scope).await.unwrap(), loaded);
+        assert_eq!(graph_join_count(&pool, "company-1").await, 1);
+    })
+    .await;
+}
+
+async fn cutover_attempt(pool: &DatabasePool, scope: &GraphJoinScope) -> Result<(), Error> {
+    let mut connection = pool.raw().acquire().await.unwrap();
+    let mut tx = connection.begin().await.unwrap();
+    let store = PgGraphJoinStore::new();
+    let result = store.require_cutover_ready(&mut *tx, scope).await;
+    match result {
+        Ok(()) => {
+            tx.commit().await.unwrap();
+            Ok(())
+        }
+        Err(error) => {
+            tx.rollback().await.unwrap();
+            Err(error)
+        }
+    }
+}
+
+async fn cutover_attempt_no_tx(pool: &DatabasePool, scope: &GraphJoinScope) -> Result<(), Error> {
+    let mut connection = pool.raw().acquire().await.unwrap();
+    let store = PgGraphJoinStore::new();
+    store.require_cutover_ready(&mut *connection, scope).await
+}
+
+async fn seed_legacy_receipt(pool: &DatabasePool, company_id: &str, run_key: &str, branch: &str, key: &str) {
+    let state = serde_json::json!({
+        "version": 1,
+        "scope": {"tenantId": company_id, "runId": run_key, "nodeId": "j", "iteration": 0},
+        "expected": ["a", "b"],
+        "receipts": [{"branch": branch, "key": key}],
+        "revision": 1,
+        "status": "pending",
+    })
+    .to_string();
+    let updated = sqlx::query(
+        "UPDATE workflow_graph_joins \
+         SET state=$1::jsonb,revision=revision+1,version=version+1,updated_at=updated_at+1 \
+         WHERE company_id=$2 AND product='finance' AND workflow='approve' \
+         AND run_key=$3 AND node_id='j' AND iteration=0",
+    )
+    .bind(state)
+    .bind(company_id)
+    .bind(run_key)
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    assert_eq!(updated.rows_affected(), 1);
+}
+
+async fn cutover_snapshot(
+    pool: &DatabasePool,
+    company_id: &str,
+    run_key: &str,
+) -> (String, Vec<GraphBranchStep>, Vec<GraphBranchStep>) {
+    let scope = join_scope(company_id, run_key, "j", 0);
+    let state: String = sqlx::query_scalar(
+        "SELECT state::text FROM workflow_graph_joins \
+         WHERE company_id=$1 AND product='finance' AND workflow='approve' \
+         AND run_key=$2 AND node_id='j' AND iteration=0",
+    )
+    .bind(company_id)
+    .bind(run_key)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap();
+    let steps_a = load_steps(pool, &scope, "a").await.unwrap();
+    let steps_b = load_steps(pool, &scope, "b").await.unwrap();
+    (state, steps_a, steps_b)
+}
+
+#[tokio::test]
+async fn cutover_ready_replayable_full_steps_no_mutation() {
+    fixture::with_database(2, |pool| async move {
+        let scope = seed_parallel_fork(&pool, "run-1").await;
+        seed_parallel_steps(&pool, &scope, 207).await;
+        let before = cutover_snapshot(&pool, "company-1", "run-1").await;
+        cutover_attempt(&pool, &scope).await.unwrap();
+        assert_eq!(cutover_snapshot(&pool, "company-1", "run-1").await, before);
+        let (partial, outcome) = receive_attempt(&pool, &scope, OWNER, 0, "a", "k-a", 210)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphJoinReceive::Recorded);
+        assert_eq!(partial.revision, 1);
+        let before = cutover_snapshot(&pool, "company-1", "run-1").await;
+        cutover_attempt(&pool, &scope).await.unwrap();
+        assert_eq!(cutover_snapshot(&pool, "company-1", "run-1").await, before);
+        let (joined, outcome) = receive_attempt(&pool, &scope, OWNER, 1, "b", "k-b", 220)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphJoinReceive::Joined);
+        assert!(joined.state.is_joined());
+        let before = cutover_snapshot(&pool, "company-1", "run-1").await;
+        let row_before =
+            graph_join_row_in(&pool, "finance", "approve", "company-1", "run-1", "j", 0).await;
+        cutover_attempt(&pool, &scope).await.unwrap();
+        assert_eq!(cutover_snapshot(&pool, "company-1", "run-1").await, before);
+        assert_eq!(
+            graph_join_row_in(&pool, "finance", "approve", "company-1", "run-1", "j", 0).await,
+            row_before
+        );
+        assert_eq!(
+            row_before,
+            Some(GraphJoinRow {
+                status: "joined".to_owned(),
+                revision: 2,
+                version: 3,
+                joined_at: Some(220),
+                updated_at: 220,
+                receipts: 2,
+            })
+        );
+        assert_eq!(load_join(&pool, &scope).await.unwrap(), joined);
+        assert_eq!(graph_join_count(&pool, "company-1").await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cutover_ready_legacy_receipt_without_steps_blocked_no_mutation() {
+    fixture::with_database(2, |pool| async move {
+        let scope = seed_parallel_fork(&pool, "run-1").await;
+        seed_legacy_receipt(&pool, "company-1", "run-1", "a", "k-a").await;
+        let loaded = load_join(&pool, &scope).await.unwrap();
+        assert_eq!(loaded.revision, 1);
+        assert_eq!(loaded.state.pending_branches(), ["b"]);
+        assert!(load_steps(&pool, &scope, "a").await.unwrap().is_empty());
+        assert!(load_steps(&pool, &scope, "b").await.unwrap().is_empty());
+        let before = cutover_snapshot(&pool, "company-1", "run-1").await;
+        assert_business(
+            cutover_attempt(&pool, &scope).await.unwrap_err(),
+            "GRAPH_JOIN_LEGACY_RECEIPTS_BLOCKED",
+            FailureKind::Conflict,
+        );
+        assert_eq!(cutover_snapshot(&pool, "company-1", "run-1").await, before);
+        assert_eq!(load_join(&pool, &scope).await.unwrap(), loaded);
+        assert_eq!(
+            graph_join_row_in(&pool, "finance", "approve", "company-1", "run-1", "j", 0).await,
+            Some(GraphJoinRow {
+                status: "pending".to_owned(),
+                revision: 1,
+                version: 2,
+                joined_at: None,
+                updated_at: 201,
+                receipts: 1,
+            })
+        );
+        seed_parallel(&pool, "company-1", "run-2").await;
+        let scope2 = join_scope("company-1", "run-2", "j", 0);
+        let (_, outcome) = fork_attempt(&pool, &scope2, OWNER, &["b", "a"], 200)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphJoinFork::Forked);
+        let out = serde_json::json!({"ok": true});
+        let (step, outcome) = append_attempt(
+            &pool, &scope2, OWNER, "a", 0, "s1", "a", Some("a2"), &out, 310,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, GraphBranchStepAppend::Appended);
+        assert_eq!(step.next_node.as_deref(), Some("a2"));
+        seed_legacy_receipt(&pool, "company-1", "run-2", "a", "k-a").await;
+        let before = cutover_snapshot(&pool, "company-1", "run-2").await;
+        assert_business(
+            cutover_attempt(&pool, &scope2).await.unwrap_err(),
+            "GRAPH_JOIN_STEP_INVALID",
+            FailureKind::InvalidInput,
+        );
+        assert_eq!(cutover_snapshot(&pool, "company-1", "run-2").await, before);
+        assert_eq!(graph_join_count(&pool, "company-1").await, 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cutover_ready_requires_transaction() {
+    fixture::with_database(2, |pool| async move {
+        let scope = seed_parallel_fork(&pool, "run-1").await;
+        seed_parallel_steps(&pool, &scope, 207).await;
+        receive_attempt(&pool, &scope, OWNER, 0, "a", "k-a", 210)
+            .await
+            .unwrap();
+        let (joined, outcome) = receive_attempt(&pool, &scope, OWNER, 1, "b", "k-b", 220)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphJoinReceive::Joined);
+        let before = cutover_snapshot(&pool, "company-1", "run-1").await;
+        assert_business(
+            cutover_attempt_no_tx(&pool, &scope).await.unwrap_err(),
+            "GRAPH_JOIN_TRANSACTION_REQUIRED",
+            FailureKind::Unavailable,
+        );
+        assert_eq!(cutover_snapshot(&pool, "company-1", "run-1").await, before);
+        cutover_attempt(&pool, &scope).await.unwrap();
+        assert_eq!(cutover_snapshot(&pool, "company-1", "run-1").await, before);
+        assert_eq!(load_join(&pool, &scope).await.unwrap(), joined);
+        assert_eq!(graph_join_count(&pool, "company-1").await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cutover_ready_isolated_between_companies() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        seed_parallel(&pool, "company-1", "run-1").await;
+        seed_parallel(&pool, "company-2", "run-1").await;
+        let scope_a = join_scope("company-1", "run-1", "j", 0);
+        let scope_b = join_scope("company-2", "run-1", "j", 0);
+        for (scope, now) in [(&scope_a, 200), (&scope_b, 200)] {
+            let (_, outcome) = fork_attempt(&pool, scope, OWNER, &["b", "a"], now)
+                .await
+                .unwrap();
+            assert_eq!(outcome, GraphJoinFork::Forked);
+        }
+        seed_parallel_steps(&pool, &scope_a, 207).await;
+        receive_attempt(&pool, &scope_a, OWNER, 0, "a", "k-a", 210)
+            .await
+            .unwrap();
+        let (joined, outcome) = receive_attempt(&pool, &scope_a, OWNER, 1, "b", "k-b", 220)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphJoinReceive::Joined);
+        seed_legacy_receipt(&pool, "company-2", "run-1", "a", "k-a").await;
+        assert!(load_steps(&pool, &scope_b, "a").await.unwrap().is_empty());
+        let before_a = cutover_snapshot(&pool, "company-1", "run-1").await;
+        let before_b = cutover_snapshot(&pool, "company-2", "run-1").await;
+        cutover_attempt(&pool, &scope_a).await.unwrap();
+        assert_business(
+            cutover_attempt(&pool, &scope_b).await.unwrap_err(),
+            "GRAPH_JOIN_LEGACY_RECEIPTS_BLOCKED",
+            FailureKind::Conflict,
+        );
+        cutover_attempt(&pool, &scope_a).await.unwrap();
+        assert_eq!(cutover_snapshot(&pool, "company-1", "run-1").await, before_a);
+        assert_eq!(cutover_snapshot(&pool, "company-2", "run-1").await, before_b);
+        assert_eq!(load_join(&pool, &scope_a).await.unwrap(), joined);
+        assert_eq!(graph_join_count(&pool, "company-1").await, 1);
+        assert_eq!(graph_join_count(&pool, "company-2").await, 1);
+    })
+    .await;
+}
