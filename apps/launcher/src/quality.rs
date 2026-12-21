@@ -44,6 +44,30 @@ fn live_context(
     (inbox.context().cloned().or(fallback), user_id)
 }
 
+fn origin(base: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(value) = web_sys::window()
+        .and_then(|window| window.location().origin().ok())
+        .filter(|value| !value.is_empty() && value != "null")
+    {
+        return Some(value);
+    }
+    base_origin(base)
+}
+
+fn base_origin(base: &str) -> Option<String> {
+    let base = base.trim_end_matches('/');
+    let (scheme, rest) = base.split_once("://")?;
+    if scheme != "https" && scheme != "http" {
+        return None;
+    }
+    let authority = rest
+        .split(['/', '?', '#'])
+        .next()
+        .filter(|authority| !authority.is_empty() && !authority.contains('@'))?;
+    Some(format!("{scheme}://{authority}"))
+}
+
 #[component]
 pub fn QualityStandalone() -> Element {
     let stand = crate::select::stand("QUALITY");
@@ -60,12 +84,13 @@ pub fn QualityStandalone() -> Element {
             }
         };
     };
+    let origin = origin(&stand.base);
     rsx! {
         { QualityRoute(
             erpx_ui::live_transport(),
             stand.base,
             stand.slug,
-            None::<String>,
+            origin,
             stand.headers,
             Some(context),
             held_user,
@@ -105,5 +130,29 @@ mod tests {
         assert!(mount.contains("Some(context)"));
         assert!(mount.contains("held_user"));
         assert!(mount.contains("Sign in required"));
+        assert!(mount.contains("origin(&stand.base)"));
+        assert!(!mount.contains("None::<String>"));
+    }
+
+    #[test]
+    fn origin_derives_scheme_and_authority_from_the_base() {
+        assert_eq!(
+            super::origin("https://acme.example.test:8443/api/v1").as_deref(),
+            Some("https://acme.example.test:8443")
+        );
+        assert_eq!(
+            super::origin("http://127.0.0.1:3100").as_deref(),
+            Some("http://127.0.0.1:3100")
+        );
+        assert_eq!(super::origin(""), None);
+        assert_eq!(super::origin("ftp://acme.example.test"), None);
+        assert_eq!(super::origin("https://user@acme.example.test"), None);
+        let source = include_str!("quality.rs");
+        let start = source.find("fn origin(").expect("origin");
+        let rest = &source[start..];
+        let end = rest.find("fn base_origin(").expect("base origin");
+        let body = &rest[..end];
+        assert!(body.contains("location().origin()"));
+        assert!(body.contains("\"null\""));
     }
 }
