@@ -357,6 +357,9 @@ export async function nativeSessionContext(base: URL, req: IncomingMessage, url 
   const usageBranch = usageRead && text("role") === "operations_manager"
     && text("assignmentScopeKind") === "branch"
     && usageBranchId !== undefined && text("scopeNodeId") === usageBranchId;
+  const readinessHolding = req.method === "GET"
+    && /^\/api\/v1\/holdings\/[^/]+\/business-readiness$/.test(url.split("?")[0] ?? "")
+    && text("assignmentScopeKind") === "holding";
   const headers: Record<string, string | undefined> = {
     "x-erpx-context-company": text("companyId"),
     "x-erpx-context-holding": text("holdingId"),
@@ -375,6 +378,7 @@ export async function nativeSessionContext(base: URL, req: IncomingMessage, url 
       "x-erpx-context-scope": "branch",
       "x-erpx-context-branch": usageBranchId,
     } : {}),
+    ...(readinessHolding ? { "x-erpx-context-scope": "holding" } : {}),
   };
   return Object.fromEntries(Object.entries(headers).filter(([, item]) => item !== undefined)) as Record<string, string>;
 }
