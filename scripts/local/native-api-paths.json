@@ -324,6 +324,14 @@
       "path": "talent/requisitions/{id}"
     },
     {
+      "method": "POST",
+      "path": "talent/requisitions"
+    },
+    {
+      "method": "POST",
+      "path": "talent/requisitions/{id}"
+    },
+    {
       "method": "GET",
       "path": "talent/workspace"
     },
