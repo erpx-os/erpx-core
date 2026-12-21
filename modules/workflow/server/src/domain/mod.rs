@@ -10,6 +10,7 @@ pub mod graph_loop;
 pub mod graph_migration;
 pub mod graph_simulation;
 pub mod graph_subflow;
+pub mod graph_template;
 pub mod guest_account_compat;
 pub mod job_projector;
 pub mod pms_social_event;
