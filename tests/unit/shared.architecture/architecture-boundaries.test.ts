@@ -431,3 +431,38 @@ test("full architecture acceptance rejects incomplete semantic owners after boun
  await expect(runArchitectureAcceptance(async()=>1)).rejects.toThrow("ARCHITECTURE_ACCEPTANCE_FAILED:scripts/architecture/check.ts");
  await expect(runArchitectureAcceptance(async()=>0)).resolves.toBeUndefined();
 });
+
+test("rejects private imports between products while allowing public entries, same-product, platform, and app composition", () => {
+  const cross = (source: string, code: string) => inspectSource(root, source, code).filter((issue) => issue.rule === "cross-product-private-import");
+  const srcPage = "products/alpha/ui/src/routes/page.ts";
+  const srcSetup = "products/alpha/ui/src/routes/setup.ts";
+  const tgtHelper = "products/beta/ui/src/lib/helper.ts";
+  const tgtScreen = "products/beta/ui/src/screens/private-screen.ts";
+  const pageCode = `import {helper} from "../../../../beta/ui/src/lib/helper";
+import {screen} from "@erpx/product-beta-ui/screens/private-screen";
+import type {Contract} from "@erpx/product-beta-ui/contracts";
+import {enroll} from "@erpx/product-beta-ui/public/enroll";
+import {beta} from "@erpx/product-beta-ui";
+import {Button} from "@erpx/platform-shared-ui/components/button";
+import {own} from "../lib/own";
+export const pageExports=[helper,screen,enroll,beta,Button,own];
+export type {Contract};`;
+  const setupCode = `import type {Private} from "../../../../beta/ui/src/lib/helper";
+export {helper} from "../../../../beta/ui/src/lib/helper";
+const load=()=>import("../../../../beta/ui/src/lib/helper");
+const spec="@erpx/product-beta-ui/screens/private-screen";
+const lazy=()=>import(spec);
+const read=()=>require("../../../../beta/ui/src/lib/helper");
+export const setupExports=[load,lazy,read];
+export type {Private};`;
+  const pageIssues = cross(srcPage, pageCode);
+  const setupIssues = cross(srcSetup, setupCode);
+  expect(pageIssues.filter((issue) => issue.target === tgtHelper)).toHaveLength(1);
+  expect(pageIssues.filter((issue) => issue.target === tgtScreen)).toHaveLength(1);
+  expect(setupIssues.filter((issue) => issue.target === tgtHelper)).toHaveLength(4);
+  expect(setupIssues.filter((issue) => issue.target === tgtScreen)).toHaveLength(1);
+  expect(pageIssues.length + setupIssues.length).toBe(7);
+  expect([...pageIssues, ...setupIssues].every((issue) => !issue.grandfatherable)).toBe(true);
+  expect(cross("apps/demo/src/app/page.ts", 'export {screen} from "@erpx/product-beta-ui/screens/private-screen";')).toEqual([]);
+  for (const allowed of ["products/beta/ui/src/contracts.ts", "products/beta/ui/src/public/enroll.ts", "products/beta/ui/src/index.ts", "products/alpha/ui/src/lib/own.ts", "platform/shared/ui/src/components/button.ts"]) expect([...pageIssues, ...setupIssues].some((issue) => issue.target === allowed)).toBe(false);
+});
