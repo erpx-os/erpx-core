@@ -34,10 +34,13 @@ pub const RECEIPT_ROW_SQL: &str = "SELECT operation,request_hash,result_json FRO
 pub const RECEIPTS_INSERT_SQL: &str = "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(command_id) DO NOTHING";
 pub const AUDIT_INSERT_SQL: &str = "INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at,authority_json) VALUES(gen_random_uuid()::text,$1,$2,$3,$4,$5,$6,$9,$4,$7,$8)";
 pub const OUTBOX_INSERT_SQL: &str = "INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at) VALUES(gen_random_uuid()::text,$1,$2,$3,$4,$7,$5,$6)";
-pub const CHART_EXISTS_SQL: &str = "SELECT EXISTS(SELECT 1 FROM finance_charts WHERE company_id=$1 AND name=$2)";
+pub const CHART_EXISTS_SQL: &str =
+    "SELECT EXISTS(SELECT 1 FROM finance_charts WHERE company_id=$1 AND name=$2)";
 pub const CHART_INSERT_SQL: &str = "INSERT INTO finance_charts(id,company_id,name,base_currency,accounting_basis,created_by,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$7)";
-pub const CHART_ROW_SQL: &str = "SELECT id,base_currency FROM finance_charts WHERE id=$1 AND company_id=$2 FOR SHARE";
-pub const ACCOUNT_EXISTS_SQL: &str = "SELECT EXISTS(SELECT 1 FROM finance_accounts WHERE chart_id=$1 AND code=$2)";
+pub const CHART_ROW_SQL: &str =
+    "SELECT id,base_currency FROM finance_charts WHERE id=$1 AND company_id=$2 FOR SHARE";
+pub const ACCOUNT_EXISTS_SQL: &str =
+    "SELECT EXISTS(SELECT 1 FROM finance_accounts WHERE chart_id=$1 AND code=$2)";
 pub const ACCOUNT_INSERT_SQL: &str = "INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,parent_id,currency,is_control,control_kind,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)";
 pub const PERIOD_EXISTS_SQL: &str = "SELECT EXISTS(SELECT 1 FROM finance_periods WHERE company_id=$1 AND start_date=$2 AND end_date=$3)";
 pub const PERIOD_INSERT_SQL: &str = "INSERT INTO finance_periods(id,company_id,name,start_date,end_date,created_at) VALUES($1,$2,$3,$4,$5,$6)";
@@ -144,7 +147,12 @@ fn json_authority(value: &Value) -> String {
     }
 }
 
-fn fingerprint_preimage(actor: &FamilyActor, operation: &str, record: &str, input_json: &str) -> String {
+fn fingerprint_preimage(
+    actor: &FamilyActor,
+    operation: &str,
+    record: &str,
+    input_json: &str,
+) -> String {
     let authority = format!(
         "{{\"sessionId\":{},\"revision\":{},\"assignmentVersion\":{}}}",
         json_str(&actor.session_id),
@@ -194,10 +202,28 @@ fn record_id(kind: PostingKind, key: &str) -> String {
 }
 
 fn kind_for_operation(operation: &str) -> Option<PostingKind> {
-    PostingKind::Chart.operation().eq(operation).then_some(PostingKind::Chart)
-        .or_else(|| PostingKind::Account.operation().eq(operation).then_some(PostingKind::Account))
-        .or_else(|| PostingKind::Period.operation().eq(operation).then_some(PostingKind::Period))
-        .or_else(|| PostingKind::Rate.operation().eq(operation).then_some(PostingKind::Rate))
+    PostingKind::Chart
+        .operation()
+        .eq(operation)
+        .then_some(PostingKind::Chart)
+        .or_else(|| {
+            PostingKind::Account
+                .operation()
+                .eq(operation)
+                .then_some(PostingKind::Account)
+        })
+        .or_else(|| {
+            PostingKind::Period
+                .operation()
+                .eq(operation)
+                .then_some(PostingKind::Period)
+        })
+        .or_else(|| {
+            PostingKind::Rate
+                .operation()
+                .eq(operation)
+                .then_some(PostingKind::Rate)
+        })
 }
 
 fn rate_is_zero(quote: &str) -> bool {
@@ -337,7 +363,13 @@ impl Refs {
     fn image(&self) -> String {
         array_json(&[
             array_json(&self.charts.iter().map(chart_row_json).collect::<Vec<_>>()),
-            array_json(&self.accounts.iter().map(account_row_json).collect::<Vec<_>>()),
+            array_json(
+                &self
+                    .accounts
+                    .iter()
+                    .map(account_row_json)
+                    .collect::<Vec<_>>(),
+            ),
             array_json(&self.periods.iter().map(period_row_json).collect::<Vec<_>>()),
             array_json(&self.rates.iter().map(rate_row_json).collect::<Vec<_>>()),
             array_json(&self.money.iter().map(kind_source_json).collect::<Vec<_>>()),
@@ -346,11 +378,31 @@ impl Refs {
 
     fn references(&self) -> FamilyReferences {
         FamilyReferences {
-            chart: self.charts.iter().map(|row| serde_json::from_str(&chart_row_json(row)).unwrap_or(Value::Null)).collect(),
-            account: self.accounts.iter().map(|row| serde_json::from_str(&account_row_json(row)).unwrap_or(Value::Null)).collect(),
-            period: self.periods.iter().map(|row| serde_json::from_str(&period_row_json(row)).unwrap_or(Value::Null)).collect(),
-            rate: self.rates.iter().map(|row| serde_json::from_str(&rate_row_json(row)).unwrap_or(Value::Null)).collect(),
-            money: self.money.iter().map(|row| serde_json::from_str(&kind_source_json(row)).unwrap_or(Value::Null)).collect(),
+            chart: self
+                .charts
+                .iter()
+                .map(|row| serde_json::from_str(&chart_row_json(row)).unwrap_or(Value::Null))
+                .collect(),
+            account: self
+                .accounts
+                .iter()
+                .map(|row| serde_json::from_str(&account_row_json(row)).unwrap_or(Value::Null))
+                .collect(),
+            period: self
+                .periods
+                .iter()
+                .map(|row| serde_json::from_str(&period_row_json(row)).unwrap_or(Value::Null))
+                .collect(),
+            rate: self
+                .rates
+                .iter()
+                .map(|row| serde_json::from_str(&rate_row_json(row)).unwrap_or(Value::Null))
+                .collect(),
+            money: self
+                .money
+                .iter()
+                .map(|row| serde_json::from_str(&kind_source_json(row)).unwrap_or(Value::Null))
+                .collect(),
         }
     }
 }
@@ -456,7 +508,8 @@ fn assemble_state(
     refs: &Refs,
 ) -> PostingState {
     let configured = configuration.is_some();
-    let history = documents.goods || production.economics || stock.economics || finance.history_invalid;
+    let history =
+        documents.goods || production.economics || stock.economics || finance.history_invalid;
     let chart_id = configuration
         .as_ref()
         .and_then(|c| c.get("chartId"))
@@ -547,7 +600,8 @@ fn text(row: &sqlx::postgres::PgRow, key: &str) -> Result<String, Error> {
 }
 
 fn opt_text(row: &sqlx::postgres::PgRow, key: &str) -> Result<Option<String>, Error> {
-    row.try_get::<Option<String>, _>(key).map_err(|_| unavailable())
+    row.try_get::<Option<String>, _>(key)
+        .map_err(|_| unavailable())
 }
 
 fn integer(row: &sqlx::postgres::PgRow, key: &str) -> Result<i64, Error> {
@@ -570,9 +624,104 @@ fn row_value(row: &sqlx::postgres::PgRow) -> Result<Value, Error> {
     Ok(Value::Object(map))
 }
 
+pub struct PgPostingStateParts {
+    pub references: FamilyReferences,
+    pub refs_image: String,
+    pub configured: bool,
+    pub unsupported_existing_mapping: bool,
+    pub chart_id: Option<String>,
+    pub inventory_account_id: Option<String>,
+    pub history_invalid: bool,
+    pub service: String,
+    pub expected_sales_defaults: Option<(String, i64)>,
+    pub settings_image: Option<String>,
+    pub finance_image: String,
+    pub document_image: String,
+    pub production_image: String,
+    pub stock_image: String,
+}
+
 impl<'c> PgPostingFamilyCommand<'c> {
     pub fn new(connection: &'c mut PgConnection, actor: FamilyActor) -> Self {
         Self { connection, actor }
+    }
+
+    pub async fn state_parts(&mut self) -> Result<PgPostingStateParts, Error> {
+        self.ready().await?;
+        let configuration = current_mapping(&mut *self.connection, &self.actor.company_id)
+            .await
+            .map_err(|_| unavailable())?;
+        let refs = self.read_refs().await?;
+        let finance = self.read_finance_state().await?;
+        let company = &self.actor.company_id;
+        let document_row = sqlx::query(DOCUMENT_STATE_SQL)
+            .bind(company)
+            .fetch_optional(&mut *self.connection)
+            .await
+            .map_err(|_| unavailable())?
+            .ok_or_else(unavailable)?;
+        let production_row = sqlx::query(PRODUCTION_STATE_SQL)
+            .bind(company)
+            .fetch_one(&mut *self.connection)
+            .await
+            .map_err(|_| unavailable())?;
+        let stock_row = sqlx::query(STOCK_STATE_SQL)
+            .bind(company)
+            .bind(company)
+            .fetch_one(&mut *self.connection)
+            .await
+            .map_err(|_| unavailable())?;
+        let documents = DocumentState {
+            goods: document_row
+                .try_get::<bool, _>("goods")
+                .map_err(|_| unavailable())?,
+            image: text(&document_row, "image")?,
+        };
+        let production = ProductionState {
+            economics: production_row
+                .try_get::<bool, _>("economics")
+                .map_err(|_| unavailable())?,
+            economic_image: text(&production_row, "economic_image")?,
+            image: text(&production_row, "image")?,
+        };
+        let stock = StockState {
+            economics: stock_row
+                .try_get::<bool, _>("economics")
+                .map_err(|_| unavailable())?,
+            image: text(&stock_row, "image")?,
+        };
+        let state = assemble_state(
+            &configuration,
+            &documents,
+            &production,
+            &stock,
+            &finance,
+            &refs,
+        );
+        let settings_image = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT to_jsonb(s)::text image FROM commerce_settings s WHERE company_id=$1",
+        )
+        .bind(&self.actor.company_id)
+        .fetch_optional(&mut *self.connection)
+        .await
+        .map_err(|_| unavailable())?
+        .flatten();
+        Ok(PgPostingStateParts {
+            references: refs.references(),
+            refs_image: refs.image(),
+            configured: state.configured,
+            unsupported_existing_mapping: state.unsupported_existing_mapping,
+            chart_id: state.chart_id,
+            inventory_account_id: state.inventory_account_id,
+            history_invalid: finance.history_invalid,
+            service: finance.service,
+            expected_sales_defaults: finance.expected_sales_defaults,
+            settings_image,
+            finance_image: finance.retained_image,
+            document_image: documents.image,
+            production_image: production.image,
+            stock_image: stock.image,
+        })
     }
 
     async fn ready(&mut self) -> Result<(), Error> {
@@ -598,12 +747,19 @@ impl<'c> PgPostingFamilyCommand<'c> {
         )
     }
 
-    async fn read_kind_source(&mut self, sql: &'static str, binds: usize) -> Result<Vec<KindSourceRow>, Error> {
+    async fn read_kind_source(
+        &mut self,
+        sql: &'static str,
+        binds: usize,
+    ) -> Result<Vec<KindSourceRow>, Error> {
         let mut query = sqlx::query(sql).bind(&self.actor.company_id);
         if binds == 2 {
             query = query.bind(&self.actor.company_id);
         }
-        let rows = query.fetch_all(&mut *self.connection).await.map_err(|_| unavailable())?;
+        let rows = query
+            .fetch_all(&mut *self.connection)
+            .await
+            .map_err(|_| unavailable())?;
         rows.iter()
             .map(|row| {
                 Ok(KindSourceRow {
@@ -617,7 +773,12 @@ impl<'c> PgPostingFamilyCommand<'c> {
     async fn read_refs(&mut self) -> Result<Refs, Error> {
         let company = &self.actor.company_id;
         let mut refs = Refs::default();
-        for row in sqlx::query(CHARTS_SQL).bind(company).fetch_all(&mut *self.connection).await.map_err(|_| unavailable())? {
+        for row in sqlx::query(CHARTS_SQL)
+            .bind(company)
+            .fetch_all(&mut *self.connection)
+            .await
+            .map_err(|_| unavailable())?
+        {
             refs.charts.push(ChartRow {
                 id: text(&row, "id")?,
                 name: text(&row, "name")?,
@@ -627,7 +788,12 @@ impl<'c> PgPostingFamilyCommand<'c> {
                 source: text(&row, "source")?,
             });
         }
-        for row in sqlx::query(ACCOUNTS_SQL).bind(company).fetch_all(&mut *self.connection).await.map_err(|_| unavailable())? {
+        for row in sqlx::query(ACCOUNTS_SQL)
+            .bind(company)
+            .fetch_all(&mut *self.connection)
+            .await
+            .map_err(|_| unavailable())?
+        {
             refs.accounts.push(AccountRow {
                 id: text(&row, "id")?,
                 chart_id: text(&row, "chart_id")?,
@@ -641,7 +807,12 @@ impl<'c> PgPostingFamilyCommand<'c> {
                 source: text(&row, "source")?,
             });
         }
-        for row in sqlx::query(PERIODS_SQL).bind(company).fetch_all(&mut *self.connection).await.map_err(|_| unavailable())? {
+        for row in sqlx::query(PERIODS_SQL)
+            .bind(company)
+            .fetch_all(&mut *self.connection)
+            .await
+            .map_err(|_| unavailable())?
+        {
             refs.periods.push(PeriodRow {
                 id: text(&row, "id")?,
                 name: text(&row, "name")?,
@@ -652,7 +823,12 @@ impl<'c> PgPostingFamilyCommand<'c> {
                 source: text(&row, "source")?,
             });
         }
-        for row in sqlx::query(RATES_SQL).bind(company).fetch_all(&mut *self.connection).await.map_err(|_| unavailable())? {
+        for row in sqlx::query(RATES_SQL)
+            .bind(company)
+            .fetch_all(&mut *self.connection)
+            .await
+            .map_err(|_| unavailable())?
+        {
             refs.rates.push(RateRow {
                 id: text(&row, "id")?,
                 currency: text(&row, "currency")?,
@@ -669,7 +845,12 @@ impl<'c> PgPostingFamilyCommand<'c> {
     async fn read_finance_state(&mut self) -> Result<FinanceState, Error> {
         let company = &self.actor.company_id;
         let mut editions = Vec::new();
-        for row in sqlx::query(APPROVED_DEFAULTS_SQL).bind(company).fetch_all(&mut *self.connection).await.map_err(|_| unavailable())? {
+        for row in sqlx::query(APPROVED_DEFAULTS_SQL)
+            .bind(company)
+            .fetch_all(&mut *self.connection)
+            .await
+            .map_err(|_| unavailable())?
+        {
             editions.push(EditionRow {
                 id: text(&row, "id")?,
                 version: integer(&row, "version")?,
@@ -708,13 +889,20 @@ impl<'c> PgPostingFamilyCommand<'c> {
         let history_invalid = history.iter().any(|row| {
             row.kind == "integrity"
                 && serde_json::from_str::<Value>(&row.source).is_ok_and(|parsed| {
-                    parsed.as_object().is_some_and(|object| object.values().any(|v| v.as_bool() == Some(true)))
+                    parsed
+                        .as_object()
+                        .is_some_and(|object| object.values().any(|v| v.as_bool() == Some(true)))
                 })
         });
         let edition_sources: Vec<String> = editions.iter().map(|r| r.source.clone()).collect();
         let retained_image = format!(
             "[{},{}]",
-            array_json(&edition_sources.iter().map(|s| json_str(s)).collect::<Vec<_>>()),
+            array_json(
+                &edition_sources
+                    .iter()
+                    .map(|s| json_str(s))
+                    .collect::<Vec<_>>()
+            ),
             array_json(&history.iter().map(kind_source_json).collect::<Vec<_>>())
         );
         Ok(FinanceState {
@@ -740,7 +928,9 @@ impl<'c> PgPostingFamilyCommand<'c> {
             .map_err(|_| unavailable())?
             .ok_or_else(unavailable)?;
         let documents = DocumentState {
-            goods: document_row.try_get::<bool, _>("goods").map_err(|_| unavailable())?,
+            goods: document_row
+                .try_get::<bool, _>("goods")
+                .map_err(|_| unavailable())?,
             image: text(&document_row, "image")?,
         };
         let production_row = sqlx::query(PRODUCTION_STATE_SQL)
@@ -749,7 +939,9 @@ impl<'c> PgPostingFamilyCommand<'c> {
             .await
             .map_err(|_| unavailable())?;
         let production = ProductionState {
-            economics: production_row.try_get::<bool, _>("economics").map_err(|_| unavailable())?,
+            economics: production_row
+                .try_get::<bool, _>("economics")
+                .map_err(|_| unavailable())?,
             economic_image: text(&production_row, "economic_image")?,
             image: text(&production_row, "image")?,
         };
@@ -760,10 +952,19 @@ impl<'c> PgPostingFamilyCommand<'c> {
             .await
             .map_err(|_| unavailable())?;
         let stock = StockState {
-            economics: stock_row.try_get::<bool, _>("economics").map_err(|_| unavailable())?,
+            economics: stock_row
+                .try_get::<bool, _>("economics")
+                .map_err(|_| unavailable())?,
             image: text(&stock_row, "image")?,
         };
-        let state = assemble_state(&configuration, &documents, &production, &stock, &finance, &refs);
+        let state = assemble_state(
+            &configuration,
+            &documents,
+            &production,
+            &stock,
+            &finance,
+            &refs,
+        );
         let preimage = context_preimage(&self.actor, &refs.image(), &state);
         let context_key = self.hash(&preimage).await?;
         Ok(FamilySnapshot {
@@ -777,7 +978,13 @@ impl<'c> PgPostingFamilyCommand<'c> {
         })
     }
 
-    async fn ledger(&mut self, kind: PostingKind, key: &str, id: &str, request_hash: &str) -> Result<(), Error> {
+    async fn ledger(
+        &mut self,
+        kind: PostingKind,
+        key: &str,
+        id: &str,
+        request_hash: &str,
+    ) -> Result<(), Error> {
         let operation = kind.operation();
         let authority = authority_json(&self.actor);
         let result = json!({"id": id});
@@ -853,7 +1060,10 @@ impl<'c> PgPostingFamilyCommand<'c> {
             .await
             .map_err(|_| unavailable())?;
         if exists {
-            return Err(conflict("CHART_EXISTS", "A chart with this name already exists in the Company."));
+            return Err(conflict(
+                "CHART_EXISTS",
+                "A chart with this name already exists in the Company.",
+            ));
         }
         sqlx::query(CHART_INSERT_SQL)
             .bind(id)
@@ -877,8 +1087,16 @@ impl<'c> PgPostingFamilyCommand<'c> {
             .fetch_optional(&mut *self.connection)
             .await
             .map_err(|_| unavailable())?
-            .ok_or_else(|| BusinessError::new(FailureKind::NotFound, "CHART_NOT_FOUND", "Ledger not found in this Company."))?;
-        let base_currency: String = chart_row.try_get("base_currency").map_err(|_| unavailable())?;
+            .ok_or_else(|| {
+                BusinessError::new(
+                    FailureKind::NotFound,
+                    "CHART_NOT_FOUND",
+                    "Ledger not found in this Company.",
+                )
+            })?;
+        let base_currency: String = chart_row
+            .try_get("base_currency")
+            .map_err(|_| unavailable())?;
         let code = Self::input_text(input, "code").ok_or_else(unavailable)?;
         let exists: bool = sqlx::query_scalar(ACCOUNT_EXISTS_SQL)
             .bind(chart_id)
@@ -887,11 +1105,22 @@ impl<'c> PgPostingFamilyCommand<'c> {
             .await
             .map_err(|_| unavailable())?;
         if exists {
-            return Err(conflict("ACCOUNT_CODE_EXISTS", "This account code already exists in the chart."));
+            return Err(conflict(
+                "ACCOUNT_CODE_EXISTS",
+                "This account code already exists in the chart.",
+            ));
         }
-        let currency = Self::input_text(input, "currency").unwrap_or(&base_currency).to_owned();
-        let control_kind = Self::input_text(input, "control_kind").or_else(|| Self::input_text(input, "controlKind")).ok_or_else(unavailable)?;
-        let is_control = input.get("isControl").and_then(Value::as_bool).unwrap_or(false) || control_kind != "none";
+        let currency = Self::input_text(input, "currency")
+            .unwrap_or(&base_currency)
+            .to_owned();
+        let control_kind = Self::input_text(input, "control_kind")
+            .or_else(|| Self::input_text(input, "controlKind"))
+            .ok_or_else(unavailable)?;
+        let is_control = input
+            .get("isControl")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || control_kind != "none";
         sqlx::query(ACCOUNT_INSERT_SQL)
             .bind(id)
             .bind(chart_id)
@@ -914,7 +1143,10 @@ impl<'c> PgPostingFamilyCommand<'c> {
         let start = Self::input_text(input, "startDate").ok_or_else(unavailable)?;
         let end = Self::input_text(input, "endDate").ok_or_else(unavailable)?;
         if end < start {
-            return Err(invalid("INVALID_PERIOD", "Use a period name and a valid start/end date range."));
+            return Err(invalid(
+                "INVALID_PERIOD",
+                "Use a period name and a valid start/end date range.",
+            ));
         }
         let exists: bool = sqlx::query_scalar(PERIOD_EXISTS_SQL)
             .bind(&self.actor.company_id)
@@ -924,7 +1156,10 @@ impl<'c> PgPostingFamilyCommand<'c> {
             .await
             .map_err(|_| unavailable())?;
         if exists {
-            return Err(conflict("PERIOD_EXISTS", "A period with this date range already exists."));
+            return Err(conflict(
+                "PERIOD_EXISTS",
+                "A period with this date range already exists.",
+            ));
         }
         sqlx::query(PERIOD_INSERT_SQL)
             .bind(id)
@@ -942,7 +1177,10 @@ impl<'c> PgPostingFamilyCommand<'c> {
     async fn create_rate(&mut self, input: &Value, id: &str) -> Result<(), Error> {
         let quote = Self::input_text(input, "currencyPerUsd").ok_or_else(unavailable)?;
         if rate_is_zero(quote) {
-            return Err(invalid("INVALID_FX_RATE", "The manual rate must be positive."));
+            return Err(invalid(
+                "INVALID_FX_RATE",
+                "The manual rate must be positive.",
+            ));
         }
         sqlx::query(RATE_INSERT_SQL)
             .bind(id)
@@ -963,7 +1201,11 @@ impl<'c> PgPostingFamilyCommand<'c> {
 impl FamilyCommandRepository for PgPostingFamilyCommand<'_> {
     type Error = Error;
 
-    fn receipt<'a>(&'a mut self, key: &'a str, operation: &'a str) -> FamilyFuture<'a, Option<String>, Self::Error> {
+    fn receipt<'a>(
+        &'a mut self,
+        key: &'a str,
+        operation: &'a str,
+    ) -> FamilyFuture<'a, Option<String>, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
             let record_id = sqlx::query_scalar::<_, String>(RECEIPT_RECORD_SQL)
@@ -982,7 +1224,12 @@ impl FamilyCommandRepository for PgPostingFamilyCommand<'_> {
         Box::pin(async move { self.snapshot().await })
     }
 
-    fn create<'a>(&'a mut self, kind: PostingKind, input: &'a Value, key: &'a str) -> FamilyFuture<'a, String, Self::Error> {
+    fn create<'a>(
+        &'a mut self,
+        kind: PostingKind,
+        input: &'a Value,
+        key: &'a str,
+    ) -> FamilyFuture<'a, String, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
             let id = record_id(kind, key);
@@ -1032,7 +1279,9 @@ impl FamilyCommandRepository for PgPostingFamilyCommand<'_> {
             }
             let raw: Option<String> = row.try_get("result_json").map_err(|_| unavailable())?;
             match raw {
-                Some(text) => Ok(Some(serde_json::from_str(&text).map_err(|_| unavailable())?)),
+                Some(text) => Ok(Some(
+                    serde_json::from_str(&text).map_err(|_| unavailable())?,
+                )),
                 None => Err(unavailable()),
             }
         })
@@ -1102,14 +1351,25 @@ mod tests {
         assert_eq!(record_id(PostingKind::Account, "k1"), "acct-k1");
         assert_eq!(record_id(PostingKind::Period, "k1"), "period-k1");
         assert_eq!(record_id(PostingKind::Rate, "k1"), "fx-k1");
-        assert_eq!(kind_for_operation("finance.chart.create"), Some(PostingKind::Chart));
-        assert_eq!(kind_for_operation("money.rate.confirm"), Some(PostingKind::Rate));
+        assert_eq!(
+            kind_for_operation("finance.chart.create"),
+            Some(PostingKind::Chart)
+        );
+        assert_eq!(
+            kind_for_operation("money.rate.confirm"),
+            Some(PostingKind::Rate)
+        );
         assert_eq!(kind_for_operation("bogus"), None);
     }
 
     #[test]
     fn fingerprint_preimage_matches_writer_shape() {
-        let preimage = fingerprint_preimage(&actor(), "finance.chart.create", "chart-k1", "{\"name\":\"Main\"}");
+        let preimage = fingerprint_preimage(
+            &actor(),
+            "finance.chart.create",
+            "chart-k1",
+            "{\"name\":\"Main\"}",
+        );
         assert_eq!(
             preimage,
             "{\"actor\":\"u1\",\"assignment\":\"a1\",\"role\":\"admin\",\"authority\":{\"sessionId\":\"s1\",\"revision\":3,\"assignmentVersion\":7},\"company\":\"co1\",\"branch\":null,\"department\":null,\"operation\":\"finance.chart.create\",\"recordId\":\"chart-k1\",\"input\":{\"name\":\"Main\"}}"
@@ -1136,7 +1396,10 @@ mod tests {
             version: 1,
             source: "{\"id\":\"c1\"}".into(),
         });
-        refs.money.push(KindSourceRow { kind: "settings".into(), source: "{}".into() });
+        refs.money.push(KindSourceRow {
+            kind: "settings".into(),
+            source: "{}".into(),
+        });
         assert_eq!(
             refs.image(),
             "[[{\"id\":\"c1\",\"name\":\"Main\",\"base_currency\":\"THB\",\"status\":\"active\",\"version\":1,\"source\":\"{\\\"id\\\":\\\"c1\\\"}\"}],[],[],[],[{\"kind\":\"settings\",\"source\":\"{}\"}]]"
@@ -1183,16 +1446,33 @@ mod tests {
             ..Default::default()
         };
         let configuration = Some(json!({"chartId": "c9", "inventoryAccountId": "acc1"}));
-        let documents = DocumentState { goods: false, image: "[]".into() };
-        let production = ProductionState { economics: false, economic_image: "[]".into(), image: "[]".into() };
-        let stock = StockState { economics: true, image: "[]".into() };
+        let documents = DocumentState {
+            goods: false,
+            image: "[]".into(),
+        };
+        let production = ProductionState {
+            economics: false,
+            economic_image: "[]".into(),
+            image: "[]".into(),
+        };
+        let stock = StockState {
+            economics: true,
+            image: "[]".into(),
+        };
         let finance = FinanceState {
             expected_sales_defaults: None,
             service: "null".into(),
             history_invalid: false,
             retained_image: "[[]]".into(),
         };
-        let state = assemble_state(&configuration, &documents, &production, &stock, &finance, &refs);
+        let state = assemble_state(
+            &configuration,
+            &documents,
+            &production,
+            &stock,
+            &finance,
+            &refs,
+        );
         assert!(state.configured);
         assert!(state.history);
         assert_eq!(state.chart_id.as_deref(), Some("c9"));
