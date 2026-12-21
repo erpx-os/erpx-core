@@ -1780,8 +1780,9 @@ mod execution_tests {
                     .await
                     .unwrap();
             assert!(html.contains("Ada Example"), "payslip html: {html}");
-            pool.close().await;
+            drop(connection);
             server.abort();
+            pool.close().await;
         })
         .await;
         result.unwrap();
