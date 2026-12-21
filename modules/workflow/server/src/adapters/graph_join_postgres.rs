@@ -3,6 +3,7 @@ use crate::domain::graph_join::{JoinScope, JoinState, JoinStatus};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use sqlx::{Connection, PgConnection, Row, postgres::PgRow};
 
 type Error = PgTransactionError<BusinessError>;
@@ -11,7 +12,7 @@ const JOIN_BY_KEY: &str = "SELECT company_id,product,workflow,run_key,node_id,it
  FROM workflow_graph_joins WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND node_id=$5 AND iteration=$6";
 const JOIN_FOR_UPDATE: &str = "SELECT company_id,product,workflow,run_key,node_id,iteration,state,status,revision,version,created_at,updated_at,joined_at \
  FROM workflow_graph_joins WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND node_id=$5 AND iteration=$6 FOR UPDATE";
-const RUN_FOR_UPDATE: &str = "SELECT status FROM workflow_graph_runs \
+const LOCK_RUN: &str = "SELECT status,lease_token,lease_until FROM workflow_graph_runs \
  WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 FOR UPDATE";
 const JOINS_BY_RUN: &str = "SELECT company_id,product,workflow,run_key,node_id,iteration,state,status,revision,version,created_at,updated_at,joined_at \
  FROM workflow_graph_joins WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 ORDER BY node_id,iteration";
@@ -42,6 +43,14 @@ fn run_not_found() -> BusinessError {
         FailureKind::NotFound,
         "GRAPH_JOIN_RUN_NOT_FOUND",
         "The graph run does not exist in this scope.",
+    )
+}
+
+fn lease_stale() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "GRAPH_JOIN_LEASE_STALE",
+        "The caller does not hold the current graph run lease.",
     )
 }
 
@@ -84,6 +93,17 @@ fn valid_node(value: &str) -> bool {
     !value.is_empty()
         && value.chars().count() <= 128
         && !value.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn valid_token(value: &str) -> bool {
+    (16..=200).contains(&value.chars().count()) && !value.chars().any(char::is_control)
+}
+
+fn hash_token(token: &str) -> String {
+    Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn valid_revision(revision: i64) -> bool {
@@ -382,27 +402,58 @@ async fn fetch_join(
     Ok(Some(join))
 }
 
-async fn require_active_run(
+struct LockedRun {
+    status: String,
+    lease_token: Option<String>,
+    lease_until: Option<i64>,
+}
+
+fn deny_terminal(run: &LockedRun) -> Result<(), Error> {
+    if is_terminal_run(&run.status) {
+        return Err(run_terminated().into());
+    }
+    Ok(())
+}
+
+fn require_owner(run: &LockedRun, owner_token: &str, now: i64) -> Result<(), Error> {
+    let held = run.lease_until.is_some_and(|until| until > now);
+    if held && run.lease_token.as_deref() == Some(hash_token(owner_token).as_str()) {
+        Ok(())
+    } else {
+        Err(lease_stale().into())
+    }
+}
+
+async fn db_now(connection: &mut PgConnection) -> Result<i64, Error> {
+    sqlx::query_scalar("SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint")
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(Error::from)
+}
+
+async fn lock_run(
     connection: &mut PgConnection,
     scope: &GraphJoinScope,
-) -> Result<(), Error> {
-    let status: Option<String> = sqlx::query_scalar(RUN_FOR_UPDATE)
+) -> Result<LockedRun, Error> {
+    let row = sqlx::query(LOCK_RUN)
         .bind(scope.company.as_str())
         .bind(&scope.product)
         .bind(&scope.workflow)
         .bind(&scope.run_key)
         .fetch_optional(&mut *connection)
         .await?;
-    let Some(status) = status else {
+    let Some(row) = row else {
         return Err(run_not_found().into());
     };
-    if is_terminal_run(&status) {
-        return Err(run_terminated().into());
-    }
-    if !is_active_run(&status) {
+    let run = LockedRun {
+        status: row.try_get("status")?,
+        lease_token: row.try_get("lease_token")?,
+        lease_until: row.try_get("lease_until")?,
+    };
+    if !is_terminal_run(&run.status) && !is_active_run(&run.status) {
         return Err(source_invalid().into());
     }
-    Ok(())
+    Ok(run)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -464,22 +515,25 @@ impl PgGraphJoinStore {
         &self,
         connection: &mut PgConnection,
         scope: &GraphJoinScope,
+        owner_token: &str,
         branches: &[&str],
         now: i64,
     ) -> Result<(GraphJoin, GraphJoinFork), Error> {
         require_transaction(connection)?;
         scope.validate()?;
-        if now <= 0 {
+        if !valid_token(owner_token) || now <= 0 {
             return Err(invalid().into());
         }
         let domain = scope.domain_scope()?;
         let proposed = JoinState::fork(domain, branches)?;
+        let locked = lock_run(connection, scope).await?;
+        deny_terminal(&locked)?;
+        require_owner(&locked, owner_token, db_now(connection).await?)?;
         if let Some(existing) = fetch_join(connection, scope, false).await? {
             if existing.state.expected() == proposed.expected() {
                 return Ok((existing, GraphJoinFork::Replayed));
             }
         }
-        require_active_run(connection, scope).await?;
         let result = sqlx::query(INSERT_JOIN)
             .bind(scope.company.as_str())
             .bind(&scope.product)
@@ -558,10 +612,12 @@ impl PgGraphJoinStore {
         Ok(joins)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn receive(
         &self,
         connection: &mut PgConnection,
         scope: &GraphJoinScope,
+        owner_token: &str,
         expected_revision: u64,
         branch: &str,
         key: &str,
@@ -569,21 +625,14 @@ impl PgGraphJoinStore {
     ) -> Result<(GraphJoin, GraphJoinReceive), Error> {
         require_transaction(connection)?;
         scope.validate()?;
-        if now <= 0 {
+        if !valid_token(owner_token) || now <= 0 {
             return Err(invalid().into());
         }
         revision_i64(expected_revision)?;
         let domain = scope.domain_scope()?;
-        if let Some(mut join) = fetch_join(connection, scope, false).await? {
-            let resumed = join.state.resume().map_err(|_| source_invalid())?;
-            if let Ok(next) = resumed.receive(expected_revision, &domain, branch, key) {
-                if next.revision() == resumed.revision() {
-                    join.state = resumed;
-                    return Ok((join, GraphJoinReceive::Replayed));
-                }
-            }
-        }
-        require_active_run(connection, scope).await?;
+        let locked = lock_run(connection, scope).await?;
+        deny_terminal(&locked)?;
+        require_owner(&locked, owner_token, db_now(connection).await?)?;
         let Some(mut join) = fetch_join(connection, scope, true).await? else {
             return Err(not_found().into());
         };
@@ -855,7 +904,9 @@ mod tests {
         assert!(JOIN_BY_KEY.contains("node_id=$5"), "{JOIN_BY_KEY}");
         assert!(JOIN_BY_KEY.contains("iteration=$6"), "{JOIN_BY_KEY}");
         assert!(JOIN_FOR_UPDATE.ends_with("FOR UPDATE"), "{JOIN_FOR_UPDATE}");
-        assert!(RUN_FOR_UPDATE.ends_with("FOR UPDATE"), "{RUN_FOR_UPDATE}");
+        assert!(LOCK_RUN.contains("lease_token"), "{LOCK_RUN}");
+        assert!(LOCK_RUN.contains("lease_until"), "{LOCK_RUN}");
+        assert!(LOCK_RUN.ends_with("FOR UPDATE"), "{LOCK_RUN}");
         assert!(
             INSERT_JOIN.contains(
                 "ON CONFLICT(company_id,product,workflow,run_key,node_id,iteration) DO NOTHING"
@@ -879,5 +930,73 @@ mod tests {
     fn store_constructs_as_default() {
         assert_eq!(PgGraphJoinStore::new(), PgGraphJoinStore::default());
         assert!(scope().validate().is_ok());
+    }
+
+    fn locked_run() -> LockedRun {
+        LockedRun {
+            status: "running".to_owned(),
+            lease_token: Some(hash_token("owner-1-token-0001")),
+            lease_until: Some(200),
+        }
+    }
+
+    #[test]
+    fn replay_requires_current_lease_owner() {
+        let run = locked_run();
+        assert!(require_owner(&run, "owner-1-token-0001", 100).is_ok());
+        assert_eq!(
+            code(require_owner(&run, "owner-2-token-0002", 100)),
+            "GRAPH_JOIN_LEASE_STALE"
+        );
+        assert_eq!(
+            code(require_owner(&run, "owner-1-token-0001", 200)),
+            "GRAPH_JOIN_LEASE_STALE"
+        );
+        let expired = LockedRun {
+            lease_until: Some(100),
+            ..locked_run()
+        };
+        assert_eq!(
+            code(require_owner(&expired, "owner-1-token-0001", 100)),
+            "GRAPH_JOIN_LEASE_STALE"
+        );
+        let unleased = LockedRun {
+            lease_token: None,
+            lease_until: None,
+            ..locked_run()
+        };
+        assert_eq!(
+            code(require_owner(&unleased, "owner-1-token-0001", 100)),
+            "GRAPH_JOIN_LEASE_STALE"
+        );
+        assert!(!valid_token("owner-1-token-0"));
+        assert!(valid_token("owner-1-token-00"));
+        assert!(valid_token("owner-1-token-0001"));
+        assert!(!valid_token("owner-1-token-00\u{1}1"));
+        assert_eq!(hash_token("owner-1-token-0001").len(), 64);
+        assert_ne!(
+            hash_token("owner-1-token-0001"),
+            hash_token("owner-2-token-0002")
+        );
+        assert!(LOCK_RUN.contains("lease_token"), "{LOCK_RUN}");
+        assert!(LOCK_RUN.ends_with("FOR UPDATE"), "{LOCK_RUN}");
+    }
+
+    #[test]
+    fn terminal_run_denied_before_owner_and_replay() {
+        for status in ["completed", "failed", "cancelled"] {
+            let run = LockedRun {
+                status: status.to_owned(),
+                ..locked_run()
+            };
+            assert_eq!(code(deny_terminal(&run)), "GRAPH_JOIN_RUN_TERMINATED");
+        }
+        for status in ["pending", "running", "paused"] {
+            let run = LockedRun {
+                status: status.to_owned(),
+                ..locked_run()
+            };
+            assert!(deny_terminal(&run).is_ok());
+        }
     }
 }
