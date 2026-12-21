@@ -2295,7 +2295,7 @@ async fn mounted_customer_access_browser_ingress_preserves_source_and_command_co
             assert_eq!(response.headers()["cache-control"], "private, no-store");
             let (status, body) = wire(response).await;
             assert_eq!(status, StatusCode::OK, "{body}");
-            assert_eq!(body, json!({"data":{"sources":[
+            assert_eq!(body, json!({"data":{"rows":[],"sources":[
                 {"id":"customer-browser-order","number":"QT-APPROVED","name":"Local Customer","version":3}
             ]}}));
             let head = get("HEAD", PATH, Some(false), true).await.unwrap();

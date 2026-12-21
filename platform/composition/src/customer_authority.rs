@@ -233,6 +233,19 @@ impl<C: Clock + Send + Sync + 'static> CustomerAuthorityService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        self.workspace_inner(host, proof, input, true).await
+    }
+
+    async fn workspace_inner<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        enforce_package: bool,
+    ) -> Result<CustomerAccessHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
@@ -247,6 +260,7 @@ impl<C: Clock + Send + Sync + 'static> CustomerAuthorityService<C> {
                     let holding = holding.clone();
                     let company = company.clone();
                     let clock = clock.clone();
+                    let enforce_package = enforce_package;
                     Box::pin(async move {
                         if current.holding_id() != &holding
                             || current.selection().workspace().company_id != company
@@ -259,7 +273,11 @@ impl<C: Clock + Send + Sync + 'static> CustomerAuthorityService<C> {
                         let now_ms = now.get();
                         let mut repository = PgCustomerAccess::new(connection);
                         let mut data = access_workspace(&mut repository, &actor, now_ms).await?;
-                        let mode = public_detail_package_mode()?;
+                        let mode = if enforce_package {
+                            public_detail_package_mode()?
+                        } else {
+                            PackageEnforcementMode::Disabled
+                        };
                         if mode != PackageEnforcementMode::Disabled {
                             require_public_detail_release(connection, &company).await?;
                             let catalogue = current_package_catalogue()?;
@@ -1605,14 +1623,18 @@ impl<C: Clock + Send + Sync + 'static> CustomerAccessHttpBackend for CustomerAut
                     let selection = CapturedHoldingMutation::capture(
                         request.headers, selection.branch_slug, selection.department_slug,
                     );
-                    let sources = self.service
-                        .access_sources(request.host, proof, move || selection.resolve_rendered_read())
+                    let workspace = self
+                        .service
+                        .workspace_inner(
+                            request.host,
+                            proof,
+                            move || selection.resolve_rendered_read(),
+                            false,
+                        )
                         .await
                         .map_err(business)?;
                     Ok(CustomerAccessHttpResponse {
-                        data: serde_json::json!({
-                            "sources": sources.iter().map(AccessSourceRow::to_json).collect::<Vec<_>>()
-                        }),
+                        data: workspace.data,
                         context: Value::Null,
                     })
                 }
