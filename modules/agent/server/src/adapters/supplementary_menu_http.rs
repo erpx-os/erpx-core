@@ -1064,6 +1064,7 @@ fn submission_input(
         approved_extension_fields: context.approved_extension_fields.clone(),
         actor_roles: context.actor_roles.clone(),
         authorized_fields: context.authorized_fields.clone(),
+        money_write: context.money_write,
         submission: input.values.clone(),
     }
 }
@@ -1143,6 +1144,7 @@ fn submission_edit_input(
         approved_extension_fields: context.approved_extension_fields.clone(),
         actor_roles: context.actor_roles.clone(),
         authorized_fields: context.authorized_fields.clone(),
+        money_write: context.money_write,
         submission: input.values.clone(),
         write_all_records: context.write_all_records,
         branch_id: context.branch_id.clone(),
@@ -4063,6 +4065,49 @@ mod tests {
         .unwrap();
         assert!(validated.values.contains_key("amount"));
         assert_eq!(fake.submissions.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn submission_money_default_requires_money_permission() {
+        let mut fake = read_store();
+        if let Some(definition) = &mut fake.published {
+            for field in &mut definition.fields {
+                if field.name == "amount" {
+                    field.default = Some(serde_json::json!(500));
+                }
+            }
+        }
+        let mut denied = submission_context();
+        denied
+            .approved_extension_fields
+            .insert("shift.amount".to_owned());
+        denied.authorized_fields.insert("amount".to_owned());
+        let plain = submission_input(1, serde_json::json!({"note": "Morning shift"}));
+        let err = submit_menu_http(
+            &mut fake,
+            &denied,
+            "menu-shift-record",
+            &plain,
+            "money-default-key-1",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_MONEY_WRITE_DENIED");
+        assert_eq!(err.kind, FailureKind::Forbidden);
+        assert!(fake.submissions.is_empty());
+        let mut allowed = denied.clone();
+        allowed.money_write = true;
+        let validated = submit_menu_http(
+            &mut fake,
+            &allowed,
+            "menu-shift-record",
+            &plain,
+            "money-default-key-2",
+        )
+        .await
+        .unwrap();
+        assert!(validated.values.contains_key("amount"));
+        assert_eq!(fake.submissions.len(), 1);
     }
 
     #[tokio::test]

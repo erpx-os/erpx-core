@@ -1139,6 +1139,7 @@ pub struct MenuSubmissionInput {
     pub approved_extension_fields: BTreeSet<String>,
     pub actor_roles: BTreeSet<String>,
     pub authorized_fields: BTreeSet<String>,
+    pub money_write: bool,
     pub submission: Value,
 }
 
@@ -1147,6 +1148,14 @@ fn submission_not_found() -> BusinessError {
         FailureKind::NotFound,
         "MENU_SUBMISSION_NOT_FOUND",
         "No published supplementary menu exists for this menu.",
+    )
+}
+
+fn submission_money_write_denied() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MENU_SUBMISSION_MONEY_WRITE_DENIED",
+        "Submitting a value for a money field requires money-write permission.",
     )
 }
 
@@ -1227,6 +1236,21 @@ pub async fn validate_menu_submission<P: SupplementaryMenuPorts>(
     validated
         .extension_values
         .retain(|name, _| authorized_extensions.contains(&name.as_str()));
+    if !input.money_write {
+        let money_names: BTreeSet<&str> = definition
+            .fields
+            .iter()
+            .filter(|field| field.kind == MenuFieldKind::Money)
+            .map(|field| field.name.as_str())
+            .collect();
+        if validated
+            .values
+            .keys()
+            .any(|name| money_names.contains(name.as_str()))
+        {
+            return Err(submission_money_write_denied().into());
+        }
+    }
     Ok(validated)
 }
 
@@ -1302,6 +1326,7 @@ pub struct MenuSubmissionEditInput {
     pub approved_extension_fields: BTreeSet<String>,
     pub actor_roles: BTreeSet<String>,
     pub authorized_fields: BTreeSet<String>,
+    pub money_write: bool,
     pub submission: Value,
     pub write_all_records: bool,
     pub branch_id: Option<String>,
@@ -1400,6 +1425,7 @@ pub async fn edit_menu_submission<P: SupplementaryMenuPorts>(
             approved_extension_fields: input.approved_extension_fields.clone(),
             actor_roles: input.actor_roles.clone(),
             authorized_fields: input.authorized_fields.clone(),
+            money_write: input.money_write,
             submission: input.submission.clone(),
         },
     )
@@ -4423,6 +4449,7 @@ mod tests {
                 .iter()
                 .map(|field| field.to_string())
                 .collect(),
+            money_write: true,
             submission,
         }
     }
@@ -4505,6 +4532,39 @@ mod tests {
         assert!(validated.values.contains_key("note"));
         assert!(!validated.values.contains_key("extra"));
         assert!(!validated.extension_values.contains_key("shift.extra"));
+    }
+
+    #[tokio::test]
+    async fn submission_money_default_requires_money_write() {
+        let mut fake = store();
+        let mut published = definition(MenuDefinitionState::Published, 1);
+        published.fields.push(MenuField {
+            name: "amount".to_owned(),
+            label: "Amount".to_owned(),
+            kind: MenuFieldKind::Money,
+            required: false,
+            validation: None,
+            default: Some(json!(500)),
+            audience: Vec::new(),
+            read_audience: Vec::new(),
+            export_audience: Vec::new(),
+            extension_field: "shift.amount".to_owned(),
+        });
+        fake.published = Some(published);
+        let mut input = submission_input(1, &["note", "amount"], json!({"note": "x"}));
+        input
+            .approved_extension_fields
+            .insert("shift.amount".to_owned());
+        input.money_write = false;
+        let err = validate_menu_submission(&mut fake, &input)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_MONEY_WRITE_DENIED");
+        assert_eq!(err.kind, FailureKind::Forbidden);
+        input.money_write = true;
+        let validated = validate_menu_submission(&mut fake, &input).await.unwrap();
+        assert!(validated.values.contains_key("amount"));
+        assert!(validated.extension_values.contains_key("shift.amount"));
     }
 
     #[tokio::test]
@@ -5030,6 +5090,7 @@ mod tests {
             approved_extension_fields: approved_fields(),
             actor_roles: BTreeSet::new(),
             authorized_fields: ["note".to_owned()].into_iter().collect(),
+            money_write: true,
             submission,
             write_all_records,
             branch_id: None,
