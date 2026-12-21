@@ -50,6 +50,13 @@ impl FieldIntakeProviderReadiness for HoldingReadiness {
         })
     }
 }
+fn files_boot_guard(isolated_present: bool) -> Result<(), &'static str> {
+    if isolated_present {
+        return Err("ISOLATED_FILES_CUTOVER_UNAVAILABLE");
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub(super) struct FinanceWithdrawalBindings {
     pub(super) payment: Vec<crate::finance_journal_create::FinanceJournalCreateConfiguration>,
@@ -79,6 +86,7 @@ pub(super) async fn assemble(
             FinanceWithdrawalBindings::default(),
         ));
     };
+    files_boot_guard(super::isolated_files_database()?.is_some())?;
     if pools.len() != config.holdings.len() + 1 {
         return Err("FIELD_FILES_DATABASES_INVALID");
     }
@@ -368,6 +376,7 @@ pub(super) async fn run_workers(
     if config.field_files_providers.is_none() {
         return Err("FIELD_FILES_WORKER_TARGET_REQUIRED");
     }
+    files_boot_guard(super::isolated_files_database()?.is_some())?;
     let limits = PoolLimits {
         max_connections: 3,
         acquire_timeout: Duration::from_secs(5),
@@ -462,5 +471,23 @@ pub(super) async fn run_workers(
             }
             Err(e)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::files_boot_guard;
+
+    #[test]
+    fn legacy_boot_without_isolated_opt_in_is_unchanged() {
+        assert_eq!(files_boot_guard(false), Ok(()));
+    }
+
+    #[test]
+    fn isolated_opt_in_is_refused_before_workers() {
+        assert_eq!(
+            files_boot_guard(true),
+            Err("ISOLATED_FILES_CUTOVER_UNAVAILABLE")
+        );
     }
 }

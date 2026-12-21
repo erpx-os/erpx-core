@@ -1,6 +1,6 @@
 //! Explicit private development assembly. No environment discovery, migrations,
 //! public listener, installed service, business readiness or legacy backend proxy.
-use crate::runtime_database::RuntimeDatabase;
+use crate::runtime_database::{IsolatedDatabaseBinding, RuntimeDatabase};
 #[cfg(feature = "files-scan-worker")]
 use crate::support_files::{SupportFilesBackend, SupportFilesService};
 use crate::work_expense_probe::CommercialExpenseProbe;
@@ -260,6 +260,27 @@ struct FieldAttachmentDocument {
 struct FieldFilesPolicyDocument {
     mode: String,
     uploads_frozen: bool,
+}
+const FILES_DATABASE: &str = "erpx_dev_files";
+const FILES_DATABASE_ROLE: &str = "erpx_dev_files_app";
+const FILES_DATABASE_URL_ENV: &str = "ERPX_FILES_DATABASE_URL";
+fn isolated_files_binding(url: &str) -> Result<IsolatedDatabaseBinding, &'static str> {
+    const INVALID: &str = "EXACT_FILES_DATABASE_REQUIRED";
+    let endpoint = url::Url::parse(url).map_err(|_| INVALID)?;
+    if endpoint.username() != FILES_DATABASE_ROLE
+        || endpoint.path().trim_matches('/') != FILES_DATABASE
+    {
+        return Err(INVALID);
+    }
+    IsolatedDatabaseBinding::from_exact_url(url, FILES_DATABASE, FILES_DATABASE_ROLE)
+        .map_err(|_| INVALID)
+}
+fn isolated_files_database() -> Result<Option<IsolatedDatabaseBinding>, &'static str> {
+    match std::env::var(FILES_DATABASE_URL_ENV) {
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(_) => Err("EXACT_FILES_DATABASE_REQUIRED"),
+        Ok(url) => Ok(Some(isolated_files_binding(&url)?)),
+    }
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -37700,5 +37721,51 @@ mod service_seed_tests {
         assert!(!config.field_service_workspace_reads.contains(&h001));
         assert!(config.field_service_workspace_reads.contains(&h002));
         assert!(!config.field_attachment_binds.contains_key(&h001));
+    }
+}
+#[cfg(test)]
+mod files_database_tests {
+    use super::*;
+
+    #[test]
+    fn isolated_files_binding_accepts_exact_loopback_database() {
+        let binding = isolated_files_binding(
+            "postgres://erpx_dev_files_app:synthetic@127.0.0.1:5432/erpx_dev_files",
+        )
+        .unwrap();
+        assert_eq!(binding.database_name(), Some("erpx_dev_files"));
+        assert_eq!(
+            binding.expected_identity(),
+            &("erpx_dev_files".to_owned(), "erpx_dev_files_app".to_owned())
+        );
+        assert_eq!(
+            binding.database().durable_identity(),
+            Some(&(
+                "erpx_dev_files".to_owned(),
+                "erpx_dev_files_app".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn isolated_files_binding_rejects_non_exact_selection() {
+        for url in [
+            "",
+            "postgres://erpx_dev_files_app:synthetic@127.0.0.1:5432/erpx_dev_h001_write",
+            "postgres://erpx_dev_h001_write_app:synthetic@127.0.0.1:5432/erpx_dev_files",
+            "postgres://erpx_dev_files_app:synthetic@127.0.0.1:5433/erpx_dev_files",
+            "postgres://erpx_dev_files_app:synthetic@db.example.test:5432/erpx_dev_files",
+            "postgres://erpx_dev_files_app@127.0.0.1:5432/erpx_dev_files",
+            "postgres://erpx_dev_files_app:@127.0.0.1:5432/erpx_dev_files",
+            "postgres://erpx_dev_files_app:synthetic@127.0.0.1:5432/erpx_dev_files?sslmode=require",
+            "postgres://erpx_dev_files_app:synthetic@127.0.0.1:5432/erpx_dev_files#fragment",
+            "postgres://erpx_dev_files_app:synthetic@127.0.0.1:5432/erpx_dev_files/extra",
+        ] {
+            assert_eq!(
+                isolated_files_binding(url).unwrap_err(),
+                "EXACT_FILES_DATABASE_REQUIRED",
+                "{url}"
+            );
+        }
     }
 }
