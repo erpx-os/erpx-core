@@ -83,6 +83,8 @@ const SECRET_VALUE_MARKERS: &[&str] = &[
     "accesskey",
     "cookie",
     "bearer",
+    "default",
+    "defaults",
     "approved",
     "approvedby",
     "approvedat",
@@ -249,9 +251,10 @@ fn bounded(value: &str, max: usize) -> bool {
 
 fn executable(value: &str) -> bool {
     let lower = value.to_lowercase();
-    value
-        .chars()
-        .any(|character| character == '<' || character == '>')
+    super::workspace_components::executable(value)
+        || value
+            .chars()
+            .any(|character| character == '<' || character == '>')
         || value.contains("{{")
         || value.contains("}}")
         || value.contains('\\')
@@ -440,16 +443,83 @@ fn pct_decode_once(value: &str) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
+fn entity_char(body: &str) -> Option<char> {
+    if let Some(hex) = body
+        .strip_prefix("#x")
+        .or_else(|| body.strip_prefix("#X"))
+    {
+        return u32::from_str_radix(hex, 16).ok().and_then(char::from_u32);
+    }
+    if let Some(decimal) = body.strip_prefix('#') {
+        return decimal.parse::<u32>().ok().and_then(char::from_u32);
+    }
+    match body.to_ascii_lowercase().as_str() {
+        "colon" => Some(':'),
+        "tab" => Some('\t'),
+        "newline" => Some('\n'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "amp" => Some('&'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "sol" => Some('/'),
+        "bsol" => Some('\\'),
+        "lbrace" => Some('{'),
+        "rbrace" => Some('}'),
+        "percnt" => Some('%'),
+        "semi" => Some(';'),
+        _ => None,
+    }
+}
+
+fn entity_decode(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    let mut output = String::with_capacity(value.len());
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] != '&' {
+            output.push(chars[index]);
+            index += 1;
+            continue;
+        }
+        let mut end = index + 1;
+        while end < chars.len() && end - index <= 10 && chars[end] != ';' {
+            end += 1;
+        }
+        if end >= chars.len() || chars[end] != ';' || end == index + 1 {
+            output.push('&');
+            index += 1;
+            continue;
+        }
+        let body: String = chars[index + 1..end].iter().collect();
+        match entity_char(&body) {
+            Some(character) => {
+                output.push(character);
+                index = end + 1;
+            }
+            None => {
+                output.push('&');
+                index += 1;
+            }
+        }
+    }
+    output
+}
+
+fn decode_once(value: &str) -> String {
+    entity_decode(&pct_decode_once(value))
+}
+
 fn fully_decoded_form(value: &str) -> Option<String> {
     let mut decoded = value.to_owned();
     for _ in 0..4 {
-        let next = pct_decode_once(&decoded);
+        let next = decode_once(&decoded);
         if next == decoded {
             return Some(decoded);
         }
         decoded = next;
     }
-    (pct_decode_once(&decoded) == decoded).then_some(decoded)
+    (decode_once(&decoded) == decoded).then_some(decoded)
 }
 
 fn decoded_forbidden(value: &str) -> bool {
@@ -512,7 +582,7 @@ fn nested_reference_forbidden(value: &str) -> bool {
 fn identifier_form(value: &str) -> String {
     let mut decoded = value.to_owned();
     for _ in 0..4 {
-        let next = pct_decode_once(&decoded);
+        let next = decode_once(&decoded);
         if next == decoded {
             break;
         }
@@ -2768,5 +2838,72 @@ mod tests {
             template.validate().unwrap_err().code,
             "WORKSPACE_TEMPLATE_INVALID"
         );
+    }
+
+    #[test]
+    fn import_rejects_executable_and_embedded_sensitive_defaults() {
+        for evil in [
+            "{\"component\":\"menu_html\"}",
+            "[{\"component\":\"menu_html\"}]",
+            "&lt;script&gt;alert(1)&lt;/script&gt;",
+            "data:text/javascript,alert(1)",
+            "default: AcmeSecret123",
+            "defaults=AcmeSecret123",
+            "token&#61;abc123",
+            "default&#58;AcmeSecret123",
+        ] {
+            let mut value = template_value();
+            let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+            leaf["label"] = json!(evil);
+            leaf["props"]["label"] = json!(evil);
+            assert_eq!(
+                WorkspaceTemplate::parse(&value).unwrap_err().code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+            let template: WorkspaceTemplate = serde_json::from_value(value).unwrap();
+            assert_eq!(
+                template.validate().unwrap_err().code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+            assert_eq!(
+                import_template(
+                    &template,
+                    &identity_binding(),
+                    &source_menu(),
+                    &source_approved()
+                )
+                .unwrap_err()
+                .code,
+                "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT",
+                "{evil}"
+            );
+        }
+        let mut private_target = target_menu();
+        private_target.fields[0].default = Some(json!("Globex field payroll memo"));
+        let mut value = template_value();
+        let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+        leaf["label"] = json!("Globex&#32;field payroll memo");
+        leaf["props"]["label"] = json!("Globex&#32;field payroll memo");
+        let template = WorkspaceTemplate::parse(&value).unwrap();
+        assert_eq!(
+            import_template(&template, &rebinding(), &private_target, &target_approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_TEMPLATE_FORBIDDEN_CONTENT"
+        );
+        let mut value = template_value();
+        let leaf = &mut value["pages"][0]["children"][0]["children"][0];
+        leaf["label"] = json!("Default preferences");
+        leaf["props"]["label"] = json!("Default preferences");
+        let template = WorkspaceTemplate::parse(&value).unwrap();
+        import_template(
+            &template,
+            &identity_binding(),
+            &source_menu(),
+            &source_approved(),
+        )
+        .unwrap();
     }
 }

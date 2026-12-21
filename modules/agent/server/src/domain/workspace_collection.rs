@@ -184,6 +184,13 @@ fn check_value(field: &MenuField, value: &Value) -> Result<(), BusinessError> {
     Ok(())
 }
 
+fn default_ok(field: &MenuField) -> bool {
+    field
+        .default
+        .as_ref()
+        .is_some_and(|default| check_value(field, default).is_ok())
+}
+
 fn bound_tightened(before: Option<i64>, after: Option<i64>, min: bool) -> bool {
     match (before, after) {
         (_, None) => false,
@@ -417,7 +424,7 @@ fn pair_check(
         match before_by_name.get(name) {
             None => {
                 additions.push(name.to_string());
-                if after_field.required && after_field.default.is_none() {
+                if after_field.required && !default_ok(after_field) {
                     push_block(&mut blocks, CollectionBlock::RequiredWithoutDefault);
                 }
             }
@@ -428,7 +435,7 @@ fn pair_check(
                 if before_field.extension_field != after_field.extension_field {
                     push_block(&mut blocks, CollectionBlock::BindingChanged);
                 }
-                if after_field.required && !before_field.required && after_field.default.is_none() {
+                if after_field.required && !before_field.required && !default_ok(after_field) {
                     push_block(&mut blocks, CollectionBlock::RequiredWithoutDefault);
                 }
                 if tightened(before_field, after_field) {
@@ -511,14 +518,14 @@ pub fn migrate_record(
     let mut values: BTreeMap<String, Value> = BTreeMap::new();
     let mut preserved: BTreeMap<String, Value> = record.preserved.clone();
     for field in &to.fields {
-        if let Some(old) = from_by_name.get(field.name.as_str()).copied() {
+        if let Some(_old) = from_by_name.get(field.name.as_str()).copied() {
             match record.values.get(&field.name) {
                 Some(value) => {
                     check_value(field, value)?;
                     values.insert(field.name.clone(), value.clone());
                 }
                 None => {
-                    if field.required && !old.required {
+                    if field.required {
                         match &field.default {
                             Some(default) => {
                                 check_value(field, default)?;
@@ -826,6 +833,72 @@ mod tests {
     }
 
     #[test]
+    fn forward_required_invalid_defaults_block_even_when_present() {
+        let rule = MenuFieldRule {
+            min_length: None,
+            max_length: None,
+            min_value: Some(10),
+            max_value: None,
+        };
+        let mut stored = rev(1);
+        stored.state = MenuDefinitionState::Published;
+        named(&mut stored, "hours").validation = Some(rule.clone());
+        let mut tightening = rev(2);
+        named(&mut tightening, "hours").validation = Some(rule);
+        named(&mut tightening, "hours").required = true;
+        named(&mut tightening, "hours").default = Some(json!(5));
+        let check = check_forward(&stored, &tightening, &approved()).unwrap();
+        assert!(!check.compatible());
+        assert!(
+            check
+                .blocks
+                .contains(&CollectionBlock::RequiredWithoutDefault)
+        );
+        named(&mut tightening, "hours").default = Some(json!(10));
+        let check = check_forward(&stored, &tightening, &approved()).unwrap();
+        assert!(check.compatible());
+        let mut added = rev(2);
+        let mut extra = field("extra", MenuFieldKind::Text, "shift.extra");
+        extra.required = true;
+        extra.validation = Some(MenuFieldRule {
+            min_length: Some(1),
+            max_length: None,
+            min_value: None,
+            max_value: None,
+        });
+        extra.default = Some(json!(""));
+        added.fields.push(extra);
+        let check = check_forward(&base(), &added, &approved()).unwrap();
+        assert!(
+            check
+                .blocks
+                .contains(&CollectionBlock::RequiredWithoutDefault)
+        );
+        let mut dated = rev(2);
+        let mut when = field("memo", MenuFieldKind::Date, "shift.memo");
+        when.required = true;
+        when.default = Some(json!("2023-02-29"));
+        dated.fields.push(when);
+        let check = check_forward(&base(), &dated, &approved()).unwrap();
+        assert!(
+            check
+                .blocks
+                .contains(&CollectionBlock::RequiredWithoutDefault)
+        );
+        let mut mistyped = rev(2);
+        let mut bad = field("extra", MenuFieldKind::Text, "shift.extra");
+        bad.required = true;
+        bad.default = Some(json!(42));
+        mistyped.fields.push(bad);
+        assert_eq!(
+            check_forward(&base(), &mistyped, &approved())
+                .unwrap_err()
+                .code,
+            "MENU_DEFINITION_INVALID"
+        );
+    }
+
+    #[test]
     fn forward_validation_tightening_blocks_loosening_passes() {
         let mut stored = rev(1);
         stored.state = MenuDefinitionState::Published;
@@ -863,6 +936,30 @@ mod tests {
         let check = check_forward(&base(), &candidate, &approved()).unwrap();
         assert!(check.compatible());
         assert_eq!(check.narrowed, vec!["hours".to_owned()]);
+    }
+
+    #[test]
+    fn migrate_preserves_value_under_narrowed_audience() {
+        let stored = base();
+        let record = record_of(&stored);
+        let mut candidate = rev(2);
+        named(&mut candidate, "hours").audience = vec!["managers".to_owned()];
+        let check = check_forward(&stored, &candidate, &approved()).unwrap();
+        assert!(check.compatible());
+        assert_eq!(check.narrowed, vec!["hours".to_owned()]);
+        let migrated = migrate_record(&record, &stored, &candidate, &approved()).unwrap();
+        assert_eq!(migrated.version, 2);
+        assert_eq!(migrated.values.get("hours"), Some(&json!(8)));
+        assert!(!migrated.preserved.contains_key("hours"));
+        check_record(&migrated, &candidate, &approved()).unwrap();
+        let mut same_version = base();
+        named(&mut same_version, "hours").audience = vec!["managers".to_owned()];
+        assert_eq!(
+            migrate_record(&record, &stored, &same_version, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_VERSION_MISMATCH"
+        );
     }
 
     #[test]
@@ -1026,6 +1123,38 @@ mod tests {
                 .code,
             "WORKSPACE_COLLECTION_REQUIRED_MISSING"
         );
+    }
+
+    #[test]
+    fn migrate_fills_default_for_missing_already_required_value() {
+        let stored = base();
+        let mut record = record_of(&stored);
+        record.values.remove("note");
+        let mut candidate = rev(2);
+        assert_eq!(
+            migrate_record(&record, &stored, &candidate, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_REQUIRED_MISSING"
+        );
+        named(&mut candidate, "note").validation = Some(MenuFieldRule {
+            min_length: None,
+            max_length: Some(3),
+            min_value: None,
+            max_value: None,
+        });
+        named(&mut candidate, "note").default = Some(json!("fallback"));
+        assert_eq!(
+            migrate_record(&record, &stored, &candidate, &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_COLLECTION_VALUE_INVALID"
+        );
+        named(&mut candidate, "note").validation = None;
+        let migrated = migrate_record(&record, &stored, &candidate, &approved()).unwrap();
+        assert_eq!(migrated.values.get("note"), Some(&json!("fallback")));
+        assert!(!record.values.contains_key("note"));
+        check_record(&migrated, &candidate, &approved()).unwrap();
     }
 
     #[test]

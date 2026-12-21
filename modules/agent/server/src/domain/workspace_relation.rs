@@ -989,6 +989,62 @@ mod tests {
     }
 
     #[test]
+    fn write_set_and_delete_reject_cross_scope_targets() {
+        let mut undeclared = relation();
+        undeclared.target_menu_id = "menu-other-record".to_owned();
+        assert_eq!(
+            undeclared
+                .validate(&source_menu(), &target_menu(), &approved())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_RELATION_SCOPE_MISMATCH"
+        );
+        let mut foreign = target_record("crew-1");
+        foreign.company_id = "other".to_owned();
+        assert_eq!(
+            check_relation_write(
+                &relation(),
+                &source_menu(),
+                &target_menu(),
+                &approved(),
+                &roles(&["managers"]),
+                &authorized("lead"),
+                &source_record(Some("crew-1")),
+                &[foreign.clone()],
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_COLLECTION_SCOPE_MISMATCH"
+        );
+        assert_eq!(
+            check_relation_set(
+                &relation(),
+                &source_menu(),
+                &target_menu(),
+                &approved(),
+                &[source_record(Some("crew-1"))],
+                &[foreign.clone()],
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_COLLECTION_SCOPE_MISMATCH"
+        );
+        assert_eq!(
+            plan_relation_delete(
+                &relation(),
+                &source_menu(),
+                &target_menu(),
+                &approved(),
+                &foreign,
+                &[source_record(Some("crew-1"))],
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_COLLECTION_SCOPE_MISMATCH"
+        );
+    }
+
+    #[test]
     fn resolve_number_keyed_relation_matches_typed_values() {
         let mut number_relation = relation();
         number_relation.source_field = "hours".to_owned();

@@ -718,6 +718,32 @@ fn prescan_nodes<'a>(
                 "Provide at most 20 child nodes per workspace document node.",
             ));
         }
+        for (name, value) in &node.props {
+            if !identifier(name) {
+                return Err(PrescanFailure::Invalid(
+                    "Provide a declarative supplementary workspace document without executable content or unknown fields.",
+                ));
+            }
+            let declared = approved_widget(&node.component).and_then(|widget| {
+                widget
+                    .properties
+                    .iter()
+                    .find(|spec| spec.name == name.as_str())
+            });
+            let Some(spec) = declared else {
+                return Err(PrescanFailure::Invalid(
+                    "Provide a declarative supplementary workspace document without executable content or unknown fields.",
+                ));
+            };
+            if !matches!(spec.kind, WidgetPropertyKind::Url)
+                && let NodePropValue::Text(text) = value
+                && executable(text)
+            {
+                return Err(PrescanFailure::Invalid(
+                    "Provide a declarative supplementary workspace document without executable content or unknown fields.",
+                ));
+            }
+        }
         for child in &node.children {
             stack.push((child, depth + 1));
         }
@@ -1159,6 +1185,53 @@ mod tests {
                 "{value}"
             );
         }
+    }
+
+    #[test]
+    fn parse_rejects_unknown_and_executable_props_in_nested_definitions() {
+        for props in [
+            json!({"onClick": "run()"}),
+            json!({"on_click": "run()"}),
+            json!({"handler": "<script>alert(1)</script>"}),
+            json!({"caption": "javascript:alert(1)"}),
+            json!({"caption": "Note"}),
+            json!({"bogus": true}),
+        ] {
+            let value = json!({"id": "w", "companyId": "company", "title": "T", "version": 1,
+                   "menuId": "menu-shift-record",
+                   "pages": [{"id": "p", "title": "P", "route": "ext/x",
+                              "children": [{"id": "n-main", "component": "section",
+                                            "children": [{"id": "n", "component": "text",
+                                                          "props": props}]}]}]});
+            assert_eq!(
+                WorkspaceDocument::parse(&value).unwrap_err().code,
+                "WORKSPACE_DOCUMENT_INVALID",
+                "{value}"
+            );
+            assert!(
+                serde_json::from_str::<WorkspaceDocument>(&value.to_string()).is_err(),
+                "{value}"
+            );
+        }
+        let value = json!({"id": "w", "companyId": "company", "title": "T", "version": 1,
+               "menuId": "menu-shift-record",
+               "pages": [{"id": "p", "title": "P", "route": "ext/x",
+                          "children": [{"id": "n-main", "component": "section",
+                                        "children": [{"id": "n", "component": "menu_field_value",
+                                                      "props": {"field": "note",
+                                                                "label": "<script>alert(1)</script>"}}]}]}]});
+        assert_eq!(
+            WorkspaceDocument::parse(&value).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let value = json!({"id": "w", "companyId": "company", "title": "T", "version": 1,
+               "menuId": "menu-shift-record",
+               "pages": [{"id": "p", "title": "P", "route": "ext/x",
+                          "children": [{"id": "n-main", "component": "section",
+                                        "children": [{"id": "n", "component": "menu_link",
+                                                      "props": {"label": "Open",
+                                                                "url": "https://example.com/shift"}}]}]}]});
+        assert!(WorkspaceDocument::parse(&value).is_ok());
     }
 
     #[test]
