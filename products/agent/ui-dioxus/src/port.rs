@@ -21,7 +21,7 @@ pub const DECISIONS: [&str; 4] = [
 pub const REVIEW_DECISIONS: [&str; 2] = ["publish-approved", "publish-denied"];
 pub const FUNDINGS: [&str; 4] = ["erpx", "byok", "local", "simulation"];
 const OUTCOMES: [&str; 3] = ["allowed", "requires-review", "denied"];
-const GATE_REASONS: [&str; 8] = [
+const GATE_REASONS: [&str; 9] = [
     "identity-mismatch",
     "high-impact",
     "publish-denied",
@@ -29,6 +29,7 @@ const GATE_REASONS: [&str; 8] = [
     "awaiting-decision",
     "missing-publish-permission",
     "missing-actor",
+    "money-write-denied",
     "approved-to-publish",
 ];
 const IMPACT_LEVELS: [&str; 4] = ["low", "medium", "high", "unknown"];
@@ -59,7 +60,7 @@ const IMPACT_REASONS: [&str; 23] = [
 ];
 const ACCESS_ACTIONS: [&str; 3] = ["read", "write", "export"];
 const FIELD_KINDS: [&str; 5] = ["text", "number", "money", "boolean", "date"];
-const DEFINITION_STATES: [&str; 2] = ["draft", "published"];
+const DEFINITION_STATES: [&str; 3] = ["draft", "published", "disabled"];
 const MAX_ID_CHARS: usize = 180;
 const MAX_TITLE_CHARS: usize = 200;
 const MAX_LABEL_CHARS: usize = 120;
@@ -449,7 +450,7 @@ pub fn validate_definition(definition: &MenuDefinition) -> Result<(), MenuEditor
         ));
     }
     if !DEFINITION_STATES.contains(&definition.state.as_str()) {
-        return Err(invalid("Provide a draft or published menu state."));
+        return Err(invalid("Provide a valid menu state."));
     }
     if !binding(&definition.storage.collection) || core_ref(&definition.storage.collection) {
         return Err(invalid("Provide an extension collection name."));
@@ -1831,6 +1832,23 @@ mod tests {
     }
 
     #[test]
+    fn publish_gate_parses_money_write_denied_reason() {
+        let body = gate_reply()
+            .replace("\"allowed\"", "\"denied\"")
+            .replace("\"approved-to-publish\"", "\"money-write-denied\"");
+        let stub = Stub::new(vec![reply(200, &body)]);
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let gate = run(port.publish(&PublishInput {
+            draft: source(),
+            decision: "publish-approved".to_owned(),
+            version_in_use: Some(2),
+        }))
+        .expect("money denied gate");
+        assert_eq!(gate.outcome, "denied");
+        assert_eq!(gate.reason, "money-write-denied");
+    }
+
+    #[test]
     fn pending_review_parses_definition_and_gate() {
         let body = r#"{"data":{"definition":{"id":"shift-record","companyId":"company","title":"Shift record","version":3,"state":"draft","storage":{"collection":"ext_shift_records"},"fields":[{"name":"note","label":"Note","kind":"text","required":true,"extensionField":"shift.note"}]},"gate":{"assessment":{"menuId":"shift-record","companyId":"company","publishedVersion":2,"draftVersion":3,"impact":{"level":"low","reasons":["title-changed"]},"contentHash":"abc"},"decision":"pending","actorId":null,"hasPublishPermission":true,"versionInUse":2,"outcome":"requires-review","reason":"awaiting-decision"}}}"#;
         let stub = Stub::new(vec![reply(200, body)]);
@@ -1846,6 +1864,15 @@ mod tests {
         assert!(calls[0].1.ends_with("/shift-record/pending-review"));
         assert_eq!(header(&calls[0].2, "origin"), Some("http://127.0.0.1:4100"));
         assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+    }
+
+    #[test]
+    fn pending_review_parses_disabled_definition_state() {
+        let body = r#"{"data":{"definition":{"id":"shift-record","companyId":"company","title":"Shift record","version":3,"state":"disabled","storage":{"collection":"ext_shift_records"},"fields":[{"name":"note","label":"Note","kind":"text","required":true,"extensionField":"shift.note"}]},"gate":{"assessment":{"menuId":"shift-record","companyId":"company","publishedVersion":2,"draftVersion":3,"impact":{"level":"low","reasons":["title-changed"]},"contentHash":"abc"},"decision":"pending","actorId":null,"hasPublishPermission":true,"versionInUse":2,"outcome":"requires-review","reason":"awaiting-decision"}}}"#;
+        let stub = Stub::new(vec![reply(200, body)]);
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let pending = run(port.pending_review("shift-record")).expect("pending review");
+        assert_eq!(pending.definition.state, "disabled");
     }
 
     #[test]
