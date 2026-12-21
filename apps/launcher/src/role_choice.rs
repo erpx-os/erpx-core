@@ -287,6 +287,41 @@ pub fn launch_path(company: &str, next: &str) -> String {
     )
 }
 
+pub fn option_ok(option: &RoleOption) -> bool {
+    !option.id.trim().is_empty()
+        && option.id.chars().count() <= erpx_ui::MAX_NAV_TEXT
+        && !option.label.trim().is_empty()
+        && option.label.chars().count() <= erpx_ui::MAX_NAV_TEXT
+        && erpx_ui::safe_nav_href(&option.href)
+}
+
+pub fn roles_revoked(list: &RoleList, company: &str) -> bool {
+    !list.valid
+        || list.company.trim().is_empty()
+        || company.trim().is_empty()
+        || list.company != company
+}
+
+pub fn visible_options(list: &RoleList, company: &str) -> Vec<RoleOption> {
+    if roles_revoked(list, company) {
+        return Vec::new();
+    }
+    list.options.iter().filter(|option| option_ok(option)).cloned().collect()
+}
+
+pub fn pick_still_valid(
+    list: &RoleList,
+    company: &str,
+    pick: Option<&RoleOption>,
+) -> bool {
+    let Some(pick) = pick else {
+        return false;
+    };
+    visible_options(list, company)
+        .iter()
+        .any(|option| option.id == pick.id && option.version == pick.version)
+}
+
 pub fn go(path: &str) -> bool {
     #[cfg(target_arch = "wasm32")]
     {
@@ -306,7 +341,8 @@ pub fn go(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        HttpRolePort, RoleError, RolePort, Selected, launch_path,
+        HttpRolePort, RoleError, RoleList, RoleOption, RolePort, Selected, launch_path,
+        pick_still_valid, roles_revoked, visible_options,
     };
     use erpx_client::{Transport, TransportResponse};
     use std::sync::{Arc, Mutex};
@@ -518,5 +554,69 @@ mod tests {
             launch_path("co-acme", "https://evil.example/home"),
             "/launch?companyId=co-acme&next=%2F"
         );
+    }
+
+    fn option(id: &str, version: i64, href: &str) -> RoleOption {
+        RoleOption {
+            id: id.to_owned(),
+            version,
+            label: id.to_owned(),
+            href: href.to_owned(),
+        }
+    }
+
+    fn list(valid: bool, company: &str, options: Vec<RoleOption>) -> RoleList {
+        RoleList {
+            options,
+            revision: 7,
+            selected: None,
+            valid,
+            company: company.to_owned(),
+        }
+    }
+
+    #[test]
+    fn visible_options_need_valid_matching_company_and_safe_hrefs() {
+        let rows = || {
+            vec![
+                option("as-1", 2, "/holdings/acme/home"),
+                option("as-2", 1, "//evil.example/home"),
+                option("as-3", 1, "/holdings/acme/home?token=secret"),
+            ]
+        };
+        let shown = visible_options(&list(true, "co-acme", rows()), "co-acme");
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].id, "as-1");
+        assert!(visible_options(&list(false, "co-acme", rows()), "co-acme").is_empty());
+        assert!(visible_options(&list(true, "co-other", rows()), "co-acme").is_empty());
+        assert!(visible_options(&list(true, "", rows()), "co-acme").is_empty());
+        assert!(visible_options(&list(true, "co-acme", rows()), "").is_empty());
+        assert!(visible_options(&list(true, " ", rows()), "co-acme").is_empty());
+    }
+
+    #[test]
+    fn roles_revoked_fails_closed_on_empty_company() {
+        let rows = || vec![option("as-1", 2, "/holdings/acme/home")];
+        assert!(!roles_revoked(&list(true, "co-acme", rows()), "co-acme"));
+        assert!(roles_revoked(&list(true, "", rows()), "co-acme"));
+        assert!(roles_revoked(&list(true, "co-acme", rows()), ""));
+        assert!(roles_revoked(&list(true, "co-other", rows()), "co-acme"));
+        assert!(roles_revoked(&list(false, "co-acme", rows()), "co-acme"));
+    }
+
+    #[test]
+    fn pick_still_valid_revokes_stale_company_and_version_picks() {
+        let pick = option("as-1", 2, "/holdings/acme/home");
+        let current = list(true, "co-acme", vec![pick.clone()]);
+        assert!(pick_still_valid(&current, "co-acme", Some(&pick)));
+        let bumped = list(true, "co-acme", vec![option("as-1", 3, "/holdings/acme/home")]);
+        assert!(!pick_still_valid(&bumped, "co-acme", Some(&pick)));
+        assert!(!pick_still_valid(&current, "co-other", Some(&pick)));
+        let invalid = list(false, "co-acme", vec![pick.clone()]);
+        assert!(!pick_still_valid(&invalid, "co-acme", Some(&pick)));
+        assert!(!pick_still_valid(&current, "co-acme", None));
+        let no_company = list(true, "", vec![pick.clone()]);
+        assert!(!pick_still_valid(&no_company, "co-acme", Some(&pick)));
+        assert!(!pick_still_valid(&current, "", Some(&pick)));
     }
 }

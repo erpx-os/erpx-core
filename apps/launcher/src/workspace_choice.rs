@@ -277,7 +277,10 @@ pub fn direct_open(choices: &[WorkspaceChoice], launcher_open: bool) -> Option<S
         return None;
     }
     let choice = apps[0];
-    if choice.target.is_empty() || choice.company_id.is_empty() {
+    if choice.target.is_empty()
+        || choice.company_id.is_empty()
+        || !erpx_ui::safe_nav_href(&choice.target)
+    {
         return None;
     }
     Some(launch_path(&choice.company_id, &choice.target))
@@ -288,13 +291,127 @@ pub fn open_path(choice: &WorkspaceChoice) -> String {
 }
 
 pub fn go_to(choice: &WorkspaceChoice) -> bool {
+    if choice_item(choice).is_none() {
+        return false;
+    }
     go(&open_path(choice))
+}
+
+fn branch_ok(choice: &WorkspaceChoice, want: Option<&str>) -> bool {
+    let raw = choice.scope.split(':').nth(2).unwrap_or_default().trim();
+    if raw.is_empty() {
+        return true;
+    }
+    erpx_client::slug(raw) && want == Some(raw)
+}
+
+pub fn choice_item(choice: &WorkspaceChoice) -> Option<erpx_ui::NavItem> {
+    let label = choice.label.trim();
+    let label = if label.is_empty() {
+        choice.product.trim()
+    } else {
+        label
+    };
+    if choice.key.trim().is_empty()
+        || choice.key.chars().count() > erpx_ui::MAX_NAV_TEXT
+        || label.is_empty()
+        || label.chars().count() > erpx_ui::MAX_NAV_TEXT
+        || choice.company_id.trim().is_empty()
+        || !erpx_ui::safe_nav_href(&choice.target)
+    {
+        return None;
+    }
+    Some(erpx_ui::NavItem::new(
+        choice.key.clone(),
+        label.to_owned(),
+        choice.target.clone(),
+    ))
+}
+
+pub fn live_scope(
+    user: Option<&str>,
+    company: &str,
+    branch: Option<&str>,
+    role: Option<&str>,
+) -> Option<erpx_ui::NavScope> {
+    erpx_ui::NavScope::new(
+        user?.to_owned(),
+        company.to_owned(),
+        branch.map(str::to_owned),
+        role?.to_owned(),
+    )
+}
+
+pub fn recovery_choices(choices: &[WorkspaceChoice]) -> Vec<WorkspaceChoice> {
+    choices
+        .iter()
+        .filter(|choice| choice_item(choice).is_some())
+        .cloned()
+        .collect()
+}
+
+pub fn visible_choices(
+    choices: &[WorkspaceChoice],
+    scope: &erpx_ui::NavScope,
+    grant: &erpx_ui::NavGrant,
+    now_ms: i64,
+) -> Vec<WorkspaceChoice> {
+    if !grant.is_live(now_ms) {
+        return recovery_choices(choices);
+    }
+    let items: Vec<erpx_ui::NavItem> = choices
+        .iter()
+        .filter(|choice| {
+            choice.company_id == scope.company() && branch_ok(choice, scope.branch())
+        })
+        .filter_map(choice_item)
+        .collect();
+    let shown = match erpx_ui::NavState::new(
+        scope.clone(),
+        items,
+        grant.clone(),
+        None,
+        now_ms,
+    ) {
+        Ok(state) => state.visible_ids(now_ms),
+        Err(_) => Vec::new(),
+    };
+    choices
+        .iter()
+        .filter(|choice| {
+            if choice.company_id == scope.company() {
+                branch_ok(choice, scope.branch()) && shown.contains(&choice.key)
+            } else {
+                choice_item(choice).is_some()
+            }
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn direct_open_for(
+    choices: &[WorkspaceChoice],
+    launcher_open: bool,
+    scope: &erpx_ui::NavScope,
+    grant: &erpx_ui::NavGrant,
+    now_ms: i64,
+) -> Option<String> {
+    if launcher_open || !grant.is_live(now_ms) {
+        return None;
+    }
+    let shown = visible_choices(choices, scope, grant, now_ms);
+    let mine: Vec<WorkspaceChoice> = shown
+        .into_iter()
+        .filter(|choice| choice.company_id == scope.company())
+        .collect();
+    direct_open(&mine, false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ChoiceError, ChoicePort, HttpChoicePort, WorkspaceChoice, direct_open, open_path,
+        ChoiceError, ChoicePort, HttpChoicePort, WorkspaceChoice, direct_open, direct_open_for,
+        go_to, live_scope, open_path, recovery_choices, visible_choices,
     };
     use erpx_client::{Transport, TransportResponse};
     use std::sync::{Arc, Mutex};
@@ -488,6 +605,147 @@ mod tests {
         assert_eq!(
             open_path(&evil),
             "/launch?companyId=co-acme&next=%2F"
+        );
+    }
+
+    const NOW: i64 = 1_700_000_000_000;
+
+    fn scope() -> erpx_ui::NavScope {
+        erpx_ui::NavScope::new(
+            "u-1",
+            "co-acme",
+            Some("bangkok".to_owned()),
+            "manager",
+        )
+        .expect("scope")
+    }
+
+    fn grant() -> erpx_ui::NavGrant {
+        erpx_ui::NavGrant::live(Vec::new())
+    }
+
+    #[test]
+    fn live_scope_needs_user_role_and_slug_branch() {
+        assert!(live_scope(None, "co-acme", None, Some("manager")).is_none());
+        assert!(live_scope(Some("u-1"), "co-acme", None, None).is_none());
+        assert!(live_scope(
+            Some("u-1"),
+            "co-acme",
+            Some("Bad Branch"),
+            Some("manager")
+        )
+        .is_none());
+        let ok = live_scope(
+            Some("u-1"),
+            "co-acme",
+            Some("bangkok"),
+            Some("manager"),
+        )
+        .expect("scope");
+        assert_eq!(ok.company(), "co-acme");
+        assert_eq!(ok.branch(), Some("bangkok"));
+        assert_eq!(ok.role(), "manager");
+    }
+
+    #[test]
+    fn visible_choices_hide_dead_expired_unsafe_and_wrong_branch() {
+        let good = choice("apps", "co-acme", "holding:acme::", "/holdings/acme/home");
+        let evil = choice("sales", "co-acme", "holding:acme::", "//evil.example/x");
+        let north = choice(
+            "sales",
+            "co-acme",
+            "branch:acme:north:",
+            "/holdings/acme/sales",
+        );
+        let rows = vec![good.clone(), evil, north.clone()];
+        assert_eq!(visible_choices(&rows, &scope(), &grant(), NOW), vec![good.clone()]);
+        assert_eq!(
+            visible_choices(&rows, &scope(), &erpx_ui::NavGrant::dead(), NOW),
+            vec![good.clone(), north.clone()]
+        );
+        let expired = erpx_ui::NavGrant::new(Vec::new(), true, Some(NOW - 1));
+        assert_eq!(
+            visible_choices(&rows, &scope(), &expired, NOW),
+            vec![good.clone(), north]
+        );
+    }
+
+    #[test]
+    fn recovery_choices_keep_only_safe_switch_targets() {
+        let good = choice("apps", "co-acme", "holding:acme::", "/holdings/acme/home");
+        let other = choice("sales", "co-other", "holding:acme::", "/holdings/acme/sales");
+        let evil = choice("sales", "co-other", "holding:acme::", "//evil.example/x");
+        let no_company = choice("sales", "", "holding:acme::", "/holdings/acme/sales");
+        let rows = vec![good.clone(), evil, other.clone(), no_company];
+        assert_eq!(recovery_choices(&rows), vec![good, other]);
+        assert!(!go_to(&rows[1]));
+    }
+
+    #[test]
+    fn visible_choices_keep_safe_switch_targets_in_other_companies() {
+        let mine = choice("apps", "co-acme", "holding:acme::", "/holdings/acme/home");
+        let other = choice("sales", "co-other", "holding:acme::", "/holdings/acme/sales");
+        let other_evil = choice("sales", "co-other", "holding:acme::", "//evil.example/x");
+        let rows = vec![mine.clone(), other.clone(), other_evil];
+        assert_eq!(
+            visible_choices(&rows, &scope(), &grant(), NOW),
+            vec![mine, other]
+        );
+    }
+
+    #[test]
+    fn direct_open_for_needs_a_live_grant_and_safe_feed_target() {
+        let sole = vec![choice(
+            "apps",
+            "co-acme",
+            "holding:acme::",
+            "/holdings/acme/home",
+        )];
+        assert_eq!(
+            direct_open_for(&sole, false, &scope(), &grant(), NOW).as_deref(),
+            Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome")
+        );
+        assert_eq!(direct_open_for(&sole, true, &scope(), &grant(), NOW), None);
+        assert_eq!(
+            direct_open_for(&sole, false, &scope(), &erpx_ui::NavGrant::dead(), NOW),
+            None
+        );
+        let expired = erpx_ui::NavGrant::new(Vec::new(), true, Some(NOW - 1));
+        assert_eq!(direct_open_for(&sole, false, &scope(), &expired, NOW), None);
+        let evil = vec![choice(
+            "apps",
+            "co-acme",
+            "holding:acme::",
+            "//evil.example/x",
+        )];
+        assert_eq!(direct_open_for(&evil, false, &scope(), &grant(), NOW), None);
+        assert_eq!(direct_open(&evil, false), None);
+    }
+
+    #[test]
+    fn direct_open_for_never_auto_opens_other_company_or_dead_grant() {
+        let other_sole = choice(
+            "apps",
+            "co-other",
+            "holding:acme::",
+            "/holdings/acme/home",
+        );
+        let rows = vec![other_sole];
+        assert_eq!(direct_open_for(&rows, false, &scope(), &grant(), NOW), None);
+        let mine = vec![choice(
+            "apps",
+            "co-acme",
+            "holding:acme::",
+            "/holdings/acme/home",
+        )];
+        assert_eq!(
+            direct_open_for(&mine, false, &scope(), &erpx_ui::NavGrant::dead(), NOW),
+            None
+        );
+        let mixed = vec![rows[0].clone(), mine[0].clone()];
+        assert_eq!(
+            direct_open_for(&mixed, false, &scope(), &grant(), NOW).as_deref(),
+            Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome")
         );
     }
 }

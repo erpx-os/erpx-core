@@ -14,10 +14,11 @@ use erpx_apps_product_ui::{
 };
 use crate::role_choice::{
     CHANGED, FAIL, HttpRolePort, NO_ROLE, RoleError, RoleOption, RolePort, RoleWrap, go,
-    launch_path,
+    launch_path, pick_still_valid, roles_revoked, visible_options,
 };
 use crate::workspace_choice::{
-    ChoicePort, ChoiceWrap, EMPTY, HttpChoicePort, direct_open, go_to, open_path,
+    ChoicePort, ChoiceWrap, EMPTY, HttpChoicePort, direct_open_for, go_to, live_scope, open_path,
+    recovery_choices, visible_choices,
 };
 
 #[derive(Clone)]
@@ -253,7 +254,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     if !path.starts_with("/apps/") {
         return Entry::Nav;
     }
-    if !erpx_ui::valid_return_path(&raw) {
+    if !erpx_ui::valid_return_path(&raw) || !erpx_ui::safe_nav_href(&raw) {
         return Entry::Unavailable;
     }
     let parts: Vec<&str> = path.split('/').collect();
@@ -621,6 +622,7 @@ fn StaffTasksView(port: Port, slug: String) -> Element {
 #[component]
 fn RoleChoiceView(
     port: RoleWrap,
+    company: String,
     mut epoch: Signal<u64>,
     mut notice: Signal<bool>,
     mut pick: Signal<Option<RoleOption>>,
@@ -635,6 +637,25 @@ fn RoleChoiceView(
     });
     let changed = *notice.read();
     let got = list.read().clone();
+    let company_key = company.clone();
+    use_effect(move || {
+        if let Some(Ok(list)) = &*list.read() {
+            let held_pick = pick.read().clone();
+            if held_pick.is_some()
+                && !pick_still_valid(list, &company_key, held_pick.as_ref())
+            {
+                pick.set(None);
+            }
+        }
+    });
+    let shown_options = match &got {
+        Some(Ok(list)) => visible_options(list, &company),
+        _ => Vec::new(),
+    };
+    let revoked = match &got {
+        Some(Ok(list)) => roles_revoked(list, &company),
+        _ => false,
+    };
     let stamp = match &got {
         Some(Ok(list)) => list.revision,
         _ => 0,
@@ -644,7 +665,7 @@ fn RoleChoiceView(
             section { class: "app-card", aria_label: "Choose a work role",
                 h2 { class: "app-h2", "Choose a work role" }
                 p { class: "app-muted", "Choose the role to use in this workspace." }
-                if changed {
+                if changed || revoked {
                     p { class: "app-error", role: "alert", "{CHANGED}" }
                 }
                 match got {
@@ -661,11 +682,11 @@ fn RoleChoiceView(
                             "Check again"
                         }
                     },
-                    Some(Ok(list)) if list.options.is_empty() => rsx! {
+                    Some(Ok(_)) if shown_options.is_empty() => rsx! {
                         p { class: "app-muted", role: "alert", "{NO_ROLE}" }
                     },
                     Some(Ok(list)) => rsx! {
-                        for option in list.options.clone() {
+                        for option in shown_options.clone() {
                             div { key: "{option.id}", class: "app-scope-row",
                                 strong { "{option.label}" }
                                 if list.selected.as_deref() == Some(option.id.as_str()) {
@@ -729,7 +750,7 @@ fn RoleConfirmView(
                             p { class: "app-muted", "Role selected." }
                             div { class: "app-scope-row",
                                 a { class: "app-btn", href: "{path}", "Open dashboard" }
-                                if !href.is_empty() {
+                                if erpx_ui::safe_nav_href(&href) {
                                     a { class: "app-btn app-btn-ghost", href: "{href}", "Open role home" }
                                 }
                             }
@@ -852,7 +873,14 @@ fn WorkspaceChoiceRow(
 }
 
 #[component]
-fn WorkspaceChoiceView(port: ChoiceWrap, mut epoch: Signal<u64>, open: bool) -> Element {
+fn WorkspaceChoiceView(
+    port: ChoiceWrap,
+    mut epoch: Signal<u64>,
+    open: bool,
+    scope: Option<erpx_ui::NavScope>,
+    grant: erpx_ui::NavGrant,
+    now_ms: i64,
+) -> Element {
     let first = port.0.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -861,18 +889,30 @@ fn WorkspaceChoiceView(port: ChoiceWrap, mut epoch: Signal<u64>, open: bool) -> 
     });
     let mut shown = use_signal(|| None::<(String, Result<crate::workspace_choice::Preview, String>)>);
     let mut direct_done = use_signal(|| false);
+    let effect_scope = scope.clone();
+    let effect_grant = grant.clone();
     use_effect(move || {
         if *direct_done.read() {
             return;
         }
-        if let Some(Ok(choices)) = &*list.read()
-            && let Some(path) = direct_open(choices, open)
-        {
-            direct_done.set(true);
-            go(&path);
+        if let Some(Ok(choices)) = &*list.read() {
+            if let Some(inner_scope) = &effect_scope
+                && let Some(path) =
+                    direct_open_for(choices, open, inner_scope, &effect_grant, now_ms)
+            {
+                direct_done.set(true);
+                go(&path);
+            }
         }
     });
     let got = list.read().clone();
+    let shown_choices = match (&got, &scope) {
+        (Some(Ok(choices)), Some(inner_scope)) => {
+            visible_choices(choices, inner_scope, &grant, now_ms)
+        }
+        (Some(Ok(choices)), None) => recovery_choices(choices),
+        _ => Vec::new(),
+    };
     rsx! {
         div { class: "app-root",
             section { class: "app-card", aria_label: "Choose a workspace",
@@ -895,8 +935,11 @@ fn WorkspaceChoiceView(port: ChoiceWrap, mut epoch: Signal<u64>, open: bool) -> 
                     Some(Ok(choices)) if choices.is_empty() => rsx! {
                         p { class: "app-muted", role: "alert", "{EMPTY}" }
                     },
-                    Some(Ok(choices)) => rsx! {
-                        for choice in choices.clone() {
+                    Some(Ok(_)) if shown_choices.is_empty() => rsx! {
+                        p { class: "app-muted", role: "alert", "No workspace is currently available for this account." }
+                    },
+                    Some(Ok(_)) => rsx! {
+                        for choice in shown_choices.clone() {
                             WorkspaceChoiceRow { key: "{choice.key}", choice: choice, port: port.clone(), shown: shown }
                         }
                     },
@@ -934,7 +977,11 @@ fn live_context(
     slug: &str,
     headers: &[(String, String)],
     fallback: Option<erpx_client::Context>,
-) -> (Option<erpx_client::Context>, Option<String>) {
+) -> (
+    Option<erpx_client::Context>,
+    Option<String>,
+    Option<erpx_client::WorkContext>,
+) {
     let mut inbox = erpx_client::HttpInbox::new(
         base.to_owned(),
         slug.to_owned(),
@@ -946,7 +993,68 @@ fn live_context(
     let user_id = inbox
         .work_context()
         .and_then(|work| work.user_id().map(str::to_owned));
-    (inbox.context().cloned().or(fallback), user_id)
+    let work = inbox.work_context().cloned();
+    (inbox.context().cloned().or(fallback), user_id, work)
+}
+
+fn live_nav(
+    work: Option<&erpx_client::WorkContext>,
+    context: &erpx_client::Context,
+    now_ms: i64,
+) -> (Option<erpx_ui::NavScope>, erpx_ui::NavGrant) {
+    let Some(work) = work.filter(|work| {
+        work.valid()
+            && work.company_id() == Some(context.company())
+            && work.branch_slug() == context.branch()
+    }) else {
+        return (None, erpx_ui::NavGrant::dead());
+    };
+    let grant =
+        erpx_ui::NavGrant::from_work(work, now_ms).unwrap_or_else(erpx_ui::NavGrant::dead);
+    let role = work
+        .role()
+        .map(str::to_owned)
+        .unwrap_or_else(|| context.assignment().to_owned());
+    let scope = live_scope(
+        work.user_id(),
+        context.company(),
+        context.branch(),
+        Some(&role),
+    );
+    (scope, grant)
+}
+
+fn shown_screens(
+    scope: &Option<erpx_ui::NavScope>,
+    grant: &erpx_ui::NavGrant,
+    slug: &str,
+    now_ms: i64,
+) -> Vec<Screen> {
+    let remedy = vec![Screen::Home, Screen::RoleChoice, Screen::WorkspaceChoice];
+    if !grant.is_live(now_ms) {
+        return remedy;
+    }
+    let Some(scope) = scope else {
+        return remedy;
+    };
+    let items: Vec<erpx_ui::NavItem> = Screen::all()
+        .iter()
+        .map(|tab| {
+            erpx_ui::NavItem::new(
+                tab.key(),
+                tab.label(),
+                format!("/apps/{slug}/{}", tab.key()),
+            )
+        })
+        .collect();
+    match erpx_ui::NavState::new(scope.clone(), items, grant.clone(), None, now_ms) {
+        Ok(state) => Screen::all()
+            .iter()
+            .copied()
+            .filter(|tab| state.is_visible(tab.key(), now_ms))
+            .collect(),
+        Err(_) => remedy,
+    }
 }
 
 fn return_to() -> Option<String> {
@@ -971,7 +1079,7 @@ pub fn AppsStandalone() -> Element {
     let stand = crate::select::stand("APPS");
     let fallback = crate::select::context("APPS");
     let held = use_signal(|| live_context(&stand.base, &stand.slug, &stand.headers, fallback));
-    let (held_context, held_user) = held.read().clone();
+    let (held_context, held_user, held_work) = held.read().clone();
     let Gate::Open(context) = gate(held_context) else {
         let front = crate::select::account_origin()
             .and_then(|origin| erpx_ui::live_front_access(&origin));
@@ -1014,6 +1122,9 @@ pub fn AppsStandalone() -> Element {
         erpx_ui::live_transport(),
     ));
     let choice_open = crate::select::launcher_open();
+    let now_ms = erpx_client::now_ms().unwrap_or(i64::MAX);
+    let (nav_scope, nav_grant) = live_nav(held_work.as_ref(), &context, now_ms);
+    let nav_live = nav_grant.is_live(now_ms);
     let mut http = HttpAppsPort::new(
         stand.base,
         stand.slug.clone(),
@@ -1026,6 +1137,11 @@ pub fn AppsStandalone() -> Element {
     }
     let port: Arc<dyn AppsPort> = Arc::new(http);
     let entry = entry_for(&stand.slug, raw_route(&stand.slug));
+    let entry = if matches!(entry, Entry::Link(_)) && !nav_live {
+        Entry::Unavailable
+    } else {
+        entry
+    };
     let slug = stand.slug;
     let linked_screen = match &entry {
         Entry::Link(Link::Post(_)) => Screen::Post,
@@ -1104,7 +1220,13 @@ pub fn AppsStandalone() -> Element {
     let role_epoch = use_signal(|| 0u64);
     let role_notice = use_signal(|| false);
     let choice_epoch = use_signal(|| 0u64);
-    let active = *screen.read();
+    let shown_tabs = shown_screens(&nav_scope, &nav_grant, &slug, now_ms);
+    let active_raw = *screen.read();
+    let active = if shown_tabs.contains(&active_raw) {
+        active_raw
+    } else {
+        shown_tabs.first().copied().unwrap_or(Screen::Home)
+    };
     let open_post = post_id.read().clone();
     let open_actions = actions_id.read().clone();
     let open_comments = comments_id.read().clone();
@@ -1122,6 +1244,7 @@ pub fn AppsStandalone() -> Element {
                 section { class: "app-card", aria_label: "Apps record link unavailable",
                     h2 { class: "app-h2", "Record link unavailable" }
                     p { class: "app-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+                    a { class: "app-btn", href: "/apps/{slug}", "Choose a workspace or work role" }
                 }
             }
         };
@@ -1354,7 +1477,7 @@ pub fn AppsStandalone() -> Element {
         },
         Screen::RoleChoice => rsx! {
             div { key: "{Screen::RoleChoice.key()}",
-                RoleChoiceView { port: RoleWrap(role_port.clone()), epoch: role_epoch, notice: role_notice, pick: role_pick, revision: role_revision, screen: screen }
+                RoleChoiceView { port: RoleWrap(role_port.clone()), company: role_company.clone(), epoch: role_epoch, notice: role_notice, pick: role_pick, revision: role_revision, screen: screen }
             }
         },
         Screen::RoleConfirm => rsx! {
@@ -1364,7 +1487,7 @@ pub fn AppsStandalone() -> Element {
         },
         Screen::WorkspaceChoice => rsx! {
             div { key: "{Screen::WorkspaceChoice.key()}",
-                WorkspaceChoiceView { port: ChoiceWrap(choice_port.clone()), epoch: choice_epoch, open: choice_open }
+                WorkspaceChoiceView { port: ChoiceWrap(choice_port.clone()), epoch: choice_epoch, open: choice_open, scope: nav_scope.clone(), grant: nav_grant.clone(), now_ms: now_ms }
             }
         },
         Screen::StaffTasks => rsx! {
@@ -1382,9 +1505,12 @@ pub fn AppsStandalone() -> Element {
             if let Some(department) = &chrome_department {
                 span { class: "app-muted", "{department}" }
             }
+            if !nav_live {
+                span { class: "app-muted", "Choose a work role or workspace to continue." }
+            }
         }
         nav { class: "app-scope-row", aria_label: "Apps screens",
-            for tab in Screen::all() {
+            for tab in shown_tabs.clone() {
                 button {
                     key: "{tab.key()}",
                     class: if tab == active { "app-btn" } else { "app-btn app-btn-ghost" },
@@ -1401,7 +1527,9 @@ pub fn AppsStandalone() -> Element {
 
 #[cfg(test)]
 mod screen_tests {
-    use super::{Entry, Gate, Link, Screen, clean_id, entry_for, gate, id_ok};
+    use super::{
+        Entry, Gate, Link, Screen, clean_id, entry_for, gate, id_ok, live_nav, shown_screens,
+    };
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -1633,7 +1761,7 @@ mod screen_tests {
         let chooser = &source[choice_at..gate_at];
         assert!(chooser.contains("p.list()"));
         assert!(chooser.contains(".preview(&key)"));
-        assert!(chooser.contains("direct_open(choices, open)"));
+        assert!(chooser.contains("direct_open_for(choices, open,"));
         assert!(chooser.contains("go_to(&opener)"));
         assert!(!chooser.contains(".post("));
     }
@@ -1868,5 +1996,131 @@ mod screen_tests {
         assert!(gate_at < entry_at && entry_at < unavailable_at && unavailable_at < view_at);
         assert!(mount.contains("Record link unavailable"));
         assert!(mount.contains("Screen::WorkspaceChoice"));
+    }
+
+    #[test]
+    fn entry_link_rejects_secret_and_encoded_queries() {
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post/p1?token=secret".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post/p1?next=%2Fhome".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post/p1#token=secret".to_owned())),
+            Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn shown_screens_need_a_live_grant_beyond_remedy_tabs() {
+        let scope = erpx_ui::NavScope::new(
+            "u-1",
+            "co-acme",
+            Some("bangkok".to_owned()),
+            "manager",
+        )
+        .expect("scope");
+        let remedy = vec![Screen::Home, Screen::RoleChoice, Screen::WorkspaceChoice];
+        assert_eq!(
+            shown_screens(&None, &erpx_ui::NavGrant::dead(), "acme", 1000),
+            remedy
+        );
+        let expired = erpx_ui::NavGrant::new(Vec::new(), true, Some(999));
+        assert_eq!(shown_screens(&Some(scope.clone()), &expired, "acme", 1000), remedy);
+        let live = erpx_ui::NavGrant::live(Vec::new());
+        let shown = shown_screens(&Some(scope), &live, "acme", 1000);
+        assert_eq!(shown.len(), 39);
+        assert!(shown.contains(&Screen::WorkspaceChoice));
+        assert!(shown.contains(&Screen::RoleChoice));
+    }
+
+    #[test]
+    fn live_nav_revokes_on_company_branch_and_expiry_changes() {
+        let now = 1_700_000_000_000;
+        let context = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            4,
+            2,
+            Some("bangkok".to_owned()),
+            None,
+        )
+        .expect("context");
+        let work = |company: &str, branch: &str, role: Option<String>, expires: i64| {
+            erpx_client::WorkContext::new(
+                true,
+                vec!["payroll.read".to_owned()],
+                Vec::new(),
+                role,
+                Some(branch.to_owned()),
+                None,
+                Some(expires),
+            )
+            .with_user_id(Some("u-1".to_owned()))
+            .with_company(
+                Some(company.to_owned()),
+                Some("acme".to_owned()),
+                Some("Acme Co".to_owned()),
+            )
+        };
+        let (scope, grant) = live_nav(
+            Some(&work("co-acme", "bangkok", Some("manager".to_owned()), now + 60_000)),
+            &context,
+            now,
+        );
+        let scope = scope.expect("live scope");
+        assert_eq!(scope.user(), "u-1");
+        assert_eq!(scope.company(), "co-acme");
+        assert_eq!(scope.branch(), Some("bangkok"));
+        assert_eq!(scope.role(), "manager");
+        assert!(grant.is_live(now));
+        assert!(!grant.is_live(now + 60_000));
+        let (scope, grant) = live_nav(
+            Some(&work("co-other", "bangkok", Some("manager".to_owned()), now + 60_000)),
+            &context,
+            now,
+        );
+        assert!(scope.is_none());
+        assert!(!grant.is_live(now));
+        let (scope, grant) = live_nav(
+            Some(&work("co-acme", "north", Some("manager".to_owned()), now + 60_000)),
+            &context,
+            now,
+        );
+        assert!(scope.is_none());
+        assert!(!grant.is_live(now));
+        let (_, grant) = live_nav(
+            Some(&work("co-acme", "bangkok", Some("manager".to_owned()), now - 1)),
+            &context,
+            now,
+        );
+        assert!(!grant.is_live(now));
+        let (scope, _) = live_nav(
+            Some(&work("co-acme", "bangkok", None, now + 60_000)),
+            &context,
+            now,
+        );
+        assert_eq!(scope.expect("scope").role(), "as-7");
+    }
+
+    #[test]
+    fn revoked_shell_keeps_recovery_without_auto_open() {
+        let source = include_str!("apps.rs");
+        let choice_at = source.find("fn RoleChoiceView").expect("chooser");
+        let confirm_at = source.find("fn RoleConfirmView").expect("confirm");
+        let chooser = &source[choice_at..confirm_at];
+        assert!(chooser.contains("roles_revoked(list, &company)"));
+        assert!(!chooser.contains("list.company.is_empty()"));
+        let ws_at = source.find("fn WorkspaceChoiceView").expect("workspace");
+        let gate_at = source.find("enum Gate").expect("gate enum");
+        let ws = &source[ws_at..gate_at];
+        assert!(ws.contains("recovery_choices(choices)"));
+        assert!(ws.contains("visible_choices(choices, inner_scope, &grant, now_ms)"));
+        let down_at = source.find("Record link unavailable").expect("unavailable");
+        let down = &source[down_at..down_at + 600];
+        assert!(down.contains("Choose a workspace or work role"));
     }
 }
