@@ -106,6 +106,61 @@ fn wire_rows<P: erpx_client::InboxPort>(
         .collect()
 }
 
+#[derive(Clone)]
+struct InboxView {
+    rows: Vec<Row>,
+    filtered: Vec<Row>,
+    rows_ok: bool,
+    total: usize,
+    open: usize,
+    done: usize,
+    pct: usize,
+    partial: bool,
+    meta: String,
+    all_caption: String,
+    progress: String,
+    checked_line: Option<String>,
+    probe_text: Option<String>,
+}
+
+fn inbox_view<P: erpx_client::InboxPort>(
+    inbox: &erpx_client::Inbox<P>,
+    bound: Option<&LinkStamp>,
+    filter: Filter,
+    query: &str,
+) -> InboxView {
+    let pending = inbox.pending_completions();
+    let now = stamp_of(inbox.work_context());
+    let rows_ok = rows_visible(bound, now.as_ref());
+    let rows = visible_rows(wire_rows(inbox, &pending), bound, now.as_ref());
+    let total = rows.len();
+    let done = rows.iter().filter(|row| row.done).count();
+    let open = total - done;
+    let pct = (done * 100).checked_div(total).unwrap_or_default();
+    let loaded = if rows_ok {
+        inbox.counts().loaded
+    } else {
+        0
+    };
+    let partial = rows_ok && inbox.has_more();
+    let filtered = visible(&rows, filter, query);
+    InboxView {
+        rows,
+        filtered,
+        rows_ok,
+        total,
+        open,
+        done,
+        pct,
+        partial,
+        meta: meta_line(open, done, loaded, partial),
+        all_caption: partial_caption(pct, partial),
+        progress: progress_line(done, total, pct, partial),
+        checked_line: last_checked_line(inbox.last_checked()),
+        probe_text: probe_line(inbox.probe()),
+    }
+}
+
 fn is_expiry_message(message: &str) -> bool {
     message.contains("SESSION_EXPIRED") || message.contains("http 401")
 }
@@ -20109,18 +20164,17 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         }
     });
 
-    let pending_ids = state.read().0.pending_completions();
-    let rows_stamp_now = stamp_of(state.read().0.work_context());
-    let rows_bound = rows_stamp.read().clone();
-    let rows_ok = rows_visible(rows_bound.as_ref(), rows_stamp_now.as_ref());
-    let rows = visible_rows(
-        wire_rows(&state.read().0, &pending_ids),
-        rows_bound.as_ref(),
-        rows_stamp_now.as_ref(),
-    );
     let load_error = state.read().1.clone();
-    let checked_line = last_checked_line(state.read().0.last_checked());
-    let probe_text = probe_line(state.read().0.probe());
+    let rows_bound = rows_stamp.read().clone();
+    let view = inbox_view(
+        &state.read().0,
+        rows_bound.as_ref(),
+        *filter.read(),
+        &query.read(),
+    );
+    let rows_ok = view.rows_ok;
+    let checked_line = view.checked_line.clone();
+    let probe_text = view.probe_text.clone();
     let expired = state.read().0.session_expired()
         || *signed_out.read()
         || load_error.as_deref().is_some_and(is_expiry_message)
@@ -20405,23 +20459,15 @@ fn screen<P: erpx_client::InboxPort + 'static>(
         slug
     };
     let workspace = workspace_label_from(work.as_ref(), company_snapshot().as_ref());
-    let total = rows.len();
-    let done_count = rows.iter().filter(|row| row.done).count();
-    let open_count = total - done_count;
-    let pct = (done_count * 100).checked_div(total).unwrap_or_default();
-    let loaded = if rows_ok {
-        state.read().0.counts().loaded
-    } else {
-        0
-    };
-    let partial = rows_ok && state.read().0.has_more();
-    let meta = meta_line(open_count, done_count, loaded, partial);
-    let all_caption = partial_caption(pct, partial);
-    let progress = progress_line(done_count, total, pct, partial);
-    let shown = area_rows(
-        &visible(&rows, *filter.read(), &query.read()),
-        area_now.as_deref(),
-    );
+    let total = view.total;
+    let done_count = view.done;
+    let open_count = view.open;
+    let pct = view.pct;
+    let partial = view.partial;
+    let meta = view.meta.clone();
+    let all_caption = view.all_caption.clone();
+    let progress = view.progress.clone();
+    let shown = area_rows(&view.filtered, area_now.as_deref());
     let current = *selected.read();
     let active = shown
         .iter()
@@ -24596,6 +24642,187 @@ mod tests {
         assert_eq!(counts(&rows), (2, 1, 1));
         assert_eq!(ids(&visible(&rows, Filter::Open, "")), vec![1]);
         assert_eq!(ids(&visible(&rows, Filter::Done, "")), vec![2]);
+    }
+
+    #[test]
+    fn memory_and_http_inboxes_present_the_same_inbox_view() {
+        fn visible_of(
+            rows: &[Row],
+        ) -> Vec<(u64, String, String, bool, Option<String>, Option<String>, bool)> {
+            rows.iter()
+                .map(|row| {
+                    (
+                        row.id,
+                        row.title.clone(),
+                        row.context.clone(),
+                        row.done,
+                        row.href.clone(),
+                        row.source_id.clone(),
+                        row.pending,
+                    )
+                })
+                .collect()
+        }
+
+        fn view_of<P: erpx_client::InboxPort>(
+            inbox: &erpx_client::Inbox<P>,
+            filter: Filter,
+            query: &str,
+        ) -> InboxView {
+            let bound = stamp_of(inbox.work_context());
+            inbox_view(inbox, bound.as_ref(), filter, query)
+        }
+
+        let items = vec![
+            erpx_client::Item {
+                id: 1,
+                title: "Approve the March payroll run".to_owned(),
+                context: "work · payroll_run".to_owned(),
+                done: false,
+                href: None,
+                source_id: Some("pr-9".to_owned()),
+                created_at: Some(1710000000),
+            },
+            erpx_client::Item {
+                id: 2,
+                title: "Issue invoice INV-1".to_owned(),
+                context: "finance · invoice".to_owned(),
+                done: true,
+                href: Some("/x".to_owned()),
+                source_id: Some("inv-1".to_owned()),
+                created_at: Some(1710000001),
+            },
+        ];
+        let mut mem = erpx_client::Inbox::new(erpx_client::MemoryInbox::new(items));
+        assert_eq!(mem.refresh(), Ok(()));
+        let mut http = http_inbox(
+            vec![ok(PAGE)],
+            vec![ok(r#"{"data":{"id":"n-1","readAt":1710000200,"archivedAt":null}}"#)],
+        );
+
+        let mem_view = view_of(&mem, Filter::All, "");
+        let http_view = view_of(&http, Filter::All, "");
+        assert_eq!(visible_of(&mem_view.rows), visible_of(&http_view.rows));
+        assert_eq!(visible_of(&mem_view.filtered), visible_of(&http_view.filtered));
+        assert_eq!(mem_view.rows_ok, http_view.rows_ok);
+        assert!(mem_view.rows_ok);
+        assert_eq!(
+            (mem_view.total, mem_view.open, mem_view.done, mem_view.pct, mem_view.partial),
+            (http_view.total, http_view.open, http_view.done, http_view.pct, http_view.partial)
+        );
+        assert_eq!(mem_view.meta, "1 open · 1 read");
+        assert_eq!(mem_view.meta, http_view.meta);
+        assert_eq!(mem_view.all_caption, http_view.all_caption);
+        assert_eq!(mem_view.progress, http_view.progress);
+        assert_eq!(mem_view.probe_text, http_view.probe_text);
+        assert_eq!(mem_view.checked_line, None);
+        assert!(http_view.checked_line.as_deref().is_some_and(|line| {
+            line.starts_with("Last checked ") && line.ends_with(" UTC")
+        }));
+        for (filter, query) in [
+            (Filter::Open, ""),
+            (Filter::Done, ""),
+            (Filter::All, "payroll"),
+            (Filter::All, "invoice"),
+            (Filter::Open, "invoice"),
+        ] {
+            assert_eq!(
+                ids(&view_of(&mem, filter, query).filtered),
+                ids(&view_of(&http, filter, query).filtered),
+                "{filter:?} {query}"
+            );
+        }
+        assert_eq!(ids(&view_of(&mem, Filter::Open, "").filtered), vec![1]);
+        assert_eq!(ids(&view_of(&http, Filter::Done, "").filtered), vec![2]);
+
+        assert_eq!(mem.complete(1), http.complete(1));
+        let mem_view = view_of(&mem, Filter::All, "");
+        let http_view = view_of(&http, Filter::All, "");
+        assert_eq!(visible_of(&mem_view.rows), visible_of(&http_view.rows));
+        assert_eq!(mem_view.meta, "0 open · 2 read");
+        assert_eq!(mem_view.meta, http_view.meta);
+        assert_eq!(mem_view.progress, http_view.progress);
+        assert_eq!(mem.complete(1), http.complete(1));
+        assert_eq!(mem.complete(99), http.complete(99));
+        assert_eq!(
+            mem.complete(99),
+            Err("inbox item 99 was not found".to_owned())
+        );
+
+        assert_eq!(mem.wire_id(1), None);
+        assert_eq!(http.wire_id(1), Some("n-1"));
+        assert_eq!(mem_view.rows[0].wire, "1");
+        assert_eq!(http_view.rows[0].wire, "n-1");
+        assert_eq!(pick(&mem_view.rows, "1"), Some(1));
+        assert_eq!(pick(&http_view.rows, "n-1"), Some(1));
+        assert_eq!(pick(&http_view.rows, "1"), None);
+        assert_eq!(pick(&mem_view.rows, "n-1"), None);
+
+        assert_eq!(mem.fetch_work_context(), Ok(None));
+        assert_eq!(mem.work_context(), None);
+        assert_eq!(
+            mem.save_preference(Some("finance"), 4),
+            Err("workspace preference is not available".to_owned())
+        );
+        let mut pref_http = http_inbox(
+            vec![ok(PAGE)],
+            vec![ok(r#"{"data":{"sectionId":"finance","revision":5}}"#)],
+        );
+        let saved = pref_http.save_preference(Some("finance"), 4).unwrap();
+        assert_eq!(saved.section_id(), Some("finance"));
+        assert_eq!(saved.revision(), 5);
+        let mut ctx_http = http_inbox(
+            vec![
+                ok(PAGE),
+                ok(r#"{"data":{"valid":true,"companyId":"co-a","companySlug":"a","companyName":"A Co","options":[{"id":"as-a","role":"employee","branchSlug":"hq","departmentSlug":"ops","modules":[]}],"selection":{"assignmentId":"as-a","revision":7,"assignmentVersion":3},"context":{"iam":{"permissions":["alpha.read"]},"modules":[],"sections":[],"expiresAt":1893456000000}}}"#),
+            ],
+            vec![],
+        );
+        let work = ctx_http.fetch_work_context().unwrap().unwrap();
+        assert!(work.valid());
+        assert_eq!(work.company_id(), Some("co-a"));
+    }
+
+    #[test]
+    fn http_inbox_blocks_writes_before_probe_without_a_memory_fallback() {
+        let mock = Mock::new(
+            vec![ok(PAGE)],
+            vec![ok(r#"{"data":{"id":"n-1","readAt":1710000200,"archivedAt":null}}"#)],
+        );
+        let calls = mock.calls.clone();
+        let mut http = erpx_client::Inbox::new(erpx_client::HttpInbox::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            mock,
+        ));
+        assert!(!http.writes_allowed());
+        assert_eq!(
+            http.complete(1).unwrap_err(),
+            "writes blocked: version unverified: no probe has completed"
+        );
+        assert_eq!(
+            http.save_preference(Some("finance"), 0).unwrap_err(),
+            "writes blocked: version unverified: no probe has completed"
+        );
+        assert!(calls.borrow().is_empty());
+        assert_eq!(http.refresh(), Ok(()));
+        assert!(http.writes_allowed());
+        assert_eq!(http.complete(1), Ok(()));
+
+        let mut mem = erpx_client::Inbox::new(erpx_client::MemoryInbox::new(vec![
+            erpx_client::Item {
+                id: 1,
+                title: "One".to_owned(),
+                context: "work".to_owned(),
+                done: false,
+                href: None,
+                source_id: None,
+                created_at: None,
+            },
+        ]));
+        assert!(mem.writes_allowed());
+        assert_eq!(mem.complete(1), Ok(()));
     }
 
     #[test]
