@@ -2558,7 +2558,7 @@ fn http_list_tasks_parse_page() {
     );
     let body = section_body(
         &records,
-        &meta(r#"["t1"]"#, false),
+        &meta(r#"["r1"]"#, false),
         r#","permissions":["pms.housekeeping","pms.inspect"],"userId":"u1","staff":[{"id":"u2","name":"Bea"}]"#,
     );
     let rec = Rec::new(200, &body);
@@ -2582,8 +2582,8 @@ fn http_list_tasks_parse_page() {
         r##"{{"id":"t1","kind":"task","version":1,"updatedAt":100,"data":{{"type":"departure","date":"2026-01-01","state":"pending"}}}}"##
     );
     let body = section_body(
-        &format!("[{bad_task}]"),
-        &meta(r#"["t1"]"#, false),
+        &format!("[{bad_task},{}]", room_row("r1", room_data())),
+        &meta(r#"["r1"]"#, false),
         r#","permissions":[],"userId":"u1","staff":[]"#,
     );
     let port = http(Rec::new(200, &body));
@@ -2591,6 +2591,49 @@ fn http_list_tasks_parse_page() {
         run(port.list_tasks_in(&RoomFilter::default(), None)),
         Err(PmsError::Unavailable(_))
     ));
+}
+
+#[test]
+fn http_list_tasks_captured_housekeeping_shape() {
+    let room2_data = r#"{"number":"102","typeId":"deluxe","building":"B","floor":"1","active":true,"cleanliness":"dirty","dnd":false}"#;
+    let room3_data = r#"{"number":"103","typeId":"deluxe","building":"B","floor":"1","active":true,"cleanliness":"clean","dnd":false}"#;
+    let task2 = r#"{"id":"t2","kind":"task","version":1,"updatedAt":100,"data":{"roomId":"r2","type":"stayover","date":"2026-01-01","state":"pending","priority":"","assigneeId":"","checklist":[],"checked":[],"notes":"","completedBy":""}}"#;
+    let records = format!(
+        "[{},{},{},{},{}]",
+        room_row("r2", room2_data),
+        task2,
+        room_row("r1", room_data()),
+        task_json("t1"),
+        room_row("r3", room3_data)
+    );
+    let hk_meta = r#"{"section":"housekeeping","kind":"room","ids":["r1","r2"],"from":"2025-12-02","to":"2026-03-02","page":0,"q":"","status":"","building":"","floor":"","typeId":"","hasNext":false}"#;
+    let body = section_body(
+        &records,
+        hk_meta,
+        r#","permissions":["pms.housekeeping"],"userId":"u1","staff":[]"#,
+    );
+    let port = http(Rec::new(200, &body));
+    let page = run(port.list_tasks_in(&RoomFilter::default(), None)).expect("tasks");
+    let task_ids: Vec<&str> = page.items.iter().map(|task| task.id.as_str()).collect();
+    assert_eq!(task_ids, ["t2", "t1"]);
+    assert_eq!(page.items[0].room_id, "r2");
+    assert_eq!(page.items[1].room_id, "r1");
+    let room_ids: Vec<&str> = page.rooms.iter().map(|room| room.id.as_str()).collect();
+    assert_eq!(room_ids, ["r2", "r1", "r3"]);
+    assert_eq!(page.next_cursor, None);
+    let missing_meta = r#"{"section":"housekeeping","kind":"room","ids":["r1","rX"],"from":"2025-12-02","to":"2026-03-02","page":0,"q":"","status":"","building":"","floor":"","typeId":"","hasNext":false}"#;
+    let body = section_body(
+        &records,
+        missing_meta,
+        r#","permissions":["pms.housekeeping"],"userId":"u1","staff":[]"#,
+    );
+    let port = http(Rec::new(200, &body));
+    assert_eq!(
+        run(port.list_tasks_in(&RoomFilter::default(), None)),
+        Err(PmsError::Unavailable(
+            "list id missing from PMS records".to_owned()
+        ))
+    );
 }
 
 #[test]

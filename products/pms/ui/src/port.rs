@@ -6339,12 +6339,14 @@ fn housekeeping_page_of(body: &str) -> Result<HousekeepingPage, PmsError> {
         });
     };
     let meta = meta_of(snapshot)?;
-    let items = page_of(tasks_of(snapshot)?, &meta, |task| task.id.as_str())?;
+    let rooms = rooms_of(snapshot)?;
+    let _ = page_of(rooms.clone(), &meta, |room| room.id.as_str())?;
+    let items = tasks_of(snapshot)?;
     let (business_date, property_state) = property_view_of(snapshot)?;
     Ok(HousekeepingPage {
         items,
         next_cursor: next_cursor_of(&meta)?,
-        rooms: rooms_of(snapshot)?,
+        rooms,
         blocks: blocks_of(snapshot)?,
         staff: staff_of(&data)?,
         permissions: permissions_of(&data)?,
