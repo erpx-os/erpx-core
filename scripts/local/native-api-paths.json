@@ -2472,6 +2472,10 @@
       "path": "support"
     },
     {
+      "method": "GET",
+      "path": "support/evidence"
+    },
+    {
       "method": "POST",
       "path": "support/evidence"
     },
@@ -2498,6 +2502,22 @@
     {
       "method": "POST",
       "path": "support/sla"
+    },
+    {
+      "method": "GET",
+      "path": "support/sla/policies/work"
+    },
+    {
+      "method": "GET",
+      "path": "support/sla/policies/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "support/tickets/{id}/events"
+    },
+    {
+      "method": "GET",
+      "path": "support/incidents/{id}/events"
     },
     {
       "method": "GET",
