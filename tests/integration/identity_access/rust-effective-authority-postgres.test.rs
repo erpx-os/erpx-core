@@ -327,7 +327,7 @@ async fn sales_recipient_scoped_current_assignment_is_transaction_bound() {
             join.require_current(&mut tx).await.unwrap();
             let oracle=std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required"))
                 .current_dir(concat!(env!("CARGO_MANIFEST_DIR"),"/../../.."))
-                .args(["--conditions=react-server","-e", "import {commercialOwnerProjectionSources as s} from './modules/identity-access/server/src/adapters/commercial-owner-projection-sources.ts'; process.stdout.write(s.assignments)"])
+                .args(["--conditions=react-server","-e", "import {commercialOwnerProjectionSources as s} from './modules/identity-access/server/src/adapters/commercial-owner-projection-sources.ts'; process.stdout.write(await s.assignments())"])
                 .output().unwrap();
             assert!(oracle.status.success());
             let legacy=String::from_utf8(oracle.stdout).unwrap();
@@ -1096,7 +1096,7 @@ async fn effective_authority_requires_all_owner_fences_in_same_unit() {
     use erpx_manage_erpx_server::public::lock_beta_policy_sources;
     use erpx_organization_server::public::lock_organization_authority_sources;
     use erpx_people_payroll_server::public::identity_facts::lock_people_authority_sources;
-    const IDENTITY_LOCKS:&str="LOCK TABLE assignments,iam_roles,iam_role_revisions,iam_members,iam_identities,iam_connections,iam_revoked_sessions,iam_emergency_sessions,active_work_contexts,iam_access_subjects,iam_access_invitations,um_attributes,um_values,um_groups,um_memberships,um_policies,um_attachments,um_candidates,iam_directory_source_selections,iam_directory_observation_sources IN SHARE MODE";
+    const IDENTITY_LOCKS:&str="LOCK TABLE assignments,iam_roles,iam_role_revisions,iam_members,iam_identities,iam_connections,iam_revoked_sessions,iam_emergency_sessions,active_work_contexts,iam_access_subjects,iam_access_invitations,um_attributes,um_values,um_groups,um_memberships,um_policies,um_attachments,um_candidates,iam_directory_source_selections,iam_directory_observation_sources,deployment_editions IN SHARE MODE";
     fixture::with_database(2, |control| async move {fixture::with_database(2, move |holding| async move {
         setup(&control,&holding).await;
         let mut outside=holding.raw().acquire().await.unwrap();assert!(require_effective_authority_sources_held(&mut outside).await.is_err());drop(outside);
@@ -1113,7 +1113,7 @@ async fn effective_authority_requires_all_owner_fences_in_same_unit() {
         lock_service_workspace_authority(&mut tx).await.unwrap();require_effective_authority_sources_held(&mut tx).await.unwrap();
         sqlx::query("ROLLBACK TO SAVEPOINT before_authority_sources").execute(&mut *tx).await.unwrap();assert!(require_effective_authority_sources_held(&mut tx).await.is_err());
         // A stronger lock on every source is equally sufficient.
-        sqlx::query("LOCK TABLE assignments,iam_roles,iam_role_revisions,iam_members,iam_identities,iam_connections,iam_revoked_sessions,iam_emergency_sessions,active_work_contexts,iam_access_subjects,iam_access_invitations,um_attributes,um_values,um_groups,um_memberships,um_policies,um_attachments,um_candidates,iam_directory_source_selections,iam_directory_observation_sources,organization_nodes,authority_seats,organization_positions,hr_people,hr_engagements,people_access_cutoffs,people_lifecycle_cases,people_lifecycle_grants,people_package_revisions,people_applied_packages,people_provision_operations,people_provision_grants,beta_policy IN SHARE ROW EXCLUSIVE MODE").execute(&mut *tx).await.unwrap();
+        sqlx::query("LOCK TABLE assignments,iam_roles,iam_role_revisions,iam_members,iam_identities,iam_connections,iam_revoked_sessions,iam_emergency_sessions,active_work_contexts,iam_access_subjects,iam_access_invitations,um_attributes,um_values,um_groups,um_memberships,um_policies,um_attachments,um_candidates,iam_directory_source_selections,iam_directory_observation_sources,deployment_editions,organization_nodes,authority_seats,organization_positions,hr_people,hr_engagements,people_access_cutoffs,people_lifecycle_cases,people_lifecycle_grants,people_package_revisions,people_applied_packages,people_provision_operations,people_provision_grants,beta_policy IN SHARE ROW EXCLUSIVE MODE").execute(&mut *tx).await.unwrap();
         require_effective_authority_sources_held(&mut tx).await.unwrap();tx.rollback().await.unwrap();
     }).await;}).await;
 }
