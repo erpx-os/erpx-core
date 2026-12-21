@@ -2027,3 +2027,86 @@ it('dispatches registered workflow approvals reads to the native owner', async (
     await rm(root, { recursive: true, force: true });
   }
 }, 15_000);
+it('forwards supply procurement, bills and transit without injected context user while leave and supplier-bill policy still receive it', async () => {
+  await free(3104);
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'erpx-supply-injection-dispatch-')));
+  const calls: Array<{ assignment?: string; company?: string; method?: string; modules?: string; revision?: string; transport?: string; url?: string; user?: string }> = [];
+  let contextCalls = 0;
+  const owner = createServer((req, res) => {
+    if (req.url?.startsWith('/internal/session-context')) {
+      contextCalls++;
+      req.resume();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: { companyId: 'acme-co', holdingId: 'acme', userId: 'native-user', assignmentId: 'assignment-1', revision: 1, assignmentVersion: 2, role: 'holding_owner', assignmentScopeKind: 'holding', modules: ['procurement', 'supply'] } }));
+      return;
+    }
+    calls.push({ method: req.method, url: req.url, company: req.headers['x-erpx-context-company'] as string | undefined, assignment: req.headers['x-erpx-context-assignment'] as string | undefined, revision: req.headers['x-erpx-context-revision'] as string | undefined, user: req.headers['x-erpx-context-user'] as string | undefined, modules: req.headers['x-erpx-context-modules'] as string | undefined, transport: req.headers['x-erpx-api-transport'] as string | undefined });
+    req.resume();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ status: true, data: {} }));
+  });
+  await new Promise<void>((resolve, reject) => { owner.once('error', reject); owner.listen(0, '127.0.0.1', resolve); });
+  const ownerAddress = owner.address();
+  if (!ownerAddress || typeof ownerAddress === 'string') throw new Error('EXPECTED_OWNER_LISTENER');
+  let gateway: Awaited<ReturnType<typeof startWorkspaceGateway>> | undefined;
+  try {
+    await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'erpx' }));
+    gateway = await startWorkspaceGateway({ root, node: process.execPath, port: 3104, preview: false, fallback: null,
+      appPorts: new Map([['account', 3297]]),
+      environment: { PATH: process.env.PATH, NODE_ENV: 'development', ERPX_HOLDING_ROUTING: 'enabled', ERPX_ENVIRONMENT: 'local', ERPX_PRODUCT_ENVIRONMENT: 'development', ERPX_DEV_NATIVE_API: `http://127.0.0.1:${ownerAddress.port}`, ERPX_DEV_NATIVE_PATHS: 'acme.jesadakorn.com|GET|/api/v1/holdings/acme/procurement-rfqs,acme.jesadakorn.com|POST|/api/v1/holdings/acme/procurement-rfqs,acme.jesadakorn.com|GET|/api/v1/holdings/acme/procurement-rfqs/{id},acme.jesadakorn.com|POST|/api/v1/holdings/acme/procurement-rfqs/{id},acme.jesadakorn.com|GET|/api/v1/holdings/acme/supplier-bills,acme.jesadakorn.com|POST|/api/v1/holdings/acme/supplier-bills,acme.jesadakorn.com|GET|/api/v1/holdings/acme/supplier-bills/{id},acme.jesadakorn.com|POST|/api/v1/holdings/acme/supplier-bills/{id},acme.jesadakorn.com|GET|/api/v1/holdings/acme/supplier-bills/policy,acme.jesadakorn.com|POST|/api/v1/holdings/acme/supplier-bills/policy,acme.jesadakorn.com|GET|/api/v1/holdings/acme/stock-transit,acme.jesadakorn.com|GET|/api/v1/holdings/acme/stock-transit/{id},acme.jesadakorn.com|POST|/api/v1/holdings/acme/stock-transit/{id}/{action},acme.jesadakorn.com|GET|/api/v1/holdings/acme/leave/summary' },
+      settings: () => ({ version: 1, activeApps: ['account'], maxApps: 1, idleMinutes: 10, bundlers: {}, defaultBundler: 'webpack' }) });
+    const send = (host: string, path: string, method: string, extra: Record<string, string> = {}) => new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const payload = method === 'POST' ? '{}' : undefined;
+      const req = request({ host: '127.0.0.1', port: 3104, path, method, agent: false, headers: { Host: host, Origin: `https://${host}`, Cookie: 'session=synthetic', 'x-erpx-context-company': 'acme-co', 'x-erpx-context-assignment': 'assignment-1', 'x-erpx-context-revision': '1', 'x-erpx-context-assignment-version': '2', ...extra, ...(payload === undefined ? {} : { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(payload)) }) } }, res => {
+        let text = '';
+        res.on('data', chunk => { text += chunk; });
+        res.once('end', () => resolve({ status: res.statusCode!, body: text }));
+      });
+      req.once('error', reject);
+      req.end(payload);
+    });
+    const acme = 'acme.jesadakorn.com', northstar = 'northstar.jesadakorn.com';
+    const rfqs = '/api/v1/holdings/acme/procurement-rfqs';
+    const bills = '/api/v1/holdings/acme/supplier-bills';
+    const transit = '/api/v1/holdings/acme/stock-transit';
+    expect((await send(acme, rfqs, 'GET')).status).toBe(200);
+    expect((await send(acme, rfqs + '/bogus-557', 'GET')).status).toBe(200);
+    expect((await send(acme, rfqs, 'POST')).status).toBe(200);
+    expect((await send(acme, bills, 'GET')).status).toBe(200);
+    expect((await send(acme, bills, 'POST')).status).toBe(200);
+    expect((await send(acme, transit, 'GET')).status).toBe(200);
+    expect((await send(acme, transit + '/bogus-557', 'GET')).status).toBe(200);
+    expect((await send(acme, transit + '/transit-1/dispatch', 'POST', { 'Idempotency-Key': 'transit-dispatch-557' })).status).toBe(200);
+    expect(contextCalls).toBe(0);
+    expect(calls).toEqual([
+      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, revision: '1', transport: 'public', url: rfqs, user: undefined },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, revision: '1', transport: 'public', url: rfqs + '/bogus-557', user: undefined },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'POST', modules: undefined, revision: '1', transport: 'public', url: rfqs, user: undefined },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, revision: '1', transport: 'public', url: bills, user: undefined },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'POST', modules: undefined, revision: '1', transport: 'public', url: bills, user: undefined },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, revision: '1', transport: 'public', url: transit, user: undefined },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, revision: '1', transport: 'public', url: transit + '/bogus-557', user: undefined },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'POST', modules: undefined, revision: '1', transport: 'public', url: transit + '/transit-1/dispatch', user: undefined },
+    ]);
+    const leave = '/api/v1/holdings/acme/leave/summary';
+    const policy = bills + '/policy';
+    expect((await send(acme, leave, 'GET')).status).toBe(200);
+    expect((await send(acme, policy, 'GET')).status).toBe(200);
+    expect((await send(acme, policy, 'POST', { 'Idempotency-Key': 'supplier-policy-557' })).status).toBe(200);
+    expect((await send(acme, bills + '/bogus-557', 'GET')).status).toBe(200);
+    expect(calls.slice(8)).toEqual([
+      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: 'procurement,supply', revision: '1', transport: 'public', url: leave, user: 'native-user' },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: 'procurement,supply', revision: '1', transport: 'public', url: policy, user: 'native-user' },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'POST', modules: 'procurement,supply', revision: '1', transport: 'public', url: policy, user: 'native-user' },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: 'procurement,supply', revision: '1', transport: 'public', url: bills + '/bogus-557', user: 'native-user' },
+    ]);
+    expect(contextCalls).toBe(4);
+    expect((await send(northstar, rfqs, 'GET')).status).toBe(404);
+    expect(calls).toHaveLength(12);
+  } finally {
+    await gateway?.close();
+    owner.closeAllConnections();
+    await new Promise<void>((resolve, reject) => owner.close(error => error ? reject(error) : resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+}, 15_000);

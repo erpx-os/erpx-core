@@ -161,7 +161,7 @@ export function respondToBrandingBrowserMethod(response: ServerResponse, method:
   return true;
 }
 
-const directHoldingResources = ['leave/calendar', 'people-public-directory', 'customer-reviews/counts', 'finance', 'agents', 'assets', 'maintenance', 'maintenance/plans', 'customer-access'] as const;
+const directHoldingResources = ['leave/calendar', 'people-public-directory', 'customer-reviews/counts', 'finance', 'agents', 'assets', 'maintenance', 'maintenance/plans', 'customer-access', 'procurement-rfqs', 'supplier-bills', 'stock-transit'] as const;
 export type DirectHoldingResource = (typeof directHoldingResources)[number] | 'attachment-link-withdraw' | 'staff-work' | 'customer-access-private' | 'finance-project-cost-sources' | 'finance-project-cost-sources-private';
 
 function staffWorkPath(path: string): string | null | undefined {
@@ -219,6 +219,10 @@ export function directHoldingResourceRoute(url: string, method?: string) {
     const nativePath = resource === 'customer-access' ? 'customer-access/browser-ingress/root' : resource;
     return { ...route, url: prefix + nativePath + route.url.slice(path.length), holdingSlug, resource };
   }
+  if (path.startsWith(prefix + 'procurement-rfqs/'))
+    return { ...route, holdingSlug, resource: 'procurement-rfqs' as const };
+  if (path.startsWith(prefix + 'stock-transit/'))
+    return { ...route, holdingSlug, resource: 'stock-transit' as const };
   if (path.startsWith(prefix + 'customer-access/'))
     return { ...route, holdingSlug, resource: 'customer-access-private' as const };
 }
@@ -257,7 +261,8 @@ export function respondToDirectHoldingResourceMethod(res: ServerResponse, method
     return true;
   }
   const allowsPost = resource === 'agents' || resource === 'staff-work' ||
-    resource === 'maintenance' || resource === 'maintenance/plans' || resource === 'customer-access';
+    resource === 'maintenance' || resource === 'maintenance/plans' || resource === 'customer-access' ||
+    resource === 'procurement-rfqs' || resource === 'supplier-bills' || resource === 'stock-transit';
   if (method === 'GET' || method === 'HEAD' || (allowsPost && method === 'POST')) return false;
   if (resource !== 'leave/calendar') {
     if (method === 'OPTIONS') res.writeHead(204, { Allow: allowsPost ? 'GET, HEAD, OPTIONS, POST' : 'GET, HEAD, OPTIONS' });
