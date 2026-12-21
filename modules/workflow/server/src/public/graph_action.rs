@@ -1,12 +1,18 @@
-use crate::application::action_eligibility::{require_target_eligible, InstalledActions};
+use crate::application::action_eligibility::{InstalledActions, require_target_eligible};
 use crate::application::commands::{CommandActor, CommandEventScope};
+pub use crate::application::owner_catalogue::{
+    INVOICE_POST_OPERATION, INVOICE_SETTLE_OPERATION, JOURNAL_POST_OPERATION, OwnerActionBinding,
+    OwnerActionError, compile_owner_actions, installed_owner_actions, invoice_post_action,
+    invoice_settle_action, journal_post_action, owner_actions, owner_catalogue,
+    require_owner_action_invocable,
+};
 use crate::domain::flow_command_target::FlowCommandTarget;
-use crate::domain::graph_action::compile_actions;
 pub use crate::domain::graph_action::SCHEMA_VERSION as GRAPH_ACTION_SCHEMA_VERSION;
+use crate::domain::graph_action::compile_actions;
 pub use crate::domain::graph_action::{
-    owner_action, require_invocable, validate_output, ActionBinding, ActionCatalogue,
-    ActionCataloguePort, ActionRecord, BoundAction, CompiledActions, FieldKind, FieldSchema,
-    GraphActionError, PublishedAction,
+    ActionBinding, ActionCatalogue, ActionCataloguePort, ActionRecord, BoundAction,
+    CompiledActions, FieldKind, FieldSchema, GraphActionError, PublishedAction, owner_action,
+    require_invocable, validate_output,
 };
 use crate::domain::graph_condition::ConditionValue;
 use crate::domain::graph_document::GraphDocument;
@@ -218,17 +224,19 @@ mod tests {
     fn bound_action_invocable_when_eligible_and_permitted() {
         assert_eq!(GRAPH_ACTION_SCHEMA_VERSION, 1);
         let bound = bound();
-        assert!(require_bound_invocable(
-            &bound,
-            "record-1",
-            &actor(),
-            &scope(),
-            &installed(),
-            &granted(),
-            None,
-            &input(),
-        )
-        .is_ok());
+        assert!(
+            require_bound_invocable(
+                &bound,
+                "record-1",
+                &actor(),
+                &scope(),
+                &installed(),
+                &granted(),
+                None,
+                &input(),
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -295,5 +303,76 @@ mod tests {
         let error = compile_graph_actions(&document(), &[binding], &catalogue()).unwrap_err();
         assert_eq!(error.code(), "GRAPH_ACTION_STALE");
         assert_eq!(error.business().kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn owner_catalogue_exposed_with_settle_write_gate() {
+        assert_eq!(JOURNAL_POST_OPERATION, "finance.journal.post");
+        assert_eq!(INVOICE_POST_OPERATION, "finance.invoice.post");
+        assert_eq!(INVOICE_SETTLE_OPERATION, "commerce.invoice.settle");
+        assert_eq!(owner_actions().unwrap().len(), 3);
+        assert!(journal_post_action().is_ok());
+        assert!(invoice_post_action().is_ok());
+        assert!(invoice_settle_action().is_ok());
+        let exposed = owner_catalogue().unwrap();
+        assert_eq!(exposed.actions().len(), 3);
+        let settle = exposed.get(FlowKind::Invoice, "settle").unwrap();
+        assert_eq!(settle.permissions(), ["finance.write"]);
+        assert!(!settle.requires_separate_approver());
+        let installed = installed_owner_actions(&exposed);
+        assert!(installed.contains(FlowKind::Invoice, "settle"));
+        let binding = OwnerActionBinding {
+            node_id: "t",
+            operation: INVOICE_SETTLE_OPERATION,
+            record_id: "invoice-1",
+            schema_version: GRAPH_ACTION_SCHEMA_VERSION,
+            fields: &["expectedVersion", "date", "amount", "reference"],
+        };
+        let compiled = compile_owner_actions(&document(), &[binding], &exposed).unwrap();
+        let bound = compiled.get("t").unwrap().clone();
+        assert_eq!(bound.action(), "settle");
+        let input = vec![
+            ("expectedVersion".to_owned(), ConditionValue::Integer(3)),
+            (
+                "date".to_owned(),
+                ConditionValue::Text("2026-12-21".to_owned()),
+            ),
+            (
+                "amount".to_owned(),
+                ConditionValue::Text("100.00".to_owned()),
+            ),
+            (
+                "reference".to_owned(),
+                ConditionValue::Text("ref-1".to_owned()),
+            ),
+        ];
+        assert!(
+            require_owner_action_invocable(
+                &bound,
+                "invoice-1",
+                &actor(),
+                &scope(),
+                &installed,
+                &["finance.write".to_owned()],
+                Some("requester-1"),
+                &input,
+            )
+            .is_ok()
+        );
+        let error = require_owner_action_invocable(
+            &bound,
+            "invoice-1",
+            &actor(),
+            &scope(),
+            &installed,
+            &[],
+            Some("requester-1"),
+            &input,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "GRAPH_ACTION_PERMISSION_DENIED");
+        assert_eq!(error.business().kind, FailureKind::Forbidden);
+        let owner_error: OwnerActionError = error;
+        assert_eq!(owner_error.code(), "GRAPH_ACTION_PERMISSION_DENIED");
     }
 }
