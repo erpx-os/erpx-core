@@ -177,6 +177,13 @@ impl ClientProbe {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProbeOutcome {
+    Allowed,
+    Denied,
+    Unavailable,
+}
+
 #[derive(Clone)]
 struct Pending {
     wire_id: String,
@@ -279,6 +286,7 @@ pub struct HttpInbox<T: Transport> {
     conflict: bool,
     items_stamp: Option<(String, String)>,
     probe: Option<ClientProbe>,
+    probe_outcome: Option<ProbeOutcome>,
 }
 
 impl<T: Transport> HttpInbox<T> {
@@ -311,6 +319,7 @@ impl<T: Transport> HttpInbox<T> {
             conflict: false,
             items_stamp: None,
             probe: None,
+            probe_outcome: None,
         }
     }
 
@@ -389,24 +398,24 @@ impl<T: Transport> HttpInbox<T> {
         let stamp = context
             .as_ref()
             .map(|held| (held.company().to_owned(), held.assignment().to_owned()));
+        let before = self.held_stamp();
         let moved =
             self.loaded_once && ((work.valid() && stamp != self.items_stamp) || !work.valid());
         self.work_error = None;
         self.work_context = Some(work.clone());
         if work.valid() {
-            if let Some(context) = context {
-                self.context = Some(context);
-            } else if let Some(company) = work.company_id() {
-                let held_other = self
-                    .context
-                    .as_ref()
-                    .is_some_and(|held| held.company() != company);
-                if held_other {
-                    self.context = None;
-                }
+            match context {
+                Some(context) => self.context = Some(context),
+                None => self.context = None,
             }
         } else {
             self.context = None;
+        }
+        if work.valid() {
+            self.expired = false;
+        }
+        if moved || before != self.held_stamp() {
+            self.preference = None;
         }
         if moved {
             self.clear_loaded();
@@ -438,10 +447,10 @@ impl<T: Transport> HttpInbox<T> {
                 };
                 match ensure_ok(&fallback) {
                     Ok(()) => self.hold_work_context(&fallback.body),
-                    Err(error) => Err(self.fail_keep(error)),
+                    Err(error) => Err(self.fail(error)),
                 }
             }
-            Err(error) => Err(self.fail_keep(error)),
+            Err(error) => Err(self.fail(error)),
         }
     }
 
@@ -513,14 +522,8 @@ impl<T: Transport> HttpInbox<T> {
         section_id: Option<&str>,
         expected_revision: u64,
     ) -> Result<Preference, HttpError> {
-        self.origin_gate()?;
-        if self.conflict {
-            return Err(Self::blocked());
-        }
-        let probe = match &self.probe {
-            Some(probe) => probe.clone(),
-            None => self.run_probe(),
-        };
+        self.preference_write_gate()?;
+        let probe = self.run_probe();
         if !probe.allows_writes() {
             return Err(HttpError::Blocked(probe.reason));
         }
@@ -606,28 +609,104 @@ impl<T: Transport> HttpInbox<T> {
         Ok(())
     }
 
-    fn gate(&self) -> Result<(), HttpError> {
+    fn preference_write_gate(&self) -> Result<(), HttpError> {
         self.origin_gate()?;
         if self.conflict {
             return Err(Self::blocked());
         }
-        match &self.probe {
-            Some(probe) if probe.allows_writes() => Ok(()),
-            Some(probe) => Err(HttpError::Blocked(probe.reason.clone())),
-            None => Err(HttpError::Blocked(
+        if self.expired {
+            return Err(HttpError::Blocked(
+                "session expired: reload before writing".into(),
+            ));
+        }
+        if let Some(work) = &self.work_context {
+            if !work.valid() {
+                return Err(HttpError::Blocked(
+                    "work context is not valid: reload before writing".into(),
+                ));
+            }
+            if let (Some(expires), Some(now)) = (work.expires_at(), crate::now_ms())
+                && expires <= now
+            {
+                return Err(HttpError::Blocked(
+                    "work context expired: reload before writing".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn write_auth_gate(&self) -> Result<(), HttpError> {
+        self.preference_write_gate()?;
+        if self.held_stamp().is_none() {
+            return Err(HttpError::Blocked(
+                "work context stamp is missing: reload before writing".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn gate(&self) -> Result<(), HttpError> {
+        self.write_auth_gate()?;
+        match (&self.probe, self.probe_outcome) {
+            (Some(probe), _) if probe.allows_writes() => Ok(()),
+            (Some(_), Some(ProbeOutcome::Unavailable)) => Ok(()),
+            (Some(probe), _) => Err(HttpError::Blocked(probe.reason.clone())),
+            (None, _) => Err(HttpError::Blocked(
                 "version unverified: no probe has completed".into(),
             )),
         }
     }
 
+    fn store_probe(&mut self, probe: ClientProbe, outcome: ProbeOutcome) {
+        self.probe_outcome = Some(outcome);
+        self.probe = Some(probe);
+    }
+
     fn run_probe(&mut self) -> ClientProbe {
         let url = format!("{}/api/health", self.base);
-        let probe = match self.transport.get(&url, &self.send_headers(&[])) {
-            Ok(response) => evaluate_probe(&response),
-            Err(message) => ClientProbe::blocked(format!("server unavailable: {message}")),
+        let (probe, outcome) = match self.transport.get(&url, &self.send_headers(&[])) {
+            Ok(response) => evaluate_probe_typed(&response),
+            Err(message) => (
+                ClientProbe::blocked(format!("server unavailable: {message}")),
+                ProbeOutcome::Unavailable,
+            ),
         };
-        self.probe = Some(probe.clone());
+        self.store_probe(probe.clone(), outcome);
         probe
+    }
+
+    fn probe_fresh(&self) -> (ClientProbe, ProbeOutcome) {
+        let url = format!("{}/api/health", self.base);
+        match self.transport.get(&url, &self.send_headers(&[])) {
+            Ok(response) if response.status == 200 || response.status == 503 => {
+                evaluate_probe_typed(&response)
+            }
+            Ok(response) => (
+                ClientProbe::blocked(format!("server unavailable: http {}", response.status)),
+                ProbeOutcome::Unavailable,
+            ),
+            Err(message) => (
+                ClientProbe::blocked(format!("server unavailable: {message}")),
+                ProbeOutcome::Unavailable,
+            ),
+        }
+    }
+
+    fn fresh_gate(&mut self) -> Result<(), HttpError> {
+        self.gate()?;
+        let (probe, outcome) = self.probe_fresh();
+        if outcome == ProbeOutcome::Unavailable {
+            return Err(HttpError::Blocked(probe.reason));
+        }
+        let allowed = probe.allows_writes();
+        let reason = probe.reason.clone();
+        self.store_probe(probe, outcome);
+        if allowed {
+            Ok(())
+        } else {
+            Err(HttpError::Blocked(reason))
+        }
     }
 
     pub fn pending_completions(&self) -> Vec<u64> {
@@ -639,6 +718,28 @@ impl<T: Transport> HttpInbox<T> {
 
     pub fn is_pending(&self, id: u64) -> bool {
         self.pending_completions().contains(&id)
+    }
+
+    pub fn pending_wire_ids(&self) -> Vec<String> {
+        self.pending
+            .iter()
+            .map(|entry| entry.wire_id.clone())
+            .collect()
+    }
+
+    pub fn discard_stale_pending(&mut self) -> Vec<String> {
+        let held = self.held_stamp();
+        let mut discarded = Vec::new();
+        let mut kept = Vec::new();
+        for entry in self.pending.drain(..) {
+            if entry.stamp == held {
+                kept.push(entry);
+            } else {
+                discarded.push(entry.wire_id);
+            }
+        }
+        self.pending = kept;
+        discarded
     }
 
     fn local_id(&self, wire_id: &str) -> Option<u64> {
@@ -779,13 +880,31 @@ impl<T: Transport> HttpInbox<T> {
     }
 
     pub fn flush_pending(&mut self) -> Result<(), HttpError> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        if self.pending[0].stamp != self.held_stamp() {
+            return Err(HttpError::Blocked(
+                "pending write belongs to a changed work context".into(),
+            ));
+        }
+        self.fresh_gate()?;
+        self.flush_loop()
+    }
+
+    fn flush_loop(&mut self) -> Result<(), HttpError> {
         while let Some(entry) = self.pending.first().cloned() {
             if entry.stamp != self.held_stamp() {
                 return Err(HttpError::Blocked(
                     "pending write belongs to a changed work context".into(),
                 ));
             }
-            self.post_state(&entry.wire_id, &entry.key)?;
+            if let Err(error) = self.post_state(&entry.wire_id, &entry.key) {
+                if error.is_context_conflict() {
+                    self.poison();
+                }
+                return Err(error);
+            }
             self.pending.remove(0);
             self.mark_done(&entry.wire_id);
         }
@@ -814,7 +933,13 @@ impl<T: Transport> HttpInbox<T> {
                 "pending write belongs to a changed work context".into(),
             ));
         }
-        self.post_state(&wire_id, &key)?;
+        self.fresh_gate()?;
+        if let Err(error) = self.post_state(&wire_id, &key) {
+            if error.is_context_conflict() {
+                self.poison();
+            }
+            return Err(error);
+        }
         self.pending.remove(position);
         self.items[index].done = true;
         Ok(())
@@ -934,7 +1059,7 @@ impl<T: Transport> HttpInbox<T> {
         if !probe.allows_writes() {
             return Err(HttpError::Blocked(probe.reason));
         }
-        if let Err(error) = self.flush_pending() {
+        if let Err(error) = self.flush_loop() {
             if error.is_context_conflict() {
                 self.poison();
             }
@@ -953,18 +1078,27 @@ impl<T: Transport> HttpInbox<T> {
         if self.conflict {
             return Err(Self::blocked());
         }
-        if let Some(probe) = &self.probe {
-            if !probe.compatible {
-                return Err(HttpError::Blocked(probe.reason.clone()));
+        let needs_flush = !self.pending.is_empty();
+        let needs_fetch = self.loaded_once && self.has_more;
+        if !needs_flush && !needs_fetch {
+            if let Some(probe) = &self.probe {
+                if !probe.compatible {
+                    return Err(HttpError::Blocked(probe.reason.clone()));
+                }
             }
+            return Ok(0);
         }
-        if let Err(error) = self.flush_pending() {
+        let probe = self.run_probe();
+        if !probe.allows_writes() {
+            return Err(HttpError::Blocked(probe.reason));
+        }
+        if let Err(error) = self.flush_loop() {
             if error.is_context_conflict() {
                 self.poison();
             }
             return Err(error);
         }
-        if !self.loaded_once || !self.has_more {
+        if !needs_fetch {
             return Ok(0);
         }
         let cursor = match self.next_cursor.as_deref() {
@@ -1045,6 +1179,10 @@ impl<T: Transport> InboxPort for HttpInbox<T> {
         HttpInbox::work_error(self)
     }
 
+    fn context_conflict(&self) -> bool {
+        HttpInbox::context_conflict(self)
+    }
+
     fn fetch_work_context(&mut self) -> Result<Option<WorkContext>, String> {
         HttpInbox::fetch_work_context(self)
             .map(Some)
@@ -1081,6 +1219,14 @@ impl<T: Transport> InboxPort for HttpInbox<T> {
         if self.pending.iter().any(|entry| entry.wire_id == wire_id) {
             return Err(format!("inbox item {id} completion is already pending"));
         }
+        if self.held_stamp().is_none() {
+            return Err(
+                HttpError::Blocked(
+                    "work context stamp is missing: reload before writing".into(),
+                )
+                .to_string(),
+            );
+        }
         if self.items_stamp != self.held_stamp() {
             return Err(
                 HttpError::Blocked("inbox rows belong to a changed work context".into())
@@ -1090,6 +1236,17 @@ impl<T: Transport> InboxPort for HttpInbox<T> {
         if let Err(error) = self.gate() {
             return Err(error.to_string());
         }
+        let (probe, outcome) = self.probe_fresh();
+        if outcome == ProbeOutcome::Unavailable {
+            self.enqueue(&wire_id);
+            return Err(HttpError::Blocked(probe.reason).to_string());
+        }
+        let allowed = probe.allows_writes();
+        let reason = probe.reason.clone();
+        self.store_probe(probe, outcome);
+        if !allowed {
+            return Err(HttpError::Blocked(reason).to_string());
+        }
         let key = format!("erpx-client-{wire_id}");
         match self.post_state(&wire_id, &key) {
             Ok(()) => {
@@ -1098,6 +1255,9 @@ impl<T: Transport> InboxPort for HttpInbox<T> {
             }
             Err(error) => {
                 self.enqueue(&wire_id);
+                if error.is_context_conflict() {
+                    self.poison();
+                }
                 Err(error.to_string())
             }
         }
@@ -1310,6 +1470,18 @@ fn evaluate_probe(response: &TransportResponse) -> ClientProbe {
             String::new()
         },
     }
+}
+
+fn evaluate_probe_typed(response: &TransportResponse) -> (ClientProbe, ProbeOutcome) {
+    let probe = evaluate_probe(response);
+    let outcome = if response.status != 200 && response.status != 503 {
+        ProbeOutcome::Unavailable
+    } else if probe.allows_writes() {
+        ProbeOutcome::Allowed
+    } else {
+        ProbeOutcome::Denied
+    };
+    (probe, outcome)
 }
 
 fn parse_error(body: &str) -> (String, String) {
@@ -1869,9 +2041,9 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::{
-        ClientProbe, Context, Counts, HttpError, HttpInbox, HttpSession, Item, Transport,
-        TransportResponse, WorkContext, ensure_ok, evaluate_probe, origin_of, parse_error,
-        parse_work_context, with_requested_company,
+        ClientProbe, Context, Counts, HttpError, HttpInbox, HttpSession, Item, ProbeOutcome,
+        Transport, TransportResponse, WorkContext, ensure_ok, evaluate_probe, origin_of,
+        parse_error, parse_work_context, with_requested_company,
     };
     use crate::{Inbox, InboxPort, MemoryInbox};
     use std::cell::RefCell;
@@ -2078,6 +2250,13 @@ mod tests {
         fn new(reply: Result<TransportResponse, String>) -> Self {
             Self {
                 reply: Rc::new(RefCell::new(VecDeque::from([reply]))),
+                calls: Rc::new(RefCell::new(Vec::new())),
+            }
+        }
+
+        fn many(replies: Vec<Result<TransportResponse, String>>) -> Self {
+            Self {
+                reply: Rc::new(RefCell::new(replies.into())),
                 calls: Rc::new(RefCell::new(Vec::new())),
             }
         }
@@ -2442,6 +2621,7 @@ mod tests {
             ok(CTX_A),
             ok(HEALTH),
             ok(PAGE_A),
+            ok(HEALTH),
             TransportResponse {
                 status: 500,
                 body: r#"{"error":{"code":"SERVER_ERROR","message":"boom"}}"#.to_owned(),
@@ -2466,7 +2646,7 @@ mod tests {
         assert_eq!(inbox.pending.len(), 1);
         assert_eq!(inbox.pending[0].wire_id, "n-a");
         assert_eq!(inbox.pending[0].key, "erpx-client-n-a");
-        assert_eq!(calls.borrow().len(), 7);
+        assert_eq!(calls.borrow().len(), 8);
 
         inbox.transport.queue.borrow_mut().extend([ok(CTX_B)]);
         inbox.fetch_work_context().unwrap();
@@ -2478,7 +2658,7 @@ mod tests {
             "{error}"
         );
         assert_eq!(inbox.pending.len(), 1);
-        assert_eq!(calls.borrow().len(), 8);
+        assert_eq!(calls.borrow().len(), 9);
     }
 
     #[test]
@@ -2519,6 +2699,7 @@ mod tests {
             ok(CTX_A),
             ok(HEALTH),
             ok(PAGE_A_MORE),
+            ok(HEALTH),
             conflict(),
             ok(HEALTH),
             ok(CTX_B),
@@ -2534,8 +2715,8 @@ mod tests {
         assert_eq!(inbox.company_id(), Some("co-b"));
         assert_eq!(inbox.items().len(), 1);
         assert_eq!(inbox.items()[0].title, "B row");
-        assert_eq!(calls.borrow().len(), 8);
-        assert!(calls.borrow()[7].ends_with("/notifications?limit=100"));
+        assert_eq!(calls.borrow().len(), 9);
+        assert!(calls.borrow()[8].ends_with("/notifications?limit=100"));
     }
 
     fn health(api_min: i64, api_max: i64, writes: bool) -> TransportResponse {
@@ -2573,19 +2754,20 @@ mod tests {
     }
 
     #[test]
-    fn blocked_probe_prevents_preference_write_without_transport() {
-        let (seq, calls) = Seq::new(vec![]);
-        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
-        inbox.probe = Some(ClientProbe {
-            compatible: true,
-            writes_allowed: false,
-            reason: "server api downgrade: negotiated 0, writes disabled".into(),
-        });
+    fn blocked_probe_prevents_preference_write_without_post() {
+        let (seq, calls) = Seq::new(vec![health(1, 1, false)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
 
         let error = inbox.save_preference(Some("inbox"), 1).unwrap_err();
 
-        assert!(error.to_string().contains("downgrade"), "{error}");
-        assert!(calls.borrow().is_empty());
+        assert!(
+            error.to_string().contains("writes are not allowed"),
+            "{error}"
+        );
+        assert_eq!(calls.borrow().len(), 1);
+        assert!(calls.borrow()[0].ends_with("/api/health"));
+        assert_eq!(*inbox.transport.posts.borrow(), 0);
     }
 
     #[test]
@@ -2595,6 +2777,7 @@ mod tests {
             ok(CTX_A),
             ok(HEALTH),
             ok(PAGE_A),
+            ok(HEALTH),
             TransportResponse {
                 status: 500,
                 body: r#"{"error":{"code":"SERVER_ERROR","message":"boom"}}"#.to_owned(),
@@ -2605,13 +2788,16 @@ mod tests {
         inbox.refresh().unwrap();
         assert!(inbox.complete(1).is_err());
         assert_eq!(inbox.pending.len(), 1);
-        assert_eq!(calls.borrow().len(), 5);
+        assert_eq!(calls.borrow().len(), 6);
 
-        inbox.probe = Some(ClientProbe {
-            compatible: true,
-            writes_allowed: false,
-            reason: "server api downgrade: negotiated 0, writes disabled".into(),
-        });
+        inbox.store_probe(
+            ClientProbe {
+                compatible: true,
+                writes_allowed: false,
+                reason: "server api downgrade: negotiated 0, writes disabled".into(),
+            },
+            ProbeOutcome::Denied,
+        );
 
         let error = inbox.flush_pending().unwrap_err();
         assert!(error.to_string().contains("downgrade"), "{error}");
@@ -2619,7 +2805,7 @@ mod tests {
         assert!(retry.to_string().contains("downgrade"), "{retry}");
         assert_eq!(inbox.pending.len(), 1);
         assert_eq!(inbox.pending[0].wire_id, "n-a");
-        assert_eq!(calls.borrow().len(), 5);
+        assert_eq!(calls.borrow().len(), 6);
     }
 
     #[test]
@@ -2628,7 +2814,8 @@ mod tests {
             ok(HEALTH),
             ok(r#"{"data":{"sectionId":"inbox","revision":2}}"#),
         ]);
-        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
 
         let saved = inbox.save_preference(Some("inbox"), 1).unwrap();
 
@@ -2646,7 +2833,8 @@ mod tests {
             ("not json".to_owned(), "version unverified"),
         ] {
             let (seq, calls) = Seq::new(vec![TransportResponse { status: 200, body }]);
-            let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+            let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq)
+                .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
 
             let error = inbox.save_preference(Some("inbox"), 1).unwrap_err();
 
@@ -2661,11 +2849,14 @@ mod tests {
     fn load_more_denies_fetch_under_incompatible_probe() {
         let (seq, calls) = Seq::new(vec![]);
         let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
-        inbox.probe = Some(ClientProbe {
-            compatible: false,
-            writes_allowed: false,
-            reason: "client api 1..1 does not overlap server api 2..3".into(),
-        });
+        inbox.store_probe(
+            ClientProbe {
+                compatible: false,
+                writes_allowed: false,
+                reason: "client api 1..1 does not overlap server api 2..3".into(),
+            },
+            ProbeOutcome::Denied,
+        );
 
         let error = inbox.load_more().unwrap_err();
 
@@ -2690,7 +2881,8 @@ mod tests {
         assert!(calls.borrow()[0].ends_with("/api/health"));
 
         let (seq, calls) = Seq::new(vec![ok(HEALTH_V2)]);
-        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
         let error = inbox.save_preference(Some("inbox"), 1).unwrap_err();
         assert!(
             error.to_string().contains("does not overlap server api 2..2"),
@@ -2874,7 +3066,7 @@ mod tests {
     #[test]
     fn holding_and_cursor_segments_cannot_inject_path_or_query() {
         let page = r#"{"data":{"items":[],"nextCursor":"c/d?e&f%+ \u0e01","hasMore":true}}"#;
-        let (seq, calls) = Seq::new(vec![ok(HEALTH), ok(page), ok(PAGE_B)]);
+        let (seq, calls) = Seq::new(vec![ok(HEALTH), ok(page), ok(HEALTH), ok(PAGE_B)]);
         let mut inbox = HttpInbox::new("https://acme.example.test", "a/b?x=1#y%+", Vec::new(), seq);
         inbox.refresh().unwrap();
         assert_eq!(inbox.load_more().unwrap(), 1);
@@ -2883,7 +3075,7 @@ mod tests {
             "https://acme.example.test/api/v1/holdings/a%2Fb%3Fx%3D1%23y%25%2B/inbox/notifications?limit=100"
         );
         assert_eq!(
-            calls.borrow()[2],
+            calls.borrow()[3],
             "https://acme.example.test/api/v1/holdings/a%2Fb%3Fx%3D1%23y%25%2B/inbox/notifications?limit=100&cursor=c%2Fd%3Fe%26f%25%2B%20%E0%B8%81"
         );
     }
@@ -2892,12 +3084,13 @@ mod tests {
     fn notification_id_segment_cannot_inject_path_or_query() {
         let page = r#"{"data":{"items":[{"id":"n/a?b%+","category":"work","message":"Row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"x"}],"nextCursor":null,"hasMore":false}}"#;
         let receipt = r#"{"data":{"id":"n/a?b%+"}}"#;
-        let (seq, calls) = Seq::new(vec![ok(HEALTH), ok(page), ok(receipt)]);
-        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        let (seq, calls) = Seq::new(vec![ok(HEALTH), ok(page), ok(HEALTH), ok(receipt)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
         inbox.refresh().unwrap();
         inbox.complete(1).unwrap();
         assert_eq!(
-            calls.borrow()[2],
+            calls.borrow()[3],
             "https://acme.example.test/api/v1/holdings/acme/inbox/notifications/n%2Fa%3Fb%25%2B/state"
         );
     }
@@ -3110,7 +3303,8 @@ mod tests {
             ok(HEALTH),
             ok(r#"{"data":{"sectionId":"finance","revision":2}}"#),
         ]);
-        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
         inbox.save_preference(Some("finance"), 1).unwrap();
         let seen = seen.borrow();
         assert_eq!(seen.len(), 2);
@@ -3133,6 +3327,7 @@ mod tests {
             ok(r#"{"data":{"sectionId":"finance","revision":2}}"#),
         ]);
         let mut inbox = HttpInbox::new("http://127.0.0.1:54993", "local", Vec::new(), spy)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap())
             .with_origin("https://LOCAL.erpx.local/");
         inbox.save_preference(Some("finance"), 1).unwrap();
         let seen = seen.borrow();
@@ -3171,6 +3366,7 @@ mod tests {
         let page = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"Row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"x"}],"nextCursor":null,"hasMore":false}}"#;
         let (spy, seen) = Spy::new(vec![ok(HEALTH), ok(page)]);
         let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap())
             .with_origin("https://user@acme.example.test");
         inbox.refresh().unwrap();
         let calls = seen.borrow().len();
@@ -3204,6 +3400,7 @@ mod tests {
             ok(r#"{"data":{"sectionId":"finance","revision":2}}"#),
         ]);
         let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap())
             .with_origin("");
         inbox.save_preference(Some("finance"), 1).unwrap();
         let seen = seen.borrow();
@@ -3221,6 +3418,7 @@ mod tests {
             ok(r#"{"data":{"sectionId":"finance","revision":2}}"#),
         ]);
         let mut inbox = HttpInbox::new("http://127.0.0.1:54993", "local", Vec::new(), spy)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap())
             .with_origin("https://192.168.1.20:8443/");
         inbox.save_preference(Some("finance"), 1).unwrap();
         let seen = seen.borrow();
@@ -3236,7 +3434,8 @@ mod tests {
             ok(HEALTH),
             ok(r#"{"data":{"sectionId":"finance","revision":2}}"#),
         ]);
-        let mut inbox = HttpInbox::new("https://192.168.1.20:8443", "local", Vec::new(), spy);
+        let mut inbox = HttpInbox::new("https://192.168.1.20:8443", "local", Vec::new(), spy)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
         inbox.save_preference(Some("finance"), 1).unwrap();
         let seen = seen.borrow();
         assert_eq!(
@@ -3249,15 +3448,16 @@ mod tests {
     fn completion_posts_origin_derived_from_base() {
         let page = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"Row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"x"}],"nextCursor":null,"hasMore":false}}"#;
         let receipt = r#"{"data":{"id":"n-1"}}"#;
-        let (spy, seen) = Spy::new(vec![ok(HEALTH), ok(page), ok(receipt)]);
-        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy);
+        let (spy, seen) = Spy::new(vec![ok(HEALTH), ok(page), ok(HEALTH), ok(receipt)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
         inbox.refresh().unwrap();
         inbox.complete(1).unwrap();
         let seen = seen.borrow();
-        assert_eq!(seen.len(), 3);
-        assert!(seen[2].0.ends_with("/inbox/notifications/n-1/state"));
+        assert_eq!(seen.len(), 4);
+        assert!(seen[3].0.ends_with("/inbox/notifications/n-1/state"));
         assert_eq!(
-            header_values(&seen[2].1, "origin"),
+            header_values(&seen[3].1, "origin"),
             vec!["https://acme.example.test"]
         );
         assert!(header_values(&seen[1].1, "origin").is_empty());
@@ -3280,7 +3480,8 @@ mod tests {
             ok(r#"{"data":{"sectionId":"finance","revision":2}}"#),
         ]);
         let headers = vec![("Origin".to_owned(), "https://evil.example".to_owned())];
-        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", headers, spy);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", headers, spy)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
         inbox.save_preference(Some("finance"), 1).unwrap();
         let seen = seen.borrow();
         assert_eq!(
@@ -3385,16 +3586,16 @@ mod tests {
                 status: 404,
                 body: r#"{"error":{"code":"NOT_FOUND","message":"none"}}"#.to_owned(),
             },
+            ok(HEALTH),
             ok(r#"{"data":{"id":"n-1","readAt":1710000200,"archivedAt":null}}"#),
+            ok(HEALTH),
             ok(r#"{"data":{"sectionId":"inbox","revision":5}}"#),
             ok(CTX_A),
         ]);
-        let mut inbox = Inbox::new(HttpInbox::new(
-            "https://acme.example.test",
-            "acme",
-            Vec::new(),
-            seq,
-        ));
+        let mut inbox = Inbox::new(
+            HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq)
+                .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap()),
+        );
 
         assert_shared_contract(&mut inbox);
 
@@ -3435,5 +3636,1026 @@ mod tests {
         assert_eq!(inbox.retry_pending(99), blocked);
         assert_eq!(inbox.complete(99), blocked);
         assert!(calls.borrow().is_empty());
+    }
+
+    fn seen_at(seen: &[(String, Vec<(String, String)>)], part: &str) -> usize {
+        seen.iter()
+            .position(|(url, _)| url.contains(part))
+            .expect("seen call")
+    }
+
+    #[test]
+    fn two_clients_stamp_their_own_context_and_never_cross_deliver() {
+        let (spy_a, seen_a) = Spy::new(vec![
+            ok(HEALTH),
+            ok(PAGE_A),
+            ok(HEALTH),
+            ok(r#"{"data":{"id":"n-a"}}"#),
+        ]);
+        let (spy_b, seen_b) = Spy::new(vec![
+            ok(HEALTH),
+            ok(PAGE_B),
+            ok(HEALTH),
+            ok(r#"{"data":{"id":"n-b"}}"#),
+        ]);
+        let mut a = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy_a)
+            .with_context(Context::new("co-a", "as-a", 7, 3, Some("hq".to_owned()), None).unwrap());
+        let mut b = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy_b)
+            .with_context(
+                Context::new("co-b", "as-b", 11, 2, Some("north".to_owned()), None).unwrap(),
+            );
+
+        a.refresh().unwrap();
+        b.refresh().unwrap();
+        assert_eq!(a.items()[0].title, "A row");
+        assert_eq!(b.items()[0].title, "B row");
+
+        let first_a = seen_a.borrow();
+        let first_b = seen_b.borrow();
+        let probe_a = seen_at(&first_a, "/api/health");
+        assert_eq!(
+            header_values(&first_a[probe_a].1, "x-erpx-context-company"),
+            vec!["co-a"]
+        );
+        let fetch_a = seen_at(&first_a, "/notifications?limit=100");
+        assert_eq!(
+            header_values(&first_a[fetch_a].1, "x-erpx-context-company"),
+            vec!["co-a"]
+        );
+        assert_eq!(
+            header_values(&first_a[fetch_a].1, "x-erpx-context-assignment"),
+            vec!["as-a"]
+        );
+        assert_eq!(
+            header_values(&first_a[fetch_a].1, "x-erpx-context-revision"),
+            vec!["7"]
+        );
+        assert_eq!(
+            header_values(&first_a[fetch_a].1, "x-erpx-context-assignment-version"),
+            vec!["3"]
+        );
+        assert_eq!(
+            header_values(&first_a[fetch_a].1, "x-erpx-workspace-branch"),
+            vec!["hq"]
+        );
+        assert!(header_values(&first_a[fetch_a].1, "x-erpx-requested-company").is_empty());
+        let fetch_b = seen_at(&first_b, "/notifications?limit=100");
+        assert_eq!(
+            header_values(&first_b[fetch_b].1, "x-erpx-context-company"),
+            vec!["co-b"]
+        );
+        assert_eq!(
+            header_values(&first_b[fetch_b].1, "x-erpx-context-assignment"),
+            vec!["as-b"]
+        );
+        assert_eq!(
+            header_values(&first_b[fetch_b].1, "x-erpx-context-revision"),
+            vec!["11"]
+        );
+        assert_eq!(
+            header_values(&first_b[fetch_b].1, "x-erpx-context-assignment-version"),
+            vec!["2"]
+        );
+        assert_eq!(
+            header_values(&first_b[fetch_b].1, "x-erpx-workspace-branch"),
+            vec!["north"]
+        );
+        assert!(header_values(&first_b[fetch_b].1, "x-erpx-requested-company").is_empty());
+        let sent_b = first_b.len();
+        drop(first_a);
+        drop(first_b);
+
+        a.complete(1).unwrap();
+        assert!(a.items()[0].done);
+        assert!(!b.items()[0].done);
+        assert_eq!(seen_b.borrow().len(), sent_b);
+        let second_a = seen_a.borrow();
+        let post_a = seen_at(&second_a, "/notifications/n-a/state");
+        assert_eq!(
+            header_values(&second_a[post_a].1, "x-erpx-context-company"),
+            vec!["co-a"]
+        );
+        drop(second_a);
+
+        b.complete(1).unwrap();
+        assert!(b.items()[0].done);
+        assert_eq!(a.items().len(), 1);
+        assert_eq!(b.items().len(), 1);
+    }
+
+    #[test]
+    fn switching_one_client_denies_its_stale_pending_without_touching_the_other() {
+        let (spy_a, seen_a) = Spy::new(vec![
+            ok(HEALTH),
+            ok(PAGE_A),
+            ok(HEALTH),
+            TransportResponse {
+                status: 500,
+                body: r#"{"error":{"code":"SERVER_ERROR","message":"boom"}}"#.to_owned(),
+            },
+            ok(HEALTH),
+            ok(r#"{"data":{"id":"n-a"}}"#),
+        ]);
+        let (spy_b, seen_b) = Spy::new(vec![ok(HEALTH), ok(PAGE_B)]);
+        let mut a = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy_a)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
+        let mut b = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy_b)
+            .with_context(Context::new("co-b", "as-b", 11, 2, None, None).unwrap());
+        a.refresh().unwrap();
+        b.refresh().unwrap();
+
+        assert!(a.complete(1).is_err());
+        assert_eq!(a.pending.len(), 1);
+        assert_eq!(
+            a.pending[0].stamp,
+            Some(("co-a".to_owned(), "as-a".to_owned()))
+        );
+
+        a.set_context(Context::new("co-b", "as-b", 11, 2, None, None));
+        assert!(a.items().is_empty());
+        let sent_a = seen_a.borrow().len();
+        let error = a.flush_pending().unwrap_err();
+        assert!(
+            error.to_string().contains("changed work context"),
+            "{error}"
+        );
+        assert_eq!(seen_a.borrow().len(), sent_a);
+        assert_eq!(a.pending.len(), 1);
+
+        assert_eq!(b.items().len(), 1);
+        assert_eq!(b.items()[0].title, "B row");
+        assert_eq!(b.context().map(|held| held.company()), Some("co-b"));
+        b.flush_pending().unwrap();
+        assert_eq!(seen_b.borrow().len(), 2);
+
+        a.set_context(Context::new("co-a", "as-a", 7, 3, None, None));
+        a.flush_pending().unwrap();
+        assert!(a.pending.is_empty());
+        let seen_a = seen_a.borrow();
+        assert_eq!(
+            seen_a
+                .iter()
+                .filter(|(url, _)| url.contains("/state"))
+                .count(),
+            2
+        );
+        let replay = seen_a.len() - 1;
+        assert!(seen_a[replay].0.contains("/notifications/n-a/state"));
+        assert_eq!(
+            header_values(&seen_a[replay].1, "x-erpx-context-company"),
+            vec!["co-a"]
+        );
+    }
+
+    #[test]
+    fn forged_caller_context_headers_never_reach_the_wire() {
+        let forged = || {
+            vec![
+                ("x-erpx-context-company".to_owned(), "evil-co".to_owned()),
+                ("X-ERPX-Context-Assignment".to_owned(), "evil-as".to_owned()),
+                ("x-erpx-requested-company".to_owned(), "evil-req".to_owned()),
+            ]
+        };
+        let (spy, seen) = Spy::new(vec![ok(HEALTH), ok(PAGE_A)]);
+        let mut held = HttpInbox::new("https://acme.example.test", "acme", forged(), spy)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
+        held.refresh().unwrap();
+        let seen = seen.borrow();
+        let fetch = seen_at(&seen, "/notifications?limit=100");
+        assert_eq!(
+            header_values(&seen[fetch].1, "x-erpx-context-company"),
+            vec!["co-a"]
+        );
+        assert_eq!(
+            header_values(&seen[fetch].1, "x-erpx-context-assignment"),
+            vec!["as-a"]
+        );
+        assert!(header_values(&seen[fetch].1, "x-erpx-requested-company").is_empty());
+        drop(seen);
+
+        let (spy, seen) = Spy::new(vec![ok(HEALTH), ok(PAGE_A)]);
+        let mut bare = HttpInbox::new("https://acme.example.test", "acme", forged(), spy)
+            .with_requested_company(Some("beacon-co".to_owned()));
+        bare.refresh().unwrap();
+        let seen = seen.borrow();
+        let fetch = seen_at(&seen, "/notifications?limit=100");
+        assert!(header_values(&seen[fetch].1, "x-erpx-context-company").is_empty());
+        assert!(header_values(&seen[fetch].1, "x-erpx-context-assignment").is_empty());
+        assert_eq!(
+            header_values(&seen[fetch].1, "x-erpx-requested-company"),
+            vec!["beacon-co"]
+        );
+    }
+
+    #[test]
+    fn work_switch_clears_preference_fetched_under_the_old_context() {
+        let (spy, _seen) = Spy::new(vec![
+            ok(HEALTH),
+            ok(PAGE_A),
+            ok(r#"{"data":{"sectionId":"inbox","revision":3}}"#),
+            ok(CTX_B),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
+        inbox.refresh().unwrap();
+        let preference = inbox.fetch_preference().unwrap().unwrap();
+        assert_eq!(preference.revision(), 3);
+        assert!(inbox.preference().is_some());
+
+        inbox.fetch_work_context().unwrap();
+
+        assert_eq!(inbox.company_id(), Some("co-b"));
+        assert!(inbox.items().is_empty());
+        assert!(inbox.preference().is_none());
+    }
+
+    #[test]
+    fn complete_conflict_poisons_rows_and_preserves_the_stamped_pending() {
+        let conflict = TransportResponse {
+            status: 409,
+            body: r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"changed"}}"#.to_owned(),
+        };
+        let (spy, seen) = Spy::new(vec![ok(HEALTH), ok(PAGE_A), ok(HEALTH), conflict]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
+        inbox.refresh().unwrap();
+
+        let error = inbox.complete(1).unwrap_err();
+        assert!(error.contains("WORK_CONTEXT_CHANGED"), "{error}");
+        assert!(inbox.context_conflict());
+        assert!(inbox.context().is_none());
+        assert!(inbox.work_context().is_none());
+        assert!(inbox.items().is_empty());
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(inbox.pending[0].key, "erpx-client-n-a");
+        assert_eq!(
+            inbox.pending[0].stamp,
+            Some(("co-a".to_owned(), "as-a".to_owned()))
+        );
+        assert_eq!(seen.borrow().len(), 4);
+
+        let error = inbox.flush_pending().unwrap_err();
+        assert!(
+            error.to_string().contains("changed work context"),
+            "{error}"
+        );
+        assert_eq!(seen.borrow().len(), 4);
+        assert_eq!(inbox.pending.len(), 1);
+    }
+
+    #[test]
+    fn flush_conflict_poisons_without_replaying_the_pending_write() {
+        let conflict = TransportResponse {
+            status: 409,
+            body: r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"changed"}}"#.to_owned(),
+        };
+        let (spy, seen) = Spy::new(vec![
+            ok(HEALTH),
+            ok(PAGE_A),
+            ok(HEALTH),
+            TransportResponse {
+                status: 500,
+                body: r#"{"error":{"code":"SERVER_ERROR","message":"boom"}}"#.to_owned(),
+            },
+            ok(HEALTH),
+            conflict,
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
+        inbox.refresh().unwrap();
+        assert!(inbox.complete(1).is_err());
+        assert_eq!(inbox.pending.len(), 1);
+
+        let error = inbox.flush_pending().unwrap_err();
+        assert!(
+            error.to_string().contains("WORK_CONTEXT_CHANGED"),
+            "{error}"
+        );
+        assert!(inbox.context_conflict());
+        assert!(inbox.items().is_empty());
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(
+            inbox.pending[0].stamp,
+            Some(("co-a".to_owned(), "as-a".to_owned()))
+        );
+        assert_eq!(seen.borrow().len(), 6);
+
+        let error = inbox.flush_pending().unwrap_err();
+        assert!(
+            error.to_string().contains("changed work context"),
+            "{error}"
+        );
+        assert_eq!(seen.borrow().len(), 6);
+    }
+
+    #[test]
+    fn wrapper_reports_inner_context_conflict() {
+        let conflict = TransportResponse {
+            status: 409,
+            body: r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"changed"}}"#.to_owned(),
+        };
+        let (seq, calls) = Seq::new(vec![ok(HEALTH), ok(PAGE_A), ok(HEALTH), conflict]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
+        inbox.refresh().unwrap();
+        assert!(!InboxPort::context_conflict(&inbox));
+        assert!(inbox.complete(1).is_err());
+        assert!(InboxPort::context_conflict(&inbox));
+        assert_eq!(calls.borrow().len(), 4);
+
+        let mut wrapped = Inbox::new(inbox);
+        assert!(wrapped.context_conflict());
+        assert!(!wrapped.writes_allowed());
+        assert_eq!(
+            wrapped.complete(1),
+            Err(
+                "writes blocked: work context changed (WORK_CONTEXT_CHANGED): reload before reading or writing"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            wrapped.refresh(),
+            Err(
+                "writes blocked: work context changed (WORK_CONTEXT_CHANGED): reload before reading or writing"
+                    .to_string()
+            )
+        );
+        assert_eq!(calls.borrow().len(), 4);
+    }
+
+    #[test]
+    fn fetch_work_context_conflict_poisons_held_context() {
+        let conflict = TransportResponse {
+            status: 409,
+            body: r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"changed"}}"#.to_owned(),
+        };
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A),
+            conflict,
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert_eq!(inbox.company_id(), Some("co-a"));
+        assert_eq!(inbox.items().len(), 1);
+
+        let error = inbox.fetch_work_context().unwrap_err();
+        assert!(
+            error.to_string().contains("WORK_CONTEXT_CHANGED"),
+            "{error}"
+        );
+        assert!(inbox.context_conflict());
+        assert_eq!(inbox.context(), None);
+        assert_eq!(inbox.work_context(), None);
+        assert!(inbox.items().is_empty());
+
+        inbox.transport.queue.borrow_mut().push_back(ok(CTX_B));
+        inbox.fetch_work_context().unwrap();
+        assert!(!inbox.context_conflict());
+        assert_eq!(inbox.company_id(), Some("co-b"));
+        assert_eq!(calls.borrow().len(), 6);
+    }
+
+    #[test]
+    fn fetch_work_context_current_fallback_conflict_poisons_held_context() {
+        let missing = TransportResponse {
+            status: 404,
+            body: r#"{"error":{"code":"NOT_FOUND","message":"none"}}"#.to_owned(),
+        };
+        let conflict = TransportResponse {
+            status: 409,
+            body: r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"changed"}}"#.to_owned(),
+        };
+        let (seq, calls) = Seq::new(vec![missing, conflict]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
+
+        let error = inbox.fetch_work_context().unwrap_err();
+
+        assert!(
+            error.to_string().contains("WORK_CONTEXT_CHANGED"),
+            "{error}"
+        );
+        assert!(inbox.context_conflict());
+        assert_eq!(inbox.context(), None);
+        assert_eq!(calls.borrow().len(), 2);
+    }
+
+    #[test]
+    fn discard_stale_pending_returns_wire_ids_and_unblocks_refresh() {
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(PAGE_A),
+            ok(HEALTH),
+            TransportResponse {
+                status: 500,
+                body: r#"{"error":{"code":"SERVER_ERROR","message":"boom"}}"#.to_owned(),
+            },
+            ok(HEALTH),
+            ok(PAGE_B),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
+        inbox.refresh().unwrap();
+        assert!(inbox.complete(1).is_err());
+        assert_eq!(inbox.pending_wire_ids(), vec!["n-a".to_owned()]);
+
+        inbox.set_context(Context::new("co-b", "as-b", 11, 2, None, None));
+        assert!(inbox.items().is_empty());
+        assert!(inbox.pending_completions().is_empty());
+        assert_eq!(inbox.pending_wire_ids(), vec!["n-a".to_owned()]);
+        let sent = calls.borrow().len();
+        assert!(inbox.flush_pending().is_err());
+        assert_eq!(calls.borrow().len(), sent);
+
+        assert_eq!(inbox.discard_stale_pending(), vec!["n-a".to_owned()]);
+        assert!(inbox.pending_wire_ids().is_empty());
+        assert_eq!(calls.borrow().len(), sent);
+
+        inbox.refresh().unwrap();
+        assert_eq!(inbox.items()[0].title, "B row");
+        assert_eq!(calls.borrow().len(), sent + 2);
+    }
+
+    #[test]
+    fn discard_stale_pending_keeps_matching_pending() {
+        let (seq, _calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(PAGE_A),
+            ok(HEALTH),
+            TransportResponse {
+                status: 500,
+                body: r#"{"error":{"code":"SERVER_ERROR","message":"boom"}}"#.to_owned(),
+            },
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
+        inbox.refresh().unwrap();
+        assert!(inbox.complete(1).is_err());
+
+        assert!(inbox.discard_stale_pending().is_empty());
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(inbox.pending_wire_ids(), vec!["n-a".to_owned()]);
+    }
+
+    #[test]
+    fn load_more_denies_work_when_writes_are_not_allowed() {
+        const PAGE_A_MORE: &str = r#"{"data":{"items":[{"id":"n-a","category":"work","message":"A row","createdAt":1,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"n-a"}],"nextCursor":"c1","hasMore":true}}"#;
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A_MORE),
+            health(1, 1, false),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert!(inbox.has_more());
+
+        let error = inbox.load_more().unwrap_err();
+
+        assert!(
+            error.to_string().contains("writes are not allowed"),
+            "{error}"
+        );
+        assert_eq!(*inbox.transport.posts.borrow(), 0);
+        assert_eq!(inbox.items().len(), 1);
+        assert!(inbox.has_more());
+        assert_eq!(calls.borrow().len(), 5);
+    }
+
+    #[test]
+    fn save_preference_reprobes_and_denies_after_server_upgrade() {
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(r#"{"data":{"sectionId":"inbox","revision":2}}"#),
+            ok(HEALTH_V2),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
+        inbox.save_preference(Some("inbox"), 1).unwrap();
+
+        let error = inbox.save_preference(Some("inbox"), 2).unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("does not overlap server api 2..2"),
+            "{error}"
+        );
+        assert_eq!(*inbox.transport.posts.borrow(), 1);
+        assert_eq!(calls.borrow().len(), 3);
+        assert!(calls.borrow()[2].ends_with("/api/health"));
+    }
+
+    #[test]
+    fn complete_fresh_deny_blocks_the_post_without_queueing() {
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A),
+            health(1, 1, false),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert!(inbox.writes_allowed());
+
+        let error = inbox.complete(1).unwrap_err();
+
+        assert!(
+            error.to_string().contains("writes are not allowed"),
+            "{error}"
+        );
+        assert_eq!(*inbox.transport.posts.borrow(), 0);
+        assert!(inbox.pending.is_empty());
+        assert!(!inbox.items()[0].done);
+        assert!(!inbox.writes_allowed());
+        assert_eq!(calls.borrow().len(), 5);
+        assert!(calls.borrow()[4].ends_with("/api/health"));
+    }
+
+    #[test]
+    fn flush_and_retry_fresh_deny_keep_the_queue_without_posting() {
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A),
+            ok(HEALTH),
+            TransportResponse {
+                status: 500,
+                body: r#"{"error":{"code":"SERVER_ERROR","message":"boom"}}"#.to_owned(),
+            },
+            health(1, 1, false),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert!(inbox.complete(1).is_err());
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(*inbox.transport.posts.borrow(), 1);
+        assert_eq!(calls.borrow().len(), 6);
+
+        let error = inbox.flush_pending().unwrap_err();
+
+        assert!(
+            error.to_string().contains("writes are not allowed"),
+            "{error}"
+        );
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(*inbox.transport.posts.borrow(), 1);
+        assert_eq!(calls.borrow().len(), 7);
+
+        let retry = inbox.retry_pending(1).unwrap_err();
+
+        assert!(
+            retry.to_string().contains("writes are not allowed"),
+            "{retry}"
+        );
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(*inbox.transport.posts.borrow(), 1);
+        assert_eq!(calls.borrow().len(), 7);
+    }
+
+    #[test]
+    fn offline_probe_captures_intent_without_transmitting_then_replays() {
+        let rec = Rec::many(vec![
+            Ok(ok(HEALTH)),
+            Ok(ok(CTX_A)),
+            Ok(ok(HEALTH)),
+            Ok(ok(PAGE_A)),
+            Err("connection refused".to_owned()),
+            Err("connection refused".to_owned()),
+            Ok(ok(HEALTH)),
+            Ok(ok(r#"{"data":{"id":"n-a"}}"#)),
+        ]);
+        let calls = rec.calls.clone();
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), rec);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+
+        assert_eq!(
+            inbox.complete(1),
+            Err("writes blocked: server unavailable: connection refused".to_string())
+        );
+        assert_eq!(inbox.pending.len(), 1);
+        assert!(!inbox.items()[0].done);
+        assert!(inbox.writes_allowed());
+        assert_eq!(calls.borrow().len(), 5);
+
+        let error = inbox.flush_pending().unwrap_err();
+        assert!(
+            error.to_string().contains("server unavailable: connection refused"),
+            "{error}"
+        );
+        assert_eq!(inbox.pending.len(), 1);
+        assert!(!inbox.items()[0].done);
+        assert_eq!(calls.borrow().len(), 6);
+
+        assert_eq!(inbox.flush_pending(), Ok(()));
+        assert!(inbox.pending.is_empty());
+        assert!(inbox.items()[0].done);
+
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 8);
+        assert!(calls[4].0.ends_with("/api/health"));
+        assert!(calls[5].0.ends_with("/api/health"));
+        assert!(calls[6].0.ends_with("/api/health"));
+        assert!(calls[7].0.ends_with("/inbox/notifications/n-a/state"));
+    }
+
+    #[test]
+    fn stamp_less_writes_fail_closed_while_stamp_less_reads_still_load() {
+        let (seq, calls) = Seq::new(vec![ok(HEALTH), ok(PAGE_A)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.refresh().unwrap();
+        assert_eq!(inbox.items().len(), 1);
+
+        let error = inbox.complete(1).unwrap_err();
+        assert!(error.contains("stamp is missing"), "{error}");
+        inbox.enqueue("n-a");
+        let error = inbox.flush_pending().unwrap_err();
+        assert!(error.to_string().contains("stamp is missing"), "{error}");
+        assert_eq!(calls.borrow().len(), 2);
+        assert_eq!(*inbox.transport.posts.borrow(), 0);
+        assert!(!inbox.items()[0].done);
+        assert_eq!(inbox.pending.len(), 1);
+    }
+
+    #[test]
+    fn personal_preference_save_without_stamp_posts_null_choice_and_preserves_pending() {
+        let (spy, seen) = Spy::new(vec![
+            ok(HEALTH),
+            ok(r#"{"data":{"sectionId":null,"revision":2}}"#),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), spy)
+            .with_requested_company(Some("beacon-co".to_owned()));
+        inbox.enqueue("n-1");
+
+        let saved = inbox.save_preference(None, 1).unwrap();
+
+        assert_eq!(saved.section_id(), None);
+        assert_eq!(saved.revision(), 2);
+        assert_eq!(inbox.preference().map(|held| held.revision()), Some(2));
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(inbox.pending[0].wire_id, "n-1");
+        assert!(inbox.context().is_none());
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].0.ends_with("/api/health"));
+        assert!(seen[1].0.ends_with("/workspace-preference"));
+        assert_eq!(
+            header_values(&seen[1].1, "origin"),
+            vec!["https://acme.example.test"]
+        );
+        assert_eq!(
+            header_values(&seen[1].1, "x-erpx-requested-company"),
+            vec!["beacon-co"]
+        );
+        for name in [
+            "x-erpx-context-company",
+            "x-erpx-context-revision",
+            "x-erpx-context-assignment",
+            "x-erpx-context-assignment-version",
+        ] {
+            assert!(header_values(&seen[1].1, name).is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn personal_preference_save_without_stamp_posts_section_choice_without_context_headers() {
+        let rec = Rec::many(vec![
+            Ok(ok(HEALTH)),
+            Ok(ok(r#"{"data":{"sectionId":"finance","revision":2}}"#)),
+        ]);
+        let calls = rec.calls.clone();
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), rec);
+
+        let saved = inbox.save_preference(Some("finance"), 1).unwrap();
+
+        assert_eq!(saved.section_id(), Some("finance"));
+        assert_eq!(saved.revision(), 2);
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].0.ends_with("/workspace-preference"));
+        assert_eq!(
+            calls[1].2,
+            r#"{"sectionId":"finance","expectedRevision":1}"#
+        );
+        assert!(sent(&calls[1].1, "x-erpx-context-company").is_none());
+        assert!(sent(&calls[1].1, "x-erpx-context-revision").is_none());
+        assert!(sent(&calls[1].1, "x-erpx-context-assignment").is_none());
+        assert!(sent(&calls[1].1, "x-erpx-context-assignment-version").is_none());
+        assert_eq!(
+            sent(&calls[1].1, "origin"),
+            Some("https://acme.example.test")
+        );
+    }
+
+    #[test]
+    fn personal_preference_save_without_stamp_requires_valid_unexpired_work() {
+        let (seq, calls) = Seq::new(vec![]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.work_context = Some(work(r#"{"data":{"valid":false}}"#));
+
+        let error = inbox.save_preference(None, 1).unwrap_err();
+
+        assert!(error.to_string().contains("not valid"), "{error}");
+        assert!(calls.borrow().is_empty());
+        assert_eq!(*inbox.transport.posts.borrow(), 0);
+
+        let (seq, calls) = Seq::new(vec![]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.work_context = Some(work(
+            r#"{"data":{"valid":true,"context":{"expiresAt":1}}}"#,
+        ));
+
+        let error = inbox.save_preference(None, 1).unwrap_err();
+
+        assert!(error.to_string().contains("work context expired"), "{error}");
+        assert!(calls.borrow().is_empty());
+        assert_eq!(*inbox.transport.posts.borrow(), 0);
+    }
+
+    #[test]
+    fn personal_preference_save_without_stamp_denied_by_fresh_probe_without_post() {
+        let (seq, calls) = Seq::new(vec![health(1, 1, false)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+
+        let error = inbox.save_preference(None, 1).unwrap_err();
+
+        assert!(
+            error.to_string().contains("writes are not allowed"),
+            "{error}"
+        );
+        assert_eq!(calls.borrow().len(), 1);
+        assert!(calls.borrow()[0].ends_with("/api/health"));
+        assert_eq!(*inbox.transport.posts.borrow(), 0);
+        assert!(inbox.preference().is_none());
+    }
+
+    #[test]
+    fn personal_preference_save_without_stamp_blocked_by_expired_session_without_http() {
+        let (seq, calls) = Seq::new(vec![]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.expired = true;
+
+        let error = inbox.save_preference(None, 1).unwrap_err();
+
+        assert!(error.to_string().contains("session expired"), "{error}");
+        assert!(calls.borrow().is_empty());
+        assert_eq!(*inbox.transport.posts.borrow(), 0);
+    }
+
+    #[test]
+    fn gate_uses_typed_probe_outcome_not_reason_prefix() {
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), Stub)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
+
+        inbox.store_probe(
+            ClientProbe::blocked("offline".to_owned()),
+            ProbeOutcome::Unavailable,
+        );
+        assert_eq!(inbox.gate(), Ok(()));
+
+        inbox.store_probe(
+            ClientProbe::blocked("server unavailable: connection refused".to_owned()),
+            ProbeOutcome::Denied,
+        );
+        let error = inbox.gate().unwrap_err();
+        assert!(error.to_string().contains("server unavailable"), "{error}");
+
+        inbox.store_probe(
+            ClientProbe {
+                compatible: true,
+                writes_allowed: true,
+                reason: String::new(),
+            },
+            ProbeOutcome::Allowed,
+        );
+        assert_eq!(inbox.gate(), Ok(()));
+    }
+
+    #[test]
+    fn expired_session_blocks_transmission_and_preference_without_posting() {
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A),
+            ok(HEALTH),
+            TransportResponse {
+                status: 401,
+                body: r#"{"error":{"code":"SESSION_EXPIRED","message":"expired"}}"#.to_owned(),
+            },
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert!(inbox.complete(1).is_err());
+        assert!(inbox.session_expired());
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(calls.borrow().len(), 6);
+
+        let error = inbox.flush_pending().unwrap_err();
+        assert!(error.to_string().contains("session expired"), "{error}");
+        let error = inbox.save_preference(Some("inbox"), 1).unwrap_err();
+        assert!(error.to_string().contains("session expired"), "{error}");
+        assert_eq!(calls.borrow().len(), 6);
+        assert_eq!(*inbox.transport.posts.borrow(), 1);
+        assert_eq!(inbox.pending.len(), 1);
+    }
+
+    #[test]
+    fn invalid_or_timed_out_work_context_blocks_completion_without_posting() {
+        let (seq, calls) = Seq::new(vec![ok(HEALTH), ok(CTX_A), ok(HEALTH), ok(PAGE_A)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert_eq!(calls.borrow().len(), 4);
+
+        inbox.work_context = Some(work(r#"{"data":{"valid":false}}"#));
+        let error = inbox.complete(1).unwrap_err();
+        assert!(error.contains("not valid"), "{error}");
+
+        inbox.work_context = Some(work(
+            r#"{"data":{"valid":true,"context":{"expiresAt":1}}}"#,
+        ));
+        let error = inbox.complete(1).unwrap_err();
+        assert!(error.contains("work context expired"), "{error}");
+        assert_eq!(calls.borrow().len(), 4);
+        assert_eq!(*inbox.transport.posts.borrow(), 0);
+        assert!(inbox.pending.is_empty());
+        assert!(!inbox.items()[0].done);
+    }
+
+    #[test]
+    fn flush_and_retry_non_authoritative_health_status_never_post() {
+        let boom = || TransportResponse {
+            status: 500,
+            body: r#"{"error":{"code":"SERVER_ERROR","message":"boom"}}"#.to_owned(),
+        };
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A),
+            ok(HEALTH),
+            boom(),
+            TransportResponse {
+                status: 500,
+                body: String::new(),
+            },
+            TransportResponse {
+                status: 500,
+                body: String::new(),
+            },
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert!(inbox.complete(1).is_err());
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(*inbox.transport.posts.borrow(), 1);
+        assert_eq!(calls.borrow().len(), 6);
+
+        let error = inbox.flush_pending().unwrap_err();
+        assert!(
+            error.to_string().contains("server unavailable: http 500"),
+            "{error}"
+        );
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(*inbox.transport.posts.borrow(), 1);
+        assert_eq!(calls.borrow().len(), 7);
+
+        let error = inbox.retry_pending(1).unwrap_err();
+        assert!(
+            error.to_string().contains("server unavailable: http 500"),
+            "{error}"
+        );
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(*inbox.transport.posts.borrow(), 1);
+        assert_eq!(calls.borrow().len(), 8);
+    }
+
+    #[test]
+    fn valid_work_without_parseable_stamp_drops_held_context_and_rows() {
+        let (seq, _calls) = Seq::new(vec![ok(HEALTH), ok(PAGE_A)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq)
+            .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
+        inbox.refresh().unwrap();
+        assert!(inbox.context().is_some());
+        assert_eq!(inbox.items().len(), 1);
+
+        inbox.transport.queue.borrow_mut().push_back(ok(
+            r#"{"data":{"valid":true,"companyId":"co-a","options":[{"id":"as-a","role":"employee","modules":[]}]}}"#,
+        ));
+        let work = inbox.fetch_work_context().unwrap();
+        assert!(work.valid());
+        assert!(inbox.context().is_none());
+        assert!(inbox.items().is_empty());
+    }
+
+    #[test]
+    fn invalid_work_fetch_keeps_the_expired_session_denied() {
+        let (seq, calls) = Seq::new(vec![
+            ok(HEALTH),
+            ok(CTX_A),
+            ok(HEALTH),
+            ok(PAGE_A),
+            ok(HEALTH),
+            TransportResponse {
+                status: 401,
+                body: r#"{"error":{"code":"SESSION_EXPIRED","message":"expired"}}"#.to_owned(),
+            },
+            ok(r#"{"data":{"valid":false}}"#),
+            ok(CTX_A),
+        ]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+        assert!(inbox.complete(1).is_err());
+        assert!(inbox.session_expired());
+        assert_eq!(inbox.pending.len(), 1);
+        assert_eq!(calls.borrow().len(), 6);
+
+        let work = inbox.fetch_work_context().unwrap();
+        assert!(!work.valid());
+        assert!(inbox.session_expired());
+        assert!(inbox.flush_pending().is_err());
+        assert_eq!(calls.borrow().len(), 7);
+        assert_eq!(*inbox.transport.posts.borrow(), 1);
+
+        let work = inbox.fetch_work_context().unwrap();
+        assert!(work.valid());
+        assert!(!inbox.session_expired());
+        assert_eq!(calls.borrow().len(), 8);
+    }
+
+    #[test]
+    fn offline_probe_failure_after_failed_refresh_still_captures_then_replays() {
+        let rec = Rec::many(vec![
+            Ok(ok(HEALTH)),
+            Ok(ok(CTX_A)),
+            Ok(ok(HEALTH)),
+            Ok(ok(PAGE_A)),
+            Err("connection refused".to_owned()),
+            Err("connection refused".to_owned()),
+            Ok(ok(HEALTH)),
+            Ok(ok(r#"{"data":{"id":"n-a"}}"#)),
+        ]);
+        let calls = rec.calls.clone();
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), rec);
+        inbox.bootstrap().unwrap().unwrap();
+        inbox.refresh().unwrap();
+
+        let error = inbox.refresh().unwrap_err();
+        assert!(
+            error.to_string().contains("server unavailable: connection refused"),
+            "{error}"
+        );
+        assert!(!inbox.writes_allowed());
+        assert!(inbox.pending.is_empty());
+
+        assert_eq!(
+            inbox.complete(1),
+            Err("writes blocked: server unavailable: connection refused".to_string())
+        );
+        assert_eq!(inbox.pending.len(), 1);
+        assert!(!inbox.items()[0].done);
+        assert_eq!(calls.borrow().len(), 6);
+
+        assert_eq!(inbox.flush_pending(), Ok(()));
+        assert!(inbox.pending.is_empty());
+        assert!(inbox.items()[0].done);
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 8);
+        assert!(calls[4].0.ends_with("/api/health"));
+        assert!(calls[5].0.ends_with("/api/health"));
+        assert!(calls[6].0.ends_with("/api/health"));
+        assert!(calls[7].0.ends_with("/inbox/notifications/n-a/state"));
+    }
+
+    #[test]
+    fn sign_out_revoked_session_repeats_locally_without_another_call() {
+        let rec = Rec::new(Ok(TransportResponse {
+            status: 401,
+            body: r#"{"error":{"code":"SESSION_REVOKED","message":"revoked"}}"#.to_owned(),
+        }));
+        let calls = rec.calls.clone();
+        let mut session = HttpSession::new("https://account.example.test", Vec::new(), rec);
+
+        let error = session.sign_out().unwrap_err();
+
+        assert!(error.is_session_expired());
+        assert!(session.signed_out());
+        assert_eq!(session.sign_out(), Ok(()));
+        assert_eq!(calls.borrow().len(), 1);
     }
 }

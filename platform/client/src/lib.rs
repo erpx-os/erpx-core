@@ -753,7 +753,7 @@ impl<P: InboxPort> Inbox<P> {
             return Ok(());
         }
         match self.inner.probe() {
-            Some(probe) if probe.compatible => {}
+            Some(probe) if probe.allows_writes() => {}
             Some(probe) => return Err(format!("writes blocked: {}", probe.reason)),
             None if self.inner.probe_required() => {
                 return Err(
@@ -762,7 +762,25 @@ impl<P: InboxPort> Inbox<P> {
             }
             None => {}
         }
-        if let Some(work) = self.inner.fetch_work_context()? {
+        let fetched = self.inner.fetch_work_context()?;
+        if self.inner.context_conflict() {
+            return Err(
+                "writes blocked: work context changed (WORK_CONTEXT_CHANGED): reload before reading or writing"
+                    .to_owned(),
+            );
+        }
+        match self.inner.probe() {
+            Some(probe) if probe.allows_writes() => {}
+            Some(probe) => return Err(format!("writes blocked: {}", probe.reason)),
+            None if self.inner.probe_required() => {
+                return Err(
+                    "writes blocked: version unverified: no probe has completed".to_owned(),
+                )
+            }
+            None => {}
+        }
+        let work = fetched.or_else(|| self.inner.work_context().cloned());
+        if let Some(work) = work {
             if !work.valid() {
                 let reason = self
                     .inner
@@ -817,7 +835,11 @@ impl<P: InboxPort> Inbox<P> {
     }
 
     pub fn probe(&self) -> Option<&ClientProbe> {
-        self.inner.probe()
+        if self.context_conflict() {
+            None
+        } else {
+            self.inner.probe()
+        }
     }
 
     pub fn writes_allowed(&self) -> bool {
@@ -872,15 +894,27 @@ impl<P: InboxPort> Inbox<P> {
     }
 
     pub fn company_id(&self) -> Option<&str> {
-        self.inner.company_id()
+        if self.context_conflict() {
+            None
+        } else {
+            self.inner.company_id()
+        }
     }
 
     pub fn company_slug(&self) -> Option<&str> {
-        self.inner.company_slug()
+        if self.context_conflict() {
+            None
+        } else {
+            self.inner.company_slug()
+        }
     }
 
     pub fn company_name(&self) -> Option<&str> {
-        self.inner.company_name()
+        if self.context_conflict() {
+            None
+        } else {
+            self.inner.company_name()
+        }
     }
 
     pub fn counts(&self) -> Counts {
@@ -888,11 +922,19 @@ impl<P: InboxPort> Inbox<P> {
     }
 
     pub fn work_context(&self) -> Option<&WorkContext> {
-        self.inner.work_context()
+        if self.context_conflict() {
+            None
+        } else {
+            self.inner.work_context()
+        }
     }
 
     pub fn context(&self) -> Option<&Context> {
-        self.inner.context()
+        if self.context_conflict() {
+            None
+        } else {
+            self.inner.context()
+        }
     }
 
     pub fn work_error(&self) -> Option<&str> {
@@ -900,14 +942,25 @@ impl<P: InboxPort> Inbox<P> {
     }
 
     pub fn fetch_work_context(&mut self) -> Result<Option<WorkContext>, String> {
+        if self.reconnect {
+            return Err(
+                "writes blocked: stale work context after server change: reconnect required"
+                    .to_owned(),
+            );
+        }
         self.inner.fetch_work_context()
     }
 
     pub fn preference(&self) -> Option<&Preference> {
-        self.inner.preference()
+        if self.context_conflict() {
+            None
+        } else {
+            self.inner.preference()
+        }
     }
 
     pub fn fetch_preference(&mut self) -> Result<Option<Preference>, String> {
+        self.gate_stale()?;
         self.inner.fetch_preference()
     }
 
@@ -1713,5 +1766,290 @@ mod tests {
         assert!(!inbox.context_conflict());
         assert_eq!(inbox.complete(1), Ok(()));
         assert!(inbox.items()[0].done);
+    }
+
+    #[test]
+    fn reconnect_stays_pending_under_writes_blocked_probe() {
+        let mut stub = allowed_stub();
+        stub.probe = Some(ClientProbe {
+            compatible: true,
+            writes_allowed: false,
+            reason: "server api downgraded".to_owned(),
+        });
+        let mut inbox = Inbox::new(stub);
+
+        inbox.change_server("https://a.example");
+        inbox.change_server("https://b.example");
+        assert_eq!(
+            inbox.reconnect(),
+            Err("writes blocked: server api downgraded".to_string())
+        );
+        assert!(inbox.context_conflict());
+        assert_eq!(
+            inbox.complete(1),
+            Err("writes blocked: stale work context after server change: reconnect required"
+                .to_string())
+        );
+        inbox.inner.probe = Some(ClientProbe {
+            compatible: true,
+            writes_allowed: true,
+            reason: String::new(),
+        });
+        assert_eq!(inbox.reconnect(), Ok(()));
+        assert_eq!(inbox.complete(1), Ok(()));
+    }
+
+    struct FetchStub {
+        probe: Option<ClientProbe>,
+        conflict: bool,
+        fetch_conflict: bool,
+        fetch_blocked_probe: bool,
+        inner: MemoryInbox,
+    }
+
+    impl InboxPort for FetchStub {
+        fn items(&self) -> &[Item] {
+            self.inner.items()
+        }
+
+        fn complete(&mut self, id: u64) -> Result<(), String> {
+            self.inner.complete(id)
+        }
+
+        fn probe(&self) -> Option<&ClientProbe> {
+            self.probe.as_ref()
+        }
+
+        fn probe_required(&self) -> bool {
+            true
+        }
+
+        fn context_conflict(&self) -> bool {
+            self.conflict
+        }
+
+        fn fetch_work_context(&mut self) -> Result<Option<WorkContext>, String> {
+            if self.fetch_blocked_probe {
+                self.probe = Some(ClientProbe {
+                    compatible: true,
+                    writes_allowed: false,
+                    reason: "server api downgraded".to_owned(),
+                });
+            }
+            if self.fetch_conflict {
+                self.conflict = true;
+            }
+            Ok(Some(WorkContext::new(
+                true,
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                None,
+                None,
+            )))
+        }
+    }
+
+    fn fetch_stub() -> FetchStub {
+        FetchStub {
+            probe: Some(ClientProbe {
+                compatible: true,
+                writes_allowed: true,
+                reason: String::new(),
+            }),
+            conflict: false,
+            fetch_conflict: false,
+            fetch_blocked_probe: false,
+            inner: MemoryInbox::sample(),
+        }
+    }
+
+    #[test]
+    fn reconnect_stays_pending_when_fetch_blocks_writes() {
+        let mut stub = fetch_stub();
+        stub.fetch_blocked_probe = true;
+        let mut inbox = Inbox::new(stub);
+
+        inbox.change_server("https://a.example");
+        inbox.change_server("https://b.example");
+        assert_eq!(
+            inbox.reconnect(),
+            Err("writes blocked: server api downgraded".to_string())
+        );
+        assert!(inbox.context_conflict());
+        assert_eq!(
+            inbox.complete(1),
+            Err("writes blocked: stale work context after server change: reconnect required"
+                .to_string())
+        );
+        inbox.inner.fetch_blocked_probe = false;
+        inbox.inner.probe = Some(ClientProbe {
+            compatible: true,
+            writes_allowed: true,
+            reason: String::new(),
+        });
+        assert_eq!(inbox.reconnect(), Ok(()));
+        assert_eq!(inbox.complete(1), Ok(()));
+    }
+
+    #[test]
+    fn reconnect_stays_pending_when_fetch_leaves_conflict() {
+        let mut stub = fetch_stub();
+        stub.fetch_conflict = true;
+        let mut inbox = Inbox::new(stub);
+
+        inbox.change_server("https://a.example");
+        inbox.change_server("https://b.example");
+        assert_eq!(
+            inbox.reconnect(),
+            Err(
+                "writes blocked: work context changed (WORK_CONTEXT_CHANGED): reload before reading or writing"
+                    .to_string()
+            )
+        );
+        assert!(inbox.context_conflict());
+        assert_eq!(
+            inbox.complete(1),
+            Err("writes blocked: stale work context after server change: reconnect required"
+                .to_string())
+        );
+        inbox.inner.fetch_conflict = false;
+        inbox.inner.conflict = false;
+        assert_eq!(inbox.reconnect(), Ok(()));
+        assert_eq!(inbox.complete(1), Ok(()));
+    }
+
+    struct HeldReads {
+        held: Option<Context>,
+        work: Option<WorkContext>,
+        pref: Option<Preference>,
+        probe: Option<ClientProbe>,
+        conflict: bool,
+        inner: MemoryInbox,
+    }
+
+    impl InboxPort for HeldReads {
+        fn items(&self) -> &[Item] {
+            self.inner.items()
+        }
+
+        fn complete(&mut self, id: u64) -> Result<(), String> {
+            self.inner.complete(id)
+        }
+
+        fn probe(&self) -> Option<&ClientProbe> {
+            self.probe.as_ref()
+        }
+
+        fn context_conflict(&self) -> bool {
+            self.conflict
+        }
+
+        fn work_context(&self) -> Option<&WorkContext> {
+            self.work.as_ref()
+        }
+
+        fn context(&self) -> Option<&Context> {
+            self.held.as_ref()
+        }
+
+        fn preference(&self) -> Option<&Preference> {
+            self.pref.as_ref()
+        }
+
+        fn fetch_work_context(&mut self) -> Result<Option<WorkContext>, String> {
+            Ok(self.work.clone())
+        }
+
+        fn fetch_preference(&mut self) -> Result<Option<Preference>, String> {
+            Ok(self.pref.clone())
+        }
+    }
+
+    fn held_reads() -> HeldReads {
+        let work = WorkContext::new(
+            true,
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+        )
+        .with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            Some("Acme Corporation".to_owned()),
+        );
+        HeldReads {
+            held: Context::new("co-acme", "as-7", 42, 3, None, None),
+            work: Some(work),
+            pref: Some(Preference::new(Some("inbox".to_owned()), 3)),
+            probe: Some(ClientProbe {
+                compatible: true,
+                writes_allowed: true,
+                reason: String::new(),
+            }),
+            conflict: false,
+            inner: MemoryInbox::sample(),
+        }
+    }
+
+    #[test]
+    fn server_change_hides_stale_context_until_reconnect() {
+        let mut inbox = Inbox::new(held_reads());
+
+        assert!(inbox.work_context().is_some());
+        assert!(inbox.context().is_some());
+        assert_eq!(inbox.company_id(), Some("co-acme"));
+        assert_eq!(inbox.preference().map(|pref| pref.revision()), Some(3));
+        assert!(inbox.probe().is_some());
+
+        inbox.change_server("https://a.example");
+        inbox.change_server("https://b.example");
+        assert!(inbox.context_conflict());
+        assert_eq!(inbox.work_context(), None);
+        assert_eq!(inbox.context(), None);
+        assert_eq!(inbox.company_id(), None);
+        assert_eq!(inbox.company_slug(), None);
+        assert_eq!(inbox.company_name(), None);
+        assert_eq!(inbox.preference(), None);
+        assert_eq!(inbox.probe(), None);
+        assert_eq!(
+            inbox.fetch_preference(),
+            Err("writes blocked: stale work context after server change: reconnect required"
+                .to_string())
+        );
+
+        assert_eq!(inbox.reconnect(), Ok(()));
+        assert!(inbox.work_context().is_some());
+        assert!(inbox.context().is_some());
+        assert_eq!(inbox.company_id(), Some("co-acme"));
+        assert_eq!(inbox.preference().map(|pref| pref.revision()), Some(3));
+        assert!(inbox.probe().is_some());
+        assert_eq!(
+            inbox.fetch_preference(),
+            Ok(Some(Preference::new(Some("inbox".to_owned()), 3)))
+        );
+    }
+
+    #[test]
+    fn conflict_hides_held_reads_and_blocks_preference_fetch() {
+        let mut stub = held_reads();
+        stub.conflict = true;
+        let mut inbox = Inbox::new(stub);
+
+        assert!(inbox.context_conflict());
+        assert_eq!(inbox.work_context(), None);
+        assert_eq!(inbox.context(), None);
+        assert_eq!(inbox.preference(), None);
+        assert_eq!(
+            inbox.fetch_preference(),
+            Err(
+                "writes blocked: work context changed (WORK_CONTEXT_CHANGED): reload before reading or writing"
+                    .to_string()
+            )
+        );
     }
 }

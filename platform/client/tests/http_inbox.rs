@@ -380,7 +380,7 @@ fn refresh_transport_failure_propagates_without_sample_fallback() {
 #[test]
 fn complete_posts_read_state_with_idempotency_key_then_marks_done() {
     let receipt = r#"{"data":{"id":"n-1","readAt":1710000200,"archivedAt":null}}"#;
-    let mut inbox = inbox(Mock::new(vec![ok(PAGE)], vec![ok(receipt)]));
+    let mut inbox = inbox_with_context(Mock::new(vec![ok(PAGE)], vec![ok(receipt)]));
     inbox.refresh().unwrap();
 
     assert_eq!(inbox.complete(1), Ok(()));
@@ -419,7 +419,7 @@ fn complete_posts_read_state_with_idempotency_key_then_marks_done() {
 
 #[test]
 fn complete_failure_leaves_item_open() {
-    let mut inbox = inbox(Mock::new(
+    let mut inbox = inbox_with_context(Mock::new(
         vec![ok(PAGE)],
         vec![Err("connection refused".into())],
     ));
@@ -434,7 +434,7 @@ fn complete_failure_leaves_item_open() {
 
 #[test]
 fn complete_status_error_leaves_item_open() {
-    let mut inbox = inbox(Mock::new(
+    let mut inbox = inbox_with_context(Mock::new(
         vec![ok(PAGE)],
         vec![Ok(TransportResponse {
             status: 403,
@@ -462,7 +462,7 @@ fn browser_is_a_transport() {
 
 #[test]
 fn complete_unknown_or_done_id_errors_without_transport_call() {
-    let mut inbox = inbox(Mock::new(vec![ok(PAGE)], vec![]));
+    let mut inbox = inbox_with_context(Mock::new(vec![ok(PAGE)], vec![]));
     inbox.refresh().unwrap();
 
     assert_eq!(
@@ -474,6 +474,31 @@ fn complete_unknown_or_done_id_errors_without_transport_call() {
         Err("inbox item 2 is already completed".to_string())
     );
     assert_eq!(inbox.transport().calls.borrow().len(), 1);
+}
+
+#[test]
+fn unstamped_inbox_rejects_completion_but_allows_personal_preferences() {
+    let mut inbox = inbox(Mock::new(
+        vec![ok(OPEN_PAGE)],
+        vec![ok(r#"{"data":{"sectionId":"finance","revision":1}}"#)],
+    ));
+    inbox.refresh().unwrap();
+
+    assert_eq!(
+        inbox.complete(1),
+        Err("writes blocked: work context stamp is missing: reload before writing".to_string())
+    );
+    assert!(!inbox.items()[0].done);
+    assert!(inbox.pending_completions().is_empty());
+    assert_eq!(posts(inbox.transport()), 0);
+    let saved = inbox.save_preference(Some("finance"), 0).unwrap();
+    assert_eq!(saved, Preference::new(Some("finance".to_owned()), 1));
+    assert_eq!(posts(inbox.transport()), 1);
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].url, PREF_URL);
+    assert!(context_headers(&calls[1]).is_empty());
+    assert_eq!(calls[1].body, r#"{"sectionId":"finance","expectedRevision":0}"#);
 }
 
 #[test]
@@ -610,7 +635,7 @@ fn refresh_after_load_more_replaces_loaded_pages_with_the_first_page() {
 
 #[test]
 fn failed_complete_stays_pending_open_until_a_receipt() {
-    let mut inbox = inbox(Mock::new(
+    let mut inbox = inbox_with_context(Mock::new(
         vec![ok(OPEN_PAGE)],
         vec![Err("connection refused".into()), receipt("n-1")],
     ));
@@ -638,7 +663,7 @@ fn failed_complete_stays_pending_open_until_a_receipt() {
 
 #[test]
 fn refresh_flushes_pending_in_order_with_the_same_keys() {
-    let mut inbox = inbox(Mock::new(
+    let mut inbox = inbox_with_context(Mock::new(
         vec![ok(OPEN_PAGE), ok(READ_PAGE)],
         vec![
             Err("connection refused".into()),
@@ -672,7 +697,7 @@ fn refresh_flushes_pending_in_order_with_the_same_keys() {
 
 #[test]
 fn repeated_complete_and_flush_dedupe_without_extra_posts() {
-    let mut inbox = inbox(Mock::new(
+    let mut inbox = inbox_with_context(Mock::new(
         vec![ok(OPEN_PAGE), ok(READ_PAGE)],
         vec![status(503, "UNAVAILABLE", "try later"), receipt("n-1")],
     ));
@@ -707,7 +732,7 @@ fn repeated_complete_and_flush_dedupe_without_extra_posts() {
 
 #[test]
 fn flush_failure_stops_at_the_head_and_keeps_the_queue() {
-    let mut inbox = inbox(Mock::new(
+    let mut inbox = inbox_with_context(Mock::new(
         vec![ok(OPEN_PAGE)],
         vec![
             Err("connection refused".into()),
@@ -741,7 +766,7 @@ fn flush_failure_stops_at_the_head_and_keeps_the_queue() {
 
 #[test]
 fn refresh_flush_failure_keeps_rows_last_checked_and_skips_fetch() {
-    let mut inbox = inbox(Mock::new(
+    let mut inbox = inbox_with_context(Mock::new(
         vec![ok(OPEN_PAGE), ok(READ_PAGE)],
         vec![Err("connection refused".into()), Err("still down".into())],
     ));
@@ -771,7 +796,7 @@ fn refresh_flush_failure_keeps_rows_last_checked_and_skips_fetch() {
 fn load_more_flushes_pending_before_fetching_the_next_page() {
     let first = r#"{"data":{"items":[{"id":"n-1","category":"work","message":"One","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":"cur-2","hasMore":true}}"#;
     let second = r#"{"data":{"items":[{"id":"n-3","category":"work","message":"Three","readAt":null,"archivedAt":null,"sourceType":"work"}],"nextCursor":null,"hasMore":false}}"#;
-    let mut inbox = inbox(Mock::new(
+    let mut inbox = inbox_with_context(Mock::new(
         vec![ok(first), ok(second)],
         vec![Err("connection refused".into()), receipt("n-1")],
     ));
@@ -793,7 +818,7 @@ fn load_more_flushes_pending_before_fetching_the_next_page() {
 
 #[test]
 fn load_more_at_end_still_flushes_pending_without_fetching() {
-    let mut inbox = inbox(Mock::new(
+    let mut inbox = inbox_with_context(Mock::new(
         vec![ok(OPEN_PAGE)],
         vec![Err("connection refused".into()), receipt("n-2")],
     ));
@@ -864,8 +889,8 @@ fn any_401_is_typed_as_session_expired() {
 
 #[test]
 fn expired_complete_queues_and_a_successful_retry_clears_expiry() {
-    let mut inbox = inbox(Mock::new(
-        vec![ok(PAGE)],
+    let mut inbox = inbox_with_context(Mock::new(
+        vec![ok(PAGE), ok(VALID_CONTEXT_REV43)],
         vec![
             status(401, "SESSION_EXPIRED", "sign in again"),
             receipt("n-1"),
@@ -882,6 +907,10 @@ fn expired_complete_queues_and_a_successful_retry_clears_expiry() {
     assert_eq!(inbox.pending_completions(), vec![1]);
     assert!(inbox.session_expired());
 
+    let work = inbox.fetch_work_context().unwrap();
+
+    assert!(work.valid());
+    assert!(!inbox.session_expired());
     assert_eq!(inbox.retry_pending(1), Ok(()));
 
     assert!(inbox.items()[0].done);
@@ -995,25 +1024,27 @@ fn work_context_changed_on_completion_is_typed_and_never_retried_headerless() {
     );
 
     assert_eq!(inbox.transport().calls.borrow().len(), 2);
-    assert!(!inbox.items()[0].done);
-    assert_eq!(inbox.pending_completions(), vec![1]);
+    assert!(inbox.context_conflict());
+    assert_eq!(inbox.context(), None);
+    assert!(inbox.items().is_empty());
+    assert_eq!(inbox.wire_id(1), None);
+    assert_eq!(inbox.pending_wire_ids(), vec!["n-1".to_owned()]);
 
     assert_eq!(
         inbox.retry_pending(1),
-        Err(HttpError::Status {
-            status: 409,
-            code: "WORK_CONTEXT_CHANGED".into(),
-            message: "work context changed".into(),
-        })
+        Err(HttpError::Invalid("inbox item 1 was not found".into()))
+    );
+    assert_eq!(
+        inbox.flush_pending(),
+        Err(HttpError::Blocked(
+            "pending write belongs to a changed work context".into()
+        ))
     );
 
     let calls = inbox.transport().calls.borrow();
-    assert_eq!(calls.len(), 3);
-    assert_eq!(calls[2].method, "POST");
-    assert_eq!(context_headers(&calls[2]), stamped());
-    assert_eq!(key_of(&calls[2]), key_of(&calls[1]));
-    assert!(!inbox.items()[0].done);
-    assert_eq!(inbox.pending_completions(), vec![1]);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(key_of(&calls[1]), "erpx-client-n-1");
+    assert_eq!(inbox.pending_wire_ids(), vec!["n-1".to_owned()]);
 }
 
 #[test]
@@ -1220,7 +1251,7 @@ fn fetch_context_404_falls_back_to_current() {
     );
 }
 
-const VALID_CONTEXT_REV43: &str = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll","collaboration"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000,"branchSlug":"bangkok","departmentSlug":"payroll"}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":43,"expiresAt":1893456000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read","records.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[],"hrAppointmentVersion":null,"emergencyUntil":null,"freshUntil":null},"modules":["people_payroll","collaboration"],"beta":false,"expiresAt":1893456000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"},{"id":"records","label":"Records"}]}}}"#;
+const VALID_CONTEXT_REV43: &str = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"payroll_approver","companyId":"co-acme","branchId":null,"modules":["people_payroll","collaboration"],"scopeKind":"holding","scopeNodeId":null,"label":"Payroll","validUntil":1893456000000,"branchSlug":"bangkok","departmentSlug":"payroll"}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":43,"expiresAt":1893456000000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["payroll.read","records.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[],"hrAppointmentVersion":null,"emergencyUntil":null,"freshUntil":null},"modules":["people_payroll","collaboration"],"beta":false,"expiresAt":1893456000000,"sections":[{"id":"payroll","label":"Payroll","permission":"payroll.read"},{"id":"records","label":"Records"}]}}}"#;
 
 #[test]
 fn refresh_context_fetch_sends_no_stale_stamp_and_held_updates() {
@@ -1271,31 +1302,112 @@ fn refresh_context_fetch_sends_no_stale_stamp_and_held_updates() {
 }
 
 #[test]
-fn context_fetch_conflict_keeps_last_good_context() {
+fn context_fetch_conflict_poisons_held_context_denies_io_until_refetch() {
     let mut inbox = inbox_with_context(Mock::new(
         vec![
+            ok(r#"{"data":{"sectionId":"finance","revision":3}}"#),
+            ok(PAGE),
             status(409, "WORK_CONTEXT_CHANGED", "changed"),
+            ok(VALID_CONTEXT_REV43),
             ok(PAGE),
         ],
-        vec![],
+        vec![Err("connection refused".into()), receipt("n-1")],
     ));
+    assert_eq!(
+        inbox.fetch_preference().unwrap(),
+        Some(Preference::new(Some("finance".to_owned()), 3))
+    );
+    inbox.refresh().unwrap();
+    assert_eq!(
+        inbox.complete(1),
+        Err("transport: connection refused".to_string())
+    );
+    assert_eq!(inbox.pending_completions(), vec![1]);
 
     let error = inbox.fetch_work_context().unwrap_err();
 
     assert!(error.to_string().contains("WORK_CONTEXT_CHANGED"));
-    assert!(!inbox.context_conflict());
-    assert_eq!(inbox.context(), Some(&context()));
+    assert!(error.is_context_conflict());
+    assert!(inbox.context_conflict());
+    assert_eq!(inbox.context(), None);
     assert_eq!(inbox.work_context(), None);
+    assert_eq!(inbox.preference(), None);
+    assert!(inbox.items().is_empty());
+    assert_eq!(inbox.wire_id(1), None);
+    assert_eq!(inbox.next_cursor(), None);
+    assert!(!inbox.has_more());
     assert_eq!(
         inbox.work_error(),
         Some("http 409 WORK_CONTEXT_CHANGED: changed")
     );
-    assert!(context_headers(&inbox.transport().calls.borrow()[0]).is_empty());
+    assert_eq!(inbox.pending_wire_ids(), vec!["n-1".to_owned()]);
+    {
+        let calls = inbox.transport().calls.borrow();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(
+            calls[3].url,
+            "https://acme.example.test/api/v1/holdings/acme/field-service/work-roles/context"
+        );
+        assert!(context_headers(&calls[3]).is_empty());
+    }
+
+    let blocked = HttpError::Blocked(
+        "work context changed (WORK_CONTEXT_CHANGED): reload before reading or writing".into(),
+    );
+    let calls_before = inbox.transport().calls.borrow().len();
+    let probes_before = inbox.transport().probes.borrow().len();
+    assert_eq!(inbox.refresh(), Err(blocked.clone()));
+    assert_eq!(inbox.load_more(), Err(blocked.clone()));
+    assert_eq!(inbox.fetch_preference(), Err(blocked.clone()));
+    assert_eq!(inbox.save_preference(Some("finance"), 3), Err(blocked));
+    assert_eq!(
+        inbox.flush_pending(),
+        Err(HttpError::Blocked(
+            "pending write belongs to a changed work context".into()
+        ))
+    );
+    assert_eq!(
+        inbox.complete(1),
+        Err("inbox item 1 was not found".to_string())
+    );
+    assert_eq!(
+        inbox.retry_pending(1),
+        Err(HttpError::Invalid(
+            "inbox item 1 was not found".to_owned()
+        ))
+    );
+    assert_eq!(inbox.transport().calls.borrow().len(), calls_before);
+    assert_eq!(inbox.transport().probes.borrow().len(), probes_before);
+    assert_eq!(posts(inbox.transport()), 1);
+    assert_eq!(inbox.pending_wire_ids(), vec!["n-1".to_owned()]);
+
+    let work = inbox.fetch_work_context().unwrap();
+
+    assert!(work.valid());
+    assert!(!inbox.context_conflict());
+    assert_eq!(inbox.work_error(), None);
+    assert_eq!(inbox.discard_stale_pending(), Vec::<String>::new());
+    assert_eq!(inbox.pending_wire_ids(), vec!["n-1".to_owned()]);
+    {
+        let calls = inbox.transport().calls.borrow();
+        assert_eq!(calls.len(), 5);
+        assert!(context_headers(&calls[4]).is_empty());
+    }
 
     inbox.refresh().unwrap();
 
     assert_eq!(inbox.items().len(), 2);
-    assert_eq!(inbox.context(), Some(&context()));
+    assert!(inbox.pending_completions().is_empty());
+    assert_eq!(posts(inbox.transport()), 2);
+    let calls = inbox.transport().calls.borrow();
+    assert_eq!(calls.len(), 7);
+    assert_eq!(
+        context_headers(&calls[6])
+            .iter()
+            .find(|(name, _)| name == "x-erpx-context-revision")
+            .map(|(_, value)| value.as_str()),
+        Some("43")
+    );
 }
 
 #[test]
@@ -1368,7 +1480,7 @@ fn fetch_context_missing_envelope_is_malformed_without_fallback() {
 
 #[test]
 fn probe_pass_lets_refresh_fetch_and_complete_post() {
-    let mut inbox = inbox(Mock::new(vec![ok(PAGE)], vec![receipt("n-1")]));
+    let mut inbox = inbox_with_context(Mock::new(vec![ok(PAGE)], vec![receipt("n-1")]));
     assert_eq!(inbox.probe(), None);
     assert!(!inbox.writes_allowed());
 
@@ -1387,10 +1499,9 @@ fn probe_pass_lets_refresh_fetch_and_complete_post() {
     assert_eq!(probes.len(), 1);
     assert_eq!(probes[0].method, "GET");
     assert_eq!(probes[0].url, "https://acme.example.test/api/health");
-    assert_eq!(
-        probes[0].headers,
-        vec![("cookie".to_owned(), "session=test".to_owned())]
-    );
+    let mut expected = vec![("cookie".to_owned(), "session=test".to_owned())];
+    expected.extend(stamped());
+    assert_eq!(probes[0].headers, expected);
     drop(probes);
 
     assert_eq!(inbox.complete(1), Ok(()));
@@ -1449,7 +1560,7 @@ fn probe_schema_boundaries_decide_compatibility() {
 
 #[test]
 fn no_overlap_refresh_keeps_rows_and_blocks_complete_with_zero_posts() {
-    let mut inbox = inbox(Mock::new(vec![ok(OPEN_PAGE)], vec![]).with_health(vec![
+    let mut inbox = inbox_with_context(Mock::new(vec![ok(OPEN_PAGE)], vec![]).with_health(vec![
         health_client(1, 1, 1, 1, 1, true),
         health_client(2, 3, 1, 1, 1, true),
     ]));
@@ -1477,7 +1588,7 @@ fn no_overlap_refresh_keeps_rows_and_blocks_complete_with_zero_posts() {
 
 #[test]
 fn writes_not_allowed_blocks_refresh_and_complete_with_zero_posts() {
-    let mut inbox = inbox(Mock::new(vec![ok(OPEN_PAGE)], vec![]).with_health(vec![
+    let mut inbox = inbox_with_context(Mock::new(vec![ok(OPEN_PAGE)], vec![]).with_health(vec![
         health_client(1, 1, 1, 1, 1, true),
         health_client(1, 1, 1, 1, 1, false),
     ]));
@@ -1509,7 +1620,7 @@ fn writes_not_allowed_blocks_refresh_and_complete_with_zero_posts() {
 
 #[test]
 fn schema_out_of_range_blocks_complete_with_zero_posts() {
-    let mut inbox = inbox(Mock::new(vec![ok(OPEN_PAGE)], vec![]).with_health(vec![
+    let mut inbox = inbox_with_context(Mock::new(vec![ok(OPEN_PAGE)], vec![]).with_health(vec![
         health_client(1, 1, 1, 1, 1, true),
         health_client(1, 1, 9, 1, 3, true),
     ]));
@@ -1526,7 +1637,7 @@ fn schema_out_of_range_blocks_complete_with_zero_posts() {
 
 #[test]
 fn degraded_503_with_valid_client_object_passes_the_gate() {
-    let mut inbox = inbox(Mock::new(vec![ok(OPEN_PAGE)], vec![receipt("n-1")]).with_health(vec![
+    let mut inbox = inbox_with_context(Mock::new(vec![ok(OPEN_PAGE)], vec![receipt("n-1")]).with_health(vec![
         health_status(503, 1, 1, 1, 1, 1, true),
     ]));
 
@@ -1619,8 +1730,9 @@ fn unreachable_or_non_2xx_probe_blocks_writes() {
 
 #[test]
 fn blocked_gate_keeps_pending_flush_and_retry_from_posting() {
-    let mut inbox = inbox(
+    let mut inbox = inbox_with_context(
         Mock::new(vec![ok(OPEN_PAGE)], vec![Err("connection refused".into())]).with_health(vec![
+            health_client(1, 1, 1, 1, 1, true),
             health_client(1, 1, 1, 1, 1, true),
             health_client(1, 1, 1, 1, 1, false),
         ]),
@@ -1741,7 +1853,7 @@ fn save_preference_posts_the_choice_with_cas_and_holds_the_new_revision() {
 
 #[test]
 fn save_preference_none_posts_a_null_choice() {
-    let mut inbox = inbox(Mock::new(
+    let mut inbox = inbox_with_context(Mock::new(
         vec![],
         vec![ok(r#"{"data":{"sectionId":null,"revision":5}}"#)],
     ));
@@ -1758,7 +1870,7 @@ fn save_preference_none_posts_a_null_choice() {
 
 #[test]
 fn save_preference_conflict_reloads_the_saved_preference() {
-    let mut inbox = inbox(Mock::new(
+    let mut inbox = inbox_with_context(Mock::new(
         vec![ok(r#"{"data":{"sectionId":"inventory","revision":5}}"#)],
         vec![status(
             409,
@@ -1790,7 +1902,7 @@ fn save_preference_conflict_reloads_the_saved_preference() {
 
 #[test]
 fn save_preference_401_marks_the_session_expired() {
-    let mut inbox = inbox(Mock::new(
+    let mut inbox = inbox_with_context(Mock::new(
         vec![],
         vec![status(401, "UNAUTHENTICATED", "Sign in to continue.")],
     ));
