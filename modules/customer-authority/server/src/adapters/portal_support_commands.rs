@@ -10,6 +10,7 @@ use crate::public::portal_read::RD_SUPPORT_LATEST_RESPONSE;
 use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageEnforcementMode, current_package_catalogue,
+    lock_purchase_read_sources,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
@@ -182,6 +183,7 @@ impl<'c> PgPortalSupportCommands<'c> {
         if self.mode == PackageEnforcementMode::Disabled {
             return Ok(());
         }
+        lock_purchase_read_sources(&mut *self.connection).await?;
         let catalogue = current_package_catalogue()?;
         let company = CompanyId::new(company)?;
         PgCapabilityDecisionReader::new(company, self.connection, &catalogue)

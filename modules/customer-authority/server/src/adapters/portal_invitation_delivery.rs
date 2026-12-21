@@ -12,6 +12,7 @@ use crate::domain::portal_invitation_delivery::{
 use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageEnforcementMode, current_package_catalogue,
+    lock_purchase_read_sources,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PersistenceError, PgTransactionError,
@@ -124,19 +125,24 @@ impl PgPortalInvitationDelivery {
         if self.mode == PackageEnforcementMode::Disabled {
             return Ok(true);
         }
+        lock_purchase_read_sources(connection).await?;
         let catalogue = current_package_catalogue()?;
         let company = CompanyId::new(company_id)?;
-        Ok(
-            PgCapabilityDecisionReader::new(company, connection, &catalogue)
-                .require(
-                    "sales.portal",
-                    CapabilityPurpose::SettleExisting,
-                    self.mode,
-                    TimestampMillis::new(now),
-                )
-                .await
-                .is_ok(),
-        )
+        match PgCapabilityDecisionReader::new(company, connection, &catalogue)
+            .require(
+                "sales.portal",
+                CapabilityPurpose::SettleExisting,
+                self.mode,
+                TimestampMillis::new(now),
+            )
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(PgTransactionError::Business(_)) => Ok(false),
+            Err(PgTransactionError::Persistence(error)) => {
+                Err(PgTransactionError::Persistence(error))
+            }
+        }
     }
 
     async fn event(
