@@ -441,137 +441,273 @@ async fn p08_executable_restore_data_reconcile() {
     let token = uuid::Uuid::new_v4().simple().to_string();
     let short = &token[..8];
     let full = full_root();
-    let track = MigrationTrack::Control;
-    let primary_name = format!("erpx_test_r441_{short}_control");
-    let restored_name = format!("erpx_test_r441_{short}_controlr");
     let mut admin = PgConnection::connect_with(&admin_options)
         .await
         .expect("lane admin unavailable");
-    create_db(&mut admin, &primary_name).await;
-    create_db(&mut admin, &restored_name).await;
-    let current = load_migrations(&full, track).await.expect("full load");
-    assert!(current.len() >= 2, "track inventory too small to rehearse");
-    let previous: Vec<_> = current[..current.len() - 1].to_vec();
-    assert!(
-        previous
-            .iter()
-            .zip(current.iter())
-            .all(|(p, c)| p.name() == c.name() && p.checksum() == c.checksum())
-    );
-    let primary = pool_opts(admin_options.clone().database(&primary_name)).await;
-    let first = migrate_database(&primary, track, &previous)
+    for (track, suffix) in [
+        (MigrationTrack::Control, "control"),
+        (MigrationTrack::HoldingWrite, "holdingwrite"),
+    ] {
+        let primary_name = format!("erpx_test_r441_{short}_{suffix}");
+        let restored_name = format!("erpx_test_r441_{short}_{suffix}r");
+        create_db(&mut admin, &primary_name).await;
+        create_db(&mut admin, &restored_name).await;
+        let current = load_migrations(&full, track).await.expect("full load");
+        assert!(current.len() >= 2, "track inventory too small to rehearse");
+        let previous: Vec<_> = current[..current.len() - 1].to_vec();
+        assert!(
+            previous
+                .iter()
+                .zip(current.iter())
+                .all(|(p, c)| p.name() == c.name() && p.checksum() == c.checksum())
+        );
+        let primary = pool_opts(admin_options.clone().database(&primary_name)).await;
+        if track == MigrationTrack::Control {
+            let first = migrate_database(&primary, track, &previous)
+                .await
+                .expect("N-1 migrate");
+            assert_eq!((first.applied, first.skipped), (previous.len(), 0));
+            let second = migrate_database(&primary, track, &current)
+                .await
+                .expect("N upgrade migrate");
+            assert_eq!((second.applied, second.skipped), (1, previous.len()));
+            let upgraded = validate_restore_migrations(&primary, track, &current)
+                .await
+                .expect("post-upgrade restore validation");
+            assert_eq!(upgraded.applied, current.len());
+            assert!(upgraded.pending.is_empty());
+            assert_eq!(upgraded.receipts, current.len());
+            let third = migrate_database(&primary, track, &current)
+                .await
+                .expect("idempotent re-migrate");
+            assert_eq!((third.applied, third.skipped), (0, current.len()));
+            println!(
+                "P08_DATA_UPGRADED track={} previous={} current={} nm1_applied={} delta_applied={} validated_applied={} receipts={}",
+                track.as_str(),
+                previous.len(),
+                current.len(),
+                first.applied,
+                second.applied,
+                upgraded.applied,
+                upgraded.receipts
+            );
+        } else {
+            let halt_index = current
+                .iter()
+                .position(|file| file.name().starts_with("1124_"))
+                .expect("1124 migration present in HoldingWrite inventory");
+            let backfill_index = current
+                .iter()
+                .position(|file| file.name().starts_with("1126_"))
+                .expect("1126 migration present in HoldingWrite inventory");
+            assert!(halt_index < backfill_index && backfill_index < current.len());
+            let pre_halt: Vec<_> = current[..halt_index].to_vec();
+            assert!(
+                pre_halt
+                    .last()
+                    .is_some_and(|file| file.name().starts_with("1123_")),
+                "pre-1124 inventory must end at 1123"
+            );
+            let first = migrate_database(&primary, track, &pre_halt)
+                .await
+                .expect("pre-1124 migrate");
+            assert_eq!((first.applied, first.skipped), (pre_halt.len(), 0));
+            sqlx::raw_sql(
+                "INSERT INTO installation_pairs(id,holding_id,company_id,initiator_company_id,peer_company_id,initiator_installation_id,peer_installation_id,peer_fingerprint,agreement_ref,grant_revision,state,initiator_person_id,initiator_user_id,proposed_at,effective_at,created_at,updated_at) VALUES ('p08r441-pair','p08r441-holding','p08r441-company','p08r441-company','p08r441-company','p08r441-inst-a','p08r441-inst-b',repeat('a',64),'p08r441-agreement',repeat('b',64),'proposed','p08r441-person-a','p08r441-user-a',1700000000000,1700000000000,1700000000000,1700000000000); INSERT INTO installation_pair_field_sharing(pair_id,app_id,module_id,record_type,field_id,sharing,purpose,approver_person_id,effective_at,grant_revision,version,created_at,updated_at,field_class,fresh_until) VALUES ('p08r441-pair','p08r441-app','','p08r441-record','p08r441-field-valid','shareable','p08r441-purpose','p08r441-approver',1700000000000,repeat('c',64),1,1700000000000,1700000000000,'normal',1700086400000); INSERT INTO installation_pair_field_sharing(pair_id,app_id,module_id,record_type,field_id,sharing,purpose,approver_person_id,effective_at,grant_revision,version,created_at,updated_at,field_class,fresh_until) VALUES ('p08r441-pair','p08r441-app','','p08r441-record','p08r441-field-stale','shareable','p08r441-purpose','p08r441-approver',1700000000000,repeat('c',64),1,1700000000000,1700000000000,'normal',NULL);",
+            )
+            .execute(primary.raw())
+            .await
+            .expect("HoldingWrite stale fixture seed");
+            let halted = migrate_database(&primary, track, &current)
+                .await
+                .expect_err("stale field-sharing rows must halt at 1124");
+            assert_eq!(halted.code, "POSTGRES_OPERATION_FAILED");
+            assert_eq!(halted.sql_state(), Some("P0001"));
+            let gated_receipts: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM erpx_migrations WHERE name LIKE '1124_%' OR name LIKE '1125_%' OR name LIKE '1126_%'",
+            )
+            .fetch_one(primary.raw())
+            .await
+            .expect("halt receipt probe");
+            assert_eq!(gated_receipts, 0);
+            let fresh_nullable: String = sqlx::query_scalar(
+                "SELECT is_nullable::text FROM information_schema.columns WHERE table_name='installation_pair_field_sharing' AND column_name='fresh_until'",
+            )
+            .fetch_one(primary.raw())
+            .await
+            .expect("fresh_until nullability probe");
+            assert_eq!(fresh_nullable, "YES");
+            let stale_rows: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM installation_pair_field_sharing WHERE pair_id='p08r441-pair' AND fresh_until IS NULL",
+            )
+            .fetch_one(primary.raw())
+            .await
+            .expect("stale row probe");
+            assert_eq!(stale_rows, 1);
+            println!(
+                "P08_DATA_HW_HALTED track={} code={} sql_state={} gated_receipts={} fresh_nullable={} stale_rows={}",
+                track.as_str(),
+                halted.code,
+                halted.sql_state().unwrap_or("none"),
+                gated_receipts,
+                fresh_nullable,
+                stale_rows
+            );
+            let cleaned = sqlx::query(
+                "DELETE FROM installation_pair_field_sharing WHERE pair_id='p08r441-pair' AND field_id='p08r441-field-stale'",
+            )
+            .execute(primary.raw())
+            .await
+            .expect("stale fixture cleanup");
+            assert_eq!(cleaned.rows_affected(), 1);
+            let second = migrate_database(&primary, track, &current)
+                .await
+                .expect("HoldingWrite upgrade through 1126");
+            assert_eq!(
+                (second.applied, second.skipped),
+                (current.len() - pre_halt.len(), pre_halt.len())
+            );
+            let through_receipts: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM erpx_migrations WHERE name LIKE '1124_%' OR name LIKE '1125_%' OR name LIKE '1126_%'",
+            )
+            .fetch_one(primary.raw())
+            .await
+            .expect("through-1126 receipt probe");
+            assert_eq!(through_receipts, 3);
+            let after_nullable: String = sqlx::query_scalar(
+                "SELECT is_nullable::text FROM information_schema.columns WHERE table_name='installation_pair_field_sharing' AND column_name='fresh_until'",
+            )
+            .fetch_one(primary.raw())
+            .await
+            .expect("post-upgrade nullability probe");
+            assert_eq!(after_nullable, "NO");
+            let valid_fresh: i64 = sqlx::query_scalar(
+                "SELECT fresh_until FROM installation_pair_field_sharing WHERE pair_id='p08r441-pair' AND field_id='p08r441-field-valid'",
+            )
+            .fetch_one(primary.raw())
+            .await
+            .expect("valid survivor probe");
+            assert_eq!(valid_fresh, 1700086400000);
+            let upgraded = validate_restore_migrations(&primary, track, &current)
+                .await
+                .expect("post-upgrade restore validation");
+            assert_eq!(upgraded.applied, current.len());
+            assert!(upgraded.pending.is_empty());
+            assert_eq!(upgraded.receipts, current.len());
+            let third = migrate_database(&primary, track, &current)
+                .await
+                .expect("idempotent re-migrate");
+            assert_eq!((third.applied, third.skipped), (0, current.len()));
+            println!(
+                "P08_DATA_UPGRADED track={} previous={} current={} nm1_applied={} delta_applied={} validated_applied={} receipts={}",
+                track.as_str(),
+                pre_halt.len(),
+                current.len(),
+                first.applied,
+                second.applied,
+                upgraded.applied,
+                upgraded.receipts
+            );
+            println!(
+                "P08_DATA_HW_THROUGH_1126 track={} gated_receipts={} fresh_nullable={} valid_fresh_until={}",
+                track.as_str(),
+                through_receipts,
+                after_nullable,
+                valid_fresh
+            );
+        }
+        sqlx::raw_sql(
+            "CREATE TABLE rehearsal_records(id int PRIMARY KEY, cmd_id text NOT NULL UNIQUE, status text NOT NULL, amount numeric NOT NULL); INSERT INTO rehearsal_records VALUES (1,'cmd-p08r441-001','posted',100.00),(2,'cmd-p08r441-002','posted',250.50),(3,'cmd-p08r441-003','draft',75.25); INSERT INTO rehearsal_records VALUES (4,'cmd-p08r441-revoked','revoked-marker',999.99); DELETE FROM rehearsal_records WHERE cmd_id='cmd-p08r441-revoked';",
+        )
+        .execute(primary.raw())
         .await
-        .expect("N-1 migrate");
-    assert_eq!((first.applied, first.skipped), (previous.len(), 0));
-    let second = migrate_database(&primary, track, &current)
+        .expect("rehearsal fixture seed");
+        let src_snapshot = rehearsal_snapshot(&primary).await;
+        println!("P08_DATA_SNAPSHOT_SRC snapshot={src_snapshot}");
+        let dump_file = tempfile::NamedTempFile::with_prefix(format!("p08r441_{short}_"))
+            .expect("restore dump temp file");
+        let mut dump_args = pg_connection_args(&admin_options, &primary_name);
+        dump_args.push("--format=custom".to_owned());
+        dump_args.push(format!("--file={}", dump_file.path().display()));
+        let dump_output = run_pg_tool(&pg_dump, &dump_args, password.as_deref());
+        assert!(
+            dump_output.status.success(),
+            "pg_dump failed status={} stderr={}",
+            dump_output.status,
+            String::from_utf8_lossy(&dump_output.stderr)
+        );
+        let dump_bytes = dump_file
+            .path()
+            .metadata()
+            .expect("restore dump metadata")
+            .len();
+        assert!(dump_bytes > 0, "restore dump must not be empty");
+        println!("P08_DATA_DUMP bytes={dump_bytes}");
+        let mut restore_args = pg_connection_args(&admin_options, &restored_name);
+        restore_args.push("--no-owner".to_owned());
+        restore_args.push("--no-privileges".to_owned());
+        restore_args.push("--exit-on-error".to_owned());
+        restore_args.push(dump_file.path().display().to_string());
+        let restore_output = run_pg_tool(&pg_restore, &restore_args, password.as_deref());
+        assert!(
+            restore_output.status.success(),
+            "pg_restore failed status={} stderr={}",
+            restore_output.status,
+            String::from_utf8_lossy(&restore_output.stderr)
+        );
+        println!("P08_DATA_RESTORED_INTO database={restored_name}");
+        let restored_pool = pool_opts(admin_options.clone().database(&restored_name)).await;
+        let boot_valid = validate_restore_migrations(&restored_pool, track, &current)
+            .await
+            .expect("restored boot validation");
+        assert_eq!(boot_valid.applied, current.len());
+        assert!(boot_valid.pending.is_empty());
+        assert_eq!(boot_valid.receipts, current.len());
+        println!(
+            "P08_DATA_RESTORED_BOOT track={} validated={} receipts={}",
+            track.as_str(),
+            boot_valid.applied,
+            boot_valid.receipts
+        );
+        let dst_snapshot = rehearsal_snapshot(&restored_pool).await;
+        println!("P08_DATA_SNAPSHOT_DST snapshot={dst_snapshot}");
+        assert_eq!(src_snapshot, dst_snapshot);
+        let revoked: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM rehearsal_records WHERE cmd_id LIKE '%revoked%'",
+        )
+        .fetch_one(restored_pool.raw())
         .await
-        .expect("N upgrade migrate");
-    assert_eq!((second.applied, second.skipped), (1, previous.len()));
-    let upgraded = validate_restore_migrations(&primary, track, &current)
-        .await
-        .expect("post-upgrade restore validation");
-    assert_eq!(upgraded.applied, current.len());
-    assert!(upgraded.pending.is_empty());
-    assert_eq!(upgraded.receipts, current.len());
-    let third = migrate_database(&primary, track, &current)
-        .await
-        .expect("idempotent re-migrate");
-    assert_eq!((third.applied, third.skipped), (0, current.len()));
-    println!(
-        "P08_DATA_UPGRADED track={} previous={} current={} nm1_applied={} delta_applied={} validated_applied={} receipts={}",
-        track.as_str(),
-        previous.len(),
-        current.len(),
-        first.applied,
-        second.applied,
-        upgraded.applied,
-        upgraded.receipts
-    );
-    sqlx::raw_sql(
-        "CREATE TABLE rehearsal_records(id int PRIMARY KEY, cmd_id text NOT NULL UNIQUE, status text NOT NULL, amount numeric NOT NULL); INSERT INTO rehearsal_records VALUES (1,'cmd-p08r441-001','posted',100.00),(2,'cmd-p08r441-002','posted',250.50),(3,'cmd-p08r441-003','draft',75.25); INSERT INTO rehearsal_records VALUES (4,'cmd-p08r441-revoked','revoked-marker',999.99); DELETE FROM rehearsal_records WHERE cmd_id='cmd-p08r441-revoked';",
-    )
-    .execute(primary.raw())
-    .await
-    .expect("rehearsal fixture seed");
-    let src_snapshot = rehearsal_snapshot(&primary).await;
-    println!("P08_DATA_SNAPSHOT_SRC snapshot={src_snapshot}");
-    let dump_file = tempfile::NamedTempFile::with_prefix(format!("p08r441_{short}_"))
-        .expect("restore dump temp file");
-    let mut dump_args = pg_connection_args(&admin_options, &primary_name);
-    dump_args.push("--format=custom".to_owned());
-    dump_args.push(format!("--file={}", dump_file.path().display()));
-    let dump_output = run_pg_tool(&pg_dump, &dump_args, password.as_deref());
-    assert!(
-        dump_output.status.success(),
-        "pg_dump failed status={} stderr={}",
-        dump_output.status,
-        String::from_utf8_lossy(&dump_output.stderr)
-    );
-    let dump_bytes = dump_file
-        .path()
-        .metadata()
-        .expect("restore dump metadata")
-        .len();
-    assert!(dump_bytes > 0, "restore dump must not be empty");
-    println!("P08_DATA_DUMP bytes={dump_bytes}");
-    let mut restore_args = pg_connection_args(&admin_options, &restored_name);
-    restore_args.push("--no-owner".to_owned());
-    restore_args.push("--no-privileges".to_owned());
-    restore_args.push("--exit-on-error".to_owned());
-    restore_args.push(dump_file.path().display().to_string());
-    let restore_output = run_pg_tool(&pg_restore, &restore_args, password.as_deref());
-    assert!(
-        restore_output.status.success(),
-        "pg_restore failed status={} stderr={}",
-        restore_output.status,
-        String::from_utf8_lossy(&restore_output.stderr)
-    );
-    println!("P08_DATA_RESTORED_INTO database={restored_name}");
-    let restored_pool = pool_opts(admin_options.clone().database(&restored_name)).await;
-    let boot_valid = validate_restore_migrations(&restored_pool, track, &current)
-        .await
-        .expect("restored boot validation");
-    assert_eq!(boot_valid.applied, current.len());
-    assert!(boot_valid.pending.is_empty());
-    assert_eq!(boot_valid.receipts, current.len());
-    println!(
-        "P08_DATA_RESTORED_BOOT track={} validated={} receipts={}",
-        track.as_str(),
-        boot_valid.applied,
-        boot_valid.receipts
-    );
-    let dst_snapshot = rehearsal_snapshot(&restored_pool).await;
-    println!("P08_DATA_SNAPSHOT_DST snapshot={dst_snapshot}");
-    assert_eq!(src_snapshot, dst_snapshot);
-    let revoked: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM rehearsal_records WHERE cmd_id LIKE '%revoked%'",
-    )
-    .fetch_one(restored_pool.raw())
-    .await
-    .expect("revoked probe query");
-    assert_eq!(revoked, 0);
-    println!("P08_DATA_RECONCILE verdict=MATCH revoked_rows={revoked}");
-    sqlx::query("UPDATE rehearsal_records SET amount = amount + 1 WHERE id = 1")
-        .execute(restored_pool.raw())
-        .await
-        .expect("tamper rehearsal row");
-    let tampered_snapshot = rehearsal_snapshot(&restored_pool).await;
-    assert_ne!(src_snapshot, tampered_snapshot);
-    println!(
-        "P08_DATA_TAMPER_DETECTED src={src_snapshot} tampered={tampered_snapshot}"
-    );
-    primary.close().await;
-    restored_pool.close().await;
-    drop_db(&mut admin, &primary_name).await;
-    drop_db(&mut admin, &restored_name).await;
-    dump_file.close().expect("restore dump cleanup");
-    println!(
-        "P08_DATA_CLEANED primary={primary_name} restored={restored_name}"
-    );
-    println!(
-        "P08_DATA_DONE track={} previous={} current={}",
-        track.as_str(),
-        previous.len(),
-        current.len()
-    );
+        .expect("revoked probe query");
+        assert_eq!(revoked, 0);
+        println!("P08_DATA_RECONCILE verdict=MATCH revoked_rows={revoked}");
+        if track == MigrationTrack::HoldingWrite {
+            let restored_fresh: i64 = sqlx::query_scalar(
+                "SELECT fresh_until FROM installation_pair_field_sharing WHERE pair_id='p08r441-pair' AND field_id='p08r441-field-valid'",
+            )
+            .fetch_one(restored_pool.raw())
+            .await
+            .expect("restored survivor probe");
+            assert_eq!(restored_fresh, 1700086400000);
+            println!("P08_DATA_HW_SURVIVOR_RESTORED fresh_until={restored_fresh}");
+        }
+        sqlx::query("UPDATE rehearsal_records SET amount = amount + 1 WHERE id = 1")
+            .execute(restored_pool.raw())
+            .await
+            .expect("tamper rehearsal row");
+        let tampered_snapshot = rehearsal_snapshot(&restored_pool).await;
+        assert_ne!(src_snapshot, tampered_snapshot);
+        println!("P08_DATA_TAMPER_DETECTED src={src_snapshot} tampered={tampered_snapshot}");
+        primary.close().await;
+        restored_pool.close().await;
+        drop_db(&mut admin, &primary_name).await;
+        drop_db(&mut admin, &restored_name).await;
+        dump_file.close().expect("restore dump cleanup");
+        println!("P08_DATA_CLEANED primary={primary_name} restored={restored_name}");
+        println!(
+            "P08_DATA_DONE track={} previous={} current={}",
+            track.as_str(),
+            previous.len(),
+            current.len()
+        );
+    }
 }
