@@ -1123,7 +1123,9 @@ pub async fn stage_direct_invitation_delivery(
 mod postgres_tests {
     use super::{DirectInvitationDelivery, PgPeopleGrants, read_direct_invitation};
     use crate::adapters::permission_catalog::permission_catalog;
-    use crate::application::people_grants::{apply_grant_change, preview_grant_change};
+    use crate::application::people_grants::{
+        PeopleGrantRepository, apply_grant_change, preview_grant_change,
+    };
     use crate::domain::people_grants::PeopleGrantActor;
     use crate::people_fixture as fixture;
     use erpx_platform_runtime_server::public::postgres::{
@@ -1174,7 +1176,7 @@ mod postgres_tests {
              INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,\
              grantable_json,scopes_json,created_by,created_at) VALUES \
              ('*','it_admin',99,'[\"iam.read\",\"iam.access.apply\",\"iam.roles.manage\",\
-             \"people.relationships.read\"]','[\"support.read\",\"support.manage\"]',\
+             \"people.relationships.read\"]','[\"support.read\",\"support.manage\",\"finance.read\"]',\
              '[\"holding\",\"branch\",\"department\"]','system',0) \
              ON CONFLICT(company_id,role_id,revision) DO NOTHING;\
              INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES \
@@ -1292,6 +1294,35 @@ mod postgres_tests {
         let preview = preview(pool, actor, change).await.unwrap();
         let token = preview["token"].as_str().unwrap().to_owned();
         apply(pool, actor, &token, key).await.unwrap()
+    }
+
+    async fn authority(
+        pool: &DatabasePool,
+        actor: &PeopleGrantActor,
+        permission: &str,
+    ) -> bool {
+        let mut tx = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        let result = {
+            let mut repository = PgPeopleGrants::new(&mut tx);
+            repository
+                .current_authority(actor, permission, NOW)
+                .await
+        };
+        tx.rollback().await.unwrap();
+        result.unwrap()
+    }
+
+    async fn role_allows(pool: &DatabasePool, role_id: &str, permission: &str) -> bool {
+        sqlx::query_scalar::<_, bool>("SELECT iam_role_allows($1,'company',$2)")
+            .bind(role_id)
+            .bind(permission)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap()
     }
 
     fn invite(valid_until: i64) -> Value {
@@ -1720,6 +1751,133 @@ mod postgres_tests {
                 business(preview(&pool, &actor, invite(900_000)).await.unwrap_err()).code,
                 "ACCESS_OBJECT_CHANGED"
             );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn finance_read_is_admitted_only_through_people_grants_invitation() {
+        fixture::with_database(2, |pool| async move {
+            setup(&pool).await;
+            let actor = actor(&permissions());
+            assert_eq!(
+                business(
+                    preview(
+                        &pool,
+                        &actor,
+                        json!({
+                            "operation": "role",
+                            "expectedVersion": 0,
+                            "name": "Forged finance",
+                            "permissions": ["finance.forged"],
+                            "scopes": ["holding"],
+                            "reason": "Forge a permission",
+                        })
+                    )
+                    .await
+                    .unwrap_err()
+                )
+                .code,
+                "PERMISSION_UNAVAILABLE"
+            );
+            let role = reviewed(
+                &pool,
+                &actor,
+                json!({
+                    "operation": "role",
+                    "expectedVersion": 0,
+                    "name": "Finance reader",
+                    "permissions": ["finance.read"],
+                    "scopes": ["holding"],
+                    "reason": "Publish a bounded finance role",
+                }),
+                "command-finance-role",
+            )
+            .await;
+            let role_id = role["id"].as_str().unwrap().to_owned();
+            assert!(role_id.starts_with("custom_"));
+            let invited = reviewed(
+                &pool,
+                &actor,
+                json!({
+                    "operation": "invite",
+                    "subjectId": "subject-external",
+                    "roleId": role_id,
+                    "scopeKind": "holding",
+                    "scopeNodeId": null,
+                    "validUntil": 900_000,
+                    "reason": "Invite the finance reader",
+                }),
+                "command-finance-invite",
+            )
+            .await;
+            assert_eq!(invited["id"], "subject-external");
+            let invitation = invited["invitationId"].as_str().unwrap().to_owned();
+            let assignment = invited["assignmentId"].as_str().unwrap().to_owned();
+            let reader = PeopleGrantActor {
+                user_id: format!("usr_invite_{invitation}"),
+                session_id: "session-finance-reader".into(),
+                company_id: "company".into(),
+                assignment_id: assignment,
+                scope_kind: "holding".into(),
+                permissions: vec!["finance.read".into()],
+                platform: false,
+                expires_at: 1_000_000,
+            };
+            assert!(!authority(&pool, &reader, "finance.read").await);
+            let activated = sqlx::query(
+                "UPDATE iam_access_subjects SET status='active',version=version+1 \
+                 WHERE id='subject-external' AND company_id='company' AND status!='active'",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap()
+            .rows_affected();
+            assert_eq!(activated, 1);
+            let accepted = sqlx::query(
+                "UPDATE iam_access_invitations SET state='accepted' \
+                 WHERE id=$1 AND company_id='company' AND state='authorized'",
+            )
+            .bind(&invitation)
+            .execute(pool.raw())
+            .await
+            .unwrap()
+            .rows_affected();
+            assert_eq!(accepted, 1);
+            assert!(authority(&pool, &reader, "finance.read").await);
+            assert!(role_allows(&pool, &role_id, "finance.read").await);
+            assert!(!authority(&pool, &reader, "finance.write").await);
+            assert!(!authority(&pool, &actor, "finance.read").await);
+            assert!(!role_allows(&pool, "it_admin", "finance.read").await);
+            sqlx::raw_sql(
+                "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) \
+                 VALUES('company','custom_forged','Forged reader',false,1,'active');\
+                 INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,\
+                 grantable_json,scopes_json,created_by,created_at) VALUES \
+                 ('company','custom_forged',1,'[\"finance.forged\"]','[]','[\"holding\"]','system',0);\
+                 INSERT INTO iam_members(company_id,user_id,principal_id,status,login_policy,version) \
+                 VALUES('company','forged-user','local:forged','active','local',1);\
+                 INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,\
+                 valid_until,revoked_at,version,scope_kind,scope_node_id,parent_id,source,source_id) \
+                 VALUES('assignment-forged','forged-user','custom_forged','[]','company',NULL,0,9000000000000000,\
+                 NULL,1,'holding',NULL,NULL,'manual',NULL);",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let forged = PeopleGrantActor {
+                user_id: "forged-user".into(),
+                session_id: "session-forged".into(),
+                company_id: "company".into(),
+                assignment_id: "assignment-forged".into(),
+                scope_kind: "holding".into(),
+                permissions: vec!["finance.forged".into()],
+                platform: false,
+                expires_at: 1_000_000,
+            };
+            assert!(!role_allows(&pool, "custom_forged", "finance.forged").await);
+            assert!(!authority(&pool, &forged, "finance.forged").await);
+            assert!(!authority(&pool, &forged, "finance.read").await);
         })
         .await;
     }
