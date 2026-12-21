@@ -1007,7 +1007,7 @@ fn exit_detach_and_revoke_fence_pair_traffic_and_preserve_survivor() {
             assert_eq!(code_of(&terminal), "INSTALLATION_PAIR_TERMINAL");
             let mut frozen = load_pair(&centre, "pair-1").await.unwrap();
             assert_eq!(
-                frozen.resume(frozen.version).unwrap_err().code,
+                frozen.resume(frozen.version, 5300).unwrap_err().code,
                 "INSTALLATION_PAIR_TERMINAL"
             );
 

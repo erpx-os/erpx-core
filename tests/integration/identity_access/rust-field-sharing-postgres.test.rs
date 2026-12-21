@@ -734,3 +734,67 @@ fn proposed_pair_revoke_over_postgres_writes_initiator_tombstone() {
         })
     });
 }
+
+#[test]
+fn fresh_until_null_and_stale_rows_are_rejected_by_schema() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+
+            run_propose(&pool, propose()).await.unwrap();
+            let active = run_decide(&pool, decide()).await.unwrap();
+            assert_eq!(active.state, PairState::Active);
+
+            let null_row = sqlx::query(
+                "INSERT INTO installation_pair_field_sharing(pair_id,app_id,module_id,record_type,\
+                 field_id,sharing,purpose,approver_person_id,effective_at,grant_revision,version,\
+                 created_at,updated_at,field_class,fresh_until) VALUES \
+                 ('pair-1','crm','crm','customer','customer.legacy','shareable','contact',\
+                 'person-peer',150,$1,1,100,100,'normal',NULL)",
+            )
+            .bind(revision())
+            .execute(pool.raw())
+            .await;
+            assert!(null_row.is_err(), "{null_row:?}");
+
+            let stale_row = sqlx::query(
+                "INSERT INTO installation_pair_field_sharing(pair_id,app_id,module_id,record_type,\
+                 field_id,sharing,purpose,approver_person_id,effective_at,grant_revision,version,\
+                 created_at,updated_at,field_class,fresh_until) VALUES \
+                 ('pair-1','crm','crm','customer','customer.stale','shareable','contact',\
+                 'person-peer',150,$1,1,100,100,'normal',150)",
+            )
+            .bind(revision())
+            .execute(pool.raw())
+            .await;
+            assert!(stale_row.is_err(), "{stale_row:?}");
+
+            sqlx::query(
+                "INSERT INTO installation_pair_field_sharing(pair_id,app_id,module_id,record_type,\
+                 field_id,sharing,purpose,approver_person_id,effective_at,grant_revision,version,\
+                 created_at,updated_at,field_class,fresh_until) VALUES \
+                 ('pair-1','crm','crm','customer','customer.phone','shareable','contact',\
+                 'person-peer',150,$1,1,100,100,'normal',2000000)",
+            )
+            .bind(revision())
+            .execute(pool.raw())
+            .await
+            .unwrap();
+
+            let decision = run_decision(&pool, key("customer.phone")).await.unwrap();
+            assert_eq!(decision, SharingDecision::Share);
+
+            let freshness = SnapshotFreshness {
+                source_installation_id: InstallationId::new("install-a").unwrap(),
+                version: 1,
+                captured_at: 150,
+                fresh_until: 1_000_000,
+                digest: "c".repeat(64),
+            };
+            let registry = load_registry(&pool, active.clone(), freshness).await;
+            assert_eq!(registry.fields.len(), 1);
+            assert_eq!(registry.fields[0].key, key("customer.phone"));
+            assert_eq!(registry.freshness.fresh_until, 1_000_000);
+        })
+    });
+}

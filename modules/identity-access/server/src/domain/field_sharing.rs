@@ -343,7 +343,17 @@ impl InstallationPair {
         self.transition(PairState::Suspended, expected_version, None)
     }
 
-    pub fn resume(&mut self, expected_version: i64) -> Result<(), BusinessError> {
+    pub fn resume(&mut self, expected_version: i64, now: i64) -> Result<(), BusinessError> {
+        if self.state.is_terminal() {
+            return Err(pair_terminal());
+        }
+        if expected_version != self.version {
+            return Err(pair_revision_stale());
+        }
+        if self.state != PairState::Suspended {
+            return Err(pair_state_invalid());
+        }
+        require_pair_unexpired(self, now)?;
         self.transition(PairState::Active, expected_version, None)
     }
 
@@ -2987,9 +2997,24 @@ mod tests {
             code(&pair.require_active().unwrap_err()),
             "INSTALLATION_PAIR_SUSPENDED"
         );
-        pair.resume(3).unwrap();
+        pair.resume(3, 300).unwrap();
         assert_eq!(pair.state, PairState::Active);
         pair.require_active().unwrap();
+    }
+
+    #[test]
+    fn expired_suspended_pair_resume_is_refused() {
+        let mut pair = active();
+        pair.suspend(2).unwrap();
+        assert_eq!(
+            code(&pair.resume(3, 2_000_000).unwrap_err()),
+            "INSTALLATION_PAIR_EXPIRED"
+        );
+        assert_eq!(pair.state, PairState::Suspended);
+        assert_eq!(pair.version, 3);
+        pair.resume(3, 1_999_999).unwrap();
+        assert_eq!(pair.state, PairState::Active);
+        assert_eq!(pair.version, 4);
     }
 
     #[test]
@@ -3003,7 +3028,7 @@ mod tests {
             "INSTALLATION_PAIR_DETACHED"
         );
         assert_eq!(
-            code(&pair.resume(3).unwrap_err()),
+            code(&pair.resume(3, 600).unwrap_err()),
             "INSTALLATION_PAIR_TERMINAL"
         );
         assert_eq!(
@@ -3036,7 +3061,7 @@ mod tests {
             "INSTALLATION_PAIR_REVOKED"
         );
         assert_eq!(
-            code(&pair.resume(3).unwrap_err()),
+            code(&pair.resume(3, 600).unwrap_err()),
             "INSTALLATION_PAIR_TERMINAL"
         );
     }
@@ -3045,7 +3070,7 @@ mod tests {
     fn illegal_transitions_are_refused() {
         let mut pair = proposed();
         assert_eq!(
-            code(&pair.resume(1).unwrap_err()),
+            code(&pair.resume(1, 200).unwrap_err()),
             "INSTALLATION_PAIR_STATE_INVALID"
         );
         assert_eq!(

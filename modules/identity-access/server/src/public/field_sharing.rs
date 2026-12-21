@@ -7,13 +7,15 @@ pub use crate::adapters::field_sharing_postgres::approval::{
 pub use crate::application::field_sharing::{
     AppGrantBatchReceipt, AuthoritativeRevocationSnapshot, CommandTransportOutcome,
     DetachSuccessorProof, DetachWithClearanceOutcome, InstallationPairRepository,
-    PairAppGrantRepository, PairCommandRepository, PairCommandTransport, PairFuture,
-    QueuedReplayOutcome, QueuedReplayReport, QueuedReplayTrigger, RestoreBarrierReceipt,
-    RestoreBarrierRepository, RestoreBarrierRequest, admit_pair_app_traffic,
-    apply_pair_app_grant_batch, decide_installation_pair, detach_installation_pair_with_clearance,
-    drain_pair_command_queue, field_sharing_decision, prepare_and_send_pair_command,
-    propose_installation_pair, reapply_pending_revocations_after_restore,
-    reconcile_queued_pair_commands, require_restored_state_current, resume_installation_pair,
+    PairAppGrantRepository, PairCommandPrepare, PairCommandRepository, PairCommandTransport,
+    PairFuture, QueuedReplayOutcome, QueuedReplayReport, QueuedReplayTrigger,
+    RestoreBarrierReceipt, RestoreBarrierRepository, RestoreBarrierRequest,
+    admit_pair_app_traffic, apply_pair_app_grant_batch, decide_installation_pair,
+    detach_installation_pair_with_clearance, drain_pair_command_queue, field_sharing_decision,
+    prepare_and_send_pair_command, prepare_pair_command, propose_installation_pair,
+    reapply_pending_revocations_after_restore, reconcile_queued_pair_commands,
+    record_pair_command_reply, require_intent_current, require_pair_current,
+    require_restored_state_current, resume_installation_pair,
     revoke_installation_pair, suspend_installation_pair, verify_pair_command,
 };
 pub use crate::domain::field_sharing::{
