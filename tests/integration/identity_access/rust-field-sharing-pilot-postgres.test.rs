@@ -1,9 +1,9 @@
 use erpx_crm_server::public::field_publication::lead_field_publication;
 use erpx_identity_access_server::public::field_sharing::{
     DecidePair, FieldRegistration, FieldSharingError, FieldSharingKey, FieldSharingPolicy,
-    InstallationId, InstallationPair, InstallationPairRepository, PairState, PgFieldSharing,
-    ProposePair, PublicationRegistry, SharingDisposition, SnapshotFreshness,
-    decide_installation_pair, project_publication, propose_installation_pair,
+    FreshnessDecision, InstallationId, InstallationPair, InstallationPairRepository, PairState,
+    PgFieldSharing, ProposePair, PublicationRegistry, SharingDisposition, SnapshotFreshness,
+    assess_freshness, decide_installation_pair, project_publication, propose_installation_pair,
     validate_field_publications, validate_field_sharing_register,
 };
 use erpx_platform_runtime_server::public::postgres::{
@@ -387,6 +387,99 @@ fn crm_pilot_register_round_trip_and_projection() {
             assert_eq!(business_code(&error), "INSTALLATION_PAIR_REVISION_STALE");
             let current = load_policies(&pool).await;
             assert!(current.iter().all(|policy| policy.version == 2));
+        })
+    });
+}
+
+fn snapshot(version: i64, captured_at: i64, fresh_until: i64, digest: String) -> SnapshotFreshness {
+    SnapshotFreshness {
+        source_installation_id: InstallationId::new("install-a").unwrap(),
+        version,
+        captured_at,
+        fresh_until,
+        digest,
+    }
+}
+
+#[test]
+fn offline_receipt_outdated_policy_on_reconnect_preserves_lawful_original() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+            run_propose(&pool, propose()).await.unwrap();
+            let active = run_decide(&pool, decide()).await.unwrap();
+            let policies = pilot_policies();
+            save_policies(&pool, policies.clone()).await.unwrap();
+            assert_eq!(load_policies(&pool).await, sorted(policies.clone()));
+
+            let fields: Vec<(FieldSharingKey, String)> = vec![
+                (lead_key("lead.contact_name"), "Ada".to_owned()),
+                (
+                    lead_key("lead.contact_detail"),
+                    "ada@example.test".to_owned(),
+                ),
+            ];
+            let receipt = snapshot(1, 150, 500, "c".repeat(64));
+            let offline = load_registry(&pool, active.clone(), receipt.clone()).await;
+            assert_eq!(offline.fields.len(), 2);
+            assert_eq!(offline.freshness.fresh_until, 500);
+            assert_eq!(
+                assess_freshness(&active, None, &receipt, 200).unwrap(),
+                FreshnessDecision::Accept
+            );
+            let projected = project_publication(&active, &offline, "contact", 200, &fields)
+                .unwrap();
+            assert_eq!(projected.len(), 2);
+            assert_eq!(projected[0].value, "Ada");
+            assert!(projected[1].masked);
+
+            let mut revised = policies.clone();
+            for policy in &mut revised {
+                policy.version = 2;
+                if policy.field_id == "lead.contact_detail" {
+                    policy.fresh_until = Some(3_000_000);
+                }
+            }
+            save_policies(&pool, revised.clone()).await.unwrap();
+            let current_snapshot = snapshot(2, 300, 4_000_000, "d".repeat(64));
+            let current = load_registry(&pool, active.clone(), current_snapshot).await;
+            assert_eq!(current.fields.len(), 2);
+            assert_eq!(current.freshness.fresh_until, 2_000_000);
+
+            let regressed = assess_freshness(&active, Some(&current.freshness), &receipt, 400)
+                .unwrap_err();
+            assert_eq!(regressed.code, "SNAPSHOT_REGRESSED");
+            let conflict_snapshot = snapshot(2, 300, 4_000_000, "e".repeat(64));
+            let conflict =
+                assess_freshness(&active, Some(&current.freshness), &conflict_snapshot, 400)
+                    .unwrap_err();
+            assert_eq!(conflict.code, "SNAPSHOT_CONFLICT");
+            assert_eq!(
+                assess_freshness(
+                    &active,
+                    Some(&current.freshness),
+                    &current.freshness.clone(),
+                    400
+                )
+                .unwrap(),
+                FreshnessDecision::AcceptDuplicate
+            );
+            let stale = project_publication(&active, &offline, "contact", 600, &fields)
+                .unwrap_err();
+            assert_eq!(stale.code, "SNAPSHOT_STALE");
+
+            assert_eq!(load_policies(&pool).await, sorted(revised.clone()));
+            assert_eq!(reread_pair(&pool).await, Some(active.clone()));
+            let error = save_policies(&pool, policies).await.unwrap_err();
+            assert_eq!(business_code(&error), "INSTALLATION_PAIR_REVISION_STALE");
+            assert_eq!(load_policies(&pool).await, sorted(revised));
+
+            let lawful = project_publication(&active, &current, "contact", 400, &fields).unwrap();
+            assert_eq!(lawful.len(), 2);
+            assert_eq!(lawful[0].value, "Ada");
+            assert!(!lawful[0].masked);
+            assert_eq!(lawful[1].value, "ada@example.test");
+            assert!(lawful[1].masked);
         })
     });
 }

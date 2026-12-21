@@ -1,8 +1,10 @@
 use erpx_agent_server::public::supplementary_menu::{
     MenuDefinition, MenuHumanDecision, MenuImpactLevel, MenuImpactReason, MenuPublishGate,
-    MenuPublishGateReason, MenuPublishInput, MenuPublishOutcome, PgSupplementaryMenu,
-    SupplementaryMenuError, SupplementaryMenuPorts, publish_initial_menu_definition,
-    publish_menu_definition,
+    MenuPublishGateReason, MenuPublishInput, MenuPublishOutcome, MenuSubmissionEditInput,
+    MenuSubmissionEditRecord, MenuSubmissionInput, MenuSubmissionValue, PgSupplementaryMenu,
+    StoredMenuSubmission, SupplementaryMenuError, SupplementaryMenuPorts, ValidatedMenuSubmission,
+    edit_menu_submission, publish_initial_menu_definition, publish_menu_definition,
+    submit_menu_submission,
 };
 use erpx_agent_server::public::supplementary_menu_http::{
     MenuPublishContext, MenuPublishHttpInput, MenuReviewDecisionHttpInput, publish_http,
@@ -22,7 +24,7 @@ use erpx_platform_shared_server::public::BusinessError;
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row, postgres::PgConnectOptions};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     str::FromStr,
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
@@ -70,6 +72,28 @@ fn input(
     permission: bool,
     version_in_use: i64,
 ) -> MenuPublishInput {
+    routed_input(
+        draft,
+        decision,
+        actor_id,
+        permission,
+        version_in_use,
+        &[],
+        false,
+        None,
+    )
+}
+
+fn routed_input(
+    draft: Value,
+    decision: MenuHumanDecision,
+    actor_id: Option<String>,
+    permission: bool,
+    version_in_use: i64,
+    approver_roles: &[&str],
+    organization_approver: bool,
+    author_id: Option<&str>,
+) -> MenuPublishInput {
     MenuPublishInput {
         draft,
         approved_extension_fields: approved_fields(),
@@ -77,6 +101,12 @@ fn input(
         actor_id,
         has_publish_permission: permission,
         version_in_use,
+        approver_roles: approver_roles
+            .iter()
+            .map(|role| role.to_string())
+            .collect(),
+        organization_approver,
+        author_id: author_id.map(str::to_owned),
     }
 }
 
@@ -169,6 +199,15 @@ async fn assessment_count(pool: &DatabasePool, menu_id: &str) -> i64 {
 }
 
 fn publish_context(money_write: bool) -> MenuPublishContext {
+    routed_context(money_write, &[], false, None)
+}
+
+fn routed_context(
+    money_write: bool,
+    approver_roles: &[&str],
+    organization_approver: bool,
+    author_id: Option<&str>,
+) -> MenuPublishContext {
     MenuPublishContext {
         actor_id: Some("editor-1".to_owned()),
         company_id: COMPANY.to_owned(),
@@ -176,6 +215,12 @@ fn publish_context(money_write: bool) -> MenuPublishContext {
         money_write,
         visible_menu_ids: [MENU.to_owned()].into_iter().collect(),
         approved_extension_fields: approved_fields(),
+        approver_roles: approver_roles
+            .iter()
+            .map(|role| role.to_string())
+            .collect(),
+        organization_approver,
+        author_id: author_id.map(str::to_owned),
     }
 }
 
@@ -441,12 +486,15 @@ fn supplementary_menu_persistence_bootstrap_diff_allow_deny_and_review() {
 
             let gate = bootstrap(
                 &pool,
-                input(
+                routed_input(
                     draft("Shift record", 1, false),
                     MenuHumanDecision::PublishApproved,
                     Some("editor-1".to_owned()),
                     true,
                     0,
+                    &[],
+                    true,
+                    Some("author-1"),
                 ),
             )
             .await
@@ -642,7 +690,7 @@ fn initial_and_money_denials_commit_assessment_rows_through_adapter() {
 
             let gate = initial_via_http(
                 &pool,
-                publish_context(true),
+                routed_context(true, &[], true, Some("author-1")),
                 http_input(
                     draft("Shift record", 1, false),
                     MenuHumanDecision::PublishApproved,
@@ -863,12 +911,15 @@ async fn ws_seed_principals(pool: &DatabasePool) {
 async fn ws_bootstrap_menu(pool: &DatabasePool) {
     let gate = bootstrap(
         pool,
-        input(
+        routed_input(
             draft("Shift record", 1, false),
             MenuHumanDecision::PublishApproved,
             Some("editor-1".to_owned()),
             true,
             0,
+            &[],
+            true,
+            Some("author-1"),
         ),
     )
     .await
@@ -880,14 +931,24 @@ async fn ws_insert(
     pool: &DatabasePool,
     record: WorkspaceRevisionRecord,
 ) -> Result<WorkspaceRevisionInsert, WorkspaceRevisionError> {
+    ws_insert_with_fields(pool, record, &approved_fields()).await
+}
+
+async fn ws_insert_with_fields(
+    pool: &DatabasePool,
+    record: WorkspaceRevisionRecord,
+    approved: &BTreeSet<String>,
+) -> Result<WorkspaceRevisionInsert, WorkspaceRevisionError> {
+    let approved = approved.clone();
     PgUnitOfWork::new(pool.clone())
         .run::<WorkspaceRevisionInsert, BusinessError, _>(
             TransactionOptions::default(),
             move |connection| {
                 let record = record.clone();
+                let approved = approved.clone();
                 Box::pin(async move {
                     let mut ports = PgWorkspaceRevision::new(connection);
-                    ports.insert_revision(&record, &approved_fields()).await
+                    ports.insert_revision(&record, &approved).await
                 })
             },
         )
@@ -1171,6 +1232,16 @@ fn workspace_revision_scoped_publication_replay_and_state_gate() {
                 ws_insert(&pool, record.clone()).await.unwrap(),
                 WorkspaceRevisionInsert::Inserted
             );
+            let forged_fields: BTreeSet<String> =
+                ["core.shift".to_owned()].into_iter().collect();
+            let err = ws_insert_with_fields(&pool, record.clone(), &forged_fields)
+                .await
+                .unwrap_err();
+            assert_eq!(ws_code(&err), "WORKSPACE_REVISION_INPUT_INVALID");
+            let stored = ws_read(&pool, COMPANY, WS, 1).await.unwrap().unwrap();
+            assert_eq!(stored.document, record.document);
+            assert_eq!(stored.created_by, record.created_by);
+            assert_eq!(stored.created_at, record.created_at);
             assert_eq!(
                 ws_insert(&pool, record.clone()).await.unwrap(),
                 WorkspaceRevisionInsert::Replayed
@@ -1922,6 +1993,987 @@ fn workspace_revision_publish_under_pg_catalog_search_path() {
             let pointer = ws_active(&pool).await.unwrap().unwrap();
             assert_eq!(pointer.version, 1);
             assert_eq!(pointer.pointer_version, 1);
+        })
+    });
+}
+
+#[test]
+fn initial_and_routed_diff_publication_reject_unrouted_and_self_approval() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+
+            let gate = bootstrap(
+                &pool,
+                input(
+                    draft("Shift record", 1, false),
+                    MenuHumanDecision::PublishApproved,
+                    Some("editor-1".to_owned()),
+                    true,
+                    0,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+            assert_eq!(
+                gate.reason,
+                MenuPublishGateReason::ApprovalRouteNotSatisfied
+            );
+            assert!(reread_published(&pool).await.is_none());
+            assert!(reread_pending(&pool).await.is_none());
+            assert_eq!(assessment_count(&pool, MENU).await, 1);
+
+            let gate = bootstrap(
+                &pool,
+                routed_input(
+                    draft("Shift record", 1, false),
+                    MenuHumanDecision::PublishApproved,
+                    Some("editor-1".to_owned()),
+                    true,
+                    0,
+                    &[],
+                    true,
+                    Some("editor-1"),
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+            assert_eq!(gate.reason, MenuPublishGateReason::SelfApprovalDenied);
+            assert!(reread_published(&pool).await.is_none());
+            assert_eq!(assessment_count(&pool, MENU).await, 2);
+
+            let gate = bootstrap(
+                &pool,
+                routed_input(
+                    draft("Shift record", 1, false),
+                    MenuHumanDecision::PublishApproved,
+                    Some("editor-1".to_owned()),
+                    true,
+                    0,
+                    &[],
+                    true,
+                    None,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+            assert_eq!(gate.reason, MenuPublishGateReason::SelfApprovalDenied);
+            assert!(reread_published(&pool).await.is_none());
+            assert_eq!(assessment_count(&pool, MENU).await, 3);
+
+            let gate = bootstrap(
+                &pool,
+                routed_input(
+                    draft("Shift record", 1, false),
+                    MenuHumanDecision::PublishApproved,
+                    Some("editor-1".to_owned()),
+                    true,
+                    0,
+                    &[],
+                    true,
+                    Some("author-1"),
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+            assert_eq!(gate.reason, MenuPublishGateReason::ApprovedToPublish);
+            assert_eq!(reread_published(&pool).await.unwrap().version, 1);
+            assert_eq!(assessment_count(&pool, MENU).await, 4);
+
+            let gate = publish(
+                &pool,
+                input(
+                    draft("Shift notes", 2, false),
+                    MenuHumanDecision::PublishApproved,
+                    Some("editor-1".to_owned()),
+                    true,
+                    1,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+            assert_eq!(gate.assessment.impact.level, MenuImpactLevel::Low);
+            assert_eq!(reread_published(&pool).await.unwrap().version, 2);
+            assert_eq!(assessment_count(&pool, MENU).await, 5);
+
+            let required_change = json!({
+                "id": MENU,
+                "companyId": COMPANY,
+                "title": "Shift notes",
+                "version": 3,
+                "state": "draft",
+                "storage": {"collection": "ext_shift_records"},
+                "fields": [{
+                    "name": "note", "label": "Note", "kind": "text", "required": false,
+                    "extensionField": "shift.note"
+                }]
+            });
+
+            let gate = publish(
+                &pool,
+                input(
+                    required_change.clone(),
+                    MenuHumanDecision::PublishApproved,
+                    Some("editor-1".to_owned()),
+                    true,
+                    2,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+            assert_eq!(
+                gate.reason,
+                MenuPublishGateReason::ApprovalRouteNotSatisfied
+            );
+            assert_eq!(reread_published(&pool).await.unwrap().version, 2);
+            assert!(reread_pending(&pool).await.is_none());
+            assert_eq!(assessment_count(&pool, MENU).await, 6);
+
+            let gate = publish(
+                &pool,
+                routed_input(
+                    required_change.clone(),
+                    MenuHumanDecision::PublishApproved,
+                    Some("editor-1".to_owned()),
+                    true,
+                    2,
+                    &[],
+                    true,
+                    Some("editor-1"),
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Denied);
+            assert_eq!(gate.reason, MenuPublishGateReason::SelfApprovalDenied);
+            assert_eq!(reread_published(&pool).await.unwrap().version, 2);
+            assert!(reread_pending(&pool).await.is_none());
+            assert_eq!(assessment_count(&pool, MENU).await, 7);
+
+            let gate = publish(
+                &pool,
+                routed_input(
+                    required_change,
+                    MenuHumanDecision::PublishApproved,
+                    Some("editor-1".to_owned()),
+                    true,
+                    2,
+                    &[],
+                    true,
+                    Some("author-1"),
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::RequiresReview);
+            assert_eq!(gate.reason, MenuPublishGateReason::UnknownImpact);
+            assert_eq!(reread_published(&pool).await.unwrap().version, 2);
+            assert!(reread_pending(&pool).await.is_some());
+            assert_eq!(assessment_count(&pool, MENU).await, 8);
+        })
+    });
+}
+
+async fn submit_record(
+    pool: &DatabasePool,
+    value: MenuSubmissionInput,
+    actor_id: &str,
+) -> Result<ValidatedMenuSubmission, SupplementaryMenuError> {
+    let actor_id = actor_id.to_owned();
+    PgUnitOfWork::new(pool.clone())
+        .run::<ValidatedMenuSubmission, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let value = value.clone();
+                let actor_id = actor_id.clone();
+                Box::pin(async move {
+                    let mut ports = PgSupplementaryMenu::new(connection);
+                    submit_menu_submission(
+                        &mut ports,
+                        &value,
+                        &actor_id,
+                        None,
+                        None,
+                        "record-level-001",
+                    )
+                    .await
+                })
+            },
+        )
+        .await
+}
+
+async fn edit_record(
+    pool: &DatabasePool,
+    value: MenuSubmissionEditInput,
+    actor_id: &str,
+) -> Result<ValidatedMenuSubmission, SupplementaryMenuError> {
+    let actor_id = actor_id.to_owned();
+    PgUnitOfWork::new(pool.clone())
+        .run::<ValidatedMenuSubmission, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let value = value.clone();
+                let actor_id = actor_id.clone();
+                Box::pin(async move {
+                    let mut ports = PgSupplementaryMenu::new(connection);
+                    edit_menu_submission(&mut ports, &value, &actor_id).await
+                })
+            },
+        )
+        .await
+}
+
+async fn update_record_direct(
+    pool: &DatabasePool,
+    record: MenuSubmissionEditRecord,
+) -> Result<(), SupplementaryMenuError> {
+    PgUnitOfWork::new(pool.clone())
+        .run::<(), BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let record = record.clone();
+                Box::pin(async move {
+                    let mut ports = PgSupplementaryMenu::new(connection);
+                    ports.update_submission(&record).await
+                })
+            },
+        )
+        .await
+}
+
+async fn stored_records(pool: &DatabasePool, company_id: &str) -> Vec<StoredMenuSubmission> {
+    let company_id = company_id.to_owned();
+    PgUnitOfWork::new(pool.clone())
+        .run::<Vec<StoredMenuSubmission>, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let company_id = company_id.clone();
+                Box::pin(async move {
+                    let mut ports = PgSupplementaryMenu::new(connection);
+                    ports.stored_submissions(MENU, &company_id, 1, 100).await
+                })
+            },
+        )
+        .await
+        .unwrap()
+}
+
+async fn published_for(pool: &DatabasePool, company_id: &str) -> Option<MenuDefinition> {
+    let company_id = company_id.to_owned();
+    PgUnitOfWork::new(pool.clone())
+        .run::<Option<MenuDefinition>, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let company_id = company_id.clone();
+                Box::pin(async move {
+                    let mut ports = PgSupplementaryMenu::new(connection);
+                    ports.published(MENU, &company_id).await
+                })
+            },
+        )
+        .await
+        .unwrap()
+}
+
+fn record_code(error: &SupplementaryMenuError) -> String {
+    match error {
+        PgTransactionError::Business(error) => error.code.to_owned(),
+        PgTransactionError::Persistence(_) => panic!("unexpected persistence failure"),
+    }
+}
+
+fn edit_input(
+    submission_id: i64,
+    company_id: &str,
+    approved_extension_fields: BTreeSet<String>,
+    authorized_fields: &[&str],
+    submission: Value,
+) -> MenuSubmissionEditInput {
+    MenuSubmissionEditInput {
+        submission_id,
+        menu_id: MENU.to_owned(),
+        company_id: company_id.to_owned(),
+        expected_version: 1,
+        approved_extension_fields,
+        actor_roles: BTreeSet::new(),
+        authorized_fields: authorized_fields
+            .iter()
+            .map(|field| field.to_string())
+            .collect(),
+        money_write: false,
+        submission,
+        write_all_records: true,
+        branch_id: None,
+        department_id: None,
+    }
+}
+
+#[test]
+fn record_denial_after_org_switch_and_field_revocation_preserves_row() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+            ws_bootstrap_menu(&pool).await;
+
+            let submitted = submit_record(
+                &pool,
+                MenuSubmissionInput {
+                    menu_id: MENU.to_owned(),
+                    company_id: COMPANY.to_owned(),
+                    expected_version: 1,
+                    approved_extension_fields: approved_fields(),
+                    actor_roles: BTreeSet::new(),
+                    authorized_fields: ["note".to_owned()].into_iter().collect(),
+                    money_write: false,
+                    submission: json!({"note": "Morning shift"}),
+                },
+                "editor-1",
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                submitted.values.get("note"),
+                Some(&MenuSubmissionValue::Text("Morning shift".to_owned()))
+            );
+            let rows = stored_records(&pool, COMPANY).await;
+            assert_eq!(rows.len(), 1);
+            let submission_id = rows[0].id;
+            assert!(submission_id >= 1);
+            assert_eq!(
+                rows[0].values.get("note"),
+                Some(&json!("Morning shift"))
+            );
+
+            let error = edit_record(
+                &pool,
+                edit_input(
+                    submission_id,
+                    "other-company",
+                    approved_fields(),
+                    &["note"],
+                    json!({"note": "Foreign shift"}),
+                ),
+                "editor-1",
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(record_code(&error), "MENU_SUBMISSION_NOT_FOUND");
+            let rows = stored_records(&pool, COMPANY).await;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, submission_id);
+            assert_eq!(
+                rows[0].values.get("note"),
+                Some(&json!("Morning shift"))
+            );
+            assert!(stored_records(&pool, "other-company").await.is_empty());
+
+            let mut revoked = approved_fields();
+            revoked.remove("shift.note");
+            let error = edit_record(
+                &pool,
+                edit_input(
+                    submission_id,
+                    COMPANY,
+                    revoked,
+                    &["note"],
+                    json!({"note": "Revoked shift"}),
+                ),
+                "editor-1",
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(record_code(&error), "MENU_DEFINITION_UNAPPROVED_FIELD");
+            let rows = stored_records(&pool, COMPANY).await;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, submission_id);
+            assert_eq!(
+                rows[0].values.get("note"),
+                Some(&json!("Morning shift"))
+            );
+
+            let error = edit_record(
+                &pool,
+                edit_input(
+                    submission_id,
+                    COMPANY,
+                    approved_fields(),
+                    &[],
+                    json!({"note": "Revoked shift"}),
+                ),
+                "editor-1",
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(record_code(&error), "MENU_SUBMISSION_FIELD_NOT_PERMITTED");
+            let rows = stored_records(&pool, COMPANY).await;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, submission_id);
+            assert_eq!(
+                rows[0].values.get("note"),
+                Some(&json!("Morning shift"))
+            );
+
+            let foreign = MenuSubmissionEditRecord {
+                submission: ValidatedMenuSubmission {
+                    menu_id: MENU.to_owned(),
+                    company_id: "other-company".to_owned(),
+                    version: 1,
+                    collection: "ext_shift_records".to_owned(),
+                    values: BTreeMap::from([(
+                        "note".to_owned(),
+                        MenuSubmissionValue::Text("Foreign shift".to_owned()),
+                    )]),
+                    extension_values: BTreeMap::from([(
+                        "shift.note".to_owned(),
+                        MenuSubmissionValue::Text("Foreign shift".to_owned()),
+                    )]),
+                },
+                submission_id,
+                editor_id: "editor-1".to_owned(),
+                write_all_records: true,
+                branch_id: None,
+                department_id: None,
+            };
+            let error = update_record_direct(&pool, foreign).await.unwrap_err();
+            assert_eq!(record_code(&error), "MENU_SUBMISSION_NOT_FOUND");
+            let rows = stored_records(&pool, COMPANY).await;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, submission_id);
+            assert_eq!(
+                rows[0].values.get("note"),
+                Some(&json!("Morning shift"))
+            );
+            assert!(published_for(&pool, "other-company").await.is_none());
+            assert_eq!(published_for(&pool, COMPANY).await.unwrap().version, 1);
+
+            let edited = edit_record(
+                &pool,
+                edit_input(
+                    submission_id,
+                    COMPANY,
+                    approved_fields(),
+                    &["note"],
+                    json!({"note": "Evening shift"}),
+                ),
+                "editor-1",
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                edited.values.get("note"),
+                Some(&MenuSubmissionValue::Text("Evening shift".to_owned()))
+            );
+            let rows = stored_records(&pool, COMPANY).await;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, submission_id);
+            assert_eq!(rows[0].values.get("note"), Some(&json!("Evening shift")));
+        })
+    });
+}
+
+#[test]
+fn workspace_collection_preserved_json_survives_edit_and_guard_rejects_mutation() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+            ws_bootstrap_menu(&pool).await;
+
+            let submitted = submit_record(
+                &pool,
+                MenuSubmissionInput {
+                    menu_id: MENU.to_owned(),
+                    company_id: COMPANY.to_owned(),
+                    expected_version: 1,
+                    approved_extension_fields: approved_fields(),
+                    actor_roles: BTreeSet::new(),
+                    authorized_fields: ["note".to_owned()].into_iter().collect(),
+                    money_write: false,
+                    submission: json!({"note": "Morning shift"}),
+                },
+                "editor-1",
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                submitted.values.get("note"),
+                Some(&MenuSubmissionValue::Text("Morning shift".to_owned()))
+            );
+            let rows = stored_records(&pool, COMPANY).await;
+            assert_eq!(rows.len(), 1);
+            let submission_id = rows[0].id;
+
+            sqlx::query(
+                "UPDATE public.erpx_menu_form_submissions \
+                 SET preserved_json='{\"legacy_note\":\"keep-me\",\"legacy_source\":\"migration\"}'::jsonb \
+                 WHERE company_id=$1 AND menu_id=$2 AND id=$3",
+            )
+            .bind(COMPANY)
+            .bind(MENU)
+            .bind(submission_id)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let row_sql = "SELECT menu_version,preserved_json,values_json,actor_id,idempotency_key \
+                           FROM public.erpx_menu_form_submissions \
+                           WHERE company_id=$1 AND menu_id=$2 AND id=$3";
+            let row = sqlx::query(row_sql)
+                .bind(COMPANY)
+                .bind(MENU)
+                .bind(submission_id)
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+            assert_eq!(
+                row.get::<Value, _>("preserved_json"),
+                json!({"legacy_note": "keep-me", "legacy_source": "migration"})
+            );
+            assert_eq!(row.get::<String, _>("actor_id"), "editor-1");
+            assert_eq!(row.get::<String, _>("idempotency_key"), "record-level-001");
+
+            let edited = edit_record(
+                &pool,
+                edit_input(
+                    submission_id,
+                    COMPANY,
+                    approved_fields(),
+                    &["note"],
+                    json!({"note": "Evening shift"}),
+                ),
+                "editor-1",
+            )
+            .await
+            .unwrap();
+            assert_eq!(edited.values.len(), 1);
+            assert_eq!(
+                edited.values.get("note"),
+                Some(&MenuSubmissionValue::Text("Evening shift".to_owned()))
+            );
+            assert_eq!(
+                edited.extension_values.get("shift.note"),
+                Some(&MenuSubmissionValue::Text("Evening shift".to_owned()))
+            );
+            let exposed = format!("{edited:?}");
+            assert!(
+                !exposed.contains("keep-me")
+                    && !exposed.contains("legacy_note")
+                    && !exposed.contains("legacy_source"),
+                "{exposed}"
+            );
+            let rows = stored_records(&pool, COMPANY).await;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].values.len(), 1);
+            assert_eq!(rows[0].values.get("note"), Some(&json!("Evening shift")));
+            let exposed = format!("{:?}", rows[0]);
+            assert!(
+                !exposed.contains("keep-me")
+                    && !exposed.contains("legacy_note")
+                    && !exposed.contains("legacy_source"),
+                "{exposed}"
+            );
+
+            let row = sqlx::query(row_sql)
+                .bind(COMPANY)
+                .bind(MENU)
+                .bind(submission_id)
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+            assert_eq!(
+                row.get::<Value, _>("preserved_json"),
+                json!({"legacy_note": "keep-me", "legacy_source": "migration"})
+            );
+            assert_eq!(
+                row.get::<Value, _>("values_json"),
+                json!({"note": "Evening shift"})
+            );
+
+            for statement in [
+                "UPDATE public.erpx_menu_form_submissions SET actor_id='other-actor' WHERE id=$1",
+                "UPDATE public.erpx_menu_form_submissions SET idempotency_key='other-key' WHERE id=$1",
+                "UPDATE public.erpx_menu_form_submissions SET branch_id='branch-1' WHERE id=$1",
+                "UPDATE public.erpx_menu_form_submissions SET department_id='dept-1' WHERE id=$1",
+                "UPDATE public.erpx_menu_form_submissions SET collection='other_collection' WHERE id=$1",
+                "UPDATE public.erpx_menu_form_submissions SET created_at=created_at+1 WHERE id=$1",
+                "UPDATE public.erpx_menu_form_submissions SET preserved_json='{\"note\":\"overlap\"}'::jsonb WHERE id=$1",
+                "UPDATE public.erpx_menu_form_submissions SET values_json='{\"note\":\"x\",\"legacy_note\":\"y\"}'::jsonb WHERE id=$1",
+                "UPDATE public.erpx_menu_form_submissions SET preserved_json='{\"legacy_note\":null}'::jsonb WHERE id=$1",
+            ] {
+                let error = sqlx::query(statement)
+                    .bind(submission_id)
+                    .execute(pool.raw())
+                    .await
+                    .unwrap_err();
+                assert_eq!(
+                    ws_db_code(&error).as_deref(),
+                    Some("23514"),
+                    "{statement}: {error}"
+                );
+            }
+
+            for statement in [
+                "INSERT INTO public.erpx_menu_form_submissions(company_id,menu_id,menu_version,idempotency_key,actor_id,collection,values_json,extension_values_json,preserved_json,created_at) \
+                 VALUES('company','menu-shift-record',1,'wc-preserved-overlap','editor-1','ext_shift_records',\
+                 '{\"note\":\"Insert\"}'::jsonb,'{\"shift.note\":\"Insert\"}'::jsonb,'{\"note\":\"overlap\"}'::jsonb,1700000000)",
+                "INSERT INTO public.erpx_menu_form_submissions(company_id,menu_id,menu_version,idempotency_key,actor_id,collection,values_json,extension_values_json,preserved_json,created_at) \
+                 VALUES('company','menu-shift-record',1,'wc-preserved-null','editor-1','ext_shift_records',\
+                 '{\"note\":\"Insert\"}'::jsonb,'{\"shift.note\":\"Insert\"}'::jsonb,'{\"legacy_extra\":null}'::jsonb,1700000000)",
+            ] {
+                let error = sqlx::query(statement)
+                    .execute(pool.raw())
+                    .await
+                    .unwrap_err();
+                assert_eq!(
+                    ws_db_code(&error).as_deref(),
+                    Some("23514"),
+                    "{statement}: {error}"
+                );
+            }
+
+            for statement in [
+                "UPDATE public.erpx_menu_form_submissions SET menu_version=999 WHERE id=$1",
+                "UPDATE public.erpx_menu_form_submissions SET menu_version=0 WHERE id=$1",
+            ] {
+                let error = sqlx::query(statement)
+                    .bind(submission_id)
+                    .execute(pool.raw())
+                    .await
+                    .unwrap_err();
+                assert_eq!(
+                    ws_db_code(&error).as_deref(),
+                    Some("23514"),
+                    "{statement}: {error}"
+                );
+            }
+
+            for key in ["id", "company_id", "menu_id", "collection", "version"] {
+                let preserved = format!("{{\"{key}\":\"poison\"}}");
+                let error = sqlx::query(
+                    "UPDATE public.erpx_menu_form_submissions SET preserved_json=$2::jsonb WHERE id=$1",
+                )
+                .bind(submission_id)
+                .bind(preserved)
+                .execute(pool.raw())
+                .await
+                .unwrap_err();
+                assert_eq!(
+                    ws_db_code(&error).as_deref(),
+                    Some("23514"),
+                    "{key}: {error}"
+                );
+            }
+
+            for key in ["Legacy-Note", "9lives", "", "legacy note"] {
+                let preserved = format!("{{\"{key}\":\"poison\"}}");
+                let error = sqlx::query(
+                    "UPDATE public.erpx_menu_form_submissions SET preserved_json=$2::jsonb WHERE id=$1",
+                )
+                .bind(submission_id)
+                .bind(preserved)
+                .execute(pool.raw())
+                .await
+                .unwrap_err();
+                assert_eq!(
+                    ws_db_code(&error).as_deref(),
+                    Some("23514"),
+                    "{key}: {error}"
+                );
+            }
+
+            let mut oversized = String::from("{");
+            for index in 0..=100 {
+                if index > 0 {
+                    oversized.push(',');
+                }
+                oversized.push_str(&format!("\"legacy_{index:03}\":\"v{index}\""));
+            }
+            oversized.push('}');
+            let error = sqlx::query(
+                "UPDATE public.erpx_menu_form_submissions SET preserved_json=$2::jsonb WHERE id=$1",
+            )
+            .bind(submission_id)
+            .bind(&oversized)
+            .execute(pool.raw())
+            .await
+            .unwrap_err();
+            assert_eq!(ws_db_code(&error).as_deref(), Some("23514"), "{error}");
+
+            let error = sqlx::query(
+                "INSERT INTO public.erpx_menu_form_submissions(company_id,menu_id,menu_version,idempotency_key,actor_id,collection,values_json,extension_values_json,preserved_json,created_at) \
+                 VALUES('company','menu-shift-record',1,'wc-preserved-oversized','editor-1','ext_shift_records',\
+                 '{\"note\":\"Insert\"}'::jsonb,'{\"shift.note\":\"Insert\"}'::jsonb,$1::jsonb,1700000000)",
+            )
+            .bind(&oversized)
+            .execute(pool.raw())
+            .await
+            .unwrap_err();
+            assert_eq!(ws_db_code(&error).as_deref(), Some("23514"), "{error}");
+
+            for statement in [
+                "INSERT INTO public.erpx_menu_form_submissions(company_id,menu_id,menu_version,idempotency_key,actor_id,collection,values_json,extension_values_json,preserved_json,created_at) \
+                 VALUES('company','menu-shift-record',1,'wc-preserved-reserved','editor-1','ext_shift_records',\
+                 '{\"note\":\"Insert\"}'::jsonb,'{\"shift.note\":\"Insert\"}'::jsonb,'{\"version\":9}'::jsonb,1700000000)",
+                "INSERT INTO public.erpx_menu_form_submissions(company_id,menu_id,menu_version,idempotency_key,actor_id,collection,values_json,extension_values_json,preserved_json,created_at) \
+                 VALUES('company','menu-shift-record',1,'wc-preserved-bad-identifier','editor-1','ext_shift_records',\
+                 '{\"note\":\"Insert\"}'::jsonb,'{\"shift.note\":\"Insert\"}'::jsonb,'{\"Legacy-Note\":\"x\"}'::jsonb,1700000000)",
+            ] {
+                let error = sqlx::query(statement)
+                    .execute(pool.raw())
+                    .await
+                    .unwrap_err();
+                assert_eq!(
+                    ws_db_code(&error).as_deref(),
+                    Some("23514"),
+                    "{statement}: {error}"
+                );
+            }
+
+            let mut boundary = String::from("{");
+            for index in 0..100 {
+                if index > 0 {
+                    boundary.push(',');
+                }
+                boundary.push_str(&format!("\"legacy_{index:03}\":\"v{index}\""));
+            }
+            boundary.push('}');
+            sqlx::query(
+                "UPDATE public.erpx_menu_form_submissions SET preserved_json=$2::jsonb WHERE id=$1",
+            )
+            .bind(submission_id)
+            .bind(&boundary)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let row = sqlx::query(
+                "SELECT preserved_json FROM public.erpx_menu_form_submissions WHERE id=$1",
+            )
+            .bind(submission_id)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(
+                row.get::<Value, _>("preserved_json")
+                    .as_object()
+                    .map(|object| object.len()),
+                Some(100)
+            );
+            sqlx::query(
+                "UPDATE public.erpx_menu_form_submissions \
+                 SET preserved_json='{\"legacy_note\":\"keep-me\",\"legacy_source\":\"migration\"}'::jsonb \
+                 WHERE id=$1",
+            )
+            .bind(submission_id)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+
+            let delete = sqlx::query(
+                "DELETE FROM public.erpx_menu_form_submissions \
+                 WHERE company_id=$1 AND menu_id=$2 AND id=$3",
+            )
+            .bind(COMPANY)
+            .bind(MENU)
+            .bind(submission_id)
+            .execute(pool.raw())
+            .await
+            .unwrap_err();
+            assert_eq!(ws_db_code(&delete).as_deref(), Some("23514"), "{delete}");
+
+            let count = sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM public.erpx_menu_form_submissions \
+                 WHERE company_id=$1 AND menu_id=$2",
+            )
+            .bind(COMPANY)
+            .bind(MENU)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(count, 1);
+            let row = sqlx::query(row_sql)
+                .bind(COMPANY)
+                .bind(MENU)
+                .bind(submission_id)
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+            assert_eq!(
+                row.get::<Value, _>("preserved_json"),
+                json!({"legacy_note": "keep-me", "legacy_source": "migration"})
+            );
+            assert_eq!(
+                row.get::<Value, _>("values_json"),
+                json!({"note": "Evening shift"})
+            );
+            assert_eq!(row.get::<String, _>("actor_id"), "editor-1");
+            assert_eq!(row.get::<String, _>("idempotency_key"), "record-level-001");
+            assert_eq!(row.get::<i64, _>("menu_version"), 1);
+
+            let gate = publish(
+                &pool,
+                input(
+                    draft("Shift notes", 2, false),
+                    MenuHumanDecision::PublishApproved,
+                    Some("editor-1".to_owned()),
+                    true,
+                    1,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+            assert_eq!(gate.assessment.published_version, 1);
+            assert_eq!(gate.assessment.draft_version, 2);
+            assert_eq!(published_for(&pool, COMPANY).await.unwrap().version, 2);
+            assert!(stored_records(&pool, COMPANY).await.is_empty());
+            let row = sqlx::query(row_sql)
+                .bind(COMPANY)
+                .bind(MENU)
+                .bind(submission_id)
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+            assert_eq!(row.get::<i64, _>("menu_version"), 2);
+            assert_eq!(
+                row.get::<Value, _>("preserved_json"),
+                json!({"legacy_note": "keep-me", "legacy_source": "migration"})
+            );
+            assert_eq!(
+                row.get::<Value, _>("values_json"),
+                json!({"note": "Evening shift"})
+            );
+            assert_eq!(row.get::<String, _>("actor_id"), "editor-1");
+            assert_eq!(row.get::<String, _>("idempotency_key"), "record-level-001");
+
+            let downgrade = sqlx::query(
+                "UPDATE public.erpx_menu_form_submissions SET menu_version=1 WHERE id=$1",
+            )
+            .bind(submission_id)
+            .execute(pool.raw())
+            .await
+            .unwrap_err();
+            assert_eq!(
+                ws_db_code(&downgrade).as_deref(),
+                Some("23514"),
+                "{downgrade}"
+            );
+        })
+    });
+}
+
+#[test]
+fn version_only_bump_without_pending_rejected_owner_migration_commits_both_rows() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+            ws_bootstrap_menu(&pool).await;
+
+            let submitted = submit_record(
+                &pool,
+                MenuSubmissionInput {
+                    menu_id: MENU.to_owned(),
+                    company_id: COMPANY.to_owned(),
+                    expected_version: 1,
+                    approved_extension_fields: approved_fields(),
+                    actor_roles: BTreeSet::new(),
+                    authorized_fields: ["note".to_owned()].into_iter().collect(),
+                    money_write: false,
+                    submission: json!({"note": "Morning shift"}),
+                },
+                "editor-1",
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                submitted.values.get("note"),
+                Some(&MenuSubmissionValue::Text("Morning shift".to_owned()))
+            );
+            let submission_id = stored_records(&pool, COMPANY).await[0].id;
+            let second_id = sqlx::query_scalar::<_, i64>(
+                "INSERT INTO public.erpx_menu_form_submissions(company_id,menu_id,menu_version,idempotency_key,actor_id,collection,values_json,extension_values_json,preserved_json,created_at) \
+                 VALUES('company','menu-shift-record',1,'wc-second-record-001','editor-1','ext_shift_records',\
+                 '{\"note\":\"Second shift\"}'::jsonb,'{\"shift.note\":\"Second shift\"}'::jsonb,'{}'::jsonb,1700000000) RETURNING id",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            let row_sql = "SELECT menu_version,values_json,actor_id,idempotency_key \
+                           FROM public.erpx_menu_form_submissions \
+                           WHERE company_id=$1 AND menu_id=$2 AND id=$3";
+            let published_version = published_for(&pool, COMPANY).await.unwrap().version;
+            assert_eq!(published_version, 1);
+            assert!(reread_pending(&pool).await.is_none());
+            let row = sqlx::query(row_sql)
+                .bind(COMPANY)
+                .bind(MENU)
+                .bind(submission_id)
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+            assert_eq!(row.get::<i64, _>("menu_version"), published_version);
+
+            let error = sqlx::query(
+                "UPDATE public.erpx_menu_form_submissions SET menu_version=$2 WHERE id=$1",
+            )
+            .bind(submission_id)
+            .bind(published_version + 1)
+            .execute(pool.raw())
+            .await
+            .unwrap_err();
+            assert_eq!(ws_db_code(&error).as_deref(), Some("23514"), "{error}");
+            let row = sqlx::query(row_sql)
+                .bind(COMPANY)
+                .bind(MENU)
+                .bind(submission_id)
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+            assert_eq!(row.get::<i64, _>("menu_version"), published_version);
+            assert_eq!(
+                row.get::<Value, _>("values_json"),
+                json!({"note": "Morning shift"})
+            );
+            assert_eq!(row.get::<String, _>("actor_id"), "editor-1");
+            assert_eq!(row.get::<String, _>("idempotency_key"), "record-level-001");
+            assert_eq!(
+                published_for(&pool, COMPANY).await.unwrap().version,
+                published_version
+            );
+            assert!(reread_pending(&pool).await.is_none());
+
+            let gate = publish(
+                &pool,
+                input(
+                    draft("Shift notes", 2, false),
+                    MenuHumanDecision::PublishApproved,
+                    Some("editor-1".to_owned()),
+                    true,
+                    1,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(gate.outcome, MenuPublishOutcome::Allowed);
+            assert_eq!(gate.assessment.published_version, 1);
+            assert_eq!(gate.assessment.draft_version, 2);
+            assert_eq!(published_for(&pool, COMPANY).await.unwrap().version, 2);
+            assert!(reread_pending(&pool).await.is_none());
+            for (id, note) in [(submission_id, "Morning shift"), (second_id, "Second shift")] {
+                let row = sqlx::query(row_sql)
+                    .bind(COMPANY)
+                    .bind(MENU)
+                    .bind(id)
+                    .fetch_one(pool.raw())
+                    .await
+                    .unwrap();
+                assert_eq!(row.get::<i64, _>("menu_version"), 2);
+                assert_eq!(row.get::<Value, _>("values_json"), json!({"note": note}));
+            }
         })
     });
 }

@@ -350,15 +350,36 @@ async fn session_only_router_keeps_anonymous_null_and_closed_host_proxy_method_c
 async fn assembly_refuses_wrong_tracks_missing_changed_extra_receipts_and_stale_registry_without_auto_repair()
  {
     account::with_system(|system|async move{
-  let original=document(&system).await;let mut swapped=original.clone();swapped["control"]=original["holdings"][0]["database"].clone();swapped["holdings"][0]["database"]=original["control"].clone();
-  let config=DevelopmentApiConfiguration::parse(&swapped.to_string()).unwrap();assert!(matches!(assemble_development_api(config,system.scenario.clock.clone(),Arc::new(SystemAuthenticationSecrets)).await,Err("PRIVATE_API_SCHEMA_MISMATCH")));
-  let (name,checksum):(String,String)=sqlx::query_as("SELECT name,checksum FROM erpx_migration_receipts() ORDER BY name LIMIT 1").fetch_one(system.control.raw()).await.unwrap();
-  // These metadata mutations touch only the exact leased disposable fixture.
-  // They are restored explicitly by the test, never by bootstrap.
+  async fn admin_connection(pool:&erpx_platform_runtime_server::public::postgres::DatabasePool,slot:&str)->sqlx::postgres::PgConnection{
+   use sqlx::{Connection,postgres::PgConnectOptions};
+   use std::str::FromStr;
+   let leased=fixture::scoped(pool,slot).await;
+   sqlx::postgres::PgConnection::connect_with(&PgConnectOptions::from_str(leased["url"].as_str().unwrap()).unwrap()).await.unwrap()
+  }
+  async fn replace_receipts(connection:&mut sqlx::postgres::PgConnection,receipts:&[(String,String)]){
+   use sqlx::Connection;
+   let mut tx=connection.begin().await.unwrap();
+   sqlx::query("DELETE FROM erpx_migrations").execute(&mut *tx).await.unwrap();
+   for (name,checksum) in receipts{sqlx::query("INSERT INTO erpx_migrations(name,checksum)VALUES($1,$2)").bind(name).bind(checksum).execute(&mut *tx).await.unwrap();}
+   tx.commit().await.unwrap();
+  }
+  let mut original=document(&system).await;original["financeJournalReads"]=serde_json::json!([{"holdingId":"h001","companyId":"company"}]);
+  let mut swapped=original.clone();swapped["control"]=original["holdings"][0]["database"].clone();swapped["holdings"][0]["database"]=original["control"].clone();
+  let config=DevelopmentApiConfiguration::parse(&swapped.to_string()).unwrap();assert!(matches!(assemble_development_api(config,system.scenario.clock.clone(),Arc::new(SystemAuthenticationSecrets)).await,Err("PRIVATE_API_DATABASE_UNAVAILABLE")));
+  let mut control_admin=admin_connection(&system.control,"control_db").await;
+  let mut holding_admin=admin_connection(&system.holdings[0],"h001_db").await;
+  let control_receipts:Vec<(String,String)>=sqlx::query_as("SELECT name,checksum FROM erpx_migrations ORDER BY name").fetch_all(&mut control_admin).await.unwrap();
+  let holding_receipts:Vec<(String,String)>=sqlx::query_as("SELECT name,checksum FROM erpx_migrations ORDER BY name").fetch_all(&mut holding_admin).await.unwrap();
+  replace_receipts(&mut control_admin,&holding_receipts).await;
+  replace_receipts(&mut holding_admin,&control_receipts).await;
+  let config=DevelopmentApiConfiguration::parse(&original.to_string()).unwrap();assert!(matches!(assemble_development_api(config,system.scenario.clock.clone(),Arc::new(SystemAuthenticationSecrets)).await,Err("PRIVATE_API_SCHEMA_MISMATCH")));
+  replace_receipts(&mut control_admin,&control_receipts).await;
+  replace_receipts(&mut holding_admin,&holding_receipts).await;
+  let (name,checksum):(String,String)=sqlx::query_as("SELECT name,checksum FROM erpx_migration_receipts() ORDER BY name LIMIT 1").fetch_one(&mut control_admin).await.unwrap();
   for mode in ["missing","checksum","extra"]{
-   match mode{"missing"=>{sqlx::query("DELETE FROM erpx_migrations WHERE name=$1").bind(&name).execute(system.control.raw()).await.unwrap();},"checksum"=>{sqlx::query("UPDATE erpx_migrations SET checksum=repeat('a',64)WHERE name=$1").bind(&name).execute(system.control.raw()).await.unwrap();},_=>{sqlx::query("INSERT INTO erpx_migrations(name,checksum)VALUES('unknown-test.sql',repeat('b',64))").execute(system.control.raw()).await.unwrap();}}
+   match mode{"missing"=>{sqlx::query("DELETE FROM erpx_migrations WHERE name=$1").bind(&name).execute(&mut control_admin).await.unwrap();},"checksum"=>{sqlx::query("UPDATE erpx_migrations SET checksum=repeat('a',64)WHERE name=$1").bind(&name).execute(&mut control_admin).await.unwrap();},_=>{sqlx::query("INSERT INTO erpx_migrations(name,checksum)VALUES('unknown-test.sql',repeat('b',64))").execute(&mut control_admin).await.unwrap();}}
    let config=DevelopmentApiConfiguration::parse(&original.to_string()).unwrap();assert!(matches!(assemble_development_api(config,system.scenario.clock.clone(),Arc::new(SystemAuthenticationSecrets)).await,Err("PRIVATE_API_SCHEMA_MISMATCH")),"{mode}");
-   match mode{"missing"=>{assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*)FROM erpx_migrations WHERE name=$1").bind(&name).fetch_one(system.control.raw()).await.unwrap(),0);sqlx::query("INSERT INTO erpx_migrations(name,checksum)VALUES($1,$2)").bind(&name).bind(&checksum).execute(system.control.raw()).await.unwrap();},"checksum"=>{assert_eq!(sqlx::query_scalar::<_,String>("SELECT checksum FROM erpx_migrations WHERE name=$1").bind(&name).fetch_one(system.control.raw()).await.unwrap(),"a".repeat(64));sqlx::query("UPDATE erpx_migrations SET checksum=$1 WHERE name=$2").bind(&checksum).bind(&name).execute(system.control.raw()).await.unwrap();},_=>{assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*)FROM erpx_migrations WHERE name='unknown-test.sql'").fetch_one(system.control.raw()).await.unwrap(),1);sqlx::query("DELETE FROM erpx_migrations WHERE name='unknown-test.sql'").execute(system.control.raw()).await.unwrap();}}
+   match mode{"missing"=>{assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*)FROM erpx_migrations WHERE name=$1").bind(&name).fetch_one(&mut control_admin).await.unwrap(),0);sqlx::query("INSERT INTO erpx_migrations(name,checksum)VALUES($1,$2)").bind(&name).bind(&checksum).execute(&mut control_admin).await.unwrap();},"checksum"=>{assert_eq!(sqlx::query_scalar::<_,String>("SELECT checksum FROM erpx_migrations WHERE name=$1").bind(&name).fetch_one(&mut control_admin).await.unwrap(),"a".repeat(64));sqlx::query("UPDATE erpx_migrations SET checksum=$1 WHERE name=$2").bind(&checksum).bind(&name).execute(&mut control_admin).await.unwrap();},_=>{assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*)FROM erpx_migrations WHERE name='unknown-test.sql'").fetch_one(&mut control_admin).await.unwrap(),1);sqlx::query("DELETE FROM erpx_migrations WHERE name='unknown-test.sql'").execute(&mut control_admin).await.unwrap();}}
   }
   sqlx::query("UPDATE holding_bindings SET write_binding='MOVED_H001_DB'WHERE holding_id='h001'").execute(system.control.raw()).await.unwrap();let config=DevelopmentApiConfiguration::parse(&original.to_string()).unwrap();assert!(matches!(assemble_development_api(config,system.scenario.clock.clone(),Arc::new(SystemAuthenticationSecrets)).await,Err("PRIVATE_API_BINDINGS_MISMATCH")));
  }).await;
@@ -9216,4 +9237,308 @@ async fn native_social_draft_commands_require_new_work_and_preserve_native_histo
         let (status, _) = call(legacy_path, "legacy-hidden-retry", json!({"version":1})).await;
         assert!(matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND));
     }).await;
+}
+#[tokio::test]
+async fn workspace_query_route_fails_closed_unconfigured_and_without_workspace_grants() {
+    account::with_system(|system| async move {
+        let central = account::login(&system, "a@example.test", None).await;
+        let issued = account::child(&system, &central, account::ACME).await;
+        let tenant = &system.holdings[0];
+        sqlx::query("INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,created_by,created_at,updated_at)VALUES('workspace-query-tenant','fixture-a','company','WorkspaceQueryTenantMarker','TH','active','fixture',0,0)")
+            .execute(tenant.raw())
+            .await
+            .unwrap();
+        let seeded: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM hr_people WHERE id='workspace-query-tenant' AND company_id='company'",
+        )
+        .fetch_one(tenant.raw())
+        .await
+        .unwrap();
+        assert_eq!(seeded, 1);
+        let query = |cookie: Option<String>| {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri("/api/v1/holdings/acme/workspace/query")
+                .header("host", "acme.example.test")
+                .header("origin", "https://acme.example.test")
+                .header("content-type", "application/json");
+            if let Some(cookie) = cookie {
+                request = request.header("cookie", cookie);
+            }
+            request
+                .body(Body::from(
+                    serde_json::json!({"target":{"app":"ops","module":"people","recordType":"person"},"fields":["id","legalName"],"limit":10})
+                        .to_string(),
+                ))
+                .unwrap()
+        };
+        let holding_cookie = format!("__Host-erpx-product={}", issued.token.expose());
+        let mut doc = document(&system).await;
+        doc["financeJournalReads"] = serde_json::json!([{"holdingId":"h001","companyId":"company"}]);
+        let assemble = |doc: &serde_json::Value| {
+            let config = DevelopmentApiConfiguration::parse(&doc.to_string()).unwrap();
+            let clock = system.scenario.clock.clone();
+            async move {
+                assemble_development_api(config, clock, Arc::new(SystemAuthenticationSecrets))
+                    .await
+                    .unwrap()
+            }
+        };
+        let runtime = assemble(&doc).await;
+        assert_eq!(
+            runtime
+                .router()
+                .oneshot(query(Some(holding_cookie.clone())))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        runtime.close().await;
+        doc["supplementaryMenuExtensionFields"] = serde_json::json!([{"holdingId":"h001","companyId":"company","extensionFields":["shift.note"]}]);
+        doc["workspaceQueryBindings"] = serde_json::json!([{"holdingId":"h001","companyId":"company","workspaceId":"workspace-query-test","bindings":[{"app":"ops","module":"people","recordType":"person","menuId":"people-directory"}]}]);
+        let runtime = assemble(&doc).await;
+        assert_eq!(
+            runtime
+                .router()
+                .oneshot(query(Some(holding_cookie.clone())))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        runtime.close().await;
+        doc["supplementaryMenuExtensionFields"] = serde_json::json!([{"holdingId":"h001","companyId":"company","extensionFields":["shift.note"]}]);
+        let runtime = assemble(&doc).await;
+        let denied = runtime
+            .router()
+            .oneshot(query(Some(holding_cookie.clone())))
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        let denied_body = to_bytes(denied.into_body(), 32768).await.unwrap();
+        let denied_text = String::from_utf8_lossy(&denied_body);
+        assert!(
+            !denied_text.contains("WorkspaceQueryTenantMarker"),
+            "{denied_text}"
+        );
+        assert!(!denied_text.contains("workspace-query-tenant"), "{denied_text}");
+        let denied_json: serde_json::Value = serde_json::from_slice(&denied_body).unwrap();
+        assert!(denied_json.get("rows").is_none());
+        assert!(denied_json.get("cells").is_none());
+        let anonymous = runtime
+            .router()
+            .oneshot(query(None))
+            .await
+            .unwrap()
+            .status();
+        assert_ne!(anonymous, StatusCode::OK);
+        assert_ne!(anonymous, StatusCode::NOT_FOUND);
+        runtime.close().await;
+    })
+    .await;
+}
+#[tokio::test]
+async fn workspace_submission_route_fails_closed_unconfigured_forged_and_without_rights() {
+    finance_facts::account::with_system(|system| async move {
+        use erpx_agent_server::public::workspace_revision::WorkspaceDocument;
+        async fn submission_count(
+            tenant: &erpx_platform_runtime_server::public::postgres::DatabasePool,
+        ) -> i64 {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM erpx_menu_form_submissions")
+                .fetch_one(tenant.raw())
+                .await
+                .unwrap()
+        }
+        let prepared = finance_facts::setup(system).await;
+        let system = &prepared.system;
+        let tenant = &system.holdings[0];
+        assert_eq!(submission_count(tenant).await, 0);
+        let path = "/api/v1/holdings/acme/workspaces/workspace-submission-test/forms/form-shift/submissions";
+        let submit = |company: &str, assignment: &str, key: &str, cookie: Option<String>| {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("host", "acme.example.test")
+                .header("origin", "https://acme.example.test")
+                .header("content-type", "application/json")
+                .header("x-erpx-context-company", company)
+                .header("x-erpx-context-assignment", assignment)
+                .header("x-erpx-context-revision", "7")
+                .header("x-erpx-context-assignment-version", "3")
+                .header("idempotency-key", key);
+            if let Some(cookie) = cookie {
+                request = request.header("cookie", cookie);
+            }
+            request
+                .body(Body::from(
+                    serde_json::json!({"expectedMenuVersion":1,"expectedDocumentVersion":1,"values":{"note":"negative-proof"}})
+                        .to_string(),
+                ))
+                .unwrap()
+        };
+        let holding_cookie = format!("__Host-erpx-product={}", prepared.maker_token.expose());
+        let mut doc = fixture::document(&system.control, &system.holdings).await;
+        doc["financeJournalReads"] = serde_json::json!([{"holdingId":"h001","companyId":"company"}]);
+        let assemble = |doc: &serde_json::Value| {
+            let config = DevelopmentApiConfiguration::parse(&doc.to_string()).unwrap();
+            let clock = system.scenario.clock.clone();
+            async move {
+                assemble_development_api(config, clock, Arc::new(SystemAuthenticationSecrets))
+                    .await
+                    .unwrap()
+            }
+        };
+        let runtime = assemble(&doc).await;
+        assert_eq!(
+            runtime
+                .router()
+                .oneshot(submit(
+                    "company",
+                    "finance-fixture-a",
+                    "ws-submission-unregistered-01",
+                    Some(holding_cookie.clone()),
+                ))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(submission_count(tenant).await, 0);
+        runtime.close().await;
+        doc["supplementaryMenuExtensionFields"] = serde_json::json!([{"holdingId":"h001","companyId":"company","extensionFields":["shift.note"]}]);
+        doc["workspaceSubmissionTargets"] = serde_json::json!([{"holdingId":"h001","companyId":"company"}]);
+        let runtime = assemble(&doc).await;
+        assert_eq!(
+            runtime
+                .router()
+                .oneshot(submit(
+                    "forged-company",
+                    "finance-fixture-a",
+                    "ws-submission-forged-company-01",
+                    Some(holding_cookie.clone()),
+                ))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        let forged_actor = runtime
+            .router()
+            .oneshot(submit(
+                "company",
+                "finance-fixture-b",
+                "ws-submission-forged-actor-01",
+                Some(holding_cookie.clone()),
+            ))
+            .await
+            .unwrap()
+            .status();
+        assert!(
+            matches!(forged_actor, StatusCode::FORBIDDEN | StatusCode::CONFLICT),
+            "{forged_actor}"
+        );
+        assert_eq!(
+            runtime
+                .router()
+                .oneshot(submit(
+                    "company",
+                    "finance-fixture-a",
+                    "ws-submission-missing-rights-01",
+                    Some(holding_cookie.clone()),
+                ))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        sqlx::raw_sql("INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','custom_finance_review',2,'[\"finance.read\",\"finance.write\",\"finance.approve\",\"module.finance.read\",\"workspace.submission.write\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0);UPDATE iam_roles SET published_revision=2 WHERE company_id='*' AND id='custom_finance_review'")
+            .execute(tenant.raw()).await.unwrap();
+        sqlx::query("INSERT INTO iam_members(company_id,user_id,principal_id,person_id,status,login_policy,version)VALUES('company','fixture-a','local:fixture-a',NULL,'active','local',1)")
+            .execute(tenant.raw()).await.unwrap();
+        let menu_definition = serde_json::json!({"id":"menu-shift-note","companyId":"company","title":"Shift note","version":1,"state":"published","storage":{"collection":"ext_shift_notes"},"fields":[{"name":"note","label":"Note","kind":"text","required":false,"extensionField":"shift.note"}]});
+        sqlx::query("INSERT INTO supplementary_menu_published(company_id,menu_id,version,state,definition_json,created_at,updated_at)VALUES('company','menu-shift-note',1,'published',$1::jsonb,1700000000,1700000000)")
+            .bind(menu_definition.to_string()).execute(tenant.raw()).await.unwrap();
+        let document_json = serde_json::json!({"id":"workspace-submission-test","companyId":"company","title":"Shift workspace","version":1,"state":"published","menuId":"menu-shift-note","pages":[{"id":"page-main","title":"Main","route":"ext/shift-record","children":[{"id":"node-main","component":"section","children":[{"id":"form-shift","component":"menu_form","children":[{"id":"node-note","component":"menu_field_value","field":"note","label":"Note","props":{"show_empty":false}}]}]}]}]});
+        let content_hash = WorkspaceDocument::parse(&document_json).unwrap().content_hash();
+        sqlx::query("INSERT INTO workspace_document_revisions(company_id,workspace_id,menu_id,version,state,content_hash,document_json,created_by,created_at)VALUES('company','workspace-submission-test','menu-shift-note',1,'published',$1,$2::jsonb,'fixture-a',1700000000)")
+            .bind(&content_hash).bind(document_json.to_string()).execute(tenant.raw()).await.unwrap();
+        sqlx::query("INSERT INTO workspace_document_active(company_id,workspace_id,menu_id,version,pointer_version,created_at,updated_at)VALUES('company','workspace-submission-test','menu-shift-note',1,1,1700000000,1700000000)")
+            .execute(tenant.raw()).await.unwrap();
+        let mut forged_user_request = submit(
+            "company",
+            "finance-fixture-a",
+            "ws-submission-forged-user-receipt-01",
+            Some(holding_cookie.clone()),
+        );
+        forged_user_request
+            .headers_mut()
+            .insert("x-erpx-context-user", "fixture-b".parse().unwrap());
+        let forged_user = runtime.router().oneshot(forged_user_request).await.unwrap();
+        assert_eq!(forged_user.status(), StatusCode::FORBIDDEN);
+        let forged_user_body = to_bytes(forged_user.into_body(), 32768).await.unwrap();
+        let forged_user_json: serde_json::Value =
+            serde_json::from_slice(&forged_user_body).unwrap();
+        assert_eq!(
+            forged_user_json["error"]["code"],
+            "WORKSPACE_SUBMISSION_ACTOR_FORBIDDEN"
+        );
+        let mut unsupported_request = submit(
+            "company",
+            "finance-fixture-a",
+            "ws-submission-unsupported-version-01",
+            Some(holding_cookie.clone()),
+        );
+        unsupported_request
+            .headers_mut()
+            .insert("x-erpx-receipt-version", "3".parse().unwrap());
+        let unsupported = runtime.router().oneshot(unsupported_request).await.unwrap();
+        assert_eq!(unsupported.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let unsupported_body = to_bytes(unsupported.into_body(), 32768).await.unwrap();
+        let unsupported_json: serde_json::Value =
+            serde_json::from_slice(&unsupported_body).unwrap();
+        assert_eq!(
+            unsupported_json["error"]["code"],
+            "WORKSPACE_SUBMISSION_HTTP_INVALID"
+        );
+        assert_eq!(submission_count(tenant).await, 0);
+        assert_eq!(
+            runtime
+                .router()
+                .oneshot(submit(
+                    "company",
+                    "finance-fixture-a",
+                    "ws-submission-anonymous-01",
+                    None,
+                ))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(submission_count(tenant).await, 0);
+        let authorized = runtime
+            .router()
+            .oneshot(submit(
+                "company",
+                "finance-fixture-a",
+                "ws-submission-authorized-01",
+                Some(holding_cookie.clone()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(authorized.status(), StatusCode::CREATED);
+        let authorized_body = to_bytes(authorized.into_body(), 32768).await.unwrap();
+        let authorized_json: serde_json::Value =
+            serde_json::from_slice(&authorized_body).unwrap();
+        assert_eq!(
+            authorized_json["data"]["workspaceId"],
+            "workspace-submission-test"
+        );
+        assert_eq!(authorized_json["data"]["formId"], "form-shift");
+        assert_eq!(authorized_json["data"]["companyId"], "company");
+        assert_eq!(submission_count(tenant).await, 1);
+        runtime.close().await;
+    })
+    .await;
 }

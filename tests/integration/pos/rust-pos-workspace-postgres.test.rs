@@ -12,8 +12,9 @@ use erpx_platform_shared_server::public::{
     BusinessError, CompanyId, FailureKind, RecordId, TimestampMillis,
 };
 use erpx_pos_server::public::read::{
-    PgPosWorkspaceRead, PosReadActor, PosWorkspace, PosWorkspaceEntitlements, PosWorkspaceQuery,
-    PosWorkspaceRepository, PosWorkspaceTab, pos_workspace,
+    PgPosWorkspaceRead, PosReadActor, PosRegisterHotelFact, PosWorkspace,
+    PosWorkspaceEntitlements, PosWorkspaceQuery, PosWorkspaceRepository, PosWorkspaceTab,
+    pos_workspace,
 };
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row, postgres::PgConnectOptions};
 use std::{
@@ -797,6 +798,89 @@ fn backoffice_reports_allocate_costs_returns_and_exclude_real_room_charge_keys()
                 .await
                 .unwrap();
             assert!(excluded.reports.is_empty());
+            tx.rollback().await.unwrap();
+        })
+    });
+}
+
+#[test]
+fn split_workspace_read_without_pms_tables_uses_no_legacy_sql() {
+    with_database(|pool| {
+        Box::pin(async move {
+            setup(&pool).await;
+            sqlx::raw_sql("INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,version,created_by,updated_at) VALUES('prop-1','company','branch','Split Hotel','2027-01-15','open','{}',1,'cashier',1700000000000); UPDATE pos_registers SET property_id='prop-1' WHERE id='register';").execute(pool.raw()).await.unwrap();
+            sqlx::raw_sql("DO $drop$ DECLARE names text[]; t text; BEGIN SELECT array_agg(tablename) INTO names FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'pms_%'; FOREACH t IN ARRAY names LOOP EXECUTE format('DROP TABLE IF EXISTS %I CASCADE',t); END LOOP; END $drop$;").execute(pool.raw()).await.unwrap();
+            let absent: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'pms_%'").fetch_one(pool.raw()).await.unwrap();
+            assert_eq!(absent, 0);
+            let properties: Option<String> = sqlx::query_scalar("SELECT to_regclass('pms_properties')::text").fetch_one(pool.raw()).await.unwrap();
+            assert_eq!(properties, None);
+            let workspace = read(&pool, actor("company", Some("branch")), PosWorkspaceQuery::default()).await.unwrap();
+            assert_eq!(workspace.registers.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), vec!["register"]);
+            assert_eq!(workspace.registers[0].warehouse_name, "Warehouse");
+            let settings = workspace.settings.as_ref().unwrap();
+            assert_eq!(settings.currency, "THB");
+            assert_eq!(settings.cashier_discount_bps, 500);
+            assert_eq!(settings.version, 3);
+            assert_eq!(workspace.shifts.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), vec!["shift-1", "shift-closed"]);
+            assert_eq!(workspace.shifts[0].cash_expected_minor, 237_000);
+            assert_eq!(workspace.sales.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), vec!["sale-open", "sale-completed"]);
+            assert_eq!(workspace.day.state, "prepared");
+            assert_eq!(workspace.day.close.as_ref().map(|close| close.id.as_str()), Some("day"));
+            let foreign = read(&pool, actor("foreign", Some("foreign-branch")), PosWorkspaceQuery::default()).await.unwrap();
+            assert_eq!(foreign.registers.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), vec!["register-f"]);
+            assert_eq!(foreign.sales.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), vec!["sale-f"]);
+            assert_eq!(foreign.settings.as_ref().unwrap().currency, "USD");
+            let current = actor("company", Some("branch"));
+            let query = PosWorkspaceQuery::default();
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            sqlx::raw_sql("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *tx).await.unwrap();
+            let source = PgPosWorkspaceRead::new(&mut tx).front_owned_with_register_hotels(&current, &query, false, false, NOW, &[]).await.unwrap();
+            assert_eq!(source.register_hotels.len(), 1);
+            assert_eq!(source.register_hotels[0]["register_id"], "register");
+            assert!(source.register_hotels[0]["hotel_name"].is_null());
+            assert!(source.register_hotels[0]["hotel_state"].is_null());
+            assert!(source.register_hotels[0]["business_date"].is_null());
+            assert_eq!(source.register_hotels[0]["finance_approved"], false);
+            assert!(source.catalog.is_empty());
+            assert_eq!(source.sales.iter().map(|row| row["id"].as_str().unwrap()).collect::<Vec<_>>(), vec!["sale-open"]);
+            let matched = PgPosWorkspaceRead::new(&mut tx)
+                .front_owned_with_register_hotels(
+                    &current,
+                    &query,
+                    false,
+                    false,
+                    NOW,
+                    &[PosRegisterHotelFact {
+                        property_id: "prop-1".into(),
+                        company_id: "company".into(),
+                        branch_id: Some("branch".into()),
+                        hotel_name: Some("Split Hotel".into()),
+                        hotel_state: Some("open".into()),
+                        business_date: Some("2027-01-15".into()),
+                        finance_approved: true,
+                    }],
+                )
+                .await
+                .unwrap();
+            assert_eq!(matched.register_hotels.len(), 1);
+            assert_eq!(matched.register_hotels[0]["register_id"], "register");
+            assert_eq!(matched.register_hotels[0]["hotel_name"], "Split Hotel");
+            assert_eq!(matched.register_hotels[0]["hotel_state"], "open");
+            assert_eq!(matched.register_hotels[0]["business_date"], "2027-01-15");
+            assert_eq!(matched.register_hotels[0]["finance_approved"], true);
+            assert!(matched.catalog.is_empty());
+            assert_eq!(matched.sales.iter().map(|row| row["id"].as_str().unwrap()).collect::<Vec<_>>(), vec!["sale-open"]);
+            tx.rollback().await.unwrap();
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            sqlx::raw_sql("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *tx).await.unwrap();
+            let legacy = PgPosWorkspaceRead::new(&mut tx).front_owned(&current, &query, false, false, NOW).await;
+            match legacy {
+                Err(PgTransactionError::Persistence(error)) => assert_eq!(error.sql_state(), Some("42P01")),
+                Err(other) => panic!("expected the legacy PMS absence failure, got {other:?}"),
+                Ok(_) => panic!("legacy front read unexpectedly succeeded without pms_properties"),
+            }
             tx.rollback().await.unwrap();
         })
     });

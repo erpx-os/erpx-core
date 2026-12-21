@@ -30,6 +30,109 @@ fn lease_for(token: &str, slot: Option<&str>) -> String {
     }
 }
 
+struct CleanErr {
+    id: String,
+    code: Option<String>,
+    stage: &'static str,
+}
+
+impl CleanErr {
+    fn new(name: &str, code: Option<String>, stage: &'static str) -> Self {
+        Self {
+            id: db_id(name),
+            code,
+            stage,
+        }
+    }
+
+    fn diagnostic(&self) -> String {
+        format!(
+            "test database cleanup failed id={} sqlstate={} stage={}",
+            self.id,
+            self.code.as_deref().unwrap_or("none"),
+            self.stage
+        )
+    }
+}
+
+fn db_id(name: &str) -> String {
+    name.strip_prefix("erpx_dev_rust_")
+        .filter(|id| {
+            !id.is_empty()
+                && id.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+        .map(str::to_owned)
+        .unwrap_or_else(|| "invalid".to_owned())
+}
+
+fn code_of(error: &sqlx::Error) -> Option<String> {
+    error
+        .as_database_error()
+        .and_then(|e| e.code())
+        .as_deref()
+        .map(str::to_owned)
+}
+
+async fn clean_owned(admin: &mut PgConnection, name: &str, lease: &str) -> Result<(), CleanErr> {
+    let ownership = match sqlx::query("SELECT pg_get_userbyid(datdba)::text owner,shobj_description(oid,'pg_database') lease FROM pg_database WHERE datname=$1").bind(name.to_owned()).fetch_one(&mut *admin).await {
+        Ok(row) => row,
+        Err(error) => return Err(CleanErr::new(name, code_of(&error), "ownership")),
+    };
+    let owner = ownership.get::<Option<String>, _>("owner");
+    let found = ownership.get::<Option<String>, _>("lease");
+    if !name.starts_with("erpx_dev_rust_")
+        || owner.as_deref() != Some("erpx_test_admin")
+        || found.as_deref() != Some(lease)
+    {
+        return Err(CleanErr::new(name, None, "validation"));
+    }
+    let mut attempt = 0;
+    loop {
+        match sqlx::raw_sql(AssertSqlSafe(format!("DROP DATABASE \"{name}\"")))
+            .execute(&mut *admin)
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(error)
+                if error.as_database_error().and_then(|e| e.code()).as_deref()
+                    == Some("55006")
+                    && attempt < 29 =>
+            {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(error) => return Err(CleanErr::new(name, code_of(&error), "drop")),
+        }
+    }
+}
+
+fn finish_test(result: Result<(), tokio::task::JoinError>, failures: Vec<CleanErr>) {
+    if failures.is_empty() {
+        match result {
+            Ok(()) => {}
+            Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+            Err(_) => panic!("native database test was cancelled"),
+        }
+        return;
+    }
+    let diagnostic = failures
+        .iter()
+        .map(|failure| failure.diagnostic())
+        .collect::<Vec<_>>()
+        .join("; ");
+    match result {
+        Ok(()) => panic!("{diagnostic}"),
+        Err(error) => {
+            eprintln!("{diagnostic}");
+            if error.is_panic() {
+                std::panic::resume_unwind(error.into_panic());
+            }
+            panic!("native database test was cancelled");
+        }
+    }
+}
+
 pub async fn with_database<F, Fut>(max_connections: u32, test: F)
 where
     F: FnOnce(DatabasePool) -> Fut + Send + 'static,
@@ -93,40 +196,11 @@ where
     let test_pool = setup.clone();
     let result = tokio::spawn(async move { test(test_pool).await }).await;
     setup.close().await;
-    let ownership=sqlx::query("SELECT pg_get_userbyid(datdba)::text owner,shobj_description(oid,'pg_database') lease FROM pg_database WHERE datname=$1").bind(&name).fetch_one(&mut admin).await.unwrap();
-    assert!(name.starts_with("erpx_dev_rust_"));
-    assert_eq!(ownership.get::<String, _>("owner"), "erpx_test_admin");
-    assert_eq!(
-        ownership.get::<String, _>("lease"),
-        lease,
-        "refusing to drop a database without our exact lease"
-    );
-    // A short-lived autovacuum backend may still be finishing in our database.
-    // Never terminate a backend with elevated credentials; wait and drop normally.
-    for attempt in 0..30 {
-        match sqlx::raw_sql(AssertSqlSafe(format!("DROP DATABASE \"{name}\"")))
-            .execute(&mut admin)
-            .await
-        {
-            Ok(_) => break,
-            Err(error)
-                if error.as_database_error().and_then(|e| e.code()).as_deref() == Some("55006")
-                    && attempt < 29 =>
-            {
-                tokio::time::sleep(Duration::from_millis(100)).await
-            }
-            Err(error) => panic!(
-                "owned test database cleanup failed (SQLSTATE {:?})",
-                error.as_database_error().and_then(|e| e.code())
-            ),
-        }
+    let mut failures = Vec::new();
+    if let Err(error) = clean_owned(&mut admin, &name, &lease).await {
+        failures.push(error);
     }
-    if let Err(error) = result {
-        if error.is_panic() {
-            std::panic::resume_unwind(error.into_panic());
-        }
-        panic!("native database test was cancelled");
-    }
+    finish_test(result, failures);
 }
 
 pub struct Restorer {
@@ -276,33 +350,8 @@ async fn create_owned(
     Owned { name, lease, pool }
 }
 
-async fn drop_owned(admin: &mut PgConnection, owned: &Owned) {
-    let ownership=sqlx::query("SELECT pg_get_userbyid(datdba)::text owner,shobj_description(oid,'pg_database') lease FROM pg_database WHERE datname=$1").bind(&owned.name).fetch_one(&mut *admin).await.unwrap();
-    assert!(owned.name.starts_with("erpx_dev_rust_"));
-    assert_eq!(ownership.get::<String, _>("owner"), "erpx_test_admin");
-    assert_eq!(
-        ownership.get::<String, _>("lease"),
-        owned.lease,
-        "refusing to drop a database without our exact lease"
-    );
-    for attempt in 0..30 {
-        match sqlx::raw_sql(AssertSqlSafe(format!("DROP DATABASE \"{}\"", owned.name)))
-            .execute(&mut *admin)
-            .await
-        {
-            Ok(_) => break,
-            Err(error)
-                if error.as_database_error().and_then(|e| e.code()).as_deref() == Some("55006")
-                    && attempt < 29 =>
-            {
-                tokio::time::sleep(Duration::from_millis(100)).await
-            }
-            Err(error) => panic!(
-                "owned test database cleanup failed (SQLSTATE {:?})",
-                error.as_database_error().and_then(|e| e.code())
-            ),
-        }
-    }
+async fn drop_owned(admin: &mut PgConnection, owned: &Owned) -> Result<(), CleanErr> {
+    clean_owned(admin, &owned.name, &owned.lease).await
 }
 
 fn pct_decode(value: &str) -> String {
@@ -382,12 +431,39 @@ where
     let result = tokio::spawn(async move { test(test_pool, restore_pool, restorer).await }).await;
     source.pool.close().await;
     target.pool.close().await;
-    drop_owned(&mut admin, &source).await;
-    drop_owned(&mut admin, &target).await;
-    if let Err(error) = result {
-        if error.is_panic() {
-            std::panic::resume_unwind(error.into_panic());
-        }
-        panic!("native database test was cancelled");
+    let mut failures = Vec::new();
+    if let Err(error) = drop_owned(&mut admin, &source).await {
+        failures.push(error);
+    }
+    if let Err(error) = drop_owned(&mut admin, &target).await {
+        failures.push(error);
+    }
+    finish_test(result, failures);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CleanErr, db_id};
+
+    #[test]
+    fn db_id_keeps_only_opaque_token() {
+        assert_eq!(db_id("erpx_dev_rust_abc123"), "abc123");
+        assert_eq!(db_id("postgres"), "invalid");
+        assert_eq!(db_id("erpx_dev_rust_ABC"), "invalid");
+        assert_eq!(db_id("erpx_dev_rust_"), "invalid");
+    }
+
+    #[test]
+    fn diagnostic_reports_only_id_code_and_stage() {
+        let err = CleanErr::new("erpx_dev_rust_abc123", Some("55006".to_owned()), "drop");
+        assert_eq!(
+            err.diagnostic(),
+            "test database cleanup failed id=abc123 sqlstate=55006 stage=drop"
+        );
+        let err = CleanErr::new("erpx_dev_rust_abc123", None, "validation");
+        assert_eq!(
+            err.diagnostic(),
+            "test database cleanup failed id=abc123 sqlstate=none stage=validation"
+        );
     }
 }

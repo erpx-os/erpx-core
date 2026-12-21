@@ -14,6 +14,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const LEAD: &str = r#"{"branchId":"branch-1","title":"CRM live round trip","contactName":"Live Contact","contactDetail":"live@example.test","source":"referral","brief":"Live round trip brief","dueDate":"2026-12-20"}"#;
 const DENIED_LEAD: &str = r#"{"branchId":"branch-1","title":"CRM denied attempt","contactName":"Live Contact","contactDetail":"live@example.test","source":"referral","brief":"Live round trip brief","dueDate":"2026-12-20"}"#;
+const CLOSE_LEAD: &str = r#"{"action":"disqualify","expectedVersion":1,"reason":"Customer confirmed no need"}"#;
+const CLOSE_CHANGED: &str = r#"{"action":"disqualify","expectedVersion":1,"reason":"Customer confirmed demand"}"#;
 
 async fn seed(p: &review::Prepared) {
     let pool = &p.system.holdings[0];
@@ -58,9 +60,9 @@ async fn seed(p: &review::Prepared) {
     tx.commit().await.unwrap();
 }
 
-fn request(method: &str, path: &str, token: &str, assignment: &str, key: Option<&str>, body: Option<&str>) -> String {
+fn request_host(method: &str, path: &str, host: &str, token: &str, assignment: &str, key: Option<&str>, body: Option<&str>) -> String {
     let mut raw = format!(
-        "{method} {path} HTTP/1.1\r\nhost: acme.example.test\r\ncookie: __Host-erpx-product={token}\r\norigin: https://acme.example.test\r\nx-erpx-context-company: company\r\nx-erpx-context-assignment: {assignment}\r\nx-erpx-context-revision: 7\r\nx-erpx-context-assignment-version: 3\r\n"
+        "{method} {path} HTTP/1.1\r\nhost: {host}\r\ncookie: __Host-erpx-product={token}\r\norigin: https://{host}\r\nx-erpx-context-company: company\r\nx-erpx-context-assignment: {assignment}\r\nx-erpx-context-revision: 7\r\nx-erpx-context-assignment-version: 3\r\n"
     );
     if let Some(key) = key {
         raw.push_str(&format!("idempotency-key: {key}\r\n"));
@@ -73,6 +75,21 @@ fn request(method: &str, path: &str, token: &str, assignment: &str, key: Option<
         raw.push_str(body);
     }
     raw
+}
+
+fn request(method: &str, path: &str, token: &str, assignment: &str, key: Option<&str>, body: Option<&str>) -> String {
+    request_host(method, path, "acme.example.test", token, assignment, key, body)
+}
+
+async fn counts(db: &sqlx::PgPool, lead: &str, key: &str) -> (i64, i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT (SELECT count(*) FROM crm_leads WHERE id=$1),(SELECT count(*) FROM command_receipts WHERE command_id=$2),(SELECT count(*) FROM audit_events WHERE command_id=$2),(SELECT count(*) FROM outbox_events WHERE command_id=$2)",
+    )
+    .bind(lead)
+    .bind(key)
+    .fetch_one(db)
+    .await
+    .unwrap()
 }
 
 fn decode_chunked(body: &str) -> String {
@@ -202,6 +219,51 @@ async fn crm_live_round_trip_over_private_api_http() {
         .unwrap();
         assert_eq!(effects, (1, 1, 1));
 
+        let (status, replayed) = call(
+            addr,
+            request(
+                "POST",
+                "/api/v1/holdings/acme/crm/leads",
+                &maker,
+                "crm-fixture-a",
+                Some("crm-live-create-1"),
+                Some(LEAD),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed}");
+        assert_eq!(replayed["data"]["id"], "lead-crm-live-create-1");
+        assert_eq!(replayed["data"]["version"], 1);
+        assert_eq!(
+            counts(db, "lead-crm-live-create-1", "crm-live-create-1").await,
+            (1, 1, 1, 1)
+        );
+
+        let (status, changed) = call(
+            addr,
+            request(
+                "POST",
+                "/api/v1/holdings/acme/crm/leads",
+                &maker,
+                "crm-fixture-a",
+                Some("crm-live-create-1"),
+                Some(DENIED_LEAD),
+            ),
+        )
+        .await;
+        assert_eq!(status, 409, "{changed}");
+        assert_eq!(
+            counts(db, "lead-crm-live-create-1", "crm-live-create-1").await,
+            (1, 1, 1, 1)
+        );
+        let title: String = sqlx::query_scalar(
+            "SELECT title FROM crm_leads WHERE id='lead-crm-live-create-1' AND company_id='company'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(title, "CRM live round trip");
+
         let (status, reread) = call(
             addr,
             request("GET", "/api/v1/holdings/acme/crm/leads", &maker, "crm-fixture-a", None, None),
@@ -217,6 +279,77 @@ async fn crm_live_round_trip_over_private_api_http() {
             .unwrap();
         assert_eq!(item["title"], "CRM live round trip");
         assert_eq!(item["version"], 1);
+
+        let other_db = p.system.holdings[1].raw();
+        for (host, path) in [
+            ("acme.example.test", "/api/v1/holdings/northstar/crm/leads"),
+            ("northstar.example.test", "/api/v1/holdings/acme/crm/leads"),
+            (
+                "northstar.example.test",
+                "/api/v1/holdings/northstar/crm/leads",
+            ),
+        ] {
+            let (status, foreign) = call(
+                addr,
+                request_host("GET", path, host, &maker, "crm-fixture-a", None, None),
+            )
+            .await;
+            assert_eq!(status, 404, "{host} {path}: {foreign}");
+            assert_eq!(foreign["error"]["code"], "NOT_FOUND", "{host} {path}");
+            assert!(!has_lead(&foreign, "lead-crm-live-create-1"), "{foreign}");
+        }
+        assert_eq!(
+            counts(other_db, "lead-crm-live-create-1", "crm-live-create-1").await,
+            (0, 0, 0, 0)
+        );
+
+        for (host, path) in [
+            ("northstar.example.test", "/api/v1/holdings/northstar/crm/leads"),
+            ("acme.example.test", "/api/v1/holdings/northstar/crm/leads"),
+        ] {
+            let (status, foreign) = call(
+                addr,
+                request_host(
+                    "POST",
+                    path,
+                    host,
+                    &maker,
+                    "crm-fixture-a",
+                    Some("crm-live-cross-write-1"),
+                    Some(LEAD),
+                ),
+            )
+            .await;
+            assert_eq!(status, 404, "{host} {path}: {foreign}");
+            assert_eq!(foreign["error"]["code"], "NOT_FOUND", "{host} {path}");
+        }
+        let (status, foreign) = call(
+            addr,
+            request_host(
+                "POST",
+                "/api/v1/holdings/northstar/crm/leads",
+                "northstar.example.test",
+                &maker,
+                "crm-fixture-a",
+                Some("crm-live-cross-write-1"),
+                Some(LEAD),
+            ),
+        )
+        .await;
+        assert_eq!(status, 404, "{foreign}");
+        assert_eq!(
+            counts(db, "lead-crm-live-cross-write-1", "crm-live-cross-write-1").await,
+            (0, 0, 0, 0)
+        );
+        assert_eq!(
+            counts(
+                other_db,
+                "lead-crm-live-cross-write-1",
+                "crm-live-cross-write-1"
+            )
+            .await,
+            (0, 0, 0, 0)
+        );
 
         let (status, denied) = call(
             addr,
@@ -238,6 +371,32 @@ async fn crm_live_round_trip_over_private_api_http() {
         .await
         .unwrap();
         assert_eq!(written, (0, 0, 0, 0));
+        assert_eq!(
+            counts(other_db, "lead-crm-live-denied-1", "crm-live-denied-1").await,
+            (0, 0, 0, 0)
+        );
+
+        let (status, denied) = call(
+            addr,
+            request(
+                "POST",
+                "/api/v1/holdings/acme/crm/leads",
+                &reviewer,
+                "finance-fixture-b",
+                Some("crm-live-denied-1"),
+                Some(DENIED_LEAD),
+            ),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied}");
+        assert_eq!(
+            counts(db, "lead-crm-live-denied-1", "crm-live-denied-1").await,
+            (0, 0, 0, 0)
+        );
+        assert_eq!(
+            counts(other_db, "lead-crm-live-denied-1", "crm-live-denied-1").await,
+            (0, 0, 0, 0)
+        );
 
         let (status, after_denied) = call(
             addr,
@@ -247,6 +406,148 @@ async fn crm_live_round_trip_over_private_api_http() {
         assert_eq!(status, 200, "{after_denied}");
         assert!(has_lead(&after_denied, "lead-crm-live-create-1"), "{after_denied}");
         assert!(!has_lead(&after_denied, "lead-crm-live-denied-1"), "{after_denied}");
+        assert!(
+            !has_lead(&after_denied, "lead-crm-live-cross-write-1"),
+            "{after_denied}"
+        );
+
+        for (host, path) in [
+            (
+                "northstar.example.test",
+                "/api/v1/holdings/northstar/crm/leads/lead-crm-live-create-1/changes",
+            ),
+            (
+                "acme.example.test",
+                "/api/v1/holdings/northstar/crm/leads/lead-crm-live-create-1/changes",
+            ),
+            (
+                "northstar.example.test",
+                "/api/v1/holdings/acme/crm/leads/lead-crm-live-create-1/changes",
+            ),
+        ] {
+            let (status, foreign) = call(
+                addr,
+                request_host(
+                    "POST",
+                    path,
+                    host,
+                    &maker,
+                    "crm-fixture-a",
+                    Some("crm-live-close-foreign-1"),
+                    Some(CLOSE_LEAD),
+                ),
+            )
+            .await;
+            assert_eq!(status, 404, "{host} {path}: {foreign}");
+            assert_eq!(foreign["error"]["code"], "NOT_FOUND", "{host} {path}");
+        }
+        assert_eq!(
+            counts(db, "lead-crm-live-create-1", "crm-live-close-foreign-1").await,
+            (0, 0, 0, 0)
+        );
+        assert_eq!(
+            counts(other_db, "lead-crm-live-create-1", "crm-live-close-foreign-1").await,
+            (0, 0, 0, 0)
+        );
+        let untouched: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM crm_leads WHERE id='lead-crm-live-create-1' AND company_id='company'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(untouched, ("open".to_owned(), 1));
+
+        let (status, closed) = call(
+            addr,
+            request(
+                "POST",
+                "/api/v1/holdings/acme/crm/leads/lead-crm-live-create-1/changes",
+                &maker,
+                "crm-fixture-a",
+                Some("crm-live-close-1"),
+                Some(CLOSE_LEAD),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{closed}");
+        assert_eq!(closed["id"], "lead-crm-live-create-1");
+        assert_eq!(closed["version"], 2);
+        assert!(closed["opportunityId"].is_null(), "{closed}");
+        let after_close: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM crm_leads WHERE id='lead-crm-live-create-1' AND company_id='company'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(after_close, ("disqualified".to_owned(), 2));
+        let events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM crm_case_events WHERE lead_id='lead-crm-live-create-1' AND action='disqualify'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(events, 1);
+        assert_eq!(
+            counts(db, "lead-crm-live-create-1", "crm-live-close-1").await,
+            (1, 1, 1, 1)
+        );
+        assert_eq!(
+            counts(other_db, "lead-crm-live-create-1", "crm-live-close-1").await,
+            (0, 0, 0, 0)
+        );
+
+        let (status, replayed_close) = call(
+            addr,
+            request(
+                "POST",
+                "/api/v1/holdings/acme/crm/leads/lead-crm-live-create-1/changes",
+                &maker,
+                "crm-fixture-a",
+                Some("crm-live-close-1"),
+                Some(CLOSE_LEAD),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed_close}");
+        assert_eq!(replayed_close["id"], "lead-crm-live-create-1");
+        assert_eq!(replayed_close["version"], 2);
+        assert!(replayed_close["opportunityId"].is_null(), "{replayed_close}");
+
+        let (status, changed_close) = call(
+            addr,
+            request(
+                "POST",
+                "/api/v1/holdings/acme/crm/leads/lead-crm-live-create-1/changes",
+                &maker,
+                "crm-fixture-a",
+                Some("crm-live-close-1"),
+                Some(CLOSE_CHANGED),
+            ),
+        )
+        .await;
+        assert_eq!(status, 409, "{changed_close}");
+        assert_eq!(
+            counts(db, "lead-crm-live-create-1", "crm-live-close-1").await,
+            (1, 1, 1, 1)
+        );
+        assert_eq!(
+            counts(other_db, "lead-crm-live-create-1", "crm-live-close-1").await,
+            (0, 0, 0, 0)
+        );
+        let after_replay: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM crm_leads WHERE id='lead-crm-live-create-1' AND company_id='company'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(after_replay, ("disqualified".to_owned(), 2));
+        let events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM crm_case_events WHERE lead_id='lead-crm-live-create-1' AND action='disqualify'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(events, 1);
 
         server.abort();
         runtime.close().await;

@@ -25,6 +25,7 @@ use std::sync::Arc;
 pub type Error = PgTransactionError<BusinessError>;
 pub type TestClock = account::fixture::MutableClock;
 pub struct Prepared {
+    pub pool: DatabasePool,
     pub system: System,
     pub maker: DeviceProof,
     pub maker_token: erpx_identity_access_server::public::OpaqueSecret,
@@ -122,35 +123,145 @@ pub async fn setup_without_finance_references_with_lifetime(
     assert!(lifetime_ms > 0 && lifetime_ms <= 24 * 60 * 60 * 1000);
     setup_with_references(system, true, false, lifetime_ms).await
 }
+pub fn finance_pool(system: &System) -> DatabasePool {
+    system.holdings[0].clone()
+}
+pub fn people_pool(system: &System, scoped: Option<DatabasePool>) -> DatabasePool {
+    scoped.unwrap_or_else(|| system.holdings[0].clone())
+}
+pub fn people_assignment(user: &str) -> String {
+    format!("people-{user}")
+}
+pub async fn setup_people(system: System) -> Prepared {
+    setup_people_with_lifetime(system, 3_600_000).await
+}
+pub async fn setup_people_with_lifetime(system: System, lifetime_ms: i64) -> Prepared {
+    setup_people_on_with_lifetime(system, None, lifetime_ms).await
+}
+pub async fn setup_people_on(system: System, scoped: DatabasePool) -> Prepared {
+    setup_people_on_with_lifetime(system, Some(scoped), 3_600_000).await
+}
+pub async fn setup_people_on_with_lifetime(
+    system: System,
+    scoped: Option<DatabasePool>,
+    lifetime_ms: i64,
+) -> Prepared {
+    assert!(lifetime_ms > 0 && lifetime_ms <= 24 * 60 * 60 * 1000);
+    let pool = people_pool(&system, scoped);
+    setup_core(
+        system,
+        false,
+        false,
+        lifetime_ms,
+        pool,
+        "people",
+        "custom_people_review",
+        "[\"people_payroll\"]",
+        "[\"payroll.read\",\"payroll.prepare\",\"payroll.approve\",\"module.people_payroll.read\"]",
+        "[\"holding\",\"branch\"]",
+        true,
+    )
+    .await
+}
+pub async fn assert_people_isolated_from(p: &Prepared, finance: &DatabasePool) {
+    assert_people_isolated(p).await;
+    let leaked: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM assignments WHERE id IN ('people-fixture-a','people-fixture-b')",
+    )
+    .fetch_one(finance.raw())
+    .await
+    .unwrap();
+    assert_eq!(leaked, 0, "people assignments must not land on the finance pool");
+}
+pub async fn assert_people_isolated(p: &Prepared) {
+    let grants: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM company_package_grants WHERE company_id='company' AND package_id='finance'",
+    )
+    .fetch_one(p.pool.raw())
+    .await
+    .unwrap();
+    assert_eq!(grants, 0, "people fixture must not grant finance");
+    let refs: i64 =
+        sqlx::query_scalar("SELECT count(*)::bigint FROM finance_charts WHERE company_id='company'")
+            .fetch_one(p.pool.raw())
+            .await
+            .unwrap();
+    assert_eq!(refs, 0, "people fixture must not seed finance references");
+    let seeded: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM assignments WHERE id IN ('people-fixture-a','people-fixture-b')",
+    )
+    .fetch_one(p.pool.raw())
+    .await
+    .unwrap();
+    assert_eq!(seeded, 2, "people assignments must land on the people pool");
+}
 async fn setup_with_references(
     system: System,
     finance: bool,
     references: bool,
     lifetime_ms: i64,
 ) -> Prepared {
+    let pool = finance_pool(&system);
+    setup_core(
+        system,
+        finance,
+        references,
+        lifetime_ms,
+        pool,
+        "finance",
+        "custom_finance_review",
+        "[\"finance\"]",
+        "[\"finance.read\",\"finance.write\",\"finance.approve\",\"module.finance.read\"]",
+        "[\"holding\",\"branch\",\"department\"]",
+        false,
+    )
+    .await
+}
+#[allow(clippy::too_many_arguments)]
+async fn setup_core(
+    system: System,
+    finance: bool,
+    references: bool,
+    lifetime_ms: i64,
+    pool: DatabasePool,
+    prefix: &str,
+    role: &str,
+    modules: &str,
+    permissions: &str,
+    scopes: &str,
+    isolated: bool,
+) -> Prepared {
     let maker_central = account::login(&system, "a@example.test", None).await;
     let maker = account::child(&system, &maker_central, account::ACME).await;
     let reviewer_central = account::login(&system, "b@example.test", None).await;
     let reviewer = account::child(&system, &reviewer_central, account::ACME).await;
-    let pool = &system.holdings[0];
     let now = system.scenario.clock.now().get();
     let expires = now
         .checked_add(lifetime_ms)
         .expect("synthetic authority expiry overflow");
-    sqlx::raw_sql("INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status)VALUES('company','company','acme','Synthetic Acme',NULL,'company',NULL,'active');INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status)VALUES('*','custom_finance_review','Current finance reviewer',false,1,'active');INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','custom_finance_review',1,'[\"finance.read\",\"finance.write\",\"finance.approve\",\"module.finance.read\"]','[]','[\"holding\",\"branch\",\"department\"]','synthetic-fixture',0)").execute(pool.raw()).await.unwrap();
+    if isolated {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status)VALUES('company','company','acme','Synthetic Acme',NULL,'company',NULL,'active') ON CONFLICT DO NOTHING;INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status)VALUES('*','{role}','Current people reviewer',false,1,'active') ON CONFLICT DO NOTHING;INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','{role}',1,'{permissions}','[]','{scopes}','synthetic-fixture',0) ON CONFLICT DO NOTHING"))).execute(pool.raw()).await.unwrap();
+    } else {
+        sqlx::raw_sql("INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status)VALUES('company','company','acme','Synthetic Acme',NULL,'company',NULL,'active');INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status)VALUES('*','custom_finance_review','Current finance reviewer',false,1,'active');INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','custom_finance_review',1,'[\"finance.read\",\"finance.write\",\"finance.approve\",\"module.finance.read\"]','[]','[\"holding\",\"branch\",\"department\"]','synthetic-fixture',0)").execute(pool.raw()).await.unwrap();
+    }
+    let conflict = if isolated { " ON CONFLICT DO NOTHING" } else { "" };
     for (user, session) in [
         ("fixture-a", &maker.result.session_id),
         ("fixture-b", &reviewer.result.session_id),
     ] {
-        let assignment = format!("finance-{user}");
-        sqlx::query("INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind)VALUES($1,$2,'custom_finance_review','[\"finance\"]','company',$3,$4,3,'holding')").bind(&assignment).bind(user).bind(now-1000).bind(expires).execute(pool.raw()).await.unwrap();
-        sqlx::query("INSERT INTO active_work_contexts(session_id,user_id,company_id,assignment_id,assignment_version,revision,expires_at,updated_at)VALUES($1,$2,'company',$3,3,7,$4,$5)").bind(session).bind(user).bind(assignment).bind(expires).bind(now).execute(pool.raw()).await.unwrap();
+        let assignment = format!("{prefix}-{user}");
+        if isolated {
+            sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind)VALUES($1,$2,$5,$6,'company',$3,$4,3,'holding'){conflict}"))).bind(&assignment).bind(user).bind(now-1000).bind(expires).bind(role).bind(modules).execute(pool.raw()).await.unwrap();
+        } else {
+            sqlx::query("INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind)VALUES($1,$2,'custom_finance_review','[\"finance\"]','company',$3,$4,3,'holding')").bind(&assignment).bind(user).bind(now-1000).bind(expires).execute(pool.raw()).await.unwrap();
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO active_work_contexts(session_id,user_id,company_id,assignment_id,assignment_version,revision,expires_at,updated_at)VALUES($1,$2,'company',$3,3,7,$4,$5){conflict}"))).bind(session).bind(user).bind(&assignment).bind(expires).bind(now).execute(pool.raw()).await.unwrap();
     }
     if references {
         sqlx::raw_sql("INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at)VALUES('chart','company','Primary','THB','fixture-a',0,0),('book-chart','company','Secondary','THB','fixture-a',0,0);INSERT INTO finance_periods(id,company_id,name,start_date,end_date,created_at)VALUES('period','company','January','2026-01-01','2026-01-31',0);INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at)VALUES('cash','company','chart','100','Cash','asset',0,0),('sales','company','chart','400','Sales','revenue',0,0),('book-cash','company','book-chart','100','Cash','asset',0,0),('book-sales','company','book-chart','400','Sales','revenue',0,0);INSERT INTO company_fx_rates(id,company_id,currency,effective_date,currency_per_usd,confirmed_by,confirmed_at)VALUES('rate','company','THB','2026-01-01',2,'fixture-a',1)").execute(pool.raw()).await.unwrap();
     }
     if finance {
-        grant_until(pool, now, expires).await;
+        grant_until(&pool, now, expires).await;
     }
     let authorizer = Arc::new(
         HoldingWorkAuthorizer::new(
@@ -171,12 +282,13 @@ async fn setup_with_references(
     )
     .unwrap();
     Prepared {
+        pool: pool.clone(),
         maker: proof(&maker.token),
         maker_token: maker.token.clone(),
         reviewer: proof(&reviewer.token),
         reviewer_token: reviewer.token,
-        maker_selection: selection("fixture-a"),
-        reviewer_selection: selection("fixture-b"),
+        maker_selection: selection_for(prefix, "fixture-a"),
+        reviewer_selection: selection_for(prefix, "fixture-b"),
         reviewer_central,
         system,
         authorizer,
@@ -204,14 +316,14 @@ fn proof(raw: &erpx_identity_access_server::public::OpaqueSecret) -> DeviceProof
         ..Default::default()
     }
 }
-fn selection(user: &str) -> HoldingWorkspaceRequest {
+fn selection_for(prefix: &str, user: &str) -> HoldingWorkspaceRequest {
     HoldingWorkspaceRequest {
         company_id: CompanyId::new("company").unwrap(),
         branch_slug: None,
         department_slug: None,
         expected: Some(ExpectedWorkSelection {
             revision: 7,
-            assignment_id: AssignmentId::new(format!("finance-{user}")).unwrap(),
+            assignment_id: AssignmentId::new(format!("{prefix}-{user}")).unwrap(),
             assignment_version: 3,
         }),
         mutation: true,

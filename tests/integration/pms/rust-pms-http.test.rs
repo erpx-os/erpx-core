@@ -970,3 +970,159 @@ async fn command_plan_rejects_unregistered_kinds_and_wrong_bind_counts() {
     }
     task.abort();
 }
+
+async fn call_with_host(
+    address: std::net::SocketAddr,
+    host: &str,
+    path: &str,
+) -> (u16, Value, String) {
+    let request =
+        format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut bytes = Vec::new();
+    stream.read_to_end(&mut bytes).await.unwrap();
+    let response = String::from_utf8_lossy(&bytes);
+    let (head, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|value| value.parse::<u16>().ok())
+        .unwrap();
+    (
+        status,
+        serde_json::from_str(body).unwrap_or(Value::Null),
+        head.to_owned(),
+    )
+}
+
+#[tokio::test]
+async fn split_targets_select_the_registered_tenant_backend_and_deny_cross_tenant_requests() {
+    let acme = Arc::new(Backend::new());
+    let north = Arc::new(Backend::new());
+    let acme_backend = Arc::clone(&acme);
+    let north_backend = Arc::clone(&north);
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        serve(
+            listener,
+            pms_http_router(vec![
+                PmsHttpTarget {
+                    host: "acme.example.test".into(),
+                    holding_slug: "acme".into(),
+                    origin: "https://acme.example.test".into(),
+                    backend: acme_backend,
+                },
+                PmsHttpTarget {
+                    host: "north.example.test".into(),
+                    holding_slug: "north".into(),
+                    origin: "https://north.example.test".into(),
+                    backend: north_backend,
+                },
+            ])
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    });
+    let (status, value, _) = call_with_host(
+        address,
+        "acme.example.test",
+        "/api/v1/holdings/acme/pms/rooms",
+    )
+    .await;
+    assert_eq!(status, 200, "{value}");
+    let (status, value, _) = call_with_host(
+        address,
+        "north.example.test",
+        "/api/v1/holdings/north/pms/rooms",
+    )
+    .await;
+    assert_eq!(status, 200, "{value}");
+    for (host, path) in [
+        ("acme.example.test", "/api/v1/holdings/north/pms/rooms"),
+        ("north.example.test", "/api/v1/holdings/acme/pms/rooms"),
+        (
+            "north.example.test",
+            "/api/v1/holdings/acme/pms/front-desk",
+        ),
+        ("acme.example.test", "/api/v1/holdings/other/pms/rooms"),
+        ("other.example.test", "/api/v1/holdings/acme/pms/rooms"),
+    ] {
+        let (status, value, _) = call_with_host(address, host, path).await;
+        assert_eq!(status, 404, "{host} {path} returned {value}");
+        assert_eq!(value["error"]["code"], "NOT_FOUND");
+    }
+    assert_eq!(acme.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(north.reads.load(Ordering::SeqCst), 1);
+    {
+        let seen = acme.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].starts_with("acme.example.test:acme:"), "{}", seen[0]);
+    }
+    {
+        let seen = north.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(
+            seen[0].starts_with("north.example.test:north:"),
+            "{}",
+            seen[0]
+        );
+    }
+    task.abort();
+}
+
+fn config_error(targets: Vec<PmsHttpTarget>) -> String {
+    match pms_http_router(targets) {
+        Ok(_) => panic!("expected a configuration error"),
+        Err(error) => error.code.to_owned(),
+    }
+}
+
+#[test]
+fn configuration_denies_targets_without_an_owner_identity() {
+    let backend = Arc::new(Backend::new());
+    let target = || PmsHttpTarget {
+        host: "acme.example.test".into(),
+        holding_slug: "acme".into(),
+        origin: "https://acme.example.test".into(),
+        backend: backend.clone(),
+    };
+    assert_eq!(
+        config_error(vec![PmsHttpTarget {
+            host: String::new(),
+            ..target()
+        }]),
+        "PMS_BOARD_CONFIGURATION_INVALID"
+    );
+    assert_eq!(
+        config_error(vec![PmsHttpTarget {
+            holding_slug: String::new(),
+            ..target()
+        }]),
+        "PMS_BOARD_CONFIGURATION_INVALID"
+    );
+    assert!(pms_http_router(Vec::new()).is_ok());
+}
+
+#[tokio::test]
+async fn router_without_a_registered_pms_owner_denies_every_request() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        serve(listener, pms_http_router(Vec::new()).unwrap())
+            .await
+            .unwrap();
+    });
+    for path in [
+        "/api/v1/holdings/acme/pms/rooms",
+        "/api/v1/holdings/acme/pms/front-desk",
+    ] {
+        let (status, value, _) = call(address, path).await;
+        assert_eq!(status, 404, "{path} returned {value}");
+        assert_eq!(value["error"]["code"], "NOT_FOUND");
+    }
+    task.abort();
+}

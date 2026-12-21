@@ -17,9 +17,11 @@ use erpx_identity_access_server::public::permission_catalog::{
     PermissionNamespace,
 };
 use erpx_platform_composition::finance_journal_detail_http::FinanceJournalReadScopeHeaders;
+use erpx_platform_composition::pair_command_transport::handshake_auth::HandshakeSigner;
 use erpx_platform_composition::pair_command_transport::{
-    pair_command_router, DeniedPairCommandOwner, PairCommandBackend, PairCommandDestination,
-    PairEnvelopeSealant, PairInstallationIdentity, PairPeerDestination,
+    pair_command_router, pair_handshake_router, DeniedPairCommandOwner, PairCommandBackend,
+    PairCommandDestination, PairEnvelopeSealant, PairHandshakeProposeWire,
+    PairInstallationIdentity, PairPeerDestination,
 };
 use erpx_platform_composition::pair_pms_owner::{PmsPairChargeTarget, PmsPairCommandOwner};
 use erpx_platform_composition::pair_pos_verify::{
@@ -554,6 +556,9 @@ const RECEIPTS: &str =
 const ENTRIES: &str =
     "SELECT count(*) FROM pms_records WHERE kind='entry' AND data_json::jsonb->>'sourceKey'=$1";
 const INTENTS: &str = "SELECT count(*) FROM installation_pair_commands WHERE command_id=$1";
+const PAIRS: &str = "SELECT count(*) FROM installation_pairs WHERE id=$1";
+const PAIRS_ACTIVE: &str =
+    "SELECT count(*) FROM installation_pairs WHERE id=$1 AND state='active'";
 const POST_PATH: &str = "POST /internal/installation-pairs/pair-1/commands";
 
 async fn seed_actor(
@@ -952,6 +957,156 @@ async fn run_cases(system: account::System, pms: DatabasePool, checks: Arc<Mutex
             && seen_log(&seen) == expected_b,
         format!("http={status} body={value} log={:?}", seen_log(&seen)),
     );
+
+    let peer_signer = HandshakeSigner::from_seed(
+        [7u8; 32],
+        "install-b",
+        HoldingId::new("h001").unwrap(),
+        CompanyId::new("company").unwrap(),
+    )
+    .unwrap();
+    let initiator_signer = HandshakeSigner::from_seed(
+        [3u8; 32],
+        "install-a",
+        HoldingId::new("h001").unwrap(),
+        CompanyId::new("company").unwrap(),
+    )
+    .unwrap();
+    let handshake_backend = Arc::new(
+        PairCommandBackend::new(
+            [("h001".to_owned(), pms.clone())],
+            Arc::new(DeniedPairCommandOwner),
+            Some(PairInstallationIdentity {
+                installation_id: "install-b".to_owned(),
+                fingerprint: peer_signer.fingerprint(),
+                public_key: peer_signer.public_key_hex(),
+            }),
+            BTreeMap::new(),
+        )
+        .with_handshake_signer(peer_signer.clone()),
+    );
+    let handshake_port = serve(pair_handshake_router(handshake_backend)).await;
+    let handshake_now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0);
+    let mut stale = PairHandshakeProposeWire {
+        pair_id: "pair-stale".to_owned(),
+        initiator_installation_id: initiator_signer.installation_id().to_owned(),
+        initiator_public_key: initiator_signer.public_key_hex(),
+        initiator_fingerprint: initiator_signer.fingerprint(),
+        initiator_person_id: "person-initiator".to_owned(),
+        initiator_user_id: "user-initiator".to_owned(),
+        peer_installation_id: peer_signer.installation_id().to_owned(),
+        peer_fingerprint: peer_signer.fingerprint(),
+        holding_id: "h001".to_owned(),
+        company_id: "company".to_owned(),
+        agreement_ref: "agreement-1".to_owned(),
+        grant_revision: revision(),
+        proposed_at: handshake_now - 3000,
+        expires_at: handshake_now - 1,
+        signed_at_ms: handshake_now - 2000,
+        signature: String::new(),
+    };
+    stale.signature = initiator_signer.sign_propose(&stale).unwrap();
+    let (status, value) = http_request(
+        handshake_port,
+        "POST",
+        "/internal/installation-pairs/handshake/propose",
+        &[
+            ("x-erpx-installation-id", "install-a".to_owned()),
+            (
+                "x-erpx-installation-fingerprint",
+                initiator_signer.fingerprint(),
+            ),
+            (
+                "x-erpx-installation-public-key",
+                initiator_signer.public_key_hex(),
+            ),
+        ],
+        &serde_json::to_string(&stale).unwrap(),
+    )
+    .await;
+    ck(
+        "h1",
+        "stale-handshake-expired-rejected",
+        status == 409
+            && value["reason_code"] == "INSTALLATION_PAIR_EXPIRED"
+            && value["pair_id"] == "pair-stale"
+            && count(&pms, PAIRS, "pair-stale").await == 0
+            && count(&pos, PAIRS, "pair-stale").await == 0
+            && seen_log(&seen) == expected_b,
+        format!("http={status} body={value} log={:?}", seen_log(&seen)),
+    );
+
+    for pool in [pos.clone(), pms.clone()] {
+        sqlx::query("UPDATE installation_pairs SET expires_at=1000,updated_at=400 WHERE id='pair-1'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+    }
+    gate(
+        "h2",
+        "expired-pair-after-valid-selection-rejected",
+        submit_headers(&cashier, Some("cmd-h2")),
+        "cmd-h2",
+        409,
+        "INSTALLATION_PAIR_EXPIRED",
+    )
+    .await;
+    for pool in [pos.clone(), pms.clone()] {
+        sqlx::query("UPDATE installation_pairs SET expires_at=NULL,updated_at=401 WHERE id='pair-1'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+    }
+    for pool in [pos.clone(), pms.clone()] {
+        sqlx::query(
+            "UPDATE installation_pairs SET state='suspended',version=version+1,updated_at=402 WHERE id='pair-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+    }
+    gate(
+        "h3",
+        "suspended-pair-after-valid-selection-rejected",
+        submit_headers(&cashier, Some("cmd-h3")),
+        "cmd-h3",
+        409,
+        "INSTALLATION_PAIR_SUSPENDED",
+    )
+    .await;
+    for pool in [pos.clone(), pms.clone()] {
+        sqlx::query(
+            "UPDATE installation_pairs SET state='active',version=version+1,updated_at=403 WHERE id='pair-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+    }
+    let (status, value) = http_request(
+        port,
+        "POST",
+        "/pos/room-charges",
+        &submit_headers(&cashier, Some("cmd-c")),
+        &submit_body("cmd-c", 500),
+    )
+    .await;
+    let mut expected_c = expected_b.clone();
+    expected_c.push(POST_PATH.to_owned());
+    ck(
+        "h3",
+        "happy-fixture-preserved-after-rejections",
+        status == 200
+            && value["status"] == "confirmed"
+            && count(&pos, PAIRS_ACTIVE, "pair-1").await == 1
+            && count(&pms, PAIRS_ACTIVE, "pair-1").await == 1
+            && count(&pms, ENTRIES, "cmd-c").await == 1
+            && due(&pms).await == 4500
+            && seen_log(&seen) == expected_c,
+        format!("http={status} body={value} log={:?}", seen_log(&seen)),
+    );
 }
 
 #[tokio::test]
@@ -975,5 +1130,5 @@ async fn pos_pair_http_gates_and_status_only_recovery() {
     .await;
     let ck = checks.lock().unwrap();
     assert_eq!(ck.failed, 0, "{:?}", ck.lines);
-    assert_eq!(ck.lines.len(), 16, "{:?}", ck.lines);
+    assert_eq!(ck.lines.len(), 20, "{:?}", ck.lines);
 }

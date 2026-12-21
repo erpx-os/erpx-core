@@ -183,6 +183,40 @@ async fn uow_retry_attempts_roll_back_and_eventual_success_commits_once() {
             probe(&pool, "SELECT count(*) FROM uow_retry_probe").await,
             0
         );
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let seen = hits.clone();
+        let err = uow
+            .run::<i64, BusinessError, _>(
+                TransactionOptions::default(),
+                move |connection| {
+                    let seen = seen.clone();
+                    Box::pin(async move {
+                        let n = seen.fetch_add(1, Ordering::SeqCst) + 1;
+                        sqlx::query("INSERT INTO uow_retry_probe(id,note) VALUES($1,'probe')")
+                            .bind(n as i32)
+                            .execute(&mut *connection)
+                            .await?;
+                        let _ = sqlx::query("SELECT pg_terminate_backend(pg_backend_pid())")
+                            .execute(&mut *connection)
+                            .await;
+                        Ok(n as i64)
+                    })
+                },
+            )
+            .await;
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        match err {
+            Err(PgTransactionError::Persistence(error)) => {
+                assert_eq!(error.code, "TRANSACTION_COMMIT_AMBIGUOUS");
+                assert!(!error.retryable())
+            }
+            other => panic!("expected ambiguous commit failure, got {other:?}"),
+        }
+        assert_eq!(
+            probe(&pool, "SELECT count(*) FROM uow_retry_probe").await,
+            0
+        );
     })
     .await;
 }

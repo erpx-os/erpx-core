@@ -1088,9 +1088,10 @@ fn continue_holding_final_rewrite_to_holding_host() {
 #[test]
 fn continue_admin_provider_read_then_from_and_denied_fallback() {
     let fake = cont_fake(false, false, false, None);
-    let state = state(fake.clone());
+    let allowed_state = state(fake.clone());
     let query = continue_query("/provider", "");
-    let response = block_on(state.account_continue(&headers(ADMIN_HOST, None), Some(&query)));
+    let response =
+        block_on(allowed_state.account_continue(&headers(ADMIN_HOST, None), Some(&query)));
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(location_of(&response), format!("{ADMIN_ORIGIN}/provider"));
     assert!(

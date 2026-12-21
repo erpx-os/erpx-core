@@ -87,6 +87,14 @@ async fn seed(control: &DatabasePool, holding: &DatabasePool, now: i64) {
         .bind(COMPANY).execute(&mut *h).await.unwrap();
     sqlx::query("INSERT INTO pms_booking_refund_requests(id,payment_id,amount_minor,allocations_json,reason,requested_by,state,generation,created_at,updated_at) VALUES('req-1','pay-1',2000,'[]','Guest asked','user-1','failed',0,1,1)")
         .execute(&mut *h).await.unwrap();
+    sqlx::query("INSERT INTO pms_booking_payments(id,property_id,reservation_id,company_id,holding_slug,account_id,livemode,amount_minor,currency,checkout_id,checkout_url,status,expires_at,created_at,updated_at) VALUES('pay-2','prop-1','res-1','other-co','acme','acct-2',false,5000,'THB','cs-2','https://pay.example/cs-2','confirmed',99,1,1)")
+        .execute(&mut *h).await.unwrap();
+    sqlx::query("INSERT INTO pms_booking_refund_requests(id,payment_id,amount_minor,allocations_json,reason,requested_by,state,generation,created_at,updated_at) VALUES('req-2','pay-2',2000,'[]','Guest asked','user-1','failed',0,1,1)")
+        .execute(&mut *h).await.unwrap();
+    sqlx::query("INSERT INTO pms_booking_payments(id,property_id,reservation_id,company_id,holding_slug,account_id,livemode,amount_minor,currency,checkout_id,checkout_url,status,expires_at,created_at,updated_at) VALUES('pay-3','prop-1','res-1',$1,'acme','acct-3',false,5000,'THB','cs-3','https://pay.example/cs-3','confirmed',99,1,1)")
+        .bind(COMPANY).execute(&mut *h).await.unwrap();
+    sqlx::query("INSERT INTO pms_booking_refund_requests(id,payment_id,amount_minor,allocations_json,reason,requested_by,state,generation,created_at,updated_at) VALUES('req-3','pay-3',2000,'[]','Guest asked','user-1','failed',0,1,1)")
+        .execute(&mut *h).await.unwrap();
 }
 
 async fn call(port: u16, path: &str, cookie: Option<&str>) -> (u16, serde_json::Value, String) {
@@ -133,11 +141,12 @@ async fn refund_context_end_to_end_against_native_service() {
     let token: String = uuid::Uuid::new_v4().simple().to_string()[..10].to_string();
     let control_name = format!("erpx_test_{token}_control_db");
     let holding_name = format!("erpx_test_{token}_h001_db");
+    let pos_name = format!("erpx_test_{token}_pos_db");
     let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
     let mut admin = sqlx::PgConnection::connect_with(&admin_options)
         .await
         .unwrap();
-    for name in [&control_name, &holding_name] {
+    for name in [&control_name, &holding_name, &pos_name] {
         sqlx::raw_sql(AssertSqlSafe(format!(
             "CREATE DATABASE \"{name}\" TEMPLATE template0"
         )))
@@ -149,16 +158,76 @@ async fn refund_context_end_to_end_against_native_service() {
         DatabaseConfig::from_options(admin_options.clone().database(&control_name)).unwrap();
     let holding_config =
         DatabaseConfig::from_options(admin_options.clone().database(&holding_name)).unwrap();
+    let pos_config =
+        DatabaseConfig::from_options(admin_options.clone().database(&pos_name)).unwrap();
     let limits = PoolLimits {
         max_connections: 4,
         acquire_timeout: Duration::from_secs(5),
     };
     let control = connect_pool(&control_config, limits).await.unwrap();
     let holding = connect_pool(&holding_config, limits).await.unwrap();
+    let pos = connect_pool(&pos_config, limits).await.unwrap();
     migrate(&control, MigrationTrack::Control).await;
     migrate(&holding, MigrationTrack::HoldingWrite).await;
+    migrate(&pos, MigrationTrack::HoldingWrite).await;
+    {
+        let mut c = pos.raw().acquire().await.unwrap();
+        sqlx::query("INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES($1,'company','acme','Acme',NULL,$1,NULL,'active')")
+            .bind(COMPANY).execute(&mut *c).await.unwrap();
+        sqlx::query("INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,version,created_by,updated_at) VALUES('prop-1',$1,'branch','Riverside','2026-11-04','open','{}',1,'maker',1)")
+            .bind(COMPANY).execute(&mut *c).await.unwrap();
+        sqlx::query("INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at) VALUES('res-1','prop-1','reservation','{\"number\":\"BK-1\"}',1,1)")
+            .execute(&mut *c).await.unwrap();
+        sqlx::query("INSERT INTO pms_booking_payments(id,property_id,reservation_id,company_id,holding_slug,account_id,livemode,amount_minor,currency,checkout_id,checkout_url,status,expires_at,created_at,updated_at) VALUES('pay-1','prop-1','res-1',$1,'acme','acct-pos',true,5000,'THB','cs-pos','https://pay.example/cs-pos','confirmed',99,1,1)")
+            .bind(COMPANY).execute(&mut *c).await.unwrap();
+        sqlx::query("INSERT INTO pms_booking_payments(id,property_id,reservation_id,company_id,holding_slug,account_id,livemode,amount_minor,currency,checkout_id,checkout_url,status,expires_at,created_at,updated_at) VALUES('pay-2','prop-1','res-1','other-co','acme','acct-pos-2',true,5000,'THB','cs-pos-2','https://pay.example/cs-pos-2','confirmed',99,1,1)")
+            .execute(&mut *c).await.unwrap();
+    }
     let now = now_ms();
     seed(&control, &holding, now).await;
+    let (req_state, req_amt, req_upd, pay_status, pay_upd, req_count) = {
+        let mut c = holding.raw().acquire().await.unwrap();
+        let req_state: String =
+            sqlx::query_scalar("SELECT state FROM pms_booking_refund_requests WHERE id='req-1'")
+                .fetch_one(&mut *c)
+                .await
+                .unwrap();
+        let req_amt: i64 = sqlx::query_scalar(
+            "SELECT amount_minor FROM pms_booking_refund_requests WHERE id='req-1'",
+        )
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+        let req_upd: i64 = sqlx::query_scalar(
+            "SELECT updated_at FROM pms_booking_refund_requests WHERE id='req-1'",
+        )
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+        let pay_status: String =
+            sqlx::query_scalar("SELECT status FROM pms_booking_payments WHERE id='pay-1'")
+                .fetch_one(&mut *c)
+                .await
+                .unwrap();
+        let pay_upd: i64 =
+            sqlx::query_scalar("SELECT updated_at FROM pms_booking_payments WHERE id='pay-1'")
+                .fetch_one(&mut *c)
+                .await
+                .unwrap();
+        let req_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM pms_booking_refund_requests")
+                .fetch_one(&mut *c)
+                .await
+                .unwrap();
+        (
+            req_state,
+            req_amt,
+            req_upd,
+            pay_status,
+            pay_upd,
+            req_count,
+        )
+    };
 
     let config = serde_json::json!({
         "version": 1,
@@ -256,9 +325,11 @@ async fn refund_context_end_to_end_against_native_service() {
     .await;
     assert_eq!(status, 200, "{value}");
     assert_eq!(value["data"]["id"], "req-1");
+    assert_eq!(value["data"]["payment_id"], "pay-1");
+    assert_eq!(value["data"]["amount_minor"], 2000);
     assert_eq!(value["data"]["property_id"], "prop-1");
-    assert_eq!(value["data"]["account_id"], "acct-1");
-    assert_eq!(value["data"]["livemode"], false);
+    assert_eq!(value["data"]["account_id"], "acct-pos");
+    assert_eq!(value["data"]["livemode"], true);
     assert_eq!(value["data"]["state"], "failed");
     assert!(head.contains("cache-control: private, no-store"));
     assert!(head.contains("referrer-policy: no-referrer"));
@@ -271,6 +342,30 @@ async fn refund_context_end_to_end_against_native_service() {
     .await;
     assert_eq!(absent, 404, "{absent_value}");
     assert_eq!(absent_value["error"]["code"], "PMS_REFUND_CONTEXT_ABSENT");
+
+    let (foreign, foreign_value, _) = call(
+        PORT,
+        "/api/v1/holdings/acme/pms/booking-refunds/context?request=req-2",
+        Some(TOKEN_CHILD),
+    )
+    .await;
+    assert_eq!(foreign, 404, "{foreign_value}");
+    assert_eq!(
+        foreign_value["error"]["code"],
+        "PMS_REFUND_CONTEXT_ABSENT"
+    );
+
+    let (unavailable_status, unavailable_value, _) = call(
+        PORT,
+        "/api/v1/holdings/acme/pms/booking-refunds/context?request=req-3",
+        Some(TOKEN_CHILD),
+    )
+    .await;
+    assert_eq!(unavailable_status, 503, "{unavailable_value}");
+    assert!(matches!(
+        unavailable_value["error"]["code"].as_str(),
+        Some("PMS_REFUND_CONTEXT_UNAVAILABLE" | "PMS_UNAVAILABLE")
+    ));
 
     let (bad, _, _) = call(
         PORT,
@@ -291,11 +386,69 @@ async fn refund_context_end_to_end_against_native_service() {
         "unauthenticated must not read: {denied}"
     );
 
+    {
+        let mut c = holding.raw().acquire().await.unwrap();
+        let now_state: String =
+            sqlx::query_scalar("SELECT state FROM pms_booking_refund_requests WHERE id='req-1'")
+                .fetch_one(&mut *c)
+                .await
+                .unwrap();
+        assert_eq!(now_state, req_state);
+        let now_amt: i64 = sqlx::query_scalar(
+            "SELECT amount_minor FROM pms_booking_refund_requests WHERE id='req-1'",
+        )
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+        assert_eq!(now_amt, req_amt);
+        let now_upd: i64 = sqlx::query_scalar(
+            "SELECT updated_at FROM pms_booking_refund_requests WHERE id='req-1'",
+        )
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+        assert_eq!(now_upd, req_upd);
+        let now_pay_status: String =
+            sqlx::query_scalar("SELECT status FROM pms_booking_payments WHERE id='pay-1'")
+                .fetch_one(&mut *c)
+                .await
+                .unwrap();
+        assert_eq!(now_pay_status, pay_status);
+        let now_pay_upd: i64 =
+            sqlx::query_scalar("SELECT updated_at FROM pms_booking_payments WHERE id='pay-1'")
+                .fetch_one(&mut *c)
+                .await
+                .unwrap();
+        assert_eq!(now_pay_upd, pay_upd);
+        let now_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM pms_booking_refund_requests")
+                .fetch_one(&mut *c)
+                .await
+                .unwrap();
+        assert_eq!(now_count, req_count);
+        let foreign_state: String =
+            sqlx::query_scalar("SELECT state FROM pms_booking_refund_requests WHERE id='req-2'")
+                .fetch_one(&mut *c)
+                .await
+                .unwrap();
+        assert_eq!(foreign_state, "failed");
+    }
+    {
+        let mut c = pos.raw().acquire().await.unwrap();
+        let pos_account: String =
+            sqlx::query_scalar("SELECT account_id FROM pms_booking_payments WHERE id='pay-1'")
+                .fetch_one(&mut *c)
+                .await
+                .unwrap();
+        assert_eq!(pos_account, "acct-pos");
+    }
+
     let _ = child.kill();
     let _ = child.wait();
     control.close().await;
     holding.close().await;
-    for name in [&control_name, &holding_name] {
+    pos.close().await;
+    for name in [&control_name, &holding_name, &pos_name] {
         sqlx::raw_sql(AssertSqlSafe(format!("DROP DATABASE IF EXISTS \"{name}\"")))
             .execute(&mut admin)
             .await

@@ -1006,3 +1006,204 @@ fn field_revocation_holds_stale_queue_and_receipt_replay() {
         })
     });
 }
+
+#[test]
+fn persisted_peer_dedup_after_reconnect() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+            run_propose(&pool, propose()).await.unwrap();
+            assert_eq!(
+                run_decide(&pool, decide()).await.unwrap().state,
+                PairState::Active
+            );
+            seed_grant(&pool).await;
+            seed_policies(&pool).await;
+
+            let mut t_lost = FakeTransport {
+                lose_receipt: true,
+                ..Default::default()
+            };
+            let awaiting = run_prepare(
+                &pool,
+                &mut t_lost,
+                cmd_input("cmd-reconnect", "room_charge.amount", 1500),
+                200,
+            )
+            .await
+            .unwrap();
+            assert_eq!(awaiting.status, CommandStatus::AwaitingOutcome);
+            assert!(awaiting.receipt.is_none());
+            assert_eq!(t_lost.sent.len(), 1);
+            assert_eq!(t_lost.dest.len(), 1);
+            let peer_receipt = t_lost.dest[0].clone();
+            assert_eq!(peer_receipt.outcome, ReceiptOutcome::Confirmed);
+            assert_eq!(peer_receipt.recorded_at, 250);
+            assert_eq!(
+                load_intent(&pool, "cmd-reconnect").await,
+                Some(expected_intent("cmd-reconnect", 1500, 200, Some(200)))
+            );
+            assert_eq!(load_receipt(&pool, "cmd-reconnect").await, None);
+            save_binding(&pool, binding("cmd-reconnect", 190)).await;
+
+            let mut t_re = FakeTransport {
+                dest: vec![peer_receipt.clone()],
+                ..Default::default()
+            };
+            let dup = run_prepare(
+                &pool,
+                &mut t_re,
+                cmd_input("cmd-reconnect", "room_charge.amount", 1500),
+                300,
+            )
+            .await
+            .unwrap();
+            assert_eq!(dup.status, CommandStatus::AwaitingOutcome);
+            assert!(dup.receipt.is_none());
+            assert_eq!(dup.payload_hash, awaiting.payload_hash);
+            assert_eq!(t_re.sent.len(), 0);
+            assert_eq!(t_re.lookups, 0);
+            assert_eq!(t_re.dest.len(), 1);
+            assert_eq!(load_receipt(&pool, "cmd-reconnect").await, None);
+
+            let report = run_drain(&pool, &mut t_re, 400).await.unwrap();
+            assert_eq!(report.trigger, QueuedReplayTrigger::NetworkRecovered);
+            assert_eq!(report.outcomes.len(), 1);
+            let drained = &report.outcomes[0];
+            assert_eq!(drained.command_id, "cmd-reconnect");
+            assert_eq!(drained.status, CommandStatus::Confirmed);
+            assert!(!drained.resent);
+            assert_eq!(drained.held, None);
+            let drained_receipt = drained.receipt.as_ref().unwrap();
+            assert_eq!(drained_receipt.payload_hash, awaiting.payload_hash);
+            assert_eq!(drained_receipt.recorded_at, 250);
+            assert_eq!(t_re.sent.len(), 0);
+            assert_eq!(t_re.lookups, 1);
+            assert_eq!(t_re.dest.len(), 1);
+            let stored = load_receipt(&pool, "cmd-reconnect").await.unwrap();
+            assert_eq!(stored.outcome, ReceiptOutcome::Confirmed);
+            assert_eq!(stored.payload_hash, awaiting.payload_hash);
+            assert_eq!(stored.recorded_at, 250);
+            assert_eq!(
+                count_arg(
+                    &pool,
+                    "SELECT count(*) FROM installation_pair_commands WHERE pair_id=$1",
+                    "pair-1"
+                )
+                .await,
+                1
+            );
+            assert_eq!(
+                count_all(&pool, "SELECT count(*) FROM installation_pair_command_receipts").await,
+                1
+            );
+
+            let mut t_again = FakeTransport {
+                dest: vec![peer_receipt.clone()],
+                ..Default::default()
+            };
+            let dup2 = run_prepare(
+                &pool,
+                &mut t_again,
+                cmd_input("cmd-reconnect", "room_charge.amount", 1500),
+                500,
+            )
+            .await
+            .unwrap();
+            assert_eq!(dup2.status, CommandStatus::Confirmed);
+            assert_eq!(dup2.payload_hash, awaiting.payload_hash);
+            assert_eq!(
+                dup2.receipt.as_ref().unwrap().payload_hash,
+                awaiting.payload_hash
+            );
+            assert_eq!(t_again.sent.len(), 0);
+            assert_eq!(t_again.lookups, 0);
+            assert_eq!(t_again.dest.len(), 1);
+
+            let verified = run_verify(&pool, &mut t_again, "cmd-reconnect", 510)
+                .await
+                .unwrap();
+            assert_eq!(verified.status, CommandStatus::Confirmed);
+            assert!(verified.receipt.is_some());
+            assert_eq!(t_again.sent.len(), 0);
+            assert_eq!(t_again.lookups, 0);
+
+            let conflicted = run_prepare(
+                &pool,
+                &mut t_again,
+                cmd_input("cmd-reconnect", "room_charge.amount", 1400),
+                520,
+            )
+            .await
+            .unwrap();
+            assert_eq!(conflicted.status, CommandStatus::Conflicted);
+            assert_eq!(conflicted.payload_hash, awaiting.payload_hash);
+            assert_eq!(
+                conflicted.receipt.as_ref().unwrap().payload_hash,
+                awaiting.payload_hash
+            );
+            assert_eq!(t_again.sent.len(), 0);
+            assert_eq!(t_again.dest.len(), 1);
+            assert_eq!(
+                load_intent(&pool, "cmd-reconnect").await,
+                Some(expected_intent("cmd-reconnect", 1500, 200, Some(200)))
+            );
+            assert_eq!(
+                load_receipt(&pool, "cmd-reconnect").await.unwrap().outcome,
+                ReceiptOutcome::Confirmed
+            );
+
+            let mut t_lost_x = FakeTransport {
+                lose_receipt: true,
+                ..Default::default()
+            };
+            let awaiting_x = run_prepare(
+                &pool,
+                &mut t_lost_x,
+                cmd_input("cmd-reconnect-x", "room_charge.amount", 1600),
+                600,
+            )
+            .await
+            .unwrap();
+            assert_eq!(awaiting_x.status, CommandStatus::AwaitingOutcome);
+            assert_eq!(t_lost_x.dest.len(), 1);
+            save_binding(&pool, binding("cmd-reconnect-x", 590)).await;
+            let mut tampered = t_lost_x.dest[0].clone();
+            tampered.payload_hash =
+                expected_intent("cmd-reconnect-x", 1700, 600, Some(600)).payload_hash;
+            let tampered_hash = tampered.payload_hash.clone();
+            let mut t_x = FakeTransport {
+                dest: vec![tampered],
+                ..Default::default()
+            };
+            let report_x = run_drain(&pool, &mut t_x, 700).await.unwrap();
+            assert_eq!(report_x.outcomes.len(), 1);
+            let denied = &report_x.outcomes[0];
+            assert_eq!(denied.command_id, "cmd-reconnect-x");
+            assert_eq!(denied.status, CommandStatus::Conflicted);
+            assert!(!denied.resent);
+            assert_eq!(
+                denied.receipt.as_ref().unwrap().payload_hash,
+                tampered_hash
+            );
+            assert_eq!(t_x.sent.len(), 0);
+            assert_eq!(t_x.lookups, 1);
+            assert_eq!(t_x.dest.len(), 1);
+            let stored_x = load_receipt(&pool, "cmd-reconnect-x").await.unwrap();
+            assert_eq!(stored_x.outcome, ReceiptOutcome::Conflicted);
+            assert_eq!(stored_x.payload_hash, awaiting_x.payload_hash);
+            assert_eq!(
+                load_intent(&pool, "cmd-reconnect-x").await,
+                Some(expected_intent("cmd-reconnect-x", 1600, 600, Some(600)))
+            );
+            assert_eq!(
+                count_all(&pool, "SELECT count(*) FROM installation_pair_commands").await,
+                2
+            );
+            assert_eq!(
+                count_all(&pool, "SELECT count(*) FROM installation_pair_command_receipts").await,
+                2
+            );
+        })
+    });
+}

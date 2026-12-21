@@ -166,10 +166,61 @@ async fn pair_outcome_inbox_opens_one_case_per_command_and_receipt_updates_it() 
         assert_eq!(read_case(&mut tx, &who, "cmd-3").await.unwrap(), None);
         let mut foreign_cmd1 = open("cmd-1", 100, 160);
         foreign_cmd1.assignee = UserId::new("user-foreign").unwrap();
+        sqlx::query("SAVEPOINT foreign_redelivery")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         let error = open_case(&mut tx, &foreign, &foreign_cmd1)
             .await
             .unwrap_err();
         assert_eq!(code(error), "PAIR_OUTCOME_CASE_CONFLICT");
+        sqlx::query("ROLLBACK TO SAVEPOINT foreign_redelivery")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let own: Vec<i64> = vec![
+            sqlx::query_scalar(
+                "SELECT count(*) FROM pair_outcome_inbox_cases WHERE command_id='cmd-1' AND company_id='company'",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap(),
+            sqlx::query_scalar(
+                "SELECT count(*) FROM pair_outcome_inbox_cases WHERE command_id='cmd-1' AND company_id='foreign'",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap(),
+        ];
+        assert_eq!(own, vec![1, 0]);
+        let kept_own = read_case(&mut tx, &who, "cmd-1").await.unwrap().unwrap();
+        assert_eq!(kept_own.company_id, "company");
+        assert_eq!(kept_own.branch_id.as_deref(), Some("branch-1"));
+        assert_eq!(kept_own.assignee, "user-assignee");
+        assert_eq!(kept_own.latest_query_at, 300);
+        assert_eq!(kept_own.receipt_outcome, None);
+        assert_eq!(read_case(&mut tx, &foreign, "cmd-1").await.unwrap(), None);
+        assert_eq!(
+            read_case(&mut tx, &foreign, "cmd-3")
+                .await
+                .unwrap()
+                .unwrap(),
+            foreign_case
+        );
+        let foreign_list = list_cases(
+            &mut tx,
+            &foreign,
+            Some(&UserId::new("user-foreign").unwrap()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            foreign_list
+                .iter()
+                .map(|c| c.command_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["cmd-3"]
+        );
         let receipted = record_receipt(
             &mut tx,
             &who,
@@ -218,6 +269,54 @@ async fn pair_outcome_inbox_opens_one_case_per_command_and_receipt_updates_it() 
         assert_eq!(code(error), "PAIR_OUTCOME_CASE_INVALID");
         let read = read_case(&mut tx, &who, "cmd-1").await.unwrap().unwrap();
         assert_eq!(read, receipted);
+        let late = open_case(&mut tx, &who, &open("cmd-1", 100, 160))
+            .await
+            .unwrap();
+        assert_eq!(late, receipted);
+        assert_eq!(late.company_id, "company");
+        assert_eq!(late.branch_id.as_deref(), Some("branch-1"));
+        assert_eq!(late.assignee, "user-assignee");
+        assert_eq!(late.status, "open");
+        assert_eq!(late.receipt_outcome.as_deref(), Some("confirmed"));
+        assert_eq!(late.receipt_reason.as_deref(), Some("peer receipt"));
+        assert_eq!(late.receipt_at, Some(400));
+        assert_eq!(late.latest_query_at, 400);
+        let receipted = open_case(&mut tx, &who, &open("cmd-1", 100, 450))
+            .await
+            .unwrap();
+        assert_eq!(receipted.company_id, "company");
+        assert_eq!(receipted.branch_id.as_deref(), Some("branch-1"));
+        assert_eq!(receipted.assignee, "user-assignee");
+        assert_eq!(receipted.status, "open");
+        assert_eq!(receipted.receipt_outcome.as_deref(), Some("confirmed"));
+        assert_eq!(receipted.receipt_reason.as_deref(), Some("peer receipt"));
+        assert_eq!(receipted.receipt_at, Some(400));
+        assert_eq!(receipted.latest_query_at, 450);
+        let kept = read_case(&mut tx, &who, "cmd-1").await.unwrap().unwrap();
+        assert_eq!(kept, receipted);
+        let own: Vec<i64> = vec![
+            sqlx::query_scalar(
+                "SELECT count(*) FROM pair_outcome_inbox_cases WHERE command_id='cmd-1' AND company_id='company'",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap(),
+            sqlx::query_scalar(
+                "SELECT count(*) FROM pair_outcome_inbox_cases WHERE command_id='cmd-1' AND company_id='foreign'",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap(),
+        ];
+        assert_eq!(own, vec![1, 0]);
+        assert_eq!(read_case(&mut tx, &foreign, "cmd-1").await.unwrap(), None);
+        let foreign_kept = read_case(&mut tx, &foreign, "cmd-3")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(foreign_kept, foreign_case);
+        assert_eq!(foreign_kept.company_id, "foreign");
+        assert_eq!(foreign_kept.receipt_outcome, None);
         let listed = list_cases(&mut tx, &who, None).await.unwrap();
         assert_eq!(listed.len(), 2);
         assert!(listed.iter().all(|c| c.status == "open"));
@@ -233,8 +332,215 @@ async fn pair_outcome_inbox_opens_one_case_per_command_and_receipt_updates_it() 
                 .unwrap();
         assert_eq!(total, 3);
         let committed = read_case(&mut tx, &who, "cmd-1").await.unwrap().unwrap();
-        assert_eq!(committed.latest_query_at, 400);
+        assert_eq!(committed, receipted);
+        assert_eq!(committed.company_id, "company");
+        assert_eq!(committed.branch_id.as_deref(), Some("branch-1"));
+        assert_eq!(committed.assignee, "user-assignee");
+        assert_eq!(committed.latest_query_at, 450);
         assert_eq!(committed.status, "open");
+        assert_eq!(committed.receipt_outcome.as_deref(), Some("confirmed"));
+        assert_eq!(committed.receipt_reason.as_deref(), Some("peer receipt"));
+        assert_eq!(committed.receipt_at, Some(400));
+        assert_eq!(read_case(&mut tx, &foreign, "cmd-1").await.unwrap(), None);
+        let foreign_committed = read_case(&mut tx, &foreign, "cmd-3")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(foreign_committed, foreign_case);
+        assert_eq!(foreign_committed.company_id, "foreign");
+        assert_eq!(foreign_committed.receipt_outcome, None);
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn pair_outcome_inbox_reconciliation_redelivery_keeps_one_completed_scoped_case() {
+    fixture::with_database(3, |pool| async move {
+        setup(&pool).await;
+        let who = actor("user-actor", "company", "a-actor", 1000);
+        let foreign = actor("user-foreign", "foreign", "a-foreign", 1000);
+        let mut c = pool.raw().acquire().await.unwrap();
+        let mut tx = c
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        ensure_schema(&mut tx).await.unwrap();
+        let opened = open_case(&mut tx, &who, &open("cmd-redeliver", 100, 160))
+            .await
+            .unwrap();
+        assert_eq!(opened.company_id, "company");
+        assert_eq!(opened.branch_id.as_deref(), Some("branch-1"));
+        assert_eq!(opened.assignee, "user-assignee");
+        assert_eq!(opened.status, "open");
+        assert_eq!(opened.receipt_outcome, None);
+        let redelivered = open_case(&mut tx, &who, &open("cmd-redeliver", 100, 200))
+            .await
+            .unwrap();
+        assert_eq!(redelivered.latest_query_at, 200);
+        assert_eq!(redelivered.receipt_outcome, None);
+        let completed = record_receipt(
+            &mut tx,
+            &who,
+            "cmd-redeliver",
+            "confirmed",
+            Some("peer receipt"),
+            400,
+        )
+        .await
+        .unwrap();
+        assert_eq!(completed.receipt_outcome.as_deref(), Some("confirmed"));
+        assert_eq!(completed.receipt_reason.as_deref(), Some("peer receipt"));
+        assert_eq!(completed.receipt_at, Some(400));
+        assert_eq!(completed.latest_query_at, 400);
+        let stale = open_case(&mut tx, &who, &open("cmd-redeliver", 100, 160))
+            .await
+            .unwrap();
+        assert_eq!(stale, completed);
+        let receipted = open_case(&mut tx, &who, &open("cmd-redeliver", 100, 500))
+            .await
+            .unwrap();
+        assert_eq!(receipted.company_id, "company");
+        assert_eq!(receipted.branch_id.as_deref(), Some("branch-1"));
+        assert_eq!(receipted.assignee, "user-assignee");
+        assert_eq!(receipted.status, "open");
+        assert_eq!(receipted.receipt_outcome.as_deref(), Some("confirmed"));
+        assert_eq!(receipted.receipt_reason.as_deref(), Some("peer receipt"));
+        assert_eq!(receipted.receipt_at, Some(400));
+        assert_eq!(receipted.latest_query_at, 500);
+        let mut foreign_open = open("cmd-foreign", 100, 160);
+        foreign_open.assignee = UserId::new("user-foreign").unwrap();
+        let foreign_case = open_case(&mut tx, &foreign, &foreign_open)
+            .await
+            .unwrap();
+        assert_eq!(foreign_case.company_id, "foreign");
+        let mut foreign_touch = foreign_open.clone();
+        foreign_touch.queried_at = 700;
+        let foreign_again = open_case(&mut tx, &foreign, &foreign_touch)
+            .await
+            .unwrap();
+        assert_eq!(foreign_again.company_id, "foreign");
+        assert_eq!(foreign_again.latest_query_at, 700);
+        assert_eq!(foreign_again.receipt_outcome, None);
+        let mut foreign_redelivery = open("cmd-redeliver", 100, 600);
+        foreign_redelivery.assignee = UserId::new("user-foreign").unwrap();
+        sqlx::query("SAVEPOINT foreign_redelivery")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let error = open_case(&mut tx, &foreign, &foreign_redelivery)
+            .await
+            .unwrap_err();
+        assert_eq!(code(error), "PAIR_OUTCOME_CASE_CONFLICT");
+        let error = record_receipt(
+            &mut tx,
+            &foreign,
+            "cmd-redeliver",
+            "confirmed",
+            None,
+            600,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(code(error), "PAIR_OUTCOME_CASE_NOT_FOUND");
+        sqlx::query("ROLLBACK TO SAVEPOINT foreign_redelivery")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let counts: Vec<i64> = vec![
+            sqlx::query_scalar(
+                "SELECT count(*) FROM pair_outcome_inbox_cases WHERE command_id='cmd-redeliver' AND company_id='company'",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap(),
+            sqlx::query_scalar(
+                "SELECT count(*) FROM pair_outcome_inbox_cases WHERE command_id='cmd-redeliver' AND company_id='foreign'",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap(),
+            sqlx::query_scalar(
+                "SELECT count(*) FROM pair_outcome_inbox_cases WHERE command_id='cmd-foreign' AND company_id='foreign'",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap(),
+            sqlx::query_scalar("SELECT count(*) FROM pair_outcome_inbox_cases")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap(),
+        ];
+        assert_eq!(counts, vec![1, 0, 1, 2]);
+        assert_eq!(
+            read_case(&mut tx, &who, "cmd-redeliver")
+                .await
+                .unwrap()
+                .unwrap(),
+            receipted
+        );
+        assert_eq!(
+            read_case(&mut tx, &foreign, "cmd-redeliver").await.unwrap(),
+            None
+        );
+        assert_eq!(read_case(&mut tx, &who, "cmd-foreign").await.unwrap(), None);
+        assert_eq!(
+            read_case(&mut tx, &foreign, "cmd-foreign")
+                .await
+                .unwrap()
+                .unwrap(),
+            foreign_again
+        );
+        let mine = list_cases(
+            &mut tx,
+            &who,
+            Some(&UserId::new("user-assignee").unwrap()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            mine.iter().map(|c| c.command_id.as_str()).collect::<Vec<_>>(),
+            vec!["cmd-redeliver"]
+        );
+        let theirs = list_cases(&mut tx, &foreign, None).await.unwrap();
+        assert_eq!(
+            theirs
+                .iter()
+                .map(|c| c.command_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["cmd-foreign"]
+        );
+        tx.commit().await.unwrap();
+        let mut tx = c
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        let committed = read_case(&mut tx, &who, "cmd-redeliver")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(committed, receipted);
+        assert_eq!(committed.company_id, "company");
+        assert_eq!(committed.branch_id.as_deref(), Some("branch-1"));
+        assert_eq!(committed.assignee, "user-assignee");
+        assert_eq!(committed.status, "open");
+        assert_eq!(committed.receipt_outcome.as_deref(), Some("confirmed"));
+        assert_eq!(committed.receipt_reason.as_deref(), Some("peer receipt"));
+        assert_eq!(committed.receipt_at, Some(400));
+        assert_eq!(committed.latest_query_at, 500);
+        let foreign_committed = read_case(&mut tx, &foreign, "cmd-foreign")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(foreign_committed, foreign_again);
+        assert_eq!(foreign_committed.company_id, "foreign");
+        assert_eq!(foreign_committed.receipt_outcome, None);
+        let total: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM pair_outcome_inbox_cases")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        assert_eq!(total, 2);
         tx.rollback().await.unwrap();
     })
     .await;

@@ -196,11 +196,44 @@ async fn run_rate_administrator(
             let target = target.clone();
             let command = command.clone();
             Box::pin(async move {
-                let entitled = !actor.platform
-                    && actor.role == "holding_owner"
-                    && actor.holding_id.as_ref() == Some(&target);
+                const PLATFORM_ENTITLEMENT_SQL: &str = "WITH server_now AS \
+                 (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint AS now_ms) \
+                 SELECT EXISTS(SELECT 1 FROM platform_assignments a CROSS JOIN server_now n \
+                 WHERE a.id=$1 AND a.user_id=$2 AND a.role=$3 AND a.revoked_at IS NULL \
+                 AND a.valid_from<=n.now_ms AND a.valid_until>n.now_ms \
+                 AND iam_assignment_active(a.id,n.now_ms) \
+                 AND iam_principal_active(a.user_id,'platform',n.now_ms) \
+                 AND ($4::bigint IS NULL OR $4::bigint>n.now_ms))";
+                const HOLDING_ENTITLEMENT_SQL: &str = "WITH server_now AS \
+                 (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint AS now_ms) \
+                 SELECT EXISTS(SELECT 1 FROM holding_bindings b CROSS JOIN server_now n \
+                 WHERE b.holding_id=$1 AND b.status='active' \
+                 AND ($2::bigint IS NULL OR $2::bigint>n.now_ms))";
+                let entitled = if actor.platform {
+                    actor.role == "platform_admin"
+                        && (actor.holding_id.is_none()
+                            || actor.holding_id.as_ref() == Some(&target))
+                        && sqlx::query_scalar::<_, bool>(PLATFORM_ENTITLEMENT_SQL)
+                            .bind(actor.assignment_id.as_str())
+                            .bind(actor.user_id.as_str())
+                            .bind(actor.role.as_str())
+                            .bind(actor.expires_at)
+                            .fetch_one(&mut *connection)
+                            .await
+                            .expect("platform entitlement fact read failed")
+                } else {
+                    actor.role == "holding_owner"
+                        && actor.holding_id.as_ref() == Some(&target)
+                        && sqlx::query_scalar::<_, bool>(HOLDING_ENTITLEMENT_SQL)
+                            .bind(target.as_str())
+                            .bind(actor.expires_at)
+                            .fetch_one(&mut *connection)
+                            .await
+                            .expect("holding entitlement fact read failed")
+                };
                 let proof = PgTargetBillingRepository::license_proof(
                     actor.user_id.clone(),
+                    actor.assignment_id.clone(),
                     target.clone(),
                     entitled,
                 );
@@ -2353,7 +2386,7 @@ fn rate_target_appends_runs_and_replaces_only_unapproved_periods() {
         let now = TimestampMillis::new(1_802_667_600_000);
         let owner = |holding: &str| BillingActor {
             user_id: UserId::new("owner").unwrap(),
-            assignment_id: AssignmentId::new("assignment").unwrap(),
+            assignment_id: AssignmentId::new(format!("assignment-{holding}")).unwrap(),
             holding_id: Some(HoldingId::new(holding).unwrap()),
             platform: false,
             role: "holding_owner".into(),
@@ -2561,6 +2594,43 @@ fn rate_target_without_license_entitlement_is_denied_without_run_or_receipt() {
         );
         assert_eq!(
             count(&pool, "billing_receipts", "id='target:rate:unentitled'").await,
+            0
+        );
+        assert_eq!(
+            count(&pool, "billing_accounts", "holding_id='h001' AND version=2").await,
+            1
+        );
+        sqlx::query("UPDATE holding_bindings SET status='suspended' WHERE holding_id='h001'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let denied_admin = run_rate_administrator(
+            &pool,
+            &owner,
+            &HoldingId::new("h001").unwrap(),
+            &RateTarget {
+                key: key("target:rate:unentitled-admin"),
+                expected_version: 2,
+                reason: "Rated from reviewed target evidence".into(),
+                target_month: "2027-01".into(),
+            },
+            TimestampMillis::new(1_802_667_600_000),
+        )
+        .await
+        .err()
+        .expect("rate-target with suspended holding entitlement is denied");
+        assert_eq!(business(denied_admin).code, "LICENSE_REQUIRED");
+        assert_eq!(
+            count(
+                &pool,
+                "billing_target_rating_runs",
+                "id='rating-target:rate:unentitled-admin'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(&pool, "billing_receipts", "id='target:rate:unentitled-admin'").await,
             0
         );
         assert_eq!(

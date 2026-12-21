@@ -249,6 +249,16 @@ async fn pair_tombstone(pool: &DatabasePool, pair: &str) -> Option<(String, Stri
     })
 }
 
+async fn grant_count(pool: &DatabasePool, pair: &str) -> i64 {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM installation_pair_app_grants WHERE pair_id=$1",
+    )
+    .bind(pair)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
 async fn run_batch(
     pool: &DatabasePool,
     batch: AppGrantBatch,
@@ -795,6 +805,55 @@ fn fresh_until_null_and_stale_rows_are_rejected_by_schema() {
             assert_eq!(registry.fields.len(), 1);
             assert_eq!(registry.fields[0].key, key("customer.phone"));
             assert_eq!(registry.freshness.fresh_until, 1_000_000);
+        })
+    });
+}
+
+#[test]
+fn expired_proposal_never_activates_and_duplicate_confirmation_is_rejected() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+
+            let mut input = propose();
+            input.id = RecordId::new("pair-6").unwrap();
+            let proposed = run_propose(&pool, input).await.unwrap();
+            assert_eq!(proposed.state, PairState::Proposed);
+            assert_eq!(proposed.version, 1);
+            assert_eq!(proposed.proposed_at, 100);
+            assert_eq!(proposed.expires_at, Some(1_000_000));
+
+            let error = run_decide_named(&pool, "pair-6", decide(), 1_000_000)
+                .await
+                .unwrap_err();
+            assert_eq!(business_code(&error), "INSTALLATION_PAIR_PROPOSAL_EXPIRED");
+            assert_eq!(reread_named(&pool, "pair-6").await, Some(proposed.clone()));
+            assert_eq!(grant_count(&pool, "pair-6").await, 0);
+
+            let error = run_decide_named(&pool, "pair-6", decide(), 2_000_000)
+                .await
+                .unwrap_err();
+            assert_eq!(business_code(&error), "INSTALLATION_PAIR_PROPOSAL_EXPIRED");
+            assert_eq!(reread_named(&pool, "pair-6").await, Some(proposed.clone()));
+            assert_eq!(grant_count(&pool, "pair-6").await, 0);
+
+            let active = run_decide_named(&pool, "pair-6", decide(), 999_999)
+                .await
+                .unwrap();
+            assert_eq!(active.state, PairState::Active);
+            assert_eq!(active.version, 2);
+            assert_eq!(active.decided_at, Some(999_999));
+            assert_eq!(active.peer_approver_person_id.as_deref(), Some("person-peer"));
+            assert_eq!(reread_named(&pool, "pair-6").await, Some(active.clone()));
+
+            let mut duplicate = decide();
+            duplicate.expected_version = 2;
+            let error = run_decide_named(&pool, "pair-6", duplicate, 999_999)
+                .await
+                .unwrap_err();
+            assert_eq!(business_code(&error), "INSTALLATION_PAIR_STATE_INVALID");
+            assert_eq!(reread_named(&pool, "pair-6").await, Some(active));
+            assert_eq!(grant_count(&pool, "pair-6").await, 0);
         })
     });
 }

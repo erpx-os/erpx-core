@@ -329,6 +329,110 @@ async fn manufacturing_live_specification_round_trip_and_denied_role() {
         .unwrap();
         assert_eq!(evidence, (2, 2, 2));
 
+        let mut pch = hdrs(&p.maker_token, "finance-fixture-a", "4", Some("mfg-live-spec-1"));
+        pch.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, replayed_create) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/manufacturing/specifications",
+            pch,
+            Some(CREATE_BODY.to_owned()),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed_create}");
+        assert_eq!(replayed_create["data"]["id"], id, "{replayed_create}");
+        assert_eq!(replayed_create["data"]["status"], "draft", "{replayed_create}");
+        assert_eq!(replayed_create["data"]["version"], 1, "{replayed_create}");
+
+        let mut pah = hdrs(
+            &p.reviewer_token,
+            "finance-fixture-b",
+            "3",
+            Some("mfg-live-spec-approve-1"),
+        );
+        pah.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, replayed_approve) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/manufacturing/specifications/{id}"),
+            pah,
+            Some(
+                r#"{"action":"approve","expectedVersion":1,"reason":"Independent review of live specification."}"#
+                    .to_owned(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed_approve}");
+        assert_eq!(replayed_approve["data"]["id"], id, "{replayed_approve}");
+        assert_eq!(replayed_approve["data"]["status"], "approved", "{replayed_approve}");
+        assert_eq!(replayed_approve["data"]["version"], 2, "{replayed_approve}");
+
+        let mut kch = hdrs(&p.maker_token, "finance-fixture-a", "4", Some("mfg-live-spec-1"));
+        kch.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, conflict_create) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/manufacturing/specifications",
+            kch,
+            Some(CREATE_BODY.replace("Live assembly", "Live assembly changed")),
+        )
+        .await;
+        assert_eq!(status, 409, "{conflict_create}");
+
+        let mut kah = hdrs(
+            &p.reviewer_token,
+            "finance-fixture-b",
+            "3",
+            Some("mfg-live-spec-approve-1"),
+        );
+        kah.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, conflict_approve) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/manufacturing/specifications/{id}"),
+            kah,
+            Some(
+                r#"{"action":"approve","expectedVersion":1,"reason":"Different approval reason over live HTTP."}"#
+                    .to_owned(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 409, "{conflict_approve}");
+
+        let replayed: (i64, String, i64, String, i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM manufacturing_specifications WHERE company_id='company'),\
+             (SELECT status FROM manufacturing_specifications WHERE id=$1),\
+             (SELECT version::bigint FROM manufacturing_specifications WHERE id=$1),\
+             (SELECT name FROM manufacturing_specifications WHERE id=$1),\
+             (SELECT count(*)::bigint FROM manufacturing_specification_lines WHERE specification_id=$1),\
+             (SELECT count(*)::bigint FROM manufacturing_specification_operations WHERE specification_id=$1),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE record_id=$1),\
+             (SELECT count(*)::bigint FROM audit_events WHERE record_id=$1 AND record_type='manufacturing_specification'),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE aggregate_id=$1 AND aggregate_type='manufacturing_specification'),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id='mfg-live-spec-1'),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id='mfg-live-spec-approve-1')",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            replayed,
+            (
+                1,
+                "approved".to_owned(),
+                2,
+                "Live assembly".to_owned(),
+                2,
+                1,
+                2,
+                2,
+                2,
+                1,
+                1
+            )
+        );
+
         grant(
             &p,
             3,
@@ -369,18 +473,47 @@ async fn manufacturing_live_specification_round_trip_and_denied_role() {
         .await;
         assert_eq!(status, 403, "{denied_approve}");
 
-        let after: (i64, String, i64, i64, i64) = sqlx::query_as(
-            "SELECT (SELECT count(*)::bigint FROM manufacturing_specifications WHERE company_id='company'),\
-             (SELECT status FROM manufacturing_specifications WHERE id=$1),\
-             (SELECT version::bigint FROM manufacturing_specifications WHERE id=$1),\
-             (SELECT count(*)::bigint FROM manufacturing_specification_lines WHERE specification_id=$1),\
-             (SELECT count(*)::bigint FROM command_receipts WHERE record_id=$1)",
-        )
-        .bind(&id)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        assert_eq!(after, (1, "approved".to_owned(), 2, 2, 2));
+        let after: (i64, String, i64, String, i64, i64, i64, i64, i64, i64, i64, i64, i64) =
+            sqlx::query_as(
+                "SELECT (SELECT count(*)::bigint FROM manufacturing_specifications WHERE company_id='company'),\
+                 (SELECT status FROM manufacturing_specifications WHERE id=$1),\
+                 (SELECT version::bigint FROM manufacturing_specifications WHERE id=$1),\
+                 (SELECT name FROM manufacturing_specifications WHERE id=$1),\
+                 (SELECT count(*)::bigint FROM manufacturing_specification_lines WHERE specification_id=$1),\
+                 (SELECT count(*)::bigint FROM manufacturing_specification_operations WHERE specification_id=$1),\
+                 (SELECT count(*)::bigint FROM command_receipts WHERE record_id=$1),\
+                 (SELECT count(*)::bigint FROM audit_events WHERE record_id=$1 AND record_type='manufacturing_specification'),\
+                 (SELECT count(*)::bigint FROM outbox_events WHERE aggregate_id=$1 AND aggregate_type='manufacturing_specification'),\
+                 (SELECT count(*)::bigint FROM manufacturing_specifications WHERE id='mfg-spec-mfg-live-denied-spec-1'),\
+                 (SELECT count(*)::bigint FROM command_receipts WHERE command_id IN ('mfg-live-denied-spec-1','mfg-live-denied-approve-1')),\
+                 (SELECT count(*)::bigint FROM audit_events WHERE command_id IN ('mfg-live-denied-spec-1','mfg-live-denied-approve-1')),\
+                 (SELECT count(*)::bigint FROM outbox_events WHERE command_id IN ('mfg-live-denied-spec-1','mfg-live-denied-approve-1'))",
+            )
+            .bind(&id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                after.0, after.1, after.2, after.3, after.4, after.5, after.6, after.7, after.8,
+                after.9, after.10, after.11
+            ),
+            (
+                1,
+                "approved".to_owned(),
+                2,
+                "Live assembly".to_owned(),
+                2,
+                1,
+                2,
+                2,
+                2,
+                0,
+                0,
+                0
+            )
+        );
+        assert_eq!(after.12, 0);
     })
     .await;
 }
@@ -480,6 +613,29 @@ async fn manufacturing_live_specification_cas_stale_rejected_fresh_accepted() {
         assert_eq!(status, 409, "{stale_retire}");
         assert_eq!(stale_retire["error"]["code"], "CONFLICT", "{stale_retire}");
 
+        let stale_row: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM manufacturing_specifications WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(stale_row, ("approved".to_owned(), 2));
+
+        let stale_evidence: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM command_receipts WHERE record_id=$1),\
+             (SELECT count(*)::bigint FROM audit_events WHERE record_id=$1 AND record_type='manufacturing_specification'),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE aggregate_id=$1 AND aggregate_type='manufacturing_specification'),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id IN ('mfg-cas-stale-approve','mfg-cas-stale-retire')),\
+             (SELECT count(*)::bigint FROM audit_events WHERE command_id IN ('mfg-cas-stale-approve','mfg-cas-stale-retire')),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE command_id IN ('mfg-cas-stale-approve','mfg-cas-stale-retire'))",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(stale_evidence, (2, 2, 2, 0, 0, 0));
+
         let mut fh = hdrs(&p.maker_token, "finance-fixture-a", "4", Some("mfg-cas-retire-2"));
         fh.push(("content-type".to_owned(), "application/json".to_owned()));
         let (status, retired) = call(
@@ -496,6 +652,24 @@ async fn manufacturing_live_specification_cas_stale_rejected_fresh_accepted() {
         assert_eq!(status, 200, "{retired}");
         assert_eq!(retired["data"]["status"], "retired", "{retired}");
         assert_eq!(retired["data"]["version"], 3, "{retired}");
+
+        let mut prh = hdrs(&p.maker_token, "finance-fixture-a", "4", Some("mfg-cas-retire-2"));
+        prh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, replayed_retire) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/manufacturing/specifications/{id}"),
+            prh,
+            Some(
+                r#"{"action":"retire","expectedVersion":2,"reason":"Fresh retire over live HTTP."}"#
+                    .to_owned(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed_retire}");
+        assert_eq!(replayed_retire["data"]["id"], id, "{replayed_retire}");
+        assert_eq!(replayed_retire["data"]["status"], "retired", "{replayed_retire}");
+        assert_eq!(replayed_retire["data"]["version"], 3, "{replayed_retire}");
 
         let row: (String, i64) = sqlx::query_as(
             "SELECT status,version FROM manufacturing_specifications WHERE id=$1 AND company_id='company'",
@@ -516,6 +690,170 @@ async fn manufacturing_live_specification_cas_stale_rejected_fresh_accepted() {
         .await
         .unwrap();
         assert_eq!(evidence, (3, 3, 3));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn manufacturing_live_failed_create_rolls_back_retry_and_denied_leave_state() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &[
+                "finance.read",
+                "records.read",
+                "records.write",
+                "records.review",
+                "module.manufacturing.read",
+            ],
+            4,
+        )
+        .await;
+        seed(&p).await;
+        let addr = serve(router(&p)).await;
+        let pool = p.system.holdings[0].raw();
+
+        let mut bh = hdrs(
+            &p.maker_token,
+            "finance-fixture-a",
+            "4",
+            Some("mfg-rollback-create-1"),
+        );
+        bh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, bad_line) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/manufacturing/specifications",
+            bh,
+            Some(CREATE_BODY.replace("material-b", "missing-material")),
+        )
+        .await;
+        assert_eq!(status, 409, "{bad_line}");
+        assert_eq!(
+            bad_line["error"]["code"], "MANUFACTURING_SOURCE_CHANGED",
+            "{bad_line}"
+        );
+
+        let mut rh = hdrs(
+            &p.maker_token,
+            "finance-fixture-a",
+            "4",
+            Some("mfg-rollback-create-2"),
+        );
+        rh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, bad_resource) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/manufacturing/specifications",
+            rh,
+            Some(
+                CREATE_BODY
+                    .replace("\"resourceId\":\"resource\"", "\"resourceId\":\"missing-resource\""),
+            ),
+        )
+        .await;
+        assert_eq!(status, 409, "{bad_resource}");
+        assert_eq!(
+            bad_resource["error"]["code"], "MANUFACTURING_SOURCE_CHANGED",
+            "{bad_resource}"
+        );
+
+        let failed: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM manufacturing_specifications WHERE company_id='company'),\
+             (SELECT count(*)::bigint FROM manufacturing_specification_lines WHERE specification_id='mfg-spec-mfg-rollback-create-1'),\
+             (SELECT count(*)::bigint FROM manufacturing_specification_operations WHERE specification_id='mfg-spec-mfg-rollback-create-1'),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id IN ('mfg-rollback-create-1','mfg-rollback-create-2')),\
+             (SELECT count(*)::bigint FROM audit_events WHERE command_id IN ('mfg-rollback-create-1','mfg-rollback-create-2')),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE command_id IN ('mfg-rollback-create-1','mfg-rollback-create-2'))",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(failed, (0, 0, 0, 0, 0, 0));
+
+        let mut ch = hdrs(
+            &p.maker_token,
+            "finance-fixture-a",
+            "4",
+            Some("mfg-rollback-create-1"),
+        );
+        ch.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/manufacturing/specifications",
+            ch,
+            Some(CREATE_BODY.to_owned()),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        let id = created["data"]["id"].as_str().expect("specification id").to_owned();
+        assert_eq!(id, "mfg-spec-mfg-rollback-create-1", "{created}");
+        assert_eq!(created["data"]["status"], "draft", "{created}");
+        assert_eq!(created["data"]["version"], 1, "{created}");
+
+        let posted: (String, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT status FROM manufacturing_specifications WHERE id=$1),\
+             (SELECT version::bigint FROM manufacturing_specifications WHERE id=$1),\
+             (SELECT count(*)::bigint FROM manufacturing_specification_lines WHERE specification_id=$1),\
+             (SELECT count(*)::bigint FROM manufacturing_specification_operations WHERE specification_id=$1),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE record_id=$1),\
+             (SELECT count(*)::bigint FROM audit_events WHERE record_id=$1 AND record_type='manufacturing_specification'),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE aggregate_id=$1 AND aggregate_type='manufacturing_specification')",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(posted, ("draft".to_owned(), 1, 2, 1, 1, 1, 1));
+
+        grant(
+            &p,
+            3,
+            &["finance.read", "records.read", "module.manufacturing.read"],
+            5,
+        )
+        .await;
+
+        let mut dh = hdrs(
+            &p.maker_token,
+            "finance-fixture-a",
+            "5",
+            Some("mfg-rollback-denied-1"),
+        );
+        dh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, denied) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/manufacturing/specifications",
+            dh,
+            Some(CREATE_BODY.to_owned()),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied}");
+
+        let after: (String, i64, i64, i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT status FROM manufacturing_specifications WHERE id=$1),\
+             (SELECT version::bigint FROM manufacturing_specifications WHERE id=$1),\
+             (SELECT count(*)::bigint FROM manufacturing_specification_lines WHERE specification_id=$1),\
+             (SELECT count(*)::bigint FROM manufacturing_specification_operations WHERE specification_id=$1),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE record_id=$1),\
+             (SELECT count(*)::bigint FROM audit_events WHERE record_id=$1 AND record_type='manufacturing_specification'),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE aggregate_id=$1 AND aggregate_type='manufacturing_specification'),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id='mfg-rollback-denied-1'),\
+             (SELECT count(*)::bigint FROM audit_events WHERE command_id='mfg-rollback-denied-1'),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE command_id='mfg-rollback-denied-1')",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            after,
+            ("draft".to_owned(), 1, 2, 1, 1, 1, 1, 0, 0, 0)
+        );
     })
     .await;
 }

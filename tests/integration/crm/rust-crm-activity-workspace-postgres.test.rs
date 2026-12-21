@@ -12,10 +12,14 @@ use erpx_crm_server::public::activity_workspace::{
     ActivityActor, PgActivityDirectory, PgActivityWorkspace, activity_work, activity_workspace,
     due_date_millis,
 };
+use erpx_crm_server::public::collaboration_lead::{
+    CollaborationLeadActor, PgCollaborationLead, crm_collaboration_notification_lead,
+};
 use erpx_crm_server::public::crm_work::{CrmSalesPurchase, PgCrmWork, crm_work};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
 };
+use erpx_platform_shared_server::public::{CompanyId, TimestampMillis};
 
 async fn setup(pool: &DatabasePool) {
     let root =
@@ -403,6 +407,114 @@ async fn combined_crm_work_scope_presentation_and_purchase_gates() {
         assert_eq!(open_activity.queue, "waiting");
 
         transaction.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn detail_by_id_foreign_opportunity_stays_hidden_via_collaboration_fallback() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status,hierarchy_revision) VALUES \
+             ('foreign-company','company','foreign-company','Foreign Company',NULL,'foreign-company',NULL,'active',1),\
+             ('foreign-branch','branch','foreign-branch','Foreign Branch','foreign-company','foreign-company',NULL,'active',1);\
+             INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,version,created_at,updated_at) VALUES \
+             ('customer-own','company','customer','C-OWN','Own Customer','THB','active',1,10,10),\
+             ('customer-foreign','foreign-company','customer','C-FGN','Foreign Customer','THB','active',1,10,10);\
+             INSERT INTO crm_leads(id,company_id,branch_id,department_id,title,contact_name,contact_detail,source,brief,owner_id,due_date,status,version,created_by,created_at,updated_at) VALUES \
+             ('lead-own','company','branch',NULL,'Own deal','Customer','Contact','Staff','Qualified','owner','2026-12-10','open',1,'maker',1,1),\
+             ('lead-foreign','foreign-company','foreign-branch',NULL,'Foreign deal','Customer','Contact','Staff','Qualified','foreign-owner','2026-12-10','open',1,'maker',1,1);\
+             INSERT INTO crm_opportunities(id,lead_id,customer_id,stage,expected_minor,currency,close_date,version,created_by,created_at,updated_at) VALUES \
+             ('opp-own','lead-own','customer-own','proposal',100,'THB','2026-12-24',1,'owner',1,1),\
+             ('opp-foreign','lead-foreign','customer-foreign','negotiation',999,'THB','2026-12-24',1,'foreign-owner',1,1);\
+             INSERT INTO crm_lead_activities(id,company_id,lead_id,activity_type,subject,details,owner_id,due_date,status,outcome,version,created_by,created_at,updated_at) VALUES \
+             ('activity-own','company','lead-own','call','Own call','Discuss','owner','2026-11-20','open',NULL,1,'owner',1,2),\
+             ('activity-foreign','foreign-company','lead-foreign','call','Foreign call','Secret','foreign-owner','2026-11-20','open',NULL,1,'foreign-owner',1,2);",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+
+        let mut connection = pool.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        let now = TimestampMillis::new(100);
+        let collab = |company: &str| CollaborationLeadActor {
+            user_id: "owner".into(),
+            company_id: CompanyId::new(company).unwrap(),
+            permissions: vec!["commerce.read".into()],
+            modules: vec!["crm".into()],
+            expires_at: 500,
+        };
+        let own = collab("company");
+        let hit = {
+            let mut repo = PgCollaborationLead::new(&mut connection);
+            crm_collaboration_notification_lead(&own, "activity-own", &mut repo, now)
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(hit.lead_id, "lead-own");
+        let row = PgActivityWorkspace::new(&mut connection)
+            .lead(&actor(), &hit.lead_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.id, "lead-own");
+        assert_eq!(row.title, "Own deal");
+        assert_eq!(row.stage.as_deref(), Some("proposal"));
+        let rows = PgActivityWorkspace::new(&mut connection)
+            .activities(&actor(), "lead-own")
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "activity-own");
+        assert_eq!(rows[0].lead_stage.as_deref(), Some("proposal"));
+        let text = serde_json::to_value(&rows).unwrap().to_string();
+        assert!(!text.contains("Foreign"));
+        assert!(!text.contains("customer-foreign"));
+        assert!(!text.contains("negotiation"));
+
+        let miss = {
+            let mut repo = PgCollaborationLead::new(&mut connection);
+            crm_collaboration_notification_lead(&own, "activity-foreign", &mut repo, now)
+                .await
+                .unwrap()
+        };
+        assert!(miss.is_none());
+        assert!(PgActivityWorkspace::new(&mut connection)
+            .lead(&actor(), "lead-foreign")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(PgActivityWorkspace::new(&mut connection)
+            .activities(&actor(), "lead-foreign")
+            .await
+            .unwrap()
+            .is_empty());
+
+        let foreign = collab("foreign-company");
+        let hit = {
+            let mut repo = PgCollaborationLead::new(&mut connection);
+            crm_collaboration_notification_lead(&foreign, "activity-foreign", &mut repo, now)
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(hit.lead_id, "lead-foreign");
+        let mut foreign_actor = actor();
+        foreign_actor.company_id = "foreign-company".into();
+        foreign_actor.branch_id = Some("foreign-branch".into());
+        let row = PgActivityWorkspace::new(&mut connection)
+            .lead(&foreign_actor, "lead-foreign")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.stage.as_deref(), Some("negotiation"));
+        connection.rollback().await.unwrap();
     })
     .await;
 }

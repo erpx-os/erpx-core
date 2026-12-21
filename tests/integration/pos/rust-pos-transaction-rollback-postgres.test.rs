@@ -11,7 +11,7 @@ use erpx_pos_server::public::commands::{
     PosFinancePort, PosFuture, PosHospitalityPort, PosInventoryPort, PosInvoiceAllocationRequest,
     PosInvoiceRequest, PosJournalRequest, PosOperation, PosOrganizationPort,
     PosRefundPaymentRequest, PosReceiptRequest, PosResult, PosReturnPart, PosSaleMoneyRequest,
-    execute_pos_command,
+    PosStockRow, execute_pos_command,
 };
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row, postgres::PgConnectOptions};
 use std::{
@@ -219,6 +219,37 @@ async fn run_shift_open(
         .await
 }
 
+async fn run_without_catalog(
+    pool: &DatabasePool,
+    actor: PosActor,
+    command: PosCommand,
+    stock: Option<Vec<PosStockRow>>,
+) -> Result<PosResult, PgTransactionError<BusinessError>> {
+    PgUnitOfWork::new(pool.clone())
+        .run::<PosResult, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let actor = actor.clone();
+            let command = command.clone();
+            let stock = stock.clone();
+            Box::pin(async move {
+                let mut repository = PgPosCommandRepository::new(connection);
+                execute_pos_command(
+                    &actor,
+                    &command,
+                    &mut repository,
+                    None,
+                    stock.as_deref(),
+                    &mut Finance,
+                    &mut Inventory,
+                    &mut Hospitality,
+                    &mut Organization,
+                    NOW,
+                )
+                .await
+            })
+        })
+        .await
+}
+
 async fn count(pool: &DatabasePool, sql: &'static str) -> i64 {
     sqlx::query_scalar::<_, i64>(sql)
         .fetch_one(pool.raw())
@@ -370,6 +401,99 @@ fn failed_transaction_rolls_back_every_write_and_clean_retry_commits() {
                 .await
                 .unwrap(),
                 1
+            );
+        })
+    });
+}
+
+#[test]
+fn missing_split_product_capability_rolls_back_owner_writes() {
+    with_database(|pool| {
+        Box::pin(async move {
+            setup(&pool).await;
+            sqlx::raw_sql(
+                "INSERT INTO commerce_products(id,company_id,sku,name,price_minor,tax_bps,status,version) VALUES('product-b','company','SKU-B','Product B',10000,700,'active',1);\
+                 INSERT INTO commerce_stock(warehouse_id,product_id,quantity_milli,value_minor) VALUES('warehouse','product-b',100000,100000);\
+                 INSERT INTO pos_sales(id,company_id,branch_id,register_id,shift_id,number,currency,business_date,state,subtotal_minor,tax_minor,discount_minor,total_minor,created_by,created_at,updated_at,accounts_json,service_mode,version) VALUES('sale-capability','company','branch','register','shift','POS-CAP','THB','2027-01-15','payment_pending',20000,0,0,20000,'cashier',0,0,(SELECT accounts_json FROM pos_settings WHERE company_id='company'),'retail',1);\
+                 INSERT INTO pos_payments(id,sale_id,company_id,method,amount_minor,tendered_minor,state,created_by,created_at,updated_at) VALUES('pay-capability','sale-capability','company','cash',20000,20000,'succeeded','cashier',0,0);\
+                 INSERT INTO pos_fulfillments(id,company_id,branch_id,warehouse_id,product_id,quantity_milli,kind,station,recipe_json,accounts_json,currency,business_date,created_at,state,reserved) VALUES\
+                 ('capability-fulfilment-a','company','branch','warehouse','product',1000,'stock','Shop','[{\"productId\":\"product\",\"quantityMilli\":1000}]','{}','THB','2027-01-15',0,'draft',false),\
+                 ('capability-fulfilment-b','company','branch','warehouse','product-b',1000,'stock','Shop','[{\"productId\":\"product-b\",\"quantityMilli\":1000}]','{}','THB','2027-01-15',0,'draft',false);\
+                 INSERT INTO pos_lines(id,sale_id,fulfillment_id,product_id,name,quantity_milli,price_minor,tax_bps,tax_inclusive,discount_minor,subtotal_minor,tax_minor,modifiers_json) VALUES\
+                 ('capability-line-a','sale-capability','capability-fulfilment-a','product','Product',1000,10000,0,false,0,10000,0,'[]'),\
+                 ('capability-line-b','sale-capability','capability-fulfilment-b','product-b','Product B',1000,10000,0,false,0,10000,0,'[]');",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let complete = command(
+                PosOperation::SaleComplete,
+                "capability-rollback-0001",
+                serde_json::json!({"id":"sale-capability","expectedVersion":1}),
+            );
+            let stock = vec![PosStockRow {
+                warehouse_id: "warehouse".into(),
+                product_id: "product".into(),
+                quantity_milli: 100000,
+                reserved_milli: 0,
+                value_minor: 100000,
+            }];
+            let failed = run_without_catalog(&pool, actor("manager"), complete, Some(stock)).await;
+            assert!(
+                matches!(failed, Err(PgTransactionError::Business(ref error)) if error.code == "POS_STOCK_UNAVAILABLE"),
+                "expected missing split product capability failure, got {failed:?}"
+            );
+            let sale: (String, i64, i64) = sqlx::query_as(
+                "SELECT state,version,total_minor FROM pos_sales WHERE id='sale-capability'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(sale, ("payment_pending".into(), 1, 20000));
+            let fulfilments: Vec<(String, i64)> = sqlx::query_as(
+                "SELECT state,cost_minor FROM pos_fulfillments WHERE id IN ('capability-fulfilment-a','capability-fulfilment-b') ORDER BY id",
+            )
+            .fetch_all(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(fulfilments, vec![("draft".into(), 0), ("draft".into(), 0)]);
+            assert_eq!(
+                count(&pool, "SELECT count(*) FROM pos_stock_moves WHERE company_id='company'").await,
+                0
+            );
+            assert_eq!(
+                count(&pool, "SELECT count(*) FROM pos_reservations WHERE fulfillment_id IN ('capability-fulfilment-a','capability-fulfilment-b')").await,
+                0
+            );
+            assert_eq!(
+                count(&pool, "SELECT count(*) FROM pos_postings WHERE company_id='company'").await,
+                0
+            );
+            assert_eq!(
+                count(&pool, "SELECT count(*) FROM finance_journals WHERE company_id='company'").await,
+                2
+            );
+            let stock_rows: Vec<(String, i64, i64)> = sqlx::query_as(
+                "SELECT product_id,quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id='warehouse' AND product_id IN ('product','product-b') ORDER BY product_id",
+            )
+            .fetch_all(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(
+                stock_rows,
+                vec![("product".into(), 100000, 100000), ("product-b".into(), 100000, 100000)]
+            );
+            assert_eq!(
+                count(&pool, "SELECT count(*) FROM pos_payments WHERE sale_id='sale-capability' AND state='succeeded' AND amount_minor=20000").await,
+                1
+            );
+            assert_eq!(
+                count(&pool, "SELECT count(*) FROM pos_receipts WHERE company_id='company'").await,
+                0
+            );
+            assert_eq!(
+                count(&pool, "SELECT count(*) FROM pos_audit WHERE company_id='company'").await,
+                0
             );
         })
     });

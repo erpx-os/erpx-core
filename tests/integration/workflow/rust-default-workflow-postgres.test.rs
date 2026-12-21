@@ -3174,3 +3174,98 @@ async fn graph_run_db_clock_rejects_backdated_lease_revival() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn graph_run_non_edge_completion_leaves_run_unchanged() {
+    fixture::with_database(3, |pool| async move {
+        migrate(&pool).await;
+        let base = db_now(&pool).await;
+        const DOC: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"t\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"t\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"t\",\"to\":\"e\",\"kind\":\"next\"}]}";
+        const OWNER: &str = "owner-1-token-0001";
+        let scope = GraphRunScope {
+            company: company(),
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+            run_key: "run-nonedge".to_owned(),
+        };
+        let revision = GraphRevision {
+            company: company(),
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+            version: 1,
+            document: GraphDocument::parse(DOC).unwrap(),
+            created_by: UserId::new("user-1").unwrap(),
+            created_at: 100,
+        };
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let revisions = PgGraphRevisionStore::new();
+            assert_eq!(
+                revisions.insert_revision(&mut *tx, &revision).await.unwrap(),
+                GraphRevisionInsert::Inserted
+            );
+            revisions
+                .activate(&mut *tx, &company(), "finance", "approve", 1, 0, 100)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let claimed = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            store.start(&mut *tx, &scope, "s", base + 1_000).await.unwrap();
+            let claimed = store
+                .acquire_lease(&mut *tx, &scope, OWNER, base + 2_000, base + 602_000)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            claimed
+        };
+        let row_before =
+            graph_run_row(&pool, "company-1", "finance", "approve", "run-nonedge").await;
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let error = business(
+                store
+                    .complete_step(
+                        &mut *tx,
+                        &scope,
+                        OWNER,
+                        claimed.checkpoint.revision(),
+                        "s",
+                        "k-nonedge",
+                        "out-s",
+                        Some("e"),
+                        base + 3_000,
+                    )
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_RUN_INVALID");
+            assert_eq!(error.kind, FailureKind::InvalidInput);
+            tx.rollback().await.unwrap();
+        }
+        assert_eq!(
+            graph_run_row(&pool, "company-1", "finance", "approve", "run-nonedge").await,
+            row_before
+        );
+        assert_eq!(graph_run_count(&pool, "company-1").await, 1);
+        assert_eq!(graph_run_step_count(&pool, "company-1").await, 0);
+        let loaded = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let loaded = store.load(&mut *tx, &scope).await.unwrap().unwrap();
+            tx.rollback().await.unwrap();
+            loaded
+        };
+        assert_eq!(loaded.checkpoint.current_node(), Some("s"));
+        assert_eq!(loaded.checkpoint.revision(), claimed.checkpoint.revision());
+        assert!(loaded.checkpoint.steps().is_empty());
+    })
+    .await;
+}

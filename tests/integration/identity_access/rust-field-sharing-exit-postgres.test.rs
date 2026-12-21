@@ -1,15 +1,16 @@
 use erpx_identity_access_server::public::field_sharing::{
-    admit_field_export, admit_field_read, admit_field_write, apply_pair_app_grant_batch,
-    decide_installation_pair, detach_installation_pair_with_clearance,
-    drain_pair_command_queue, prepare_and_send_pair_command, propose_installation_pair,
-    revoke_installation_pair, verify_pair_command, AppGrantBatch, AppGrantChange, CommandEnvelope,
-    CommandInput, CommandIntent, CommandReceipt, CommandStatus, CommandTransportOutcome,
-    DecidePair, DetachApproval, DetachWithClearanceOutcome, FieldAccess, FieldAccessGrant,
-    FieldClass, FieldDisposition, FieldSharingError, FieldSharingKey, FieldSharingPolicy,
-    InstallationId, InstallationPair, PairCommandRepository, PairCommandTransport, PairDirection,
-    PairFuture, PairState, PgFieldSharing, ProposePair, ReceiptOutcome,
-    SharingDisposition, TransportReply,pair_app_grant_revision, CommandCallerBinding,
-    InstallationPairRepository, QueuedReplayReport, QueuedReplayTrigger,
+    admit_field_export, admit_field_read, admit_field_write, admit_field_write_with_tombstones,
+    apply_pair_app_grant_batch, decide_field_sharing_with_tombstones, decide_installation_pair,
+    detach_installation_pair_with_clearance, drain_pair_command_queue,
+    prepare_and_send_pair_command, propose_installation_pair, revoke_installation_pair,
+    verify_pair_command, AppGrantBatch, AppGrantChange, CommandEnvelope, CommandInput,
+    CommandIntent, CommandReceipt, CommandStatus, CommandTransportOutcome, DecidePair,
+    DetachApproval, DetachWithClearanceOutcome, FieldAccess, FieldAccessGrant, FieldClass,
+    FieldDisposition, FieldRevocationTombstone, FieldSharingError, FieldSharingKey,
+    FieldSharingPolicy, InstallationId, InstallationPair, PairCommandRepository,
+    PairCommandTransport, PairDirection, PairFuture, PairState, PgFieldSharing, ProposePair,
+    ReceiptOutcome, RevocationScope, SharingDisposition, TransportReply, pair_app_grant_revision,
+    CommandCallerBinding, InstallationPairRepository, QueuedReplayReport, QueuedReplayTrigger,
 };
 use erpx_identity_access_server::public::permission_catalog::{
     PermissionAvailability, PermissionCatalog, PermissionEdition, PermissionMetadata,
@@ -695,6 +696,52 @@ async fn seed_proof(pool: &DatabasePool, pair: &InstallationPair, verified_at: i
     .execute(pool.raw())
     .await
     .unwrap();
+}
+
+async fn load_tombstones(pool: &DatabasePool, pair: &str) -> Vec<FieldRevocationTombstone> {
+    let pair = pair.to_owned();
+    PgUnitOfWork::new(pool.clone())
+        .run::<Vec<FieldRevocationTombstone>, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let pair = pair.clone();
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    InstallationPairRepository::load_revocation_tombstones(&mut repository, &pair).await
+                })
+            },
+        )
+        .await
+        .unwrap()
+}
+
+async fn seed_field_tombstone(pool: &DatabasePool, field_id: &str, revoked_at: i64) {
+    sqlx::query(
+        "INSERT INTO installation_pair_field_revocations(pair_id,scope,app_id,module_id,\
+         record_type,field_id,grant_revision,field_version,revoked_at,approver_person_id,\
+         reason,retention,evidence_under_hold,created_at,updated_at) VALUES \
+         ('pair-1','field','pos','pos','room_charge',$1,$2,1,$3,'person-peer',\
+         'field-exception','retain',true,$3,$3) \
+         ON CONFLICT(pair_id,scope,app_id,module_id,record_type,field_id,field_version) DO NOTHING",
+    )
+    .bind(field_id)
+    .bind(revision())
+    .bind(revoked_at)
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+fn nested_cmd(command_id: &str, pair: &str, field_id: &str, value: i64) -> CommandInput {
+    CommandInput {
+        command_id: command_id.to_owned(),
+        pair_id: pid(pair),
+        package_id: "pos".to_owned(),
+        kind: "charge_to_room".to_owned(),
+        purpose: "charge".to_owned(),
+        fields: vec![(pos_key(field_id), value)],
+        target: None,
+    }
 }
 
 fn find_policy<'a>(
@@ -1728,6 +1775,364 @@ fn exit_revoked_pair_holds_stale_queue_and_receipt_replay() {
                 .await,
                 0
             );
+        })
+    });
+}
+
+#[test]
+fn exit_detach_preserves_nested_field_exception_and_receipt_evidence() {
+    with_two_databases(|centre, branch, _options, _name_a, _name_b| {
+        Box::pin(async move {
+            migrate(&centre).await;
+            migrate(&branch).await;
+            let active = seed_pos_pair(&centre, "pair-1").await;
+            save_policies(
+                &centre,
+                vec![pos_policy("pair-1", "room_charge.amount.detail")],
+                vec![FieldAccessGrant {
+                    key: pos_key("room_charge.amount.detail"),
+                    access: FieldAccess {
+                        disposition: FieldDisposition::Ranged { min: 0, max: 100_000 },
+                        can_read: true,
+                        can_write: true,
+                        can_export: true,
+                    },
+                }],
+            )
+            .await
+            .unwrap();
+            seed_field_tombstone(&centre, "room_charge.amount.detail", 450).await;
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_field_revocations \
+                     WHERE pair_id=$1 AND scope='field'",
+                    "pair-1"
+                )
+                .await,
+                1
+            );
+
+            copy_pair_register(&centre, &branch, "pair-1").await;
+            seed_field_tombstone(&branch, "room_charge.amount.detail", 450).await;
+            let branch_pair = load_pair(&branch, "pair-1").await.unwrap();
+            let branch_policies = load_policies(&branch, "pair-1").await;
+            let branch_accesses = load_accesses(&branch, "pair-1").await;
+            let branch_tombstones = load_tombstones(&branch, "pair-1").await;
+            assert_eq!(branch_policies.len(), 3);
+            assert_eq!(branch_accesses.len(), 3);
+            assert_eq!(branch_tombstones.len(), 1);
+            assert_eq!(
+                branch_tombstones[0].scope,
+                RevocationScope::Field {
+                    key: pos_key("room_charge.amount.detail")
+                }
+            );
+            admit_field_write_with_tombstones(
+                &branch_pair,
+                find_policy(&branch_policies, "room_charge.amount"),
+                &branch_tombstones,
+                find_access(&branch_accesses, "room_charge.amount"),
+                1500,
+                &revision(),
+                700,
+            )
+            .unwrap();
+            assert_eq!(
+                admit_field_write_with_tombstones(
+                    &branch_pair,
+                    find_policy(&branch_policies, "room_charge.amount.detail"),
+                    &branch_tombstones,
+                    find_access(&branch_accesses, "room_charge.amount.detail"),
+                    1500,
+                    &revision(),
+                    700,
+                )
+                .unwrap_err()
+                .code,
+                "FIELD_SHARING_REVOKED"
+            );
+            assert_eq!(
+                decide_field_sharing_with_tombstones(
+                    &branch_pair,
+                    &branch_policies,
+                    &branch_tombstones,
+                    &pos_key("room_charge.amount.detail.raw"),
+                    "charge",
+                    &revision(),
+                    700,
+                )
+                .unwrap_err()
+                .code,
+                "FIELD_SHARING_NOT_REGISTERED"
+            );
+
+            let mut t_ok = FakeTransport::default();
+            let confirmed = run_prepare(
+                &centre,
+                &mut t_ok,
+                nested_cmd("cmd-exit-nested-ok", "pair-1", "room_charge.amount", 1500),
+                600,
+            )
+            .await
+            .unwrap();
+            assert_eq!(confirmed.status, CommandStatus::Confirmed);
+            assert_eq!(
+                confirmed.receipt.as_ref().unwrap().outcome,
+                ReceiptOutcome::Confirmed
+            );
+            assert_eq!(t_ok.sent.len(), 1);
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_commands WHERE pair_id=$1",
+                    "pair-1"
+                )
+                .await,
+                1
+            );
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1",
+                    "cmd-exit-nested-ok"
+                )
+                .await,
+                1
+            );
+
+            let mut t_child = FakeTransport::default();
+            let revoked_child = run_prepare(
+                &centre,
+                &mut t_child,
+                nested_cmd(
+                    "cmd-exit-nested-child",
+                    "pair-1",
+                    "room_charge.amount.detail",
+                    1500,
+                ),
+                610,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(code_of(&revoked_child), "FIELD_SHARING_REVOKED");
+            assert_eq!(t_child.sent.len(), 0);
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_commands WHERE pair_id=$1",
+                    "pair-1"
+                )
+                .await,
+                1
+            );
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1",
+                    "cmd-exit-nested-child"
+                )
+                .await,
+                0
+            );
+
+            let mut t_raw = FakeTransport::default();
+            let unregistered = run_prepare(
+                &centre,
+                &mut t_raw,
+                nested_cmd(
+                    "cmd-exit-nested-raw",
+                    "pair-1",
+                    "room_charge.amount.detail.raw",
+                    1500,
+                ),
+                620,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(code_of(&unregistered), "FIELD_SHARING_NOT_REGISTERED");
+            assert_eq!(t_raw.sent.len(), 0);
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_command_receipts WHERE command_id=$1",
+                    "cmd-exit-nested-raw"
+                )
+                .await,
+                0
+            );
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_command_callers WHERE command_id=$1",
+                    "cmd-exit-nested-raw"
+                )
+                .await,
+                0
+            );
+
+            let centre_tombstones = load_tombstones(&centre, "pair-1").await;
+            assert_eq!(centre_tombstones.len(), 1);
+            assert_eq!(
+                centre_tombstones[0].scope,
+                RevocationScope::Field {
+                    key: pos_key("room_charge.amount.detail")
+                }
+            );
+            assert_eq!(centre_tombstones[0].field_version, Some(1));
+
+            let blocked = run_detach(
+                &centre,
+                "pair-1",
+                active.version,
+                approval_for(&active),
+                4000,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(code_of(&blocked), "DETACH_SUCCESSOR_PROOF_UNSUPPORTED");
+            assert_eq!(
+                load_pair(&centre, "pair-1").await.unwrap().state,
+                PairState::Active
+            );
+
+            seed_proof(&centre, &active, 4000).await;
+            let before_pair = load_pair(&centre, "pair-1").await.unwrap();
+            assert_eq!(before_pair.agreement_ref, "agreement-1");
+            assert_eq!(before_pair.version, active.version);
+            let before_policies = load_policies(&centre, "pair-1").await;
+            let before_accesses = load_accesses(&centre, "pair-1").await;
+            let before_tombstones = load_tombstones(&centre, "pair-1").await;
+            let mut stale = approval_for(&active);
+            stale.grant_revision = "d".repeat(64);
+            let stale_error = run_detach(&centre, "pair-1", active.version, stale, 4050)
+                .await
+                .unwrap_err();
+            assert_eq!(code_of(&stale_error), "DETACH_APPROVAL_STALE");
+            assert_eq!(load_pair(&centre, "pair-1").await.unwrap(), before_pair);
+            assert_eq!(load_policies(&centre, "pair-1").await, before_policies);
+            assert_eq!(load_accesses(&centre, "pair-1").await, before_accesses);
+            assert_eq!(load_tombstones(&centre, "pair-1").await, before_tombstones);
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_field_revocations \
+                     WHERE pair_id=$1 AND scope='pair'",
+                    "pair-1"
+                )
+                .await,
+                0
+            );
+            assert_eq!(load_pair(&branch, "pair-1").await.unwrap(), branch_pair);
+            assert_eq!(load_policies(&branch, "pair-1").await, branch_policies);
+            assert_eq!(load_accesses(&branch, "pair-1").await, branch_accesses);
+            assert_eq!(load_tombstones(&branch, "pair-1").await, branch_tombstones);
+
+            let detached = run_detach(
+                &centre,
+                "pair-1",
+                active.version,
+                approval_for(&active),
+                4100,
+            )
+            .await
+            .unwrap();
+            assert_eq!(detached.pair.state, PairState::Detached);
+            assert_eq!(detached.pair.version, active.version + 1);
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_field_revocations \
+                     WHERE pair_id=$1 AND scope='pair'",
+                    "pair-1"
+                )
+                .await,
+                1
+            );
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_field_revocations \
+                     WHERE pair_id=$1 AND scope='field'",
+                    "pair-1"
+                )
+                .await,
+                1
+            );
+            assert_eq!(
+                count_all(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_field_revocations"
+                )
+                .await,
+                2
+            );
+            let final_tombstones = load_tombstones(&centre, "pair-1").await;
+            assert_eq!(final_tombstones.len(), 2);
+            assert!(final_tombstones
+                .iter()
+                .any(|tombstone| tombstone.scope == RevocationScope::Pair));
+            assert!(final_tombstones.iter().any(|tombstone| {
+                tombstone.scope
+                    == RevocationScope::Field {
+                        key: pos_key("room_charge.amount.detail")
+                    }
+            }));
+
+            let final_policies = load_policies(&centre, "pair-1").await;
+            let final_ids: Vec<&str> = final_policies
+                .iter()
+                .map(|policy| policy.field_id.as_str())
+                .collect();
+            assert_eq!(
+                final_ids,
+                vec![
+                    "room_charge.amount",
+                    "room_charge.amount.detail",
+                    "room_charge.locked"
+                ]
+            );
+            let final_accesses = load_accesses(&centre, "pair-1").await;
+            assert_eq!(final_accesses.len(), 3);
+            let detached_pair = load_pair(&centre, "pair-1").await.unwrap();
+            assert_eq!(
+                admit_field_write(
+                    &detached_pair,
+                    find_policy(&final_policies, "room_charge.amount"),
+                    find_access(&final_accesses, "room_charge.amount"),
+                    1500,
+                    &revision(),
+                    4200
+                )
+                .unwrap_err()
+                .code,
+                "INSTALLATION_PAIR_DETACHED"
+            );
+
+            let mut t_after = FakeTransport::default();
+            let denied_after = run_prepare(
+                &centre,
+                &mut t_after,
+                nested_cmd("cmd-exit-nested-after", "pair-1", "room_charge.amount", 1500),
+                4300,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(code_of(&denied_after), "INSTALLATION_PAIR_DETACHED");
+            assert_eq!(t_after.sent.len(), 0);
+            assert_eq!(
+                count_arg(
+                    &centre,
+                    "SELECT count(*) FROM installation_pair_commands WHERE pair_id=$1",
+                    "pair-1"
+                )
+                .await,
+                1
+            );
+            assert_eq!(load_pair(&branch, "pair-1").await.unwrap(), branch_pair);
+            assert_eq!(load_policies(&branch, "pair-1").await, branch_policies);
+            assert_eq!(load_accesses(&branch, "pair-1").await, branch_accesses);
+            assert_eq!(load_tombstones(&branch, "pair-1").await, branch_tombstones);
         })
     });
 }

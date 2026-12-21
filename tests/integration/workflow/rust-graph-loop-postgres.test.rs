@@ -13,7 +13,13 @@ use erpx_workflow_server::public::graph_revision::{
     GraphRevision, GraphRevisionInsert, PgGraphRevisionStore,
 };
 use erpx_workflow_server::public::graph_run::{GraphRunScope, PgGraphRunStore};
+use erpx_workflow_server::public::graph_subflow::{
+    GraphSubflowScope, GraphSubflowTransition, InputBinding, OutputBinding, PgGraphSubflowStore,
+    Port, Privilege, SubflowContract, SubflowInvocation, SubflowOperation, SubflowStack, ValueKind,
+};
+use serde_json::json;
 use sqlx::Connection;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -222,6 +228,19 @@ async fn load_attempt(
     let mut tx = connection.begin().await.unwrap();
     let store = PgGraphLoopStore::new();
     let restored = store.load_loop(&mut *tx, scope, loop_id).await.unwrap();
+    tx.rollback().await.unwrap();
+    restored
+}
+
+async fn try_load_attempt(
+    pool: &DatabasePool,
+    scope: &GraphLoopScope,
+    loop_id: &str,
+) -> Result<Option<GraphLoop>, Error> {
+    let mut connection = pool.raw().acquire().await.unwrap();
+    let mut tx = connection.begin().await.unwrap();
+    let store = PgGraphLoopStore::new();
+    let restored = store.load_loop(&mut *tx, scope, loop_id).await;
     tx.rollback().await.unwrap();
     restored
 }
@@ -569,6 +588,743 @@ async fn concurrent_loop_advance_spends_once() {
             restored.last_key.as_deref(),
             Some("k-a") | Some("k-b")
         ));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn persisted_iteration_budget_never_resets_after_duplicate_recovery() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let (scope, _) = prepare(&pool, "run-1").await;
+        let now = db_now(&pool).await;
+        add_attempt(&pool, &scope, OWNER, 1, "loop-1", 3, now)
+            .await
+            .unwrap();
+        let now = db_now(&pool).await;
+        advance_attempt(&pool, &scope, OWNER, 3, "loop-1", "k1", now)
+            .await
+            .unwrap();
+        let now = db_now(&pool).await;
+        let (second, outcome) = advance_attempt(&pool, &scope, OWNER, 5, "loop-1", "k2", now)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphLoopAdvance::Advanced);
+        assert_eq!(second.iteration, 2);
+        assert_eq!(second.limit, 3);
+        assert_eq!(second.remaining(), 1);
+        let now = db_now(&pool).await;
+        let (replayed, outcome) = advance_attempt(&pool, &scope, OWNER, 5, "loop-1", "k2", now)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphLoopAdvance::Replayed);
+        assert_eq!(replayed, second);
+        assert_eq!(replayed.iteration, 2);
+        assert_eq!(replayed.remaining(), 1);
+        assert_eq!(
+            loop_row(&pool, "run-1").await,
+            (7, 4, "2".to_owned(), "3".to_owned(), "running".to_owned())
+        );
+        let now = db_now(&pool).await;
+        let error = business(
+            add_attempt(&pool, &scope, OWNER, 7, "loop-1", 99, now)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_CHECKPOINT_REVISION_CONFLICT");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let recovered = load_attempt(&pool, &scope, "loop-1").await.unwrap();
+        assert_eq!(recovered, second);
+        assert_eq!(recovered.iteration, 2);
+        assert_eq!(recovered.limit, 3);
+        assert_eq!(recovered.remaining(), 1);
+        assert_eq!(
+            loop_row(&pool, "run-1").await,
+            (7, 4, "2".to_owned(), "3".to_owned(), "running".to_owned())
+        );
+        let now = db_now(&pool).await;
+        let (third, outcome) = advance_attempt(&pool, &scope, OWNER, 7, "loop-1", "k3", now)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphLoopAdvance::Advanced);
+        assert_eq!(third.iteration, 3);
+        assert_eq!(third.limit, 3);
+        assert_eq!(third.run_revision, 9);
+        assert_eq!(third.status, LoopStatus::Exhausted);
+        assert_eq!(third.remaining(), 0);
+        assert_eq!(load_attempt(&pool, &scope, "loop-1").await.unwrap(), third);
+    })
+    .await;
+}
+
+fn sub_scope(run_key: &str) -> GraphSubflowScope {
+    GraphSubflowScope {
+        company: CompanyId::new("company-1").unwrap(),
+        product: "finance".to_owned(),
+        workflow: "approve".to_owned(),
+        run_key: run_key.to_owned(),
+    }
+}
+
+fn port(name: &str, kind: ValueKind, required: bool) -> Port {
+    Port::new(name, kind, required).unwrap()
+}
+
+fn contract(
+    workflow: &str,
+    version: u32,
+    digest: &str,
+    inputs: Vec<Port>,
+    outputs: Vec<Port>,
+) -> SubflowContract {
+    SubflowContract::new(
+        workflow,
+        version,
+        digest,
+        "company-1",
+        Privilege::Operator,
+        inputs,
+        outputs,
+    )
+    .unwrap()
+}
+
+fn root_contract(digest: &str) -> SubflowContract {
+    SubflowContract::new(
+        "approve",
+        1,
+        digest,
+        "company-1",
+        Privilege::Administrator,
+        vec![],
+        vec![],
+    )
+    .unwrap()
+}
+
+fn child_contract(digest: &str) -> SubflowContract {
+    contract(
+        "child",
+        3,
+        digest,
+        vec![
+            port("title", ValueKind::Text, true),
+            port("count", ValueKind::Integer, true),
+        ],
+        vec![
+            port("result", ValueKind::Text, true),
+            port("done", ValueKind::Boolean, true),
+        ],
+    )
+}
+
+fn grand_contract(digest: &str) -> SubflowContract {
+    contract(
+        "grandchild",
+        1,
+        digest,
+        vec![port("title", ValueKind::Text, true)],
+        vec![port("result", ValueKind::Text, true)],
+    )
+}
+
+fn invocation(
+    workflow: &str,
+    version: u32,
+    digest: &str,
+    inputs: &[&str],
+    outputs: &[(&str, &str)],
+) -> SubflowInvocation {
+    SubflowInvocation {
+        workflow_id: workflow.to_owned(),
+        version,
+        digest: digest.to_owned(),
+        tenant_id: "company-1".to_owned(),
+        privilege: Privilege::Operator,
+        caller_node: "s".to_owned(),
+        input_bindings: inputs
+            .iter()
+            .map(|name| InputBinding {
+                from: name.to_string(),
+                to: name.to_string(),
+            })
+            .collect(),
+        output_bindings: outputs
+            .iter()
+            .map(|(from, to)| OutputBinding {
+                from: from.to_string(),
+                to: to.to_string(),
+            })
+            .collect(),
+    }
+}
+
+async fn pin_digest(pool: &DatabasePool, workflow: &str, version: i64) -> String {
+    let company = CompanyId::new("company-1").unwrap();
+    let stored: String = sqlx::query_scalar(
+        "SELECT graph_doc::text FROM workflow_graph_revisions \
+         WHERE company_id=$1 AND product='finance' AND workflow=$2 AND version=$3",
+    )
+    .bind(company.as_str())
+    .bind(workflow)
+    .bind(version)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap();
+    let digest = PgGraphSubflowStore::pin_digest(&stored).unwrap();
+    assert_ne!(stored, DOC);
+    assert_eq!(digest, PgGraphSubflowStore::pin_digest(DOC).unwrap());
+    digest
+}
+
+async fn seed_pinned(pool: &DatabasePool, workflow: &str, version: i64) -> String {
+    let company = CompanyId::new("company-1").unwrap();
+    {
+        let mut connection = pool.raw().acquire().await.unwrap();
+        let mut tx = connection.begin().await.unwrap();
+        let revision = GraphRevision {
+            company: company.clone(),
+            product: "finance".to_owned(),
+            workflow: workflow.to_owned(),
+            version,
+            document: GraphDocument::parse(DOC).unwrap(),
+            created_by: UserId::new("user-1").unwrap(),
+            created_at: 100,
+        };
+        assert_eq!(
+            PgGraphRevisionStore::new()
+                .insert_revision(&mut *tx, &revision)
+                .await
+                .unwrap(),
+            GraphRevisionInsert::Inserted
+        );
+        tx.commit().await.unwrap();
+    }
+    pin_digest(pool, workflow, version).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn sub_invoke(
+    pool: &DatabasePool,
+    scope: &GraphSubflowScope,
+    root: &SubflowContract,
+    encoded: &str,
+    key: &str,
+    contract: &SubflowContract,
+    invocation: &SubflowInvocation,
+    values: &BTreeMap<String, serde_json::Value>,
+) -> Result<(SubflowStack, GraphSubflowTransition), Error> {
+    let mut connection = pool.raw().acquire().await.unwrap();
+    let mut tx = connection.begin().await.unwrap();
+    let result = PgGraphSubflowStore::new()
+        .invoke(
+            &mut *tx, scope, OWNER, root, encoded, key, contract, invocation, values,
+        )
+        .await;
+    match result {
+        Ok(restored) => {
+            tx.commit().await.unwrap();
+            Ok(restored)
+        }
+        Err(error) => {
+            tx.rollback().await.unwrap();
+            Err(error)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn sub_complete(
+    pool: &DatabasePool,
+    scope: &GraphSubflowScope,
+    root: &SubflowContract,
+    encoded: &str,
+    key: &str,
+    contract: &SubflowContract,
+    outputs: &BTreeMap<String, serde_json::Value>,
+) -> Result<(SubflowStack, BTreeMap<String, serde_json::Value>, GraphSubflowTransition), Error> {
+    let mut connection = pool.raw().acquire().await.unwrap();
+    let mut tx = connection.begin().await.unwrap();
+    let result = PgGraphSubflowStore::new()
+        .complete(&mut *tx, scope, OWNER, root, encoded, key, contract, outputs)
+        .await;
+    match result {
+        Ok(restored) => {
+            tx.commit().await.unwrap();
+            Ok(restored)
+        }
+        Err(error) => {
+            tx.rollback().await.unwrap();
+            Err(error)
+        }
+    }
+}
+
+#[tokio::test]
+async fn outer_loop_budget_survives_nested_subflow_return_and_restart() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let (scope, _) = prepare(&pool, "run-1").await;
+        let sub = sub_scope("run-1");
+        let approve_digest = pin_digest(&pool, "approve", 1).await;
+        let trusted_root = root_contract(&approve_digest);
+        let child_digest = seed_pinned(&pool, "child", 3).await;
+        let grand_digest = seed_pinned(&pool, "grandchild", 1).await;
+        let now = db_now(&pool).await;
+        let added = add_attempt(&pool, &scope, OWNER, 1, "loop-1", 3, now)
+            .await
+            .unwrap();
+        assert_eq!(added.iteration, 0);
+        assert_eq!(added.limit, 3);
+        assert_eq!(added.run_revision, 3);
+        assert_eq!(added.remaining(), 3);
+        let now = db_now(&pool).await;
+        let (first, outcome) = advance_attempt(&pool, &scope, OWNER, 3, "loop-1", "k1", now)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphLoopAdvance::Advanced);
+        assert_eq!(first.iteration, 1);
+        assert_eq!(first.run_revision, 5);
+        assert_eq!(first.remaining(), 2);
+        let root = SubflowStack::new(
+            "company-1",
+            "approve",
+            1,
+            &approve_digest,
+            Privilege::Administrator,
+        )
+        .unwrap();
+        let root_enc = root.encode().unwrap();
+        let child_values = BTreeMap::from([
+            ("title".to_owned(), json!("hello")),
+            ("count".to_owned(), json!(2)),
+        ]);
+        let child_inv = invocation(
+            "child",
+            3,
+            &child_digest,
+            &["title", "count"],
+            &[("result", "outcome"), ("done", "finished")],
+        );
+        let (in_child, transition) = sub_invoke(
+            &pool,
+            &sub,
+            &trusted_root,
+            &root_enc,
+            "k-child-invoke",
+            &child_contract(&child_digest),
+            &child_inv,
+            &child_values,
+        )
+        .await
+        .unwrap();
+        assert_eq!(transition, GraphSubflowTransition::Applied);
+        assert_eq!(in_child.depth(), 2);
+        assert_eq!(in_child.revision(), 1);
+        assert_eq!(in_child.top().unwrap().workflow_id(), "child");
+        assert_eq!(in_child.last_operation(), Some(SubflowOperation::Invoke));
+        let child_enc = in_child.encode().unwrap();
+        let grand_values =
+            BTreeMap::from([("title".to_owned(), json!("hello"))]);
+        let grand_inv = invocation(
+            "grandchild",
+            1,
+            &grand_digest,
+            &["title"],
+            &[("result", "nested")],
+        );
+        let (in_grand, transition) = sub_invoke(
+            &pool,
+            &sub,
+            &trusted_root,
+            &child_enc,
+            "k-grand-invoke",
+            &grand_contract(&grand_digest),
+            &grand_inv,
+            &grand_values,
+        )
+        .await
+        .unwrap();
+        assert_eq!(transition, GraphSubflowTransition::Applied);
+        assert_eq!(in_grand.depth(), 3);
+        assert_eq!(in_grand.revision(), 2);
+        assert_eq!(in_grand.top().unwrap().workflow_id(), "grandchild");
+        let grand_enc = in_grand.encode().unwrap();
+        let (replayed, transition) = sub_invoke(
+            &pool,
+            &sub,
+            &trusted_root,
+            &grand_enc,
+            "k-grand-invoke",
+            &grand_contract(&grand_digest),
+            &grand_inv,
+            &grand_values,
+        )
+        .await
+        .unwrap();
+        assert_eq!(transition, GraphSubflowTransition::Replayed);
+        assert_eq!(replayed, in_grand);
+        let grand_out = BTreeMap::from([("result".to_owned(), json!("nested-ok"))]);
+        let (back_child, mapped, transition) = sub_complete(
+            &pool,
+            &sub,
+            &trusted_root,
+            &grand_enc,
+            "k-grand-complete",
+            &grand_contract(&grand_digest),
+            &grand_out,
+        )
+        .await
+        .unwrap();
+        assert_eq!(transition, GraphSubflowTransition::Applied);
+        assert_eq!(back_child.depth(), 2);
+        assert_eq!(back_child.revision(), 3);
+        assert_eq!(
+            mapped,
+            BTreeMap::from([("nested".to_owned(), json!("nested-ok"))])
+        );
+        assert_eq!(back_child.last_frame().unwrap().workflow_id(), "grandchild");
+        assert_eq!(
+            back_child.last_operation(),
+            Some(SubflowOperation::Complete)
+        );
+        let back_enc = back_child.encode().unwrap();
+        let child_out = BTreeMap::from([
+            ("result".to_owned(), json!("ok")),
+            ("done".to_owned(), json!(true)),
+        ]);
+        let (back_root, mapped, transition) = sub_complete(
+            &pool,
+            &sub,
+            &trusted_root,
+            &back_enc,
+            "k-child-complete",
+            &child_contract(&child_digest),
+            &child_out,
+        )
+        .await
+        .unwrap();
+        assert_eq!(transition, GraphSubflowTransition::Applied);
+        assert_eq!(back_root.depth(), 1);
+        assert_eq!(back_root.revision(), 4);
+        assert_eq!(
+            mapped,
+            BTreeMap::from([
+                ("outcome".to_owned(), json!("ok")),
+                ("finished".to_owned(), json!(true)),
+            ])
+        );
+        assert_eq!(back_root.last_frame().unwrap().workflow_id(), "child");
+        let restored = load_attempt(&pool, &scope, "loop-1").await.unwrap();
+        assert_eq!(restored, first);
+        assert_eq!(restored.iteration, 1);
+        assert_eq!(restored.limit, 3);
+        assert_eq!(restored.remaining(), 2);
+        assert_eq!(
+            loop_row(&pool, "run-1").await,
+            (5, 3, "1".to_owned(), "3".to_owned(), "running".to_owned())
+        );
+        let now = db_now(&pool).await;
+        let error = business(
+            add_attempt(&pool, &scope, OWNER, 5, "loop-1", 99, now)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_CHECKPOINT_REVISION_CONFLICT");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let recovered = load_attempt(&pool, &scope, "loop-1").await.unwrap();
+        assert_eq!(recovered, first);
+        assert_eq!(recovered.limit, 3);
+        assert_eq!(recovered.remaining(), 2);
+        let now = db_now(&pool).await;
+        let (second, outcome) = advance_attempt(&pool, &scope, OWNER, 5, "loop-1", "k2", now)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphLoopAdvance::Advanced);
+        assert_eq!(second.iteration, 2);
+        assert_eq!(second.limit, 3);
+        assert_eq!(second.run_revision, 7);
+        assert_eq!(second.remaining(), 1);
+        let now = db_now(&pool).await;
+        let (third, outcome) = advance_attempt(&pool, &scope, OWNER, 7, "loop-1", "k3", now)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphLoopAdvance::Advanced);
+        assert_eq!(third.iteration, 3);
+        assert_eq!(third.limit, 3);
+        assert_eq!(third.run_revision, 9);
+        assert_eq!(third.status, LoopStatus::Exhausted);
+        assert_eq!(third.remaining(), 0);
+        assert_eq!(load_attempt(&pool, &scope, "loop-1").await.unwrap(), third);
+        assert_eq!(
+            list_attempt(&pool, &scope).await.unwrap(),
+            vec![third.clone()]
+        );
+        assert_eq!(
+            loop_row(&pool, "run-1").await,
+            (9, 5, "3".to_owned(), "3".to_owned(), "running".to_owned())
+        );
+        let now = db_now(&pool).await;
+        let error = business(
+            advance_attempt(&pool, &scope, OWNER, 9, "loop-1", "k4", now)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_LOOP_TERMINATED");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(load_attempt(&pool, &scope, "loop-1").await.unwrap(), third);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cyclic_loop_restart_cannot_reset_bound_or_repeat_terminal_effects() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let (scope, _) = prepare(&pool, "run-1").await;
+        let now = db_now(&pool).await;
+        add_attempt(&pool, &scope, OWNER, 1, "loop-1", 2, now)
+            .await
+            .unwrap();
+        let now = db_now(&pool).await;
+        advance_attempt(&pool, &scope, OWNER, 3, "loop-1", "k1", now)
+            .await
+            .unwrap();
+        let now = db_now(&pool).await;
+        let (exhausted, outcome) = advance_attempt(&pool, &scope, OWNER, 5, "loop-1", "k2", now)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphLoopAdvance::Advanced);
+        assert_eq!(exhausted.iteration, 2);
+        assert_eq!(exhausted.limit, 2);
+        assert_eq!(exhausted.status, LoopStatus::Exhausted);
+        assert_eq!(exhausted.run_revision, 7);
+        assert_eq!(exhausted.remaining(), 0);
+        assert_eq!(load_attempt(&pool, &scope, "loop-1").await.unwrap(), exhausted);
+        let now = db_now(&pool).await;
+        let (replayed, outcome) = advance_attempt(&pool, &scope, OWNER, 7, "loop-1", "k2", now)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphLoopAdvance::Replayed);
+        assert_eq!(replayed, exhausted);
+        assert_eq!(
+            loop_row(&pool, "run-1").await,
+            (7, 4, "2".to_owned(), "2".to_owned(), "running".to_owned())
+        );
+        let now = db_now(&pool).await;
+        let error = business(
+            complete_attempt(&pool, &scope, OWNER, 7, "loop-1", "k2", now)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_LOOP_REVISION_CONFLICT");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let now = db_now(&pool).await;
+        let error = business(
+            add_attempt(&pool, &scope, OWNER, 7, "loop-1", 99, now)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_CHECKPOINT_REVISION_CONFLICT");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(load_attempt(&pool, &scope, "loop-1").await.unwrap(), exhausted);
+        let now = db_now(&pool).await;
+        let added = add_attempt(&pool, &scope, OWNER, 7, "loop-2", 5, now)
+            .await
+            .unwrap();
+        assert_eq!(added.iteration, 0);
+        assert_eq!(added.limit, 5);
+        assert_eq!(added.run_revision, 9);
+        assert_eq!(added.remaining(), 5);
+        let now = db_now(&pool).await;
+        advance_attempt(&pool, &scope, OWNER, 9, "loop-2", "ka", now)
+            .await
+            .unwrap();
+        let now = db_now(&pool).await;
+        let (done, outcome) = complete_attempt(&pool, &scope, OWNER, 11, "loop-2", "kb", now)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphLoopComplete::Completed);
+        assert_eq!(done.status, LoopStatus::Completed);
+        assert_eq!(done.iteration, 1);
+        assert_eq!(done.limit, 5);
+        assert_eq!(done.run_revision, 13);
+        assert_eq!(load_attempt(&pool, &scope, "loop-2").await.unwrap(), done);
+        let now = db_now(&pool).await;
+        let (replayed, outcome) = complete_attempt(&pool, &scope, OWNER, 13, "loop-2", "kb", now)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphLoopComplete::Replayed);
+        assert_eq!(replayed, done);
+        let now = db_now(&pool).await;
+        let error = business(
+            advance_attempt(&pool, &scope, OWNER, 13, "loop-2", "kb", now)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_LOOP_REVISION_CONFLICT");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let now = db_now(&pool).await;
+        let error = business(
+            add_attempt(&pool, &scope, OWNER, 13, "loop-2", 99, now)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_CHECKPOINT_REVISION_CONFLICT");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(load_attempt(&pool, &scope, "loop-2").await.unwrap(), done);
+        let exhausted_final = load_attempt(&pool, &scope, "loop-1").await.unwrap();
+        assert_eq!(exhausted_final.iteration, exhausted.iteration);
+        assert_eq!(exhausted_final.limit, exhausted.limit);
+        assert_eq!(exhausted_final.revision, exhausted.revision);
+        assert_eq!(exhausted_final.status, exhausted.status);
+        assert_eq!(exhausted_final.last_key, exhausted.last_key);
+        assert_eq!(
+            list_attempt(&pool, &scope).await.unwrap(),
+            vec![exhausted_final, done]
+        );
+        assert_eq!(
+            loop_row(&pool, "run-1").await,
+            (13, 7, "2".to_owned(), "2".to_owned(), "running".to_owned())
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn limit_one_budget_replay_and_forged_persisted_state_cannot_reset_after_restart() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let (scope, _) = prepare(&pool, "run-1").await;
+        let now = db_now(&pool).await;
+        let error = business(
+            add_attempt(&pool, &scope, OWNER, 1, "loop-1", 100_001, now)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_LOOP_INVALID");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(load_attempt(&pool, &scope, "loop-1").await, None);
+        let now = db_now(&pool).await;
+        let added = add_attempt(&pool, &scope, OWNER, 1, "loop-1", 1, now)
+            .await
+            .unwrap();
+        assert_eq!(added.iteration, 0);
+        assert_eq!(added.limit, 1);
+        assert_eq!(added.revision, 0);
+        assert_eq!(added.run_revision, 3);
+        assert_eq!(added.lease_fence, 2);
+        assert_eq!(added.status, LoopStatus::Active);
+        assert_eq!(added.remaining(), 1);
+        let now = db_now(&pool).await;
+        let (exhausted, outcome) = advance_attempt(&pool, &scope, OWNER, 3, "loop-1", "k1", now)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphLoopAdvance::Advanced);
+        assert_eq!(exhausted.iteration, 1);
+        assert_eq!(exhausted.limit, 1);
+        assert_eq!(exhausted.revision, 1);
+        assert_eq!(exhausted.run_revision, 5);
+        assert_eq!(exhausted.lease_fence, 3);
+        assert_eq!(exhausted.status, LoopStatus::Exhausted);
+        assert_eq!(exhausted.last_key.as_deref(), Some("k1"));
+        assert_eq!(exhausted.last_operation, Some(LoopOperation::Advance));
+        assert_eq!(exhausted.remaining(), 0);
+        assert_eq!(load_attempt(&pool, &scope, "loop-1").await.unwrap(), exhausted);
+        assert_eq!(
+            list_attempt(&pool, &scope).await.unwrap(),
+            vec![exhausted.clone()]
+        );
+        assert_eq!(
+            loop_row(&pool, "run-1").await,
+            (5, 3, "1".to_owned(), "1".to_owned(), "running".to_owned())
+        );
+        let now = db_now(&pool).await;
+        let (replayed, outcome) = advance_attempt(&pool, &scope, OWNER, 3, "loop-1", "k1", now)
+            .await
+            .unwrap();
+        assert_eq!(outcome, GraphLoopAdvance::Replayed);
+        assert_eq!(replayed, exhausted);
+        assert_eq!(
+            loop_row(&pool, "run-1").await,
+            (5, 3, "1".to_owned(), "1".to_owned(), "running".to_owned())
+        );
+        let now = db_now(&pool).await;
+        let error = business(
+            add_attempt(&pool, &scope, OWNER, 5, "loop-1", 100, now)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_CHECKPOINT_REVISION_CONFLICT");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let now = db_now(&pool).await;
+        let error = business(
+            advance_attempt(&pool, &scope, OWNER, 5, "loop-1", "k2", now)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_LOOP_TERMINATED");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        let now = db_now(&pool).await;
+        let error = business(
+            complete_attempt(&pool, &scope, OWNER, 5, "loop-1", "k-done", now)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_LOOP_TERMINATED");
+        let now = db_now(&pool).await;
+        let error = business(
+            complete_attempt(&pool, &scope, OWNER, 5, "loop-1", "k1", now)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_LOOP_REVISION_CONFLICT");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(load_attempt(&pool, &scope, "loop-1").await.unwrap(), exhausted);
+        sqlx::query(
+            "UPDATE workflow_graph_runs \
+             SET output=jsonb_set(output,'{loops,0,iteration}','99'::jsonb) \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            loop_row(&pool, "run-1").await,
+            (5, 3, "99".to_owned(), "1".to_owned(), "running".to_owned())
+        );
+        let error = business(try_load_attempt(&pool, &scope, "loop-1").await.unwrap_err());
+        assert_eq!(error.code, "GRAPH_LOOP_SOURCE_INVALID");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        let now = db_now(&pool).await;
+        let error = business(
+            advance_attempt(&pool, &scope, OWNER, 5, "loop-1", "k2", now)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_LOOP_SOURCE_INVALID");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(
+            loop_row(&pool, "run-1").await,
+            (5, 3, "99".to_owned(), "1".to_owned(), "running".to_owned())
+        );
+        sqlx::query(
+            "UPDATE workflow_graph_runs \
+             SET output=jsonb_set(output,'{loops,0,iteration}','1'::jsonb) \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(load_attempt(&pool, &scope, "loop-1").await.unwrap(), exhausted);
+        let now = db_now(&pool).await;
+        let error = business(
+            advance_attempt(&pool, &scope, OWNER, 5, "loop-1", "k2", now)
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_LOOP_TERMINATED");
+        assert_eq!(load_attempt(&pool, &scope, "loop-1").await.unwrap(), exhausted);
     })
     .await;
 }

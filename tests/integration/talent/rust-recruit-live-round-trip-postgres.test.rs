@@ -3,9 +3,16 @@
 mod review;
 use erpx_platform_composition::finance_journal_detail_http::FinanceJournalReadScopeHeaders;
 use erpx_platform_composition::talent::{TalentBackend, TalentConfiguration, TalentService};
+use erpx_platform_composition::talent_lifecycle::{
+    TalentBackend as LifecycleBackend, TalentConfiguration as LifecycleConfiguration,
+    TalentService as LifecycleService,
+};
 use erpx_platform_shared_server::public::{CompanyId, HoldingId};
 use erpx_talent_server::public::requisition_http::{
     TalentRequisitionHttpTarget, talent_requisition_http_router,
+};
+use erpx_talent_server::public::talent_http::{
+    TalentLifecycleHttpTarget, talent_lifecycle_http_router,
 };
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -43,6 +50,18 @@ fn hdrs(
         headers.push(("idempotency-key".to_owned(), key.to_owned()));
     }
     headers
+}
+
+fn hdrs_company(
+    token: &str,
+    assignment: &str,
+    assignment_version: &str,
+    key: Option<&str>,
+) -> Vec<(String, String)> {
+    hdrs(token, assignment, assignment_version, key)
+        .into_iter()
+        .filter(|(name, _)| name != "x-erpx-workspace-branch")
+        .collect()
 }
 
 fn exchange(
@@ -126,13 +145,34 @@ fn router(p: &review::Prepared) -> axum::Router {
         Arc::new(FinanceJournalReadScopeHeaders),
         Arc::new(service),
     ));
-    talent_requisition_http_router(vec![TalentRequisitionHttpTarget {
+    let requisitions = talent_requisition_http_router(vec![TalentRequisitionHttpTarget {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
         backend,
     }])
-    .unwrap()
+    .unwrap();
+    let lifecycle_service = Arc::new(LifecycleService::new(
+        p.authorizer.clone(),
+        LifecycleConfiguration::new(
+            HoldingId::new("h001").unwrap(),
+            CompanyId::new("company").unwrap(),
+        ),
+        p.system.scenario.clock.clone(),
+    ));
+    let lifecycle_backend = Arc::new(LifecycleBackend::new(
+        Arc::new(review::account::fixture::account::policy()),
+        Arc::new(FinanceJournalReadScopeHeaders),
+        lifecycle_service,
+    ));
+    let lifecycle = talent_lifecycle_http_router(vec![TalentLifecycleHttpTarget {
+        host: "acme.example.test".into(),
+        holding_slug: "acme".into(),
+        origin: "https://acme.example.test".into(),
+        backend: lifecycle_backend,
+    }])
+    .unwrap();
+    requisitions.merge(lifecycle)
 }
 
 async fn grant(p: &review::Prepared, revision: i64, permissions: &[&str], version: i64) {
@@ -203,6 +243,10 @@ async fn recruit_live_requisition_round_trip_and_denied_role() {
                 "records.write",
                 "records.review",
                 "module.talent.read",
+                "legal.hold",
+                "legal.hold.release",
+                "people.manage",
+                "legal.destroy",
             ],
             4,
         )
@@ -287,6 +331,41 @@ async fn recruit_live_requisition_round_trip_and_denied_role() {
         assert_eq!(draft["data"]["requisition"]["status"], "draft", "{draft}");
         assert_eq!(draft["data"]["requisition"]["version"], 1, "{draft}");
         assert_eq!(draft["data"]["events"].as_array().unwrap().len(), 1, "{draft}");
+
+        let draft_row: (String, String, String, String, i64, String, Option<String>, i64) =
+            sqlx::query_as(
+                "SELECT company_id,branch_id,job_title,status,version,created_by,reviewed_by,openings \
+                 FROM talent_requisitions WHERE id=$1",
+            )
+            .bind(&id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            draft_row,
+            (
+                "company".into(),
+                "branch".into(),
+                "Service specialist".into(),
+                "draft".into(),
+                1,
+                "fixture-a".into(),
+                None,
+                2,
+            )
+        );
+        let draft_events: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT version,action,status FROM talent_requisition_events \
+             WHERE requisition_id=$1 ORDER BY version",
+        )
+        .bind(&id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            draft_events,
+            vec![(1, "create".into(), "draft".into())]
+        );
 
         let mut ah = hdrs(
             &reviewer,
@@ -414,6 +493,723 @@ async fn recruit_live_requisition_round_trip_and_denied_role() {
             ]
         );
 
+        let candidate_body = serde_json::json!({
+            "legalName": "  Anong Candidate  ",
+            "email": " Anong@Example.TEST ",
+            "phone": "0812345678",
+            "consentEvidence": " Signed recruitment consent form ",
+            "retentionUntil": "2027-01-01"
+        })
+        .to_string();
+        let mut cch = hdrs(&maker, "finance-fixture-a", "4", Some("recruit-live-candidate-1"));
+        json_headers(&mut cch);
+        let (status, candidate) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/talent/candidates",
+            cch,
+            Some(candidate_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 200, "{candidate}");
+        let candidate_id = candidate["data"]["id"]
+            .as_str()
+            .expect("candidate id")
+            .to_owned();
+        assert_eq!(
+            candidate_id, "talent-candidate-recruit-live-candidate-1",
+            "{candidate}"
+        );
+        assert_eq!(candidate["data"]["status"], "active", "{candidate}");
+        assert_eq!(candidate["data"]["version"], 1, "{candidate}");
+        assert_eq!(candidate["context"]["userId"], "fixture-a", "{candidate}");
+        assert_eq!(candidate["context"]["branchId"], "branch", "{candidate}");
+
+        let mut crh = hdrs(&maker, "finance-fixture-a", "4", Some("recruit-live-candidate-1"));
+        json_headers(&mut crh);
+        let (status, candidate_replay) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/talent/candidates",
+            crh,
+            Some(candidate_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{candidate_replay}");
+        assert_eq!(
+            candidate_replay["data"], candidate["data"],
+            "{candidate_replay}"
+        );
+
+        let candidate_row: (String, String, String, Option<String>, String, String, String, i64) =
+            sqlx::query_as(
+                "SELECT company_id,legal_name,email,phone,consent_evidence,retention_until,status,version \
+                 FROM talent_candidates WHERE id=$1",
+            )
+            .bind(&candidate_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            candidate_row,
+            (
+                "company".into(),
+                "Anong Candidate".into(),
+                "anong@example.test".into(),
+                Some("0812345678".into()),
+                "Signed recruitment consent form".into(),
+                "2027-01-01".into(),
+                "active".into(),
+                1,
+            )
+        );
+
+        let foreign_body = serde_json::json!({
+            "legalName": "Foreign Candidate",
+            "email": "foreign@example.test",
+            "consentEvidence": "Signed recruitment consent form",
+            "retentionUntil": "2027-01-01"
+        })
+        .to_string();
+        let mut fch = hdrs(&maker, "finance-fixture-a", "4", Some("recruit-live-candidate-2"));
+        json_headers(&mut fch);
+        let (status, foreign) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/talent/candidates",
+            fch,
+            Some(foreign_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{foreign}");
+        let foreign_id = foreign["data"]["id"]
+            .as_str()
+            .expect("foreign candidate id")
+            .to_owned();
+        assert_eq!(
+            foreign_id, "talent-candidate-recruit-live-candidate-2",
+            "{foreign}"
+        );
+
+        sqlx::raw_sql(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) \
+             VALUES('other-company','company','other-company','Other Company',NULL,'other-company',NULL,'active') ON CONFLICT DO NOTHING",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE talent_candidates SET company_id='other-company' WHERE id=$1")
+            .bind(&foreign_id)
+            .execute(pool)
+            .await
+            .unwrap();
+
+        let (status, foreign_read) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/talent/candidates/{foreign_id}/privacy"),
+            hdrs_company(&maker, "finance-fixture-a", "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 404, "{foreign_read}");
+        assert_eq!(
+            foreign_read["error"]["code"], "CANDIDATE_NOT_FOUND",
+            "{foreign_read}"
+        );
+
+        let foreign_hold = serde_json::json!({
+            "action": "hold",
+            "expectedVersion": 1,
+            "reason": "Independent privacy review recorded"
+        })
+        .to_string();
+        let mut fhh = hdrs_company(
+            &maker,
+            "finance-fixture-a",
+            "4",
+            Some("recruit-live-foreign-hold"),
+        );
+        json_headers(&mut fhh);
+        let (status, foreign_held) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/talent/candidates/{foreign_id}/privacy"),
+            fhh,
+            Some(foreign_hold),
+        )
+        .await;
+        assert_eq!(status, 404, "{foreign_held}");
+        assert_eq!(
+            foreign_held["error"]["code"], "CANDIDATE_NOT_FOUND",
+            "{foreign_held}"
+        );
+
+        let foreign_application = serde_json::json!({
+            "requisitionId": id,
+            "requisitionVersion": 3,
+            "candidateId": foreign_id,
+            "ownerId": "fixture-a"
+        })
+        .to_string();
+        let mut fah = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "4",
+            Some("recruit-live-application-foreign"),
+        );
+        json_headers(&mut fah);
+        let (status, blocked_application) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/talent/applications",
+            fah,
+            Some(foreign_application),
+        )
+        .await;
+        assert_eq!(status, 409, "{blocked_application}");
+        assert_eq!(
+            blocked_application["error"]["code"], "TALENT_CANDIDATE_PROCESSING_BLOCKED",
+            "{blocked_application}"
+        );
+
+        let (status, unknown_holding) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/other/talent/workspace",
+            hdrs(&maker, "finance-fixture-a", "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 404, "{unknown_holding}");
+
+        let foreign_row: (String, String, bool, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT company_id FROM talent_candidates WHERE id=$1),\
+             (SELECT status FROM talent_candidates WHERE id=$1),\
+             (SELECT privacy_hold FROM talent_candidates WHERE id=$1),\
+             (SELECT version::bigint FROM talent_candidates WHERE id=$1),\
+             (SELECT count(*)::bigint FROM talent_candidate_privacy_events WHERE candidate_id=$1)",
+        )
+        .bind(&foreign_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            foreign_row,
+            ("other-company".into(), "active".into(), false, 1, 0)
+        );
+        let application_count: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM talent_applications")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(application_count, 0);
+
+        let stale_application = serde_json::json!({
+            "requisitionId": id,
+            "requisitionVersion": 2,
+            "candidateId": candidate_id,
+            "ownerId": "fixture-a"
+        })
+        .to_string();
+        let mut sah2 = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "4",
+            Some("recruit-live-application-stale"),
+        );
+        json_headers(&mut sah2);
+        let (status, stale) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/talent/applications",
+            sah2,
+            Some(stale_application),
+        )
+        .await;
+        assert_eq!(status, 409, "{stale}");
+        assert_eq!(stale["error"]["code"], "TALENT_SOURCE_CHANGED", "{stale}");
+
+        let application_body = serde_json::json!({
+            "requisitionId": id,
+            "requisitionVersion": 3,
+            "candidateId": candidate_id,
+            "ownerId": "fixture-a"
+        })
+        .to_string();
+        let mut aph = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "4",
+            Some("recruit-live-application-1"),
+        );
+        json_headers(&mut aph);
+        let (status, application) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/talent/applications",
+            aph,
+            Some(application_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{application}");
+        let application_id = application["data"]["id"]
+            .as_str()
+            .expect("application id")
+            .to_owned();
+        assert_eq!(
+            application_id, "talent-application-recruit-live-application-1",
+            "{application}"
+        );
+        assert_eq!(application["data"]["status"], "applied", "{application}");
+        assert_eq!(application["data"]["version"], 1, "{application}");
+        assert_eq!(application["context"]["userId"], "fixture-a", "{application}");
+
+        let interview_body = serde_json::json!({
+            "action": "interview",
+            "expectedVersion": 1,
+            "reason": "Schedule the interview"
+        })
+        .to_string();
+        let mut iph = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "4",
+            Some("recruit-live-application-interview"),
+        );
+        json_headers(&mut iph);
+        let (status, interviewed) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/talent/applications/{application_id}"),
+            iph,
+            Some(interview_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{interviewed}");
+        assert_eq!(interviewed["data"]["status"], "interview", "{interviewed}");
+        assert_eq!(interviewed["data"]["version"], 2, "{interviewed}");
+
+        let proposal_body = serde_json::json!({
+            "applicationId": application_id,
+            "applicationVersion": 2,
+            "recommendation": "hire",
+            "scoreBps": 8750,
+            "evidence": "Strong interview evidence and verified references."
+        })
+        .to_string();
+        let mut pph = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "4",
+            Some("recruit-live-proposal-1"),
+        );
+        json_headers(&mut pph);
+        let (status, proposal) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/talent/proposals",
+            pph,
+            Some(proposal_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{proposal}");
+        let proposal_id = proposal["data"]["id"]
+            .as_str()
+            .expect("proposal id")
+            .to_owned();
+        assert_eq!(
+            proposal_id, "talent-proposal-recruit-live-proposal-1",
+            "{proposal}"
+        );
+        assert_eq!(proposal["data"]["status"], "submitted", "{proposal}");
+        assert_eq!(proposal["data"]["version"], 1, "{proposal}");
+
+        let accept_body = serde_json::json!({
+            "action": "accept-proposal",
+            "expectedVersion": 1,
+            "reason": "Independent proposal review"
+        })
+        .to_string();
+        let mut pah = hdrs(
+            &reviewer,
+            "finance-fixture-b",
+            "3",
+            Some("recruit-live-proposal-accept"),
+        );
+        json_headers(&mut pah);
+        let (status, accepted) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/talent/proposals/{proposal_id}"),
+            pah,
+            Some(accept_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{accepted}");
+        assert_eq!(accepted["data"]["status"], "accepted", "{accepted}");
+        assert_eq!(accepted["data"]["version"], 2, "{accepted}");
+        assert_eq!(accepted["context"]["userId"], "fixture-b", "{accepted}");
+
+        let select_body = serde_json::json!({
+            "action": "select",
+            "expectedVersion": 2,
+            "reason": "Selection approved by the panel"
+        })
+        .to_string();
+        let mut sph = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "4",
+            Some("recruit-live-application-select"),
+        );
+        json_headers(&mut sph);
+        let (status, selected) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/talent/applications/{application_id}"),
+            sph,
+            Some(select_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{selected}");
+        assert_eq!(selected["data"]["status"], "selected", "{selected}");
+        assert_eq!(selected["data"]["version"], 3, "{selected}");
+
+        let application_row: (String, String, String, String, String, i64) = sqlx::query_as(
+            "SELECT company_id,requisition_id,candidate_id,status,owner_id,version \
+             FROM talent_applications WHERE id=$1",
+        )
+        .bind(&application_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            application_row,
+            (
+                "company".into(),
+                id.clone(),
+                candidate_id.clone(),
+                "selected".into(),
+                "fixture-a".into(),
+                3,
+            )
+        );
+        let application_events: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT version,action,status FROM talent_application_events \
+             WHERE application_id=$1 ORDER BY version",
+        )
+        .bind(&application_id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            application_events,
+            vec![
+                (1, "apply".into(), "applied".into()),
+                (2, "interview".into(), "interview".into()),
+                (3, "select".into(), "selected".into()),
+            ]
+        );
+        let proposal_row: (String, String, String, Option<String>, i64) = sqlx::query_as(
+            "SELECT status,recommendation,submitted_by,reviewed_by,version \
+             FROM talent_proposals WHERE id=$1",
+        )
+        .bind(&proposal_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            proposal_row,
+            (
+                "accepted".into(),
+                "hire".into(),
+                "fixture-a".into(),
+                Some("fixture-b".into()),
+                2,
+            )
+        );
+
+        let (status, branch_read) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/talent/candidates/{candidate_id}/privacy"),
+            hdrs(&maker, "finance-fixture-a", "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 403, "{branch_read}");
+        assert_eq!(
+            branch_read["error"]["code"], "COMPANY_HR_SCOPE_REQUIRED",
+            "{branch_read}"
+        );
+
+        let branch_hold = serde_json::json!({
+            "action": "hold",
+            "expectedVersion": 1,
+            "reason": "Independent privacy review recorded"
+        })
+        .to_string();
+        let mut bhh = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "4",
+            Some("recruit-live-privacy-branch-hold"),
+        );
+        json_headers(&mut bhh);
+        let (status, branch_held) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/talent/candidates/{candidate_id}/privacy"),
+            bhh,
+            Some(branch_hold),
+        )
+        .await;
+        assert_eq!(status, 403, "{branch_held}");
+        assert_eq!(
+            branch_held["error"]["code"], "COMPANY_HR_SCOPE_REQUIRED",
+            "{branch_held}"
+        );
+        let held_state: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT version::bigint FROM talent_candidates WHERE id=$1),\
+             (SELECT count(*)::bigint FROM talent_candidate_privacy_events WHERE candidate_id=$1)",
+        )
+        .bind(&candidate_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(held_state, (1, 0));
+
+        let hold_body = serde_json::json!({
+            "action": "hold",
+            "expectedVersion": 1,
+            "reason": "Independent privacy review recorded"
+        })
+        .to_string();
+        let mut hph = hdrs_company(
+            &reviewer,
+            "finance-fixture-b",
+            "3",
+            Some("recruit-live-privacy-hold"),
+        );
+        json_headers(&mut hph);
+        let (status, held) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/talent/candidates/{candidate_id}/privacy"),
+            hph,
+            Some(hold_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{held}");
+        assert_eq!(held["data"]["id"], candidate_id, "{held}");
+        assert_eq!(held["data"]["status"], "active", "{held}");
+        assert_eq!(held["data"]["version"], 2, "{held}");
+        assert_eq!(held["data"]["privacyHold"], true, "{held}");
+        assert_eq!(held["context"]["userId"], "fixture-b", "{held}");
+        assert_eq!(held["context"]["branchId"], serde_json::Value::Null, "{held}");
+
+        let release_body = serde_json::json!({
+            "action": "release",
+            "expectedVersion": 2,
+            "reason": "Independent privacy review recorded"
+        })
+        .to_string();
+        let mut rph = hdrs_company(
+            &reviewer,
+            "finance-fixture-b",
+            "3",
+            Some("recruit-live-privacy-release"),
+        );
+        json_headers(&mut rph);
+        let (status, released) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/talent/candidates/{candidate_id}/privacy"),
+            rph,
+            Some(release_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{released}");
+        assert_eq!(released["data"]["version"], 3, "{released}");
+        assert_eq!(released["data"]["privacyHold"], false, "{released}");
+
+        let stale_hold = serde_json::json!({
+            "action": "hold",
+            "expectedVersion": 1,
+            "reason": "Independent privacy review recorded"
+        })
+        .to_string();
+        let mut sph2 = hdrs_company(
+            &reviewer,
+            "finance-fixture-b",
+            "3",
+            Some("recruit-live-privacy-stale-hold"),
+        );
+        json_headers(&mut sph2);
+        let (status, stale_held) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/talent/candidates/{candidate_id}/privacy"),
+            sph2,
+            Some(stale_hold),
+        )
+        .await;
+        assert_eq!(status, 409, "{stale_held}");
+        assert_eq!(
+            stale_held["error"]["code"], "CANDIDATE_CHANGED",
+            "{stale_held}"
+        );
+
+        let withdraw_body = serde_json::json!({
+            "action": "withdraw",
+            "expectedVersion": 3,
+            "reason": "Independent privacy review recorded"
+        })
+        .to_string();
+        let mut wph = hdrs_company(
+            &maker,
+            "finance-fixture-a",
+            "4",
+            Some("recruit-live-privacy-withdraw"),
+        );
+        json_headers(&mut wph);
+        let (status, withdrawn) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/talent/candidates/{candidate_id}/privacy"),
+            wph,
+            Some(withdraw_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{withdrawn}");
+        assert_eq!(withdrawn["data"]["status"], "withdrawn", "{withdrawn}");
+        assert_eq!(withdrawn["data"]["version"], 4, "{withdrawn}");
+        assert_eq!(withdrawn["data"]["privacyHold"], false, "{withdrawn}");
+
+        let erase_body = serde_json::json!({
+            "action": "erase",
+            "expectedVersion": 4,
+            "reason": "Independent privacy review recorded"
+        })
+        .to_string();
+        let mut eph = hdrs_company(
+            &maker,
+            "finance-fixture-a",
+            "4",
+            Some("recruit-live-privacy-erase-self"),
+        );
+        json_headers(&mut eph);
+        let (status, self_erased) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/talent/candidates/{candidate_id}/privacy"),
+            eph,
+            Some(erase_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 403, "{self_erased}");
+        assert_eq!(self_erased["error"]["code"], "SELF_APPROVAL", "{self_erased}");
+        let self_erase_state: (String, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT status FROM talent_candidates WHERE id=$1),\
+             (SELECT version::bigint FROM talent_candidates WHERE id=$1),\
+             (SELECT count(*)::bigint FROM talent_candidate_privacy_events WHERE candidate_id=$1)",
+        )
+        .bind(&candidate_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(self_erase_state, ("withdrawn".into(), 4, 3));
+
+        let mut eph2 = hdrs_company(
+            &reviewer,
+            "finance-fixture-b",
+            "3",
+            Some("recruit-live-privacy-erase"),
+        );
+        json_headers(&mut eph2);
+        let (status, erased) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/talent/candidates/{candidate_id}/privacy"),
+            eph2,
+            Some(erase_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{erased}");
+        assert_eq!(erased["data"]["status"], "erased", "{erased}");
+        assert_eq!(erased["data"]["version"], 5, "{erased}");
+        assert_eq!(erased["data"]["privacyHold"], false, "{erased}");
+
+        let (status, privacy_view) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/talent/candidates/{candidate_id}/privacy"),
+            hdrs_company(&maker, "finance-fixture-a", "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{privacy_view}");
+        assert_eq!(privacy_view["data"]["candidate"]["id"], candidate_id, "{privacy_view}");
+        assert_eq!(
+            privacy_view["data"]["candidate"]["status"], "erased",
+            "{privacy_view}"
+        );
+        assert_eq!(privacy_view["data"]["candidate"]["version"], 5, "{privacy_view}");
+        assert_eq!(
+            privacy_view["data"]["candidate"]["privacyHold"], false,
+            "{privacy_view}"
+        );
+        let history = privacy_view["data"]["history"].as_array().expect("history");
+        assert_eq!(history.len(), 4, "{privacy_view}");
+        assert_eq!(history[0]["action"], "hold", "{privacy_view}");
+        assert_eq!(history[0]["candidateVersion"], 2, "{privacy_view}");
+        assert_eq!(history[1]["action"], "release", "{privacy_view}");
+        assert_eq!(history[1]["candidateVersion"], 3, "{privacy_view}");
+        assert_eq!(history[2]["action"], "withdraw", "{privacy_view}");
+        assert_eq!(history[2]["candidateVersion"], 4, "{privacy_view}");
+        assert_eq!(history[3]["action"], "erase", "{privacy_view}");
+        assert_eq!(history[3]["candidateVersion"], 5, "{privacy_view}");
+
+        let erased_row: (String, String, Option<String>, String, bool, Option<String>, i64) =
+            sqlx::query_as(
+                "SELECT legal_name,email,phone,status,privacy_hold,privacy_requested_by,version \
+                 FROM talent_candidates WHERE id=$1",
+            )
+            .bind(&candidate_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            erased_row,
+            (
+                "Erased recruitment contact".into(),
+                format!("{candidate_id}@erased.invalid"),
+                None,
+                "erased".into(),
+                false,
+                Some("fixture-a".into()),
+                5,
+            )
+        );
+        let privacy_events: Vec<(String, i64, String)> = sqlx::query_as(
+            "SELECT action,candidate_version,actor_id FROM talent_candidate_privacy_events \
+             WHERE candidate_id=$1 ORDER BY candidate_version",
+        )
+        .bind(&candidate_id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            privacy_events,
+            vec![
+                ("hold".into(), 2, "fixture-b".into()),
+                ("release".into(), 3, "fixture-b".into()),
+                ("withdraw".into(), 4, "fixture-a".into()),
+                ("erase".into(), 5, "fixture-b".into()),
+            ]
+        );
+
         grant(
             &p,
             3,
@@ -440,6 +1236,10 @@ async fn recruit_live_requisition_round_trip_and_denied_role() {
         )
         .await;
         assert_eq!(status, 403, "{denied}");
+        assert_eq!(
+            denied["error"]["code"], "TALENT_PERMISSION_REQUIRED",
+            "{denied}"
+        );
 
         let close_body = serde_json::json!({
             "action": "close",
@@ -458,6 +1258,10 @@ async fn recruit_live_requisition_round_trip_and_denied_role() {
         )
         .await;
         assert_eq!(status, 403, "{denied_close}");
+        assert_eq!(
+            denied_close["error"]["code"], "TALENT_PERMISSION_REQUIRED",
+            "{denied_close}"
+        );
 
         let after: (i64, i64, i64) = sqlx::query_as(
             "SELECT (SELECT count(*)::bigint FROM talent_requisitions WHERE company_id='company'),\
@@ -469,6 +1273,179 @@ async fn recruit_live_requisition_round_trip_and_denied_role() {
         .await
         .unwrap();
         assert_eq!(after, (1, 3, 3));
+
+        let denied_candidate = serde_json::json!({
+            "legalName": "Denied Candidate",
+            "email": "denied@example.test",
+            "consentEvidence": "Signed recruitment consent form",
+            "retentionUntil": "2027-01-01"
+        })
+        .to_string();
+        let mut dch2 = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "5",
+            Some("recruit-live-denied-candidate"),
+        );
+        json_headers(&mut dch2);
+        let (status, denied_candidate_body) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/talent/candidates",
+            dch2,
+            Some(denied_candidate),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_candidate_body}");
+        assert_eq!(
+            denied_candidate_body["error"]["code"], "TALENT_ACCESS_CHANGED",
+            "{denied_candidate_body}"
+        );
+
+        let denied_application = serde_json::json!({
+            "requisitionId": id,
+            "requisitionVersion": 3,
+            "candidateId": candidate_id,
+            "ownerId": "fixture-a"
+        })
+        .to_string();
+        let mut dah = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "5",
+            Some("recruit-live-denied-application"),
+        );
+        json_headers(&mut dah);
+        let (status, denied_application_body) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/talent/applications",
+            dah,
+            Some(denied_application),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_application_body}");
+        assert_eq!(
+            denied_application_body["error"]["code"], "TALENT_ACCESS_CHANGED",
+            "{denied_application_body}"
+        );
+
+        let denied_withdraw = serde_json::json!({
+            "action": "withdraw",
+            "expectedVersion": 3,
+            "reason": "Denied withdrawal must not persist"
+        })
+        .to_string();
+        let mut dwh = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "5",
+            Some("recruit-live-denied-withdraw"),
+        );
+        json_headers(&mut dwh);
+        let (status, denied_withdraw_body) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/talent/applications/{application_id}"),
+            dwh,
+            Some(denied_withdraw),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_withdraw_body}");
+        assert_eq!(
+            denied_withdraw_body["error"]["code"], "TALENT_ACCESS_CHANGED",
+            "{denied_withdraw_body}"
+        );
+
+        let denied_hold = serde_json::json!({
+            "action": "hold",
+            "expectedVersion": 1,
+            "reason": "Independent privacy review recorded"
+        })
+        .to_string();
+        let mut dhh = hdrs_company(
+            &maker,
+            "finance-fixture-a",
+            "5",
+            Some("recruit-live-denied-privacy-hold"),
+        );
+        json_headers(&mut dhh);
+        let (status, denied_hold_body) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/talent/candidates/{foreign_id}/privacy"),
+            dhh,
+            Some(denied_hold),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_hold_body}");
+        assert_eq!(
+            denied_hold_body["error"]["code"], "CANDIDATE_PRIVACY_FORBIDDEN",
+            "{denied_hold_body}"
+        );
+
+        let denied_counts: (i64, i64, String, i64, i64, i64, i64, i64, i64) =
+            sqlx::query_as(
+                "SELECT (SELECT count(*)::bigint FROM talent_candidates),\
+             (SELECT count(*)::bigint FROM talent_applications),\
+             (SELECT status FROM talent_applications WHERE id=$1),\
+             (SELECT version::bigint FROM talent_applications WHERE id=$1),\
+             (SELECT count(*)::bigint FROM talent_application_events WHERE application_id=$1),\
+             (SELECT version::bigint FROM talent_candidates WHERE id=$2),\
+             (SELECT count(*)::bigint FROM talent_candidate_privacy_events WHERE candidate_id=$2),\
+             (SELECT count(*)::bigint FROM talent_candidates WHERE email='denied@example.test'),\
+             (SELECT count(*)::bigint FROM talent_candidate_privacy_events WHERE candidate_id=$3)",
+            )
+            .bind(&application_id)
+            .bind(&foreign_id)
+            .bind(&candidate_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            denied_counts,
+            (2, 1, "selected".into(), 3, 3, 1, 0, 0, 4)
+        );
+
+        let (status, after_denied_detail) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/talent/requisitions/{id}"),
+            hdrs(&maker, "finance-fixture-a", "5", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{after_denied_detail}");
+        assert_eq!(after_denied_detail["data"]["requisition"]["status"], "open", "{after_denied_detail}");
+        assert_eq!(after_denied_detail["data"]["requisition"]["version"], 3, "{after_denied_detail}");
+        assert_eq!(after_denied_detail["data"]["events"].as_array().unwrap().len(), 3, "{after_denied_detail}");
+
+        let (status, after_denied_workspace) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/talent/requisitions",
+            hdrs(&maker, "finance-fixture-a", "5", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{after_denied_workspace}");
+        let after_rows = after_denied_workspace["data"]["requisitions"].as_array().expect("requisitions");
+        assert_eq!(after_rows.len(), 1, "{after_denied_workspace}");
+        assert_eq!(after_rows[0]["status"], "open", "{after_denied_workspace}");
+
+        let (status, after_denied_privacy) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/talent/candidates/{candidate_id}/privacy"),
+            hdrs_company(&maker, "finance-fixture-a", "5", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 403, "{after_denied_privacy}");
+        assert_eq!(
+            after_denied_privacy["error"]["code"], "CANDIDATE_PRIVACY_FORBIDDEN",
+            "{after_denied_privacy}"
+        );
     })
     .await;
 }

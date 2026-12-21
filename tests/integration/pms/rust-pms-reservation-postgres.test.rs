@@ -14,7 +14,7 @@ use erpx_pms_server::public::reservation::{
     PmsReservationChangeInput, PmsReservationCommand, PmsReservationCommandInput,
     PmsReservationCreateInput, PmsReservationGuestInput, PmsReservationHttpBackend,
     PmsReservationHttpCommandRequest, PmsReservationHttpFuture, PmsReservationHttpResponse,
-    PmsReservationHttpTarget, PmsReservationLine, PmsReservationOperation,
+    PmsReservationHttpTarget, PmsReservationLine, PmsReservationOperation, PmsValidatedParty,
     lock_reservation_sources, pms_reservation, pms_reservation_router, reservation_request_hash,
 };
 use erpx_pms_server::public::room_board::PmsBoardActor;
@@ -287,6 +287,29 @@ async fn execute(
 > {
     let mut repository = PgPmsReservationRepository::new(&mut **tx);
     pms_reservation(&actor(), key, command, &mut repository, now).await
+}
+
+fn party_create(expected_version: i64) -> PmsReservationCommand {
+    let mut command = create(expected_version);
+    if let PmsReservationCommandInput::Create(input) = &mut command.input {
+        input.rooms[0].rate_id = "rate-party".into();
+    }
+    command
+}
+
+async fn execute_split(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    actor: &PmsReservationActor,
+    key: &CommandKey,
+    command: &PmsReservationCommand,
+    now: i64,
+    validated: &[PmsValidatedParty<'_>],
+) -> Result<
+    erpx_pms_server::public::reservation::PmsReservationResult,
+    PgTransactionError<BusinessError>,
+> {
+    let mut repository = PgPmsReservationRepository::with_supplied_parties(&mut **tx, validated);
+    pms_reservation(actor, key, command, &mut repository, now).await
 }
 
 fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
@@ -679,6 +702,116 @@ async fn create_rejects_scope_versions_overlap_and_bounded_reads() {
             .unwrap_err();
         assert_eq!(business(error).code, "PMS_EXTERNAL_REF_EXISTS");
         tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn split_create_uses_supplied_party_without_finance_parties_and_denies_missing_scope() {
+    fixture::with_database(2, |holding| async move {
+        seed(&holding).await;
+        let party_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM finance_parties WHERE id='party-1'")
+                .fetch_one(holding.raw())
+                .await
+                .unwrap();
+        assert_eq!(party_count, 0);
+        let validated = [PmsValidatedParty {
+            party_id: "party-1",
+            company_id: "company",
+            currency: "THB",
+        }];
+
+        let missing_key = CommandKey::new("reservation-split-missing-0001").unwrap();
+        let mut tx = serializable(&holding).await;
+        lock_reservation_sources(&mut tx).await.unwrap();
+        let error = execute_split(
+            &mut tx,
+            &actor(),
+            &missing_key,
+            &party_create(1),
+            5_000,
+            &[],
+        )
+        .await
+        .unwrap_err();
+        let error = business(error);
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "PMS_RESERVATION_FINANCE_PARTY_PORT_REQUIRED");
+        tx.rollback().await.unwrap();
+
+        let wrong_scope = [PmsValidatedParty {
+            party_id: "party-1",
+            company_id: "other",
+            currency: "THB",
+        }];
+        let wrong_key = CommandKey::new("reservation-split-wrong-0001").unwrap();
+        let mut tx = serializable(&holding).await;
+        lock_reservation_sources(&mut tx).await.unwrap();
+        let error = execute_split(
+            &mut tx,
+            &actor(),
+            &wrong_key,
+            &party_create(1),
+            5_000,
+            &wrong_scope,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            business(error).code,
+            "PMS_RESERVATION_FINANCE_PARTY_PORT_REQUIRED"
+        );
+        tx.rollback().await.unwrap();
+
+        let mut foreign = party_create(1);
+        foreign.property_id = "property-2".into();
+        let scope_key = CommandKey::new("reservation-split-scope-0001").unwrap();
+        let mut tx = serializable(&holding).await;
+        lock_reservation_sources(&mut tx).await.unwrap();
+        let error = execute_split(
+            &mut tx,
+            &actor(),
+            &scope_key,
+            &foreign,
+            5_000,
+            &validated,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(business(error).code, "PMS_NOT_FOUND");
+        tx.rollback().await.unwrap();
+
+        let key = CommandKey::new("reservation-split-0001").unwrap();
+        let mut tx = serializable(&holding).await;
+        lock_reservation_sources(&mut tx).await.unwrap();
+        let result = execute_split(
+            &mut tx,
+            &actor(),
+            &key,
+            &party_create(1),
+            5_000,
+            &validated,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.property_id, "property-1");
+        assert_eq!(result.version, 2);
+        let reservation = json_value(
+            &mut tx,
+            "SELECT data_json FROM pms_records WHERE id=$1",
+            &result.id,
+        )
+        .await;
+        assert_eq!(reservation["state"], "confirmed");
+        tx.commit().await.unwrap();
+
+        let party_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM finance_parties WHERE id='party-1'")
+                .fetch_one(holding.raw())
+                .await
+                .unwrap();
+        assert_eq!(party_count, 0);
     })
     .await;
 }

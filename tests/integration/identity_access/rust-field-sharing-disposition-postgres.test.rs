@@ -1,13 +1,14 @@
 use erpx_identity_access_server::public::field_sharing::{
-    DecidePair, FieldAccess, FieldAccessGrant, FieldDisposition, FieldSharingError,
-    FieldSharingKey, FieldSharingPolicy, InstallationId, InstallationPair,
-    InstallationPairRepository, PairState, PgFieldSharing, ProposePair, SharingDisposition,
-    admit_field_export, admit_field_read, admit_field_write, decide_installation_pair,
-    propose_installation_pair,
+    CentralCopyRetention, DecidePair, FieldAccess, FieldAccessGrant, FieldDisposition,
+    FieldRevocationTombstone, FieldSharingError, FieldSharingKey, FieldSharingPolicy,
+    InstallationId, InstallationPair, InstallationPairRepository, PairState, PgFieldSharing,
+    ProposePair, RevocationScope, SharingDisposition, admit_field_export, admit_field_read,
+    admit_field_read_with_tombstones, admit_field_write, admit_field_write_with_tombstones,
+    decide_installation_pair, propose_installation_pair, require_field_not_revoked,
 };
 use erpx_platform_runtime_server::public::postgres::{
-    DatabaseConfig, DatabasePool, MigrationTrack, PgUnitOfWork, PoolLimits, TransactionOptions,
-    connect_pool, load_migrations, migrate_database,
+    DatabaseConfig, DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, PoolLimits,
+    TransactionOptions, connect_pool, load_migrations, migrate_database,
 };
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, HoldingId, RecordId, UserId};
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row, postgres::PgConnectOptions};
@@ -190,6 +191,66 @@ async fn load_accesses(pool: &DatabasePool) -> Vec<FieldAccessGrant> {
         .unwrap()
 }
 
+async fn load_pair(pool: &DatabasePool) -> InstallationPair {
+    PgUnitOfWork::new(pool.clone())
+        .run::<Option<InstallationPair>, BusinessError, _>(
+            TransactionOptions::default(),
+            |connection| {
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    InstallationPairRepository::load_pair(&mut repository, "pair-1").await
+                })
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn load_tombstones(pool: &DatabasePool) -> Vec<FieldRevocationTombstone> {
+    PgUnitOfWork::new(pool.clone())
+        .run::<Vec<FieldRevocationTombstone>, BusinessError, _>(
+            TransactionOptions::default(),
+            |connection| {
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    InstallationPairRepository::load_revocation_tombstones(
+                        &mut repository,
+                        "pair-1",
+                    )
+                    .await
+                })
+            },
+        )
+        .await
+        .unwrap()
+}
+
+async fn run_save_pair(
+    pool: &DatabasePool,
+    pair: InstallationPair,
+) -> Result<InstallationPair, FieldSharingError> {
+    PgUnitOfWork::new(pool.clone())
+        .run::<InstallationPair, BusinessError, _>(
+            TransactionOptions::default(),
+            move |connection| {
+                let pair = pair.clone();
+                Box::pin(async move {
+                    let mut repository = PgFieldSharing::new(connection);
+                    repository.save_pair(&pair).await
+                })
+            },
+        )
+        .await
+}
+
+fn code_of(error: &FieldSharingError) -> &str {
+    match error {
+        PgTransactionError::Business(error) => &error.code,
+        PgTransactionError::Persistence(_) => "FIELD_SHARING_PERSISTENCE",
+    }
+}
+
 fn find_policy<'a>(policies: &'a [FieldSharingPolicy], field_id: &str) -> &'a FieldSharingPolicy {
     policies
         .iter()
@@ -201,6 +262,29 @@ fn find_access<'a>(accesses: &'a [FieldAccessGrant], field_id: &str) -> &'a Fiel
     &accesses
         .iter()
         .find(|grant| grant.key.field_id == field_id)
+        .unwrap()
+        .access
+}
+
+fn find_app_policy<'a>(
+    policies: &'a [FieldSharingPolicy],
+    app_id: &str,
+    field_id: &str,
+) -> &'a FieldSharingPolicy {
+    policies
+        .iter()
+        .find(|row| row.app_id == app_id && row.field_id == field_id)
+        .unwrap()
+}
+
+fn find_app_access<'a>(
+    accesses: &'a [FieldAccessGrant],
+    app_id: &str,
+    field_id: &str,
+) -> &'a FieldAccess {
+    &accesses
+        .iter()
+        .find(|grant| grant.key.app_id == app_id && grant.key.field_id == field_id)
         .unwrap()
         .access
 }
@@ -417,6 +501,403 @@ fn field_disposition_persists_and_gates_after_reload() {
                     .unwrap_err()
                     .code,
                 "FIELD_SHARING_EXPORT_DENIED"
+            );
+        })
+    });
+}
+
+#[test]
+fn hq_retention_expiry_override_and_post_detach_stale_rejection() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+
+            run_propose(&pool, propose()).await.unwrap();
+            let active = run_decide(&pool, decide()).await.unwrap();
+            assert_eq!(active.state, PairState::Active);
+
+            let metric_access = FieldAccess {
+                disposition: FieldDisposition::Ranged {
+                    min: 2_000,
+                    max: 3_000,
+                },
+                can_read: true,
+                can_write: true,
+                can_export: true,
+            };
+            let contact_access = FieldAccess {
+                disposition: FieldDisposition::Ranged {
+                    min: 2_000,
+                    max: 3_000,
+                },
+                can_read: true,
+                can_write: true,
+                can_export: true,
+            };
+            save_policies(
+                &pool,
+                vec![
+                    policy("customer.metric", Some(1_000)),
+                    policy("customer.contact", Some(500_000)),
+                ],
+                vec![
+                    grant("customer.metric", metric_access),
+                    grant("customer.contact", contact_access),
+                ],
+            )
+            .await
+            .unwrap();
+
+            let loaded = load_policies(&pool).await;
+            let loaded_accesses = load_accesses(&pool).await;
+            let metric_row = find_policy(&loaded, "customer.metric");
+            let metric_rule = find_access(&loaded_accesses, "customer.metric");
+            let contact_row = find_policy(&loaded, "customer.contact");
+            let contact_rule = find_access(&loaded_accesses, "customer.contact");
+
+            admit_field_read(&active, metric_row, metric_rule, &revision(), 999).unwrap();
+            assert_eq!(
+                admit_field_read(&active, metric_row, metric_rule, &revision(), 1_000)
+                    .unwrap_err()
+                    .code,
+                "FIELD_SHARING_POLICY_EXPIRED"
+            );
+            assert_eq!(
+                admit_field_write(&active, metric_row, metric_rule, 2_500, &revision(), 1_000)
+                    .unwrap_err()
+                    .code,
+                "FIELD_SHARING_POLICY_EXPIRED"
+            );
+            assert_eq!(
+                admit_field_export(&active, metric_row, metric_rule, &revision(), 1_000)
+                    .unwrap_err()
+                    .code,
+                "FIELD_SHARING_POLICY_EXPIRED"
+            );
+            admit_field_read(&active, contact_row, contact_rule, &revision(), 1_000).unwrap();
+            admit_field_write(&active, contact_row, contact_rule, 2_500, &revision(), 1_000)
+                .unwrap();
+            admit_field_export(&active, contact_row, contact_rule, &revision(), 1_000).unwrap();
+            admit_field_read(&active, contact_row, contact_rule, &revision(), 499_999).unwrap();
+            assert_eq!(
+                admit_field_read(&active, contact_row, contact_rule, &revision(), 500_000)
+                    .unwrap_err()
+                    .code,
+                "FIELD_SHARING_POLICY_EXPIRED"
+            );
+
+            let mut metric_v2 = policy("customer.metric", Some(900_000));
+            metric_v2.version = 2;
+            save_policies(
+                &pool,
+                vec![metric_v2.clone()],
+                vec![grant("customer.metric", metric_access)],
+            )
+            .await
+            .unwrap();
+
+            let overridden = load_policies(&pool).await;
+            let overridden_accesses = load_accesses(&pool).await;
+            let metric_row = find_policy(&overridden, "customer.metric");
+            let metric_rule = find_access(&overridden_accesses, "customer.metric");
+            let contact_row = find_policy(&overridden, "customer.contact");
+            let contact_rule = find_access(&overridden_accesses, "customer.contact");
+            assert_eq!(metric_row.version, 2);
+            assert_eq!(metric_row.fresh_until, Some(900_000));
+            assert_eq!(contact_row.version, 1);
+            assert_eq!(contact_row.fresh_until, Some(500_000));
+
+            admit_field_read(&active, metric_row, metric_rule, &revision(), 1_500).unwrap();
+            admit_field_read(&active, metric_row, metric_rule, &revision(), 899_999).unwrap();
+            assert_eq!(
+                admit_field_read(&active, metric_row, metric_rule, &revision(), 900_000)
+                    .unwrap_err()
+                    .code,
+                "FIELD_SHARING_POLICY_EXPIRED"
+            );
+            assert_eq!(
+                admit_field_write(&active, metric_row, metric_rule, 2_500, &revision(), 900_000)
+                    .unwrap_err()
+                    .code,
+                "FIELD_SHARING_POLICY_EXPIRED"
+            );
+            assert_eq!(
+                admit_field_read(&active, contact_row, contact_rule, &revision(), 500_000)
+                    .unwrap_err()
+                    .code,
+                "FIELD_SHARING_POLICY_EXPIRED"
+            );
+
+            let stale = save_policies(
+                &pool,
+                vec![policy("customer.metric", Some(1_000))],
+                vec![grant("customer.metric", metric_access)],
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(code_of(&stale), "INSTALLATION_PAIR_REVISION_STALE");
+
+            let cached_metric = find_policy(&load_policies(&pool).await, "customer.metric").clone();
+            assert_eq!(cached_metric.version, 2);
+            assert_eq!(cached_metric.fresh_until, Some(900_000));
+
+            let detached_rows = sqlx::query(
+                "UPDATE installation_pairs SET state='detached',version=version+1,\
+                 terminal_at=950000,updated_at=950000 WHERE id='pair-1'",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap()
+            .rows_affected();
+            assert_eq!(detached_rows, 1);
+
+            let detached = load_pair(&pool).await;
+            assert_eq!(detached.state, PairState::Detached);
+            assert_eq!(detached.version, 3);
+
+            assert_eq!(
+                admit_field_read(&detached, &cached_metric, &metric_access, &revision(), 960_000)
+                    .unwrap_err()
+                    .code,
+                "INSTALLATION_PAIR_DETACHED"
+            );
+            assert_eq!(
+                admit_field_write(
+                    &detached,
+                    &cached_metric,
+                    &metric_access,
+                    2_500,
+                    &revision(),
+                    960_000
+                )
+                .unwrap_err()
+                .code,
+                "INSTALLATION_PAIR_DETACHED"
+            );
+            assert_eq!(
+                admit_field_export(&detached, &cached_metric, &metric_access, &revision(), 960_000)
+                    .unwrap_err()
+                    .code,
+                "INSTALLATION_PAIR_DETACHED"
+            );
+
+            let stale_after_detach = save_policies(
+                &pool,
+                vec![metric_v2],
+                vec![grant("customer.metric", metric_access)],
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                code_of(&stale_after_detach),
+                "INSTALLATION_PAIR_REVISION_STALE"
+            );
+
+            let mut zombie = detached.clone();
+            zombie.state = PairState::Active;
+            zombie.version += 1;
+            let recovered = run_save_pair(&pool, zombie).await.unwrap_err();
+            assert_eq!(code_of(&recovered), "INSTALLATION_PAIR_REVISION_STALE");
+
+            let mut frozen = detached.clone();
+            assert_eq!(
+                frozen.resume(frozen.version, 960_000).unwrap_err().code,
+                "INSTALLATION_PAIR_TERMINAL"
+            );
+
+            let reloaded = load_policies(&pool).await;
+            let reloaded_accesses = load_accesses(&pool).await;
+            let metric_row = find_policy(&reloaded, "customer.metric");
+            assert_eq!(metric_row.version, 2);
+            assert_eq!(metric_row.fresh_until, Some(900_000));
+            assert_eq!(
+                find_access(&reloaded_accesses, "customer.metric"),
+                &metric_access
+            );
+            let contact_row = find_policy(&reloaded, "customer.contact");
+            assert_eq!(contact_row.version, 1);
+            assert_eq!(contact_row.fresh_until, Some(500_000));
+            assert_eq!(load_pair(&pool).await.state, PairState::Detached);
+        })
+    });
+}
+
+#[test]
+fn revoke_sharing_default_retention_and_field_override_scoped_by_app() {
+    with_database(|pool| {
+        Box::pin(async move {
+            migrate(&pool).await;
+
+            run_propose(&pool, propose()).await.unwrap();
+            let active = run_decide(&pool, decide()).await.unwrap();
+            assert_eq!(active.state, PairState::Active);
+
+            let crm_policy = policy("customer.metric", Some(900_000));
+            let mut sales_policy = policy("customer.metric", Some(900_000));
+            sales_policy.app_id = "sales".to_owned();
+            sales_policy.module_id = "sales".to_owned();
+            let crm_access = FieldAccess {
+                disposition: FieldDisposition::Ranged {
+                    min: 2_000,
+                    max: 3_000,
+                },
+                can_read: true,
+                can_write: true,
+                can_export: true,
+            };
+            let sales_access = FieldAccess {
+                disposition: FieldDisposition::Ranged {
+                    min: 5_000,
+                    max: 6_000,
+                },
+                can_read: true,
+                can_write: true,
+                can_export: true,
+            };
+            save_policies(
+                &pool,
+                vec![crm_policy.clone(), sales_policy.clone()],
+                vec![
+                    grant("customer.metric", crm_access),
+                    FieldAccessGrant {
+                        key: sales_policy.key(),
+                        access: sales_access,
+                    },
+                ],
+            )
+            .await
+            .unwrap();
+
+            sqlx::query(
+                "INSERT INTO installation_pair_field_revocations(pair_id,scope,app_id,module_id,\
+                 record_type,field_id,grant_revision,field_version,revoked_at,approver_person_id,\
+                 reason,retention,evidence_under_hold,created_at,updated_at) VALUES \
+                 ('pair-1','field','crm','crm','customer','customer.metric',$1,1,300,\
+                 'person-peer','field-revoked','revoke_central_copy',false,300,300)",
+            )
+            .bind(revision())
+            .execute(pool.raw())
+            .await
+            .unwrap();
+
+            let loaded_policies = load_policies(&pool).await;
+            let loaded_accesses = load_accesses(&pool).await;
+            let crm_row = find_app_policy(&loaded_policies, "crm", "customer.metric");
+            let sales_row = find_app_policy(&loaded_policies, "sales", "customer.metric");
+            assert_eq!(crm_row, &crm_policy);
+            assert_eq!(sales_row, &sales_policy);
+            let crm_rule = find_app_access(&loaded_accesses, "crm", "customer.metric");
+            let sales_rule = find_app_access(&loaded_accesses, "sales", "customer.metric");
+            assert_eq!(crm_rule, &crm_access);
+            assert_eq!(sales_rule, &sales_access);
+
+            let tombstones = load_tombstones(&pool).await;
+            assert_eq!(tombstones.len(), 1);
+            let field_tombstone = &tombstones[0];
+            assert_eq!(
+                &field_tombstone.scope,
+                &RevocationScope::Field {
+                    key: crm_policy.key()
+                }
+            );
+            assert_eq!(
+                field_tombstone.retention,
+                CentralCopyRetention::RevokeCentralCopy
+            );
+            assert!(!field_tombstone.evidence_under_hold);
+            assert!(field_tombstone.requires_central_copy_removal());
+            assert!(field_tombstone.allows_central_copy_removal());
+            assert!(field_tombstone.scope_matches(crm_row));
+            assert!(field_tombstone.blocks_replay(crm_row));
+            assert!(!field_tombstone.scope_matches(sales_row));
+            assert!(!field_tombstone.blocks_replay(sales_row));
+
+            assert_eq!(
+                require_field_not_revoked(&tombstones, crm_row)
+                    .unwrap_err()
+                    .code,
+                "FIELD_SHARING_REVOKED"
+            );
+            require_field_not_revoked(&tombstones, sales_row).unwrap();
+
+            assert_eq!(
+                admit_field_read_with_tombstones(
+                    &active,
+                    crm_row,
+                    &tombstones,
+                    crm_rule,
+                    &revision(),
+                    350
+                )
+                .unwrap_err()
+                .code,
+                "FIELD_SHARING_REVOKED"
+            );
+            assert_eq!(
+                admit_field_write_with_tombstones(
+                    &active,
+                    crm_row,
+                    &tombstones,
+                    crm_rule,
+                    2_500,
+                    &revision(),
+                    350
+                )
+                .unwrap_err()
+                .code,
+                "FIELD_SHARING_REVOKED"
+            );
+            admit_field_read_with_tombstones(
+                &active,
+                sales_row,
+                &tombstones,
+                sales_rule,
+                &revision(),
+                350,
+            )
+            .unwrap();
+            admit_field_write_with_tombstones(
+                &active,
+                sales_row,
+                &tombstones,
+                sales_rule,
+                5_500,
+                &revision(),
+                350,
+            )
+            .unwrap();
+
+            let mut revoked = load_pair(&pool).await;
+            revoked.revoke(revoked.version, 400).unwrap();
+            let revoked = run_save_pair(&pool, revoked).await.unwrap();
+            assert_eq!(revoked.state, PairState::Revoked);
+
+            let tombstones = load_tombstones(&pool).await;
+            assert_eq!(tombstones.len(), 2);
+            let pair_tombstone = tombstones
+                .iter()
+                .find(|row| row.scope == RevocationScope::Pair)
+                .unwrap();
+            assert_eq!(pair_tombstone.retention, CentralCopyRetention::Retain);
+            assert!(pair_tombstone.evidence_under_hold);
+            assert!(!pair_tombstone.requires_central_copy_removal());
+            assert!(!pair_tombstone.allows_central_copy_removal());
+            assert_eq!(pair_tombstone.revoked_at, 400);
+            assert_eq!(pair_tombstone.reason, "pair-revoked");
+
+            let loaded_policies = load_policies(&pool).await;
+            let loaded_accesses = load_accesses(&pool).await;
+            assert_eq!(
+                find_app_policy(&loaded_policies, "sales", "customer.metric"),
+                &sales_policy
+            );
+            assert_eq!(
+                find_app_access(&loaded_accesses, "sales", "customer.metric"),
+                &sales_access
+            );
+            assert_eq!(
+                find_app_policy(&loaded_policies, "crm", "customer.metric"),
+                &crm_policy
             );
         })
     });

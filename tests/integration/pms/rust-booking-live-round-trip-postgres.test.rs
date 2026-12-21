@@ -511,6 +511,227 @@ async fn booking_live_guest_round_trip_and_denied_access() {
         .await
         .unwrap();
         assert_eq!(email_count, 2);
+
+        let quote2_body = serde_json::json!({
+            "propertyId": "property-1",
+            "rooms": [{"typeId": "type-1", "rateId": "rate-1", "arrival": "2027-01-20", "departure": "2027-01-22", "adults": 2, "childAges": [], "quantity": 1}]
+        })
+        .to_string();
+        let (status, quoted2) = call(
+            addr,
+            "POST",
+            "/api/public/booking/acme/quote",
+            post_headers(ORIGIN, None, None),
+            Some(quote2_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{quoted2}");
+        assert_eq!(quoted2["data"]["quote"]["dueNow"], 0, "{quoted2}");
+        let quote2_total = quoted2["data"]["quote"]["total"]
+            .as_i64()
+            .expect("quote2 total");
+        let quote2_token = quoted2["data"]["token"]
+            .as_str()
+            .expect("quote2 token")
+            .to_owned();
+
+        let reserve2_body = serde_json::json!({
+            "propertyId": "property-1",
+            "guest": {"name": "Second Booker", "email": "second@example.test", "phone": "0812345678"},
+            "notes": "Rollback and replay round trip",
+            "quoteToken": quote2_token
+        })
+        .to_string();
+        let headers2 = |key: &str| {
+            let mut headers = post_headers(ORIGIN, None, Some(key));
+            headers.push(("cf-connecting-ip".to_owned(), "203.0.113.9".to_owned()));
+            headers
+        };
+        sqlx::raw_sql(
+            "CREATE FUNCTION pms_booking_email_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'pms_test_forced_email_failure'; END; $$; CREATE TRIGGER pms_booking_email_fault BEFORE INSERT ON pms_booking_emails FOR EACH ROW EXECUTE FUNCTION pms_booking_email_fault()",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let (status, faulted) = call(
+            addr,
+            "POST",
+            "/api/public/booking/acme/reservations",
+            headers2("22222222-3333-4444-8555-666666666666"),
+            Some(reserve2_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 503, "{faulted}");
+        assert_eq!(faulted["error"]["code"], "PMS_UNAVAILABLE", "{faulted}");
+        assert_eq!(
+            count(
+                &p,
+                "SELECT count(*)::bigint FROM pms_records WHERE property_id='property-1' AND kind='reservation'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(
+                &p,
+                "SELECT count(*)::bigint FROM pms_records WHERE property_id='property-1' AND kind='guest' AND data_json::jsonb->>'email'='second@example.test'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(
+                &p,
+                "SELECT count(*)::bigint FROM pms_records WHERE property_id='property-1' AND kind='stay'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(&p, "SELECT count(*)::bigint FROM pms_booking_tokens").await,
+            2
+        );
+        assert_eq!(
+            count(&p, "SELECT count(*)::bigint FROM pms_booking_emails").await,
+            2
+        );
+        let receipt2_count: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM pms_booking_receipts WHERE id=$1")
+                .bind("22222222-3333-4444-8555-666666666666")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(receipt2_count, 0);
+        sqlx::raw_sql(
+            "DROP TRIGGER pms_booking_email_fault ON pms_booking_emails; DROP FUNCTION pms_booking_email_fault()",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let (status, created2) = call(
+            addr,
+            "POST",
+            "/api/public/booking/acme/reservations",
+            headers2("22222222-3333-4444-8555-666666666666"),
+            Some(reserve2_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 200, "{created2}");
+        let rid2 = created2["data"]["id"].as_str().expect("booking2 id").to_owned();
+        let number2 = created2["data"]["number"]
+            .as_str()
+            .expect("booking2 number")
+            .to_owned();
+        assert_ne!(rid2, rid, "{created2}");
+        assert!(number2.starts_with("PMS-"), "{created2}");
+        assert_eq!(created2["data"]["state"], "confirmed", "{created2}");
+        assert_eq!(created2["data"]["total"], quote2_total, "{created2}");
+        let management2 = created2["data"]["managementToken"]
+            .as_str()
+            .expect("management2 token")
+            .to_owned();
+        assert!(!management2.is_empty(), "{created2}");
+        assert_eq!(
+            count(
+                &p,
+                "SELECT count(*)::bigint FROM pms_records WHERE property_id='property-1' AND kind='reservation'"
+            )
+            .await,
+            2
+        );
+        assert_eq!(
+            count(
+                &p,
+                "SELECT count(*)::bigint FROM pms_records WHERE property_id='property-1' AND kind='guest' AND data_json::jsonb->>'email'='second@example.test'"
+            )
+            .await,
+            1
+        );
+        let stay2_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM pms_records WHERE property_id='property-1' AND kind='stay' AND data_json::jsonb->>'reservationId'=$1",
+        )
+        .bind(&rid2)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(stay2_count, 1);
+        let token2_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM pms_booking_tokens WHERE reservation_id=$1",
+        )
+        .bind(&rid2)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(token2_count, 1);
+        let email2_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM pms_booking_emails WHERE reservation_id=$1",
+        )
+        .bind(&rid2)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(email2_count, 1);
+        let receipt2_count: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM pms_booking_receipts WHERE id=$1")
+                .bind("22222222-3333-4444-8555-666666666666")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(receipt2_count, 1);
+
+        let (status, replayed2) = call(
+            addr,
+            "POST",
+            "/api/public/booking/acme/reservations",
+            headers2("22222222-3333-4444-8555-666666666666"),
+            Some(reserve2_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed2}");
+        assert_eq!(replayed2["data"]["id"], rid2, "{replayed2}");
+        assert_eq!(replayed2["data"]["number"], number2, "{replayed2}");
+        assert_eq!(
+            replayed2["data"]["managementToken"], management2,
+            "{replayed2}"
+        );
+
+        let conflict2_body = serde_json::json!({
+            "propertyId": "property-1",
+            "guest": {"name": "Second Booker", "email": "second@example.test", "phone": "0812345678"},
+            "notes": "different notes",
+            "quoteToken": quoted2["data"]["token"].as_str().expect("quote2 token again")
+        })
+        .to_string();
+        let (status, conflicted2) = call(
+            addr,
+            "POST",
+            "/api/public/booking/acme/reservations",
+            headers2("22222222-3333-4444-8555-666666666666"),
+            Some(conflict2_body),
+        )
+        .await;
+        assert_eq!(status, 409, "{conflicted2}");
+        assert_eq!(
+            conflicted2["error"]["code"], "PMS_KEY_REUSED",
+            "{conflicted2}"
+        );
+        assert_eq!(
+            count(
+                &p,
+                "SELECT count(*)::bigint FROM pms_records WHERE property_id='property-1' AND kind='reservation'"
+            )
+            .await,
+            2
+        );
+        let token2_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM pms_booking_tokens WHERE reservation_id=$1",
+        )
+        .bind(&rid2)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(token2_count, 1);
     })
     .await;
 }

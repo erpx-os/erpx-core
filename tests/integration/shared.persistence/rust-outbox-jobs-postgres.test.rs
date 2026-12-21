@@ -13,6 +13,7 @@ use erpx_platform_runtime_server::public::postgres::{
 use erpx_platform_shared_server::public::BusinessError;
 use sqlx::PgPool;
 use std::{
+    borrow::Cow,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -172,6 +173,125 @@ async fn static_owner_predicate_is_required_and_the_native_fence_stays_closed() 
             complete(&mut c, &native.id, &native.lease_token, 1_100)
                 .await
                 .unwrap()
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn graph_run_cannot_spoof_reserved_field_order_event() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        sqlx::query(
+            "INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,\
+             aggregate_version,payload_json,created_at,next_attempt_at,attempts) VALUES \
+             ('graph-spoof-1','graph-spoof-command','field.order.created','graph_run','run-1',1,'{}',60,0,0)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let mut c = pool.raw().acquire().await.unwrap();
+        let denied = sqlx::query("UPDATE outbox_events SET event_type='field.order.shipped',lease_token='graph-spoof' WHERE id='graph-spoof-1'")
+            .execute(&mut *c)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            denied.as_database_error().and_then(|error| error.code()),
+            Some(Cow::Borrowed("23514"))
+        );
+        assert_eq!(
+            denied
+                .as_database_error()
+                .and_then(|error| error.constraint()),
+            Some("native_outbox_runtime_required")
+        );
+        let row: (String, String, Option<String>, Option<i64>) = sqlx::query_as(
+            "SELECT event_type,aggregate_type,lease_token,processed_at FROM outbox_events WHERE id='graph-spoof-1'",
+        )
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+        assert_eq!(
+            row,
+            (
+                "field.order.created".to_string(),
+                "graph_run".to_string(),
+                None,
+                None
+            )
+        );
+        let claimed = claim(
+            &mut c,
+            "e.event_type LIKE 'field.order.%' AND e.aggregate_id='run-1'",
+            "native-token",
+            1_000,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(claimed.id, "graph-spoof-1");
+        assert_eq!(claimed.aggregate_type, "graph_run");
+        let leaked: Option<String> =
+            sqlx::query_scalar("SELECT nullif(current_setting('erpx.outbox_runtime',true),'')")
+                .fetch_one(&mut *c)
+                .await
+                .unwrap();
+        assert_eq!(leaked, None);
+        let denied =
+            sqlx::query("UPDATE outbox_events SET processed_at=2000 WHERE id='graph-spoof-1'")
+                .execute(&mut *c)
+                .await
+                .unwrap_err();
+        assert_eq!(
+            denied
+                .as_database_error()
+                .and_then(|error| error.constraint()),
+            Some("native_outbox_runtime_required")
+        );
+        let mut other = pool.raw().acquire().await.unwrap();
+        let leaked: Option<String> =
+            sqlx::query_scalar("SELECT nullif(current_setting('erpx.outbox_runtime',true),'')")
+                .fetch_one(&mut *other)
+                .await
+                .unwrap();
+        assert_eq!(leaked, None);
+        let denied =
+            sqlx::query("UPDATE outbox_events SET lease_token='graph-spoof' WHERE id='graph-spoof-1'")
+                .execute(&mut *other)
+                .await
+                .unwrap_err();
+        assert_eq!(
+            denied
+                .as_database_error()
+                .and_then(|error| error.constraint()),
+            Some("native_outbox_runtime_required")
+        );
+        drop(other);
+        drop(c);
+        let mut reused = pool.raw().acquire().await.unwrap();
+        let leaked: Option<String> =
+            sqlx::query_scalar("SELECT nullif(current_setting('erpx.outbox_runtime',true),'')")
+                .fetch_one(&mut *reused)
+                .await
+                .unwrap();
+        assert_eq!(leaked, None);
+        assert!(complete(&mut reused, &claimed.id, &claimed.lease_token, 2_000).await.unwrap());
+        let leaked: Option<String> =
+            sqlx::query_scalar("SELECT nullif(current_setting('erpx.outbox_runtime',true),'')")
+                .fetch_one(&mut *reused)
+                .await
+                .unwrap();
+        assert_eq!(leaked, None);
+        let denied =
+            sqlx::query("UPDATE outbox_events SET lease_token='graph-spoof' WHERE id='graph-spoof-1'")
+                .execute(&mut *reused)
+                .await
+                .unwrap_err();
+        assert_eq!(
+            denied
+                .as_database_error()
+                .and_then(|error| error.constraint()),
+            Some("native_outbox_runtime_required")
         );
     })
     .await;

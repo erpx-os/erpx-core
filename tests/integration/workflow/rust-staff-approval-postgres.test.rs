@@ -850,3 +850,148 @@ async fn plain_decision_evidence_verbatim_and_legacy_null() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn revoked_current_approver_cannot_decide_after_replacement() {
+    fixture::with_database(3, |pool| async move {
+        setup(&pool).await;
+        open(
+            &pool,
+            "task-revoked-assignment",
+            OpenArgs {
+                key: "open:revoked:0001".into(),
+                phase: "start".into(),
+                requester: "requester".into(),
+                assignee: Some("assignee".into()),
+                steps: vec![step("alice", &[]), step("carol", &[])],
+                now: 100,
+            },
+        )
+        .await
+        .unwrap();
+        let seen = view(&pool, "alice", "admin", "task-revoked-assignment")
+            .await
+            .unwrap();
+        assert_eq!(seen.state, "pending");
+        assert!(seen.can_decide);
+        open(
+            &pool,
+            "task-revoked-assignment",
+            OpenArgs {
+                key: "open:revoked:0002".into(),
+                phase: "start".into(),
+                requester: "requester".into(),
+                assignee: Some("assignee".into()),
+                steps: vec![step("bob", &[]), step("carol", &[])],
+                now: 150,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            instance(&pool, "approval-open:revoked:0001").await,
+            ("superseded".into(), 0, 2)
+        );
+        let denied_view = view(&pool, "alice", "admin", "task-revoked-assignment")
+            .await
+            .unwrap();
+        assert!(!denied_view.can_decide);
+        assert_eq!(
+            denied_view.blocked_reason.as_deref(),
+            Some("Only the named approver of the current step can decide.")
+        );
+        let replacement_view = view(&pool, "bob", "admin", "task-revoked-assignment")
+            .await
+            .unwrap();
+        assert!(replacement_view.can_decide);
+        let denied = decide(
+            &pool,
+            "alice",
+            "approve",
+            "",
+            1,
+            "decision:revoked:denied",
+            "task-revoked-assignment",
+        )
+        .await
+        .err()
+        .expect("expected a revoked-approver failure");
+        assert_eq!(business(denied).code, "CURRENT_APPROVER_REQUIRED");
+        assert_eq!(
+            instance(&pool, "approval-open:revoked:0002").await,
+            ("pending".into(), 0, 1)
+        );
+        let first = decide(
+            &pool,
+            "bob",
+            "approve",
+            "",
+            1,
+            "decision:revoked:first",
+            "task-revoked-assignment",
+        )
+        .await
+        .unwrap();
+        assert!(!first.final_decision);
+        assert_eq!(
+            instance(&pool, "approval-open:revoked:0002").await,
+            ("pending".into(), 1, 2)
+        );
+        let denied_next = decide(
+            &pool,
+            "alice",
+            "approve",
+            "",
+            2,
+            "decision:revoked:denied-next",
+            "task-revoked-assignment",
+        )
+        .await
+        .err()
+        .expect("expected a revoked-approver failure on the next step");
+        assert_eq!(business(denied_next).code, "CURRENT_APPROVER_REQUIRED");
+        assert_eq!(
+            instance(&pool, "approval-open:revoked:0002").await,
+            ("pending".into(), 1, 2)
+        );
+        let final_decision = decide(
+            &pool,
+            "carol",
+            "approve",
+            "",
+            2,
+            "decision:revoked:final",
+            "task-revoked-assignment",
+        )
+        .await
+        .unwrap();
+        assert!(final_decision.final_decision);
+        assert_eq!(
+            instance(&pool, "approval-open:revoked:0002").await,
+            ("approved".into(), 1, 3)
+        );
+        let decisions: Vec<(String, String)> = sqlx::query_as(
+            "SELECT command_id,actor_user_id FROM approval_decisions \
+             WHERE instance_id='approval-open:revoked:0002' ORDER BY insertion_order",
+        )
+        .fetch_all(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            decisions,
+            vec![
+                ("decision:revoked:first".into(), "bob".into()),
+                ("decision:revoked:final".into(), "carol".into())
+            ]
+        );
+        let denied_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM approval_decisions WHERE command_id IN \
+             ('decision:revoked:denied','decision:revoked:denied-next')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(denied_rows, 0);
+    })
+    .await;
+}

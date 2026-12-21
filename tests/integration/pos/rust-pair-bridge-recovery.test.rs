@@ -801,6 +801,100 @@ async fn pair_bridge_recovers_lost_reply_after_restart_without_duplicates() {
             assert_eq!(count(&pos, receipts, "bridge-cmd-0003").await, 0);
             assert_eq!(count(&pos, total, "company-1").await, 2);
             assert_eq!(seen_log(&seen).len(), 4);
+
+            let get_off =
+                "GET /internal/installation-pairs/pair-1/commands/bridge-cmd-a0001off".to_owned();
+            let mut dropping4 = DropReply {
+                inner: http_transport(port, source_identity()),
+                armed: true,
+            };
+            let lost4 = run_prepare(
+                &pos,
+                &mut dropping4,
+                cmd_input("bridge-cmd-a0001off", 4242),
+                2400,
+            )
+            .await
+            .unwrap();
+            assert_eq!(lost4.status, CommandStatus::AwaitingOutcome, "{lost4:?}");
+            assert_eq!(count(&pos, receipts, "bridge-cmd-a0001off").await, 0);
+            assert_eq!(count(&pms, receipts, "bridge-cmd-a0001off").await, 1);
+            assert_eq!(seen_log(&seen).len(), 5);
+            seed_binding(&pos, "bridge-cmd-a0001off", 2400).await;
+
+            let pending = sync_transport_outcome(
+                pos.clone(),
+                &lost4,
+                &who("user-actor", "company-1", "a-actor", 2500),
+                &scope(),
+                2500,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(pending.status, "open");
+            assert_eq!(pending.receipt_outcome, None);
+            assert_eq!(pending.sent_at, 2400);
+            assert_eq!(pending.latest_query_at, 2500);
+            assert!(pending.payload.contains("4242"), "{}", pending.payload);
+            assert_eq!(count(&pos, cases, "bridge-cmd-a0001off").await, 1);
+            assert_eq!(count(&pos, total, "company-1").await, 3);
+
+            sqlx::query(
+                "UPDATE installation_pair_command_receipts SET payload_hash=$2 WHERE command_id=$1",
+            )
+            .bind("bridge-cmd-a0001off")
+            .bind("f".repeat(64))
+            .execute(pms.raw())
+            .await
+            .unwrap();
+
+            let bridge_off =
+                PairInboxBridge::new(std::sync::Arc::new(sender_backend(&pos, port, true)));
+            let held = bridge_off
+                .verify_and_sync(
+                    pos.clone(),
+                    "pair-1",
+                    "bridge-cmd-a0001off",
+                    &who("user-actor", "company-1", "a-actor", 2600),
+                    &scope(),
+                    2600,
+                )
+                .await
+                .unwrap();
+            assert_eq!(held.status, CommandStatus::Conflicted, "{held:?}");
+            assert_eq!(held.held, None, "{held:?}");
+            let held_case = held.case.as_ref().unwrap();
+            assert_eq!(held_case.status, "open");
+            assert_eq!(held_case.receipt_outcome.as_deref(), Some("conflicted"));
+            assert_eq!(held_case.receipt_reason.as_deref(), Some("bridge_receipt"));
+            assert!(held_case.receipt_at.is_some());
+            assert!(held_case.latest_query_at >= 2500);
+            assert_eq!(held_case.sent_at, 2400);
+            assert_eq!(count(&pos, cases, "bridge-cmd-a0001off").await, 1);
+            assert_eq!(count(&pos, total, "company-1").await, 3);
+            assert_eq!(count(&pos, receipts, "bridge-cmd-a0001off").await, 1);
+            assert_eq!(
+                text(
+                    &pos,
+                    "SELECT outcome FROM installation_pair_command_receipts WHERE command_id=$1",
+                    "bridge-cmd-a0001off",
+                )
+                .await,
+                "conflicted"
+            );
+            assert_eq!(count(&pms, receipts, "bridge-cmd-a0001off").await, 1);
+            assert_eq!(
+                seen_log(&seen),
+                vec![
+                    post.clone(),
+                    get1.clone(),
+                    post.clone(),
+                    post.clone(),
+                    post.clone(),
+                    get_off.clone()
+                ]
+            );
         })
         .await
     })
