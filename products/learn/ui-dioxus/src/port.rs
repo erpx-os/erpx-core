@@ -756,6 +756,70 @@ pub trait BytesTransport: Send + Sync {
     ) -> Result<TransportResponse, String>;
 }
 
+pub struct AuthorizedBytesTransport<F>
+where
+    F: Fn(&str, &[(String, String)], &[u8]) -> Result<TransportResponse, String> + Send + Sync,
+{
+    send: F,
+}
+
+impl<F> AuthorizedBytesTransport<F>
+where
+    F: Fn(&str, &[(String, String)], &[u8]) -> Result<TransportResponse, String> + Send + Sync,
+{
+    pub fn new(send: F) -> Self {
+        Self { send }
+    }
+}
+
+impl<F> BytesTransport for AuthorizedBytesTransport<F>
+where
+    F: Fn(&str, &[(String, String)], &[u8]) -> Result<TransportResponse, String> + Send + Sync,
+{
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<TransportResponse, String> {
+        (self.send)(url, headers, body)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl BytesTransport for erpx_client::Browser {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<TransportResponse, String> {
+        let xhr = web_sys::XmlHttpRequest::new().map_err(xhr_text)?;
+        xhr.open_with_async("PUT", url, false).map_err(xhr_text)?;
+        xhr.set_with_credentials(true);
+        for (name, value) in headers {
+            if !name.eq_ignore_ascii_case("cookie") {
+                xhr.set_request_header(name, value).map_err(xhr_text)?;
+            }
+        }
+        let array = js_sys::Uint8Array::new_with_length(body.len() as u32);
+        array.copy_from(body);
+        xhr.send_with_opt_js_u8_array(Some(&array))
+            .map_err(xhr_text)?;
+        Ok(TransportResponse {
+            status: xhr.status().map_err(xhr_text)?,
+            body: xhr.response_text().map_err(xhr_text)?.unwrap_or_default(),
+        })
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn xhr_text(error: web_sys::wasm_bindgen::JsValue) -> String {
+    error
+        .as_string()
+        .unwrap_or_else(|| "browser request failed: network unavailable".to_owned())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LearnError {
     Unauthorized,
@@ -5636,5 +5700,188 @@ mod tests {
             ev_run(port.bind_certificate_documents("set-1", "a1", 2, "learn-doc-bind-key-1")),
             Err(LearnError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn authorized_bytes_transport_forwards_binary_body_and_errors() {
+        let seen: Arc<std::sync::Mutex<Vec<(String, Vec<(String, String)>, Vec<u8>)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = seen.clone();
+        let transport = AuthorizedBytesTransport::new(
+            move |url: &str,
+                  headers: &[(String, String)],
+                  body: &[u8]|
+                  -> Result<TransportResponse, String> {
+                recorded
+                    .lock()
+                    .expect("recorded lock")
+                    .push((url.to_owned(), headers.to_vec(), body.to_vec()));
+                Ok(TransportResponse {
+                    status: 202,
+                    body: "accepted".to_owned(),
+                })
+            },
+        );
+        let headers = vec![
+            ("content-type".to_owned(), "application/pdf".to_owned()),
+            ("cookie".to_owned(), "session=live".to_owned()),
+        ];
+        let reply = transport
+            .put_bytes(
+                "https://acme.test/api/v1/holdings/acme/uploads/up-1/content",
+                &headers,
+                &[0xff, 0x00, 0xfe, b'%'],
+            )
+            .expect("authorized bytes accepted");
+        assert_eq!(reply.status, 202);
+        assert_eq!(reply.body, "accepted");
+        let seen = seen.lock().expect("seen lock").clone();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].0,
+            "https://acme.test/api/v1/holdings/acme/uploads/up-1/content"
+        );
+        assert_eq!(seen[0].1, headers);
+        assert_eq!(seen[0].2, vec![0xff, 0x00, 0xfe, b'%']);
+        let failing = AuthorizedBytesTransport::new(
+            |_url: &str,
+             _headers: &[(String, String)],
+             _body: &[u8]|
+             -> Result<TransportResponse, String> {
+                Err("curl failed".to_owned())
+            },
+        );
+        assert!(matches!(
+            failing.put_bytes("https://acme.test", &headers, &[1]),
+            Err(message) if message == "curl failed"
+        ));
+    }
+
+    #[test]
+    fn http_add_course_document_uploads_through_authorized_bytes_transport() {
+        let draft = doc_set_json(
+            "set-1",
+            "learning_course",
+            "course-1",
+            "course_material",
+            3,
+            "draft",
+            &format!("[{}]", doc_link_json("link-1", "quarantined", "draft")),
+        );
+        let rec = DocRec::new(
+            vec![doc_list_reply(""), doc_list_reply(&draft)],
+            vec![
+                doc_reply(
+                    201,
+                    &doc_data(&doc_set_json(
+                        "set-1",
+                        "learning_course",
+                        "course-1",
+                        "course_material",
+                        3,
+                        "draft",
+                        "[]",
+                    ))
+                    .body,
+                ),
+                doc_reply(201, &doc_data(&doc_reserve_body()).body),
+            ],
+            0,
+            "",
+        );
+        let puts: Arc<std::sync::Mutex<Vec<(String, Vec<(String, String)>, Vec<u8>)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = puts.clone();
+        let port = HttpLearnPort::new(
+            "https://acme.test",
+            "acme",
+            vec![("cookie".to_owned(), "session=live".to_owned())],
+            rec.clone(),
+        )
+        .with_document_transport(Arc::new(AuthorizedBytesTransport::new(
+            move |url: &str,
+                  headers: &[(String, String)],
+                  body: &[u8]|
+                  -> Result<TransportResponse, String> {
+                recorded
+                    .lock()
+                    .expect("puts lock")
+                    .push((url.to_owned(), headers.to_vec(), body.to_vec()));
+                Ok(TransportResponse {
+                    status: 202,
+                    body: doc_upload_body().to_owned(),
+                })
+            },
+        )));
+        assert!(ev_run(port.document_upload_available()).expect("available"));
+        let page = ev_run(port.add_course_document(
+            &doc_file(),
+            "course-1",
+            3,
+            "learn-doc-live-key-1",
+        ))
+        .expect("course document added through authorized transport");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].links[0].id, "link-1");
+        assert_eq!(rec.calls().len(), 4);
+        assert!(rec.put_calls().is_empty());
+        let puts = puts.lock().expect("puts lock").clone();
+        assert_eq!(puts.len(), 1);
+        assert_eq!(
+            puts[0].0,
+            "https://acme.test/api/v1/holdings/acme/uploads/up-1/content"
+        );
+        assert_eq!(puts[0].2, b"%PDF-fake-bytes");
+        assert!(puts[0]
+            .1
+            .iter()
+            .any(|(name, value)| name == "cookie" && value == "session=live"));
+        assert!(puts[0]
+            .1
+            .iter()
+            .any(|(name, value)| name == "content-type" && value == "application/pdf"));
+        assert!(puts[0]
+            .1
+            .iter()
+            .any(|(name, value)| name == "content-length" && value == "15"));
+    }
+
+    #[test]
+    fn http_add_document_authorized_transport_error_maps_unavailable() {
+        let rec = DocRec::new(
+            vec![doc_list_reply("")],
+            vec![
+                doc_reply(
+                    201,
+                    &doc_data(&doc_set_json(
+                        "set-1",
+                        "learning_course",
+                        "course-1",
+                        "course_material",
+                        3,
+                        "draft",
+                        "[]",
+                    ))
+                    .body,
+                ),
+                doc_reply(201, &doc_data(&doc_reserve_body()).body),
+            ],
+            0,
+            "",
+        );
+        let port = HttpLearnPort::new("https://acme.test", "acme", Vec::new(), rec.clone())
+            .with_document_transport(Arc::new(AuthorizedBytesTransport::new(
+                |_url: &str,
+                 _headers: &[(String, String)],
+                 _body: &[u8]|
+                 -> Result<TransportResponse, String> {
+                    Err("curl failed".to_owned())
+                },
+            )));
+        assert!(matches!(
+            ev_run(port.add_course_document(&doc_file(), "course-1", 3, "learn-doc-live-key-2")),
+            Err(LearnError::Unavailable(message)) if message == "curl failed"
+        ));
+        assert_eq!(rec.calls().len(), 3);
     }
 }

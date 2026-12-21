@@ -3,7 +3,8 @@ pub mod screens;
 
 pub use port::{
     Assignment, AssignmentAction, AssignmentChange, AssignmentDetail, AssignmentPage,
-    AssignmentRequest, BenefitConsumption, BenefitReceipt, BytesTransport, CAP_ASSIGNMENTS,
+    AssignmentRequest, AuthorizedBytesTransport, BenefitConsumption, BenefitReceipt,
+    BytesTransport, CAP_ASSIGNMENTS,
     CAP_CERTIFICATES, CAP_COURSES, CAP_LEARNER_REF, CAP_RESULTS, Certificate,
     CertificateRevocation, Course, CourseAction, CourseChange, CoursePage, CourseRequest,
     DocumentLink, DocumentPage, DocumentReservation, DocumentSet, DocumentUpload,
