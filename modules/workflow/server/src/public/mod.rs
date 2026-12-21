@@ -80,3 +80,5 @@ pub mod source_ordered_json;
 pub mod staff_override;
 pub mod work_review_flow;
 pub mod graph_loop;
+pub mod graph_branch;
+pub mod graph_join;

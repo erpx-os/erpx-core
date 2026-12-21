@@ -1,0 +1,883 @@
+use crate::domain::default_workflow::MAX_VERSION;
+use crate::domain::graph_join::{JoinScope, JoinState, JoinStatus};
+use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
+use serde_json::Value;
+use sqlx::{Connection, PgConnection, Row, postgres::PgRow};
+
+type Error = PgTransactionError<BusinessError>;
+
+const JOIN_BY_KEY: &str = "SELECT company_id,product,workflow,run_key,node_id,iteration,state,status,revision,version,created_at,updated_at,joined_at \
+ FROM workflow_graph_joins WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND node_id=$5 AND iteration=$6";
+const JOIN_FOR_UPDATE: &str = "SELECT company_id,product,workflow,run_key,node_id,iteration,state,status,revision,version,created_at,updated_at,joined_at \
+ FROM workflow_graph_joins WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND node_id=$5 AND iteration=$6 FOR UPDATE";
+const RUN_FOR_UPDATE: &str = "SELECT status FROM workflow_graph_runs \
+ WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 FOR UPDATE";
+const JOINS_BY_RUN: &str = "SELECT company_id,product,workflow,run_key,node_id,iteration,state,status,revision,version,created_at,updated_at,joined_at \
+ FROM workflow_graph_joins WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 ORDER BY node_id,iteration";
+const INSERT_JOIN: &str = "INSERT INTO workflow_graph_joins(company_id,product,workflow,run_key,node_id,iteration,state,status,revision,version,created_at,updated_at,joined_at) \
+ VALUES($1,$2,$3,$4,$5,$6,$7,'pending',0,1,$8,$8,NULL) \
+ ON CONFLICT(company_id,product,workflow,run_key,node_id,iteration) DO NOTHING";
+const UPDATE_JOIN: &str = "UPDATE workflow_graph_joins SET state=$7,status=$8,revision=$9,version=$10,joined_at=$11,updated_at=$12 \
+ WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND node_id=$5 AND iteration=$6 \
+ AND revision=$13 AND version=$14 AND updated_at<=$12";
+
+fn invalid() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_JOIN_INVALID",
+        "A scoped graph join with a valid run, node, iteration, branches, and time is required.",
+    )
+}
+
+fn not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "GRAPH_JOIN_NOT_FOUND",
+        "The graph join does not exist in this scope.",
+    )
+}
+
+fn run_not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "GRAPH_JOIN_RUN_NOT_FOUND",
+        "The graph run does not exist in this scope.",
+    )
+}
+
+fn run_terminated() -> BusinessError {
+    BusinessError::invalid(
+        "GRAPH_JOIN_RUN_TERMINATED",
+        "The graph run has already finished; no join can be forked or receive receipts for it.",
+    )
+}
+
+fn conflict() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "GRAPH_JOIN_CONFLICT",
+        "A different graph join already exists for this node and iteration.",
+    )
+}
+
+fn revision_conflict() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "GRAPH_JOIN_REVISION_CONFLICT",
+        "The graph join changed; reload it and retry the receipt.",
+    )
+}
+
+fn source_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "GRAPH_JOIN_SOURCE_INVALID",
+        "The stored graph join is invalid.",
+    )
+}
+
+fn valid_id(value: &str) -> bool {
+    !value.is_empty() && value.encode_utf16().count() <= 200 && !value.chars().any(char::is_control)
+}
+
+fn valid_node(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 128
+        && !value.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn valid_revision(revision: i64) -> bool {
+    (0..=MAX_VERSION).contains(&revision)
+}
+
+fn valid_status(status: &str) -> bool {
+    matches!(status, "pending" | "joined")
+}
+
+fn is_terminal_run(status: &str) -> bool {
+    matches!(status, "completed" | "failed" | "cancelled")
+}
+
+fn is_active_run(status: &str) -> bool {
+    matches!(status, "pending" | "running" | "paused")
+}
+
+fn revision_i64(revision: u64) -> Result<i64, BusinessError> {
+    i64::try_from(revision)
+        .ok()
+        .filter(|value| valid_revision(*value))
+        .ok_or_else(invalid)
+}
+
+fn iteration_i64(iteration: u32) -> Result<i64, BusinessError> {
+    let value = i64::from(iteration);
+    if valid_revision(value) {
+        Ok(value)
+    } else {
+        Err(invalid())
+    }
+}
+
+fn require_transaction(connection: &PgConnection) -> Result<(), Error> {
+    if connection.is_in_transaction() {
+        Ok(())
+    } else {
+        Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "GRAPH_JOIN_TRANSACTION_REQUIRED",
+            "A caller transaction is required.",
+        )
+        .into())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GraphJoinScope {
+    pub company: CompanyId,
+    pub product: String,
+    pub workflow: String,
+    pub run_key: String,
+    pub node_id: String,
+    pub iteration: u32,
+}
+
+impl GraphJoinScope {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        if valid_id(self.company.as_str())
+            && valid_id(&self.product)
+            && valid_id(&self.workflow)
+            && valid_id(&self.run_key)
+            && valid_node(&self.node_id)
+            && iteration_i64(self.iteration).is_ok()
+        {
+            Ok(())
+        } else {
+            Err(invalid())
+        }
+    }
+
+    fn domain_scope(&self) -> Result<JoinScope, BusinessError> {
+        JoinScope::new(
+            self.company.as_str(),
+            &self.run_key,
+            &self.node_id,
+            self.iteration,
+        )
+        .map_err(|_| invalid())
+    }
+
+    fn iteration_value(&self) -> Result<i64, BusinessError> {
+        iteration_i64(self.iteration)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GraphJoin {
+    pub company: CompanyId,
+    pub product: String,
+    pub workflow: String,
+    pub run_key: String,
+    pub node_id: String,
+    pub iteration: u32,
+    pub state: JoinState,
+    pub status: String,
+    pub revision: i64,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub joined_at: Option<i64>,
+}
+
+impl GraphJoin {
+    pub fn scope(&self) -> GraphJoinScope {
+        GraphJoinScope {
+            company: self.company.clone(),
+            product: self.product.clone(),
+            workflow: self.workflow.clone(),
+            run_key: self.run_key.clone(),
+            node_id: self.node_id.clone(),
+            iteration: self.iteration,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        if self.scope().validate().is_err()
+            || !valid_status(&self.status)
+            || !valid_revision(self.revision)
+            || self.version != self.revision + 1
+            || self.created_at <= 0
+            || self.updated_at < self.created_at
+            || !times_coherent(
+                &self.status,
+                self.joined_at,
+                self.created_at,
+                self.state.is_joined(),
+            )
+            || !state_coherent(&self.scope(), &self.state, self.revision, &self.status)
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+fn times_coherent(status: &str, joined_at: Option<i64>, created_at: i64, joined: bool) -> bool {
+    match (status, joined_at, joined) {
+        ("pending", None, false) => true,
+        ("joined", Some(at), true) => at >= created_at,
+        _ => false,
+    }
+}
+
+fn state_coherent(scope: &GraphJoinScope, state: &JoinState, revision: i64, status: &str) -> bool {
+    let Ok(domain) = scope.domain_scope() else {
+        return false;
+    };
+    if state.scope() != &domain || revision_i64(state.revision()).ok() != Some(revision) {
+        return false;
+    }
+    match state.status() {
+        JoinStatus::Pending => status == "pending",
+        JoinStatus::Joined => status == "joined",
+    }
+}
+
+fn status_of(state: &JoinState) -> &'static str {
+    match state.status() {
+        JoinStatus::Pending => "pending",
+        JoinStatus::Joined => "joined",
+    }
+}
+
+fn encode(state: &JoinState) -> Result<Value, BusinessError> {
+    serde_json::to_value(state).map_err(|_| invalid())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn join_from_stored(
+    company: &str,
+    product: &str,
+    workflow: &str,
+    run_key: &str,
+    node_id: &str,
+    iteration: i64,
+    state_json: &Value,
+    status: &str,
+    revision: i64,
+    version: i64,
+    created_at: i64,
+    updated_at: i64,
+    joined_at: Option<i64>,
+) -> Result<GraphJoin, Error> {
+    if iteration < 0
+        || !valid_revision(iteration)
+        || !valid_status(status)
+        || !valid_revision(revision)
+        || version != revision + 1
+        || created_at <= 0
+        || updated_at < created_at
+    {
+        return Err(source_invalid().into());
+    }
+    let iteration_u32 = u32::try_from(iteration).map_err(|_| source_invalid())?;
+    let state = JoinState::parse(&state_json.to_string()).map_err(|_| source_invalid())?;
+    let scope = GraphJoinScope {
+        company: CompanyId::new(company.to_owned()).map_err(|_| source_invalid())?,
+        product: product.to_owned(),
+        workflow: workflow.to_owned(),
+        run_key: run_key.to_owned(),
+        node_id: node_id.to_owned(),
+        iteration: iteration_u32,
+    };
+    if scope.validate().is_err()
+        || !times_coherent(status, joined_at, created_at, state.is_joined())
+        || !state_coherent(&scope, &state, revision, status)
+    {
+        return Err(source_invalid().into());
+    }
+    let join = GraphJoin {
+        company: scope.company.clone(),
+        product: product.to_owned(),
+        workflow: workflow.to_owned(),
+        run_key: run_key.to_owned(),
+        node_id: node_id.to_owned(),
+        iteration: iteration_u32,
+        state,
+        status: status.to_owned(),
+        revision,
+        version,
+        created_at,
+        updated_at,
+        joined_at,
+    };
+    join.validate().map_err(|_| source_invalid())?;
+    Ok(join)
+}
+
+fn join_from_row(row: &PgRow) -> Result<GraphJoin, Error> {
+    let company: String = row.try_get("company_id")?;
+    let product: String = row.try_get("product")?;
+    let workflow: String = row.try_get("workflow")?;
+    let run_key: String = row.try_get("run_key")?;
+    let node_id: String = row.try_get("node_id")?;
+    let iteration: i64 = row.try_get("iteration")?;
+    let state_json: Value = row.try_get("state")?;
+    let status: String = row.try_get("status")?;
+    let revision: i64 = row.try_get("revision")?;
+    let version: i64 = row.try_get("version")?;
+    let created_at: i64 = row.try_get("created_at")?;
+    let updated_at: i64 = row.try_get("updated_at")?;
+    let joined_at: Option<i64> = row.try_get("joined_at")?;
+    join_from_stored(
+        &company,
+        &product,
+        &workflow,
+        &run_key,
+        &node_id,
+        iteration,
+        &state_json,
+        &status,
+        revision,
+        version,
+        created_at,
+        updated_at,
+        joined_at,
+    )
+}
+
+fn scoped(join: &GraphJoin, scope: &GraphJoinScope) -> Result<(), Error> {
+    if join.company.as_str() == scope.company.as_str()
+        && join.product == scope.product
+        && join.workflow == scope.workflow
+        && join.run_key == scope.run_key
+        && join.node_id == scope.node_id
+        && join.iteration == scope.iteration
+    {
+        Ok(())
+    } else {
+        Err(source_invalid().into())
+    }
+}
+
+async fn fetch_join(
+    connection: &mut PgConnection,
+    scope: &GraphJoinScope,
+    lock: bool,
+) -> Result<Option<GraphJoin>, Error> {
+    let query = if lock { JOIN_FOR_UPDATE } else { JOIN_BY_KEY };
+    let row = sqlx::query(query)
+        .bind(scope.company.as_str())
+        .bind(&scope.product)
+        .bind(&scope.workflow)
+        .bind(&scope.run_key)
+        .bind(&scope.node_id)
+        .bind(scope.iteration_value()?)
+        .fetch_optional(&mut *connection)
+        .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let join = join_from_row(&row)?;
+    scoped(&join, scope)?;
+    Ok(Some(join))
+}
+
+async fn require_active_run(
+    connection: &mut PgConnection,
+    scope: &GraphJoinScope,
+) -> Result<(), Error> {
+    let status: Option<String> = sqlx::query_scalar(RUN_FOR_UPDATE)
+        .bind(scope.company.as_str())
+        .bind(&scope.product)
+        .bind(&scope.workflow)
+        .bind(&scope.run_key)
+        .fetch_optional(&mut *connection)
+        .await?;
+    let Some(status) = status else {
+        return Err(run_not_found().into());
+    };
+    if is_terminal_run(&status) {
+        return Err(run_terminated().into());
+    }
+    if !is_active_run(&status) {
+        return Err(source_invalid().into());
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn update_join(
+    connection: &mut PgConnection,
+    join: &GraphJoin,
+    state: &Value,
+    status: &str,
+    revision: i64,
+    joined_at: Option<i64>,
+    now: i64,
+) -> Result<(), Error> {
+    let result = sqlx::query(UPDATE_JOIN)
+        .bind(join.company.as_str())
+        .bind(&join.product)
+        .bind(&join.workflow)
+        .bind(&join.run_key)
+        .bind(&join.node_id)
+        .bind(join.scope().iteration_value()?)
+        .bind(state)
+        .bind(status)
+        .bind(revision)
+        .bind(revision + 1)
+        .bind(joined_at)
+        .bind(now)
+        .bind(join.revision)
+        .bind(join.version)
+        .execute(&mut *connection)
+        .await?;
+    if result.rows_affected() == 1 {
+        Ok(())
+    } else {
+        Err(revision_conflict().into())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GraphJoinFork {
+    Forked,
+    Replayed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GraphJoinReceive {
+    Recorded,
+    Joined,
+    Replayed,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PgGraphJoinStore;
+
+impl PgGraphJoinStore {
+    pub const fn new() -> Self {
+        Self
+    }
+
+    pub async fn fork(
+        &self,
+        connection: &mut PgConnection,
+        scope: &GraphJoinScope,
+        branches: &[&str],
+        now: i64,
+    ) -> Result<(GraphJoin, GraphJoinFork), Error> {
+        require_transaction(connection)?;
+        scope.validate()?;
+        if now <= 0 {
+            return Err(invalid().into());
+        }
+        let domain = scope.domain_scope()?;
+        let proposed = JoinState::fork(domain, branches)?;
+        if let Some(existing) = fetch_join(connection, scope, false).await? {
+            if existing.state.expected() == proposed.expected() {
+                return Ok((existing, GraphJoinFork::Replayed));
+            }
+        }
+        require_active_run(connection, scope).await?;
+        let result = sqlx::query(INSERT_JOIN)
+            .bind(scope.company.as_str())
+            .bind(&scope.product)
+            .bind(&scope.workflow)
+            .bind(&scope.run_key)
+            .bind(&scope.node_id)
+            .bind(scope.iteration_value()?)
+            .bind(encode(&proposed)?)
+            .bind(now)
+            .execute(&mut *connection)
+            .await?;
+        if result.rows_affected() == 1 {
+            let join = GraphJoin {
+                company: scope.company.clone(),
+                product: scope.product.clone(),
+                workflow: scope.workflow.clone(),
+                run_key: scope.run_key.clone(),
+                node_id: scope.node_id.clone(),
+                iteration: scope.iteration,
+                state: proposed,
+                status: "pending".to_owned(),
+                revision: 0,
+                version: 1,
+                created_at: now,
+                updated_at: now,
+                joined_at: None,
+            };
+            join.validate()?;
+            return Ok((join, GraphJoinFork::Forked));
+        }
+        let Some(existing) = fetch_join(connection, scope, true).await? else {
+            return Err(source_invalid().into());
+        };
+        if existing.state.expected() != proposed.expected() {
+            return Err(conflict().into());
+        }
+        Ok((existing, GraphJoinFork::Replayed))
+    }
+
+    pub async fn load(
+        &self,
+        connection: &mut PgConnection,
+        scope: &GraphJoinScope,
+    ) -> Result<Option<GraphJoin>, Error> {
+        require_transaction(connection)?;
+        scope.validate()?;
+        fetch_join(connection, scope, false).await
+    }
+
+    pub async fn list_for_run(
+        &self,
+        connection: &mut PgConnection,
+        scope: &GraphJoinScope,
+    ) -> Result<Vec<GraphJoin>, Error> {
+        require_transaction(connection)?;
+        scope.validate()?;
+        let rows = sqlx::query(JOINS_BY_RUN)
+            .bind(scope.company.as_str())
+            .bind(&scope.product)
+            .bind(&scope.workflow)
+            .bind(&scope.run_key)
+            .fetch_all(&mut *connection)
+            .await?;
+        let mut joins = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let join = join_from_row(row)?;
+            if join.company.as_str() != scope.company.as_str()
+                || join.product != scope.product
+                || join.workflow != scope.workflow
+                || join.run_key != scope.run_key
+            {
+                return Err(source_invalid().into());
+            }
+            joins.push(join);
+        }
+        Ok(joins)
+    }
+
+    pub async fn receive(
+        &self,
+        connection: &mut PgConnection,
+        scope: &GraphJoinScope,
+        expected_revision: u64,
+        branch: &str,
+        key: &str,
+        now: i64,
+    ) -> Result<(GraphJoin, GraphJoinReceive), Error> {
+        require_transaction(connection)?;
+        scope.validate()?;
+        if now <= 0 {
+            return Err(invalid().into());
+        }
+        revision_i64(expected_revision)?;
+        let domain = scope.domain_scope()?;
+        if let Some(mut join) = fetch_join(connection, scope, false).await? {
+            let resumed = join.state.resume().map_err(|_| source_invalid())?;
+            if let Ok(next) = resumed.receive(expected_revision, &domain, branch, key) {
+                if next.revision() == resumed.revision() {
+                    join.state = resumed;
+                    return Ok((join, GraphJoinReceive::Replayed));
+                }
+            }
+        }
+        require_active_run(connection, scope).await?;
+        let Some(mut join) = fetch_join(connection, scope, true).await? else {
+            return Err(not_found().into());
+        };
+        let resumed = join.state.resume().map_err(|_| source_invalid())?;
+        let next = resumed.receive(expected_revision, &domain, branch, key)?;
+        if next.revision() == resumed.revision() {
+            join.state = resumed;
+            return Ok((join, GraphJoinReceive::Replayed));
+        }
+        let revision = revision_i64(next.revision())?;
+        let status = status_of(&next);
+        let joined_at = if next.is_joined() { Some(now) } else { None };
+        update_join(
+            connection,
+            &join,
+            &encode(&next)?,
+            status,
+            revision,
+            joined_at,
+            now,
+        )
+        .await?;
+        join.state = next.clone();
+        join.status = status.to_owned();
+        join.revision = revision;
+        join.version = revision + 1;
+        join.joined_at = joined_at;
+        join.updated_at = now;
+        join.validate()?;
+        let outcome = if next.is_joined() {
+            GraphJoinReceive::Joined
+        } else {
+            GraphJoinReceive::Recorded
+        };
+        Ok((join, outcome))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn company() -> CompanyId {
+        CompanyId::new("company-1").unwrap()
+    }
+
+    fn scope() -> GraphJoinScope {
+        GraphJoinScope {
+            company: company(),
+            product: "finance".into(),
+            workflow: "approve".into(),
+            run_key: "run-key-1".into(),
+            node_id: "join-1".into(),
+            iteration: 0,
+        }
+    }
+
+    fn domain() -> JoinScope {
+        JoinScope::new("company-1", "run-key-1", "join-1", 0).unwrap()
+    }
+
+    fn pending() -> GraphJoin {
+        GraphJoin {
+            company: company(),
+            product: "finance".into(),
+            workflow: "approve".into(),
+            run_key: "run-key-1".into(),
+            node_id: "join-1".into(),
+            iteration: 0,
+            state: JoinState::fork(domain(), &["c", "a", "b"]).unwrap(),
+            status: "pending".to_owned(),
+            revision: 0,
+            version: 1,
+            created_at: 100,
+            updated_at: 100,
+            joined_at: None,
+        }
+    }
+
+    fn joined() -> GraphJoin {
+        let mut join = pending();
+        join.state = join
+            .state
+            .receive(0, &domain(), "a", "k1")
+            .unwrap()
+            .receive(1, &domain(), "b", "k2")
+            .unwrap()
+            .receive(2, &domain(), "c", "k3")
+            .unwrap();
+        join.status = "joined".to_owned();
+        join.revision = 3;
+        join.version = 4;
+        join.updated_at = 300;
+        join.joined_at = Some(300);
+        join
+    }
+
+    fn stored(join: &GraphJoin) -> Result<GraphJoin, Error> {
+        join_from_stored(
+            join.company.as_str(),
+            &join.product,
+            &join.workflow,
+            &join.run_key,
+            &join.node_id,
+            i64::from(join.iteration),
+            &encode(&join.state).unwrap(),
+            &join.status,
+            join.revision,
+            join.version,
+            join.created_at,
+            join.updated_at,
+            join.joined_at,
+        )
+    }
+
+    fn business(error: Error) -> BusinessError {
+        match error {
+            Error::Business(error) => error,
+            Error::Persistence(error) => panic!("expected business error, got {error:?}"),
+        }
+    }
+
+    fn code<T: std::fmt::Debug>(result: Result<T, Error>) -> &'static str {
+        business(result.unwrap_err()).code
+    }
+
+    #[test]
+    fn scope_and_row_validation_accept_scoped_join() {
+        assert_eq!(scope().validate(), Ok(()));
+        assert_eq!(scope().domain_scope().unwrap(), domain());
+        let pending = pending();
+        assert!(pending.validate().is_ok());
+        assert_eq!(pending.scope(), scope());
+        assert_eq!(status_of(&pending.state), "pending");
+        let joined = joined();
+        assert!(joined.validate().is_ok());
+        assert_eq!(status_of(&joined.state), "joined");
+        assert!(joined.state.is_joined());
+        assert_eq!(joined.state.remaining(), 0);
+    }
+
+    #[test]
+    fn scope_validation_rejects_bad_fields() {
+        for value in [
+            GraphJoinScope {
+                product: String::new(),
+                ..scope()
+            },
+            GraphJoinScope {
+                node_id: String::new(),
+                ..scope()
+            },
+            GraphJoinScope {
+                node_id: "has space".into(),
+                ..scope()
+            },
+            GraphJoinScope {
+                run_key: "bad\u{1}id".into(),
+                ..scope()
+            },
+        ] {
+            assert_eq!(value.validate().unwrap_err().code, "GRAPH_JOIN_INVALID");
+        }
+    }
+
+    #[test]
+    fn pending_and_joined_round_trip_through_stored_form() {
+        assert_eq!(stored(&pending()).unwrap(), pending());
+        assert_eq!(stored(&joined()).unwrap(), joined());
+    }
+
+    #[test]
+    fn incoherent_stored_columns_are_source_invalid() {
+        let mut join = joined();
+        join.status = "pending".to_owned();
+        assert_eq!(code(stored(&join)), "GRAPH_JOIN_SOURCE_INVALID");
+        let mut join = pending();
+        join.joined_at = Some(150);
+        assert_eq!(code(stored(&join)), "GRAPH_JOIN_SOURCE_INVALID");
+        let mut join = joined();
+        join.joined_at = None;
+        assert_eq!(code(stored(&join)), "GRAPH_JOIN_SOURCE_INVALID");
+        let mut join = pending();
+        join.revision = 1;
+        join.version = 2;
+        assert_eq!(code(stored(&join)), "GRAPH_JOIN_SOURCE_INVALID");
+        let mut join = pending();
+        join.version = 2;
+        assert_eq!(code(stored(&join)), "GRAPH_JOIN_SOURCE_INVALID");
+        let mut join = pending();
+        join.status = "claimed".to_owned();
+        assert_eq!(code(stored(&join)), "GRAPH_JOIN_SOURCE_INVALID");
+    }
+
+    #[test]
+    fn forged_state_json_is_source_invalid() {
+        let wrong_tenant = json!({
+            "version": 1,
+            "scope": {"tenantId": "company-2", "runId": "run-key-1", "nodeId": "join-1", "iteration": 0},
+            "expected": ["a"],
+            "receipts": [],
+            "revision": 0,
+            "status": "pending"
+        });
+        let mut join = pending();
+        join.state = JoinState::fork(domain(), &["a"]).unwrap();
+        let result = join_from_stored(
+            join.company.as_str(),
+            &join.product,
+            &join.workflow,
+            &join.run_key,
+            &join.node_id,
+            0,
+            &wrong_tenant,
+            "pending",
+            0,
+            1,
+            100,
+            100,
+            None,
+        );
+        assert_eq!(code(result), "GRAPH_JOIN_SOURCE_INVALID");
+        let duplicate_branch = json!({
+            "version": 1,
+            "scope": {"tenantId": "company-1", "runId": "run-key-1", "nodeId": "join-1", "iteration": 0},
+            "expected": ["a", "b"],
+            "receipts": [{"branch": "a", "key": "k1"}, {"branch": "a", "key": "k2"}],
+            "revision": 2,
+            "status": "pending"
+        });
+        let result = join_from_stored(
+            "company-1",
+            "finance",
+            "approve",
+            "run-key-1",
+            "join-1",
+            0,
+            &duplicate_branch,
+            "pending",
+            2,
+            3,
+            100,
+            100,
+            None,
+        );
+        assert_eq!(code(result), "GRAPH_JOIN_SOURCE_INVALID");
+    }
+
+    #[test]
+    fn revision_bounds_to_max_version() {
+        assert_eq!(revision_i64(0), Ok(0));
+        assert_eq!(revision_i64(MAX_VERSION as u64), Ok(MAX_VERSION));
+        for value in [MAX_VERSION as u64 + 1, u64::MAX] {
+            assert_eq!(revision_i64(value).unwrap_err().code, "GRAPH_JOIN_INVALID");
+        }
+        assert!(is_active_run("pending"));
+        assert!(is_active_run("running"));
+        assert!(is_active_run("paused"));
+        assert!(!is_active_run("completed"));
+        assert!(is_terminal_run("completed"));
+        assert!(is_terminal_run("failed"));
+        assert!(is_terminal_run("cancelled"));
+        assert!(!is_terminal_run("running"));
+    }
+
+    #[test]
+    fn sql_is_scoped_locked_and_cas_bound() {
+        assert!(JOIN_BY_KEY.contains("node_id=$5"), "{JOIN_BY_KEY}");
+        assert!(JOIN_BY_KEY.contains("iteration=$6"), "{JOIN_BY_KEY}");
+        assert!(JOIN_FOR_UPDATE.ends_with("FOR UPDATE"), "{JOIN_FOR_UPDATE}");
+        assert!(RUN_FOR_UPDATE.ends_with("FOR UPDATE"), "{RUN_FOR_UPDATE}");
+        assert!(
+            INSERT_JOIN.contains(
+                "ON CONFLICT(company_id,product,workflow,run_key,node_id,iteration) DO NOTHING"
+            ),
+            "{INSERT_JOIN}"
+        );
+        assert!(
+            INSERT_JOIN.contains("'pending',0,1,$8,$8,NULL"),
+            "{INSERT_JOIN}"
+        );
+        assert!(
+            JOINS_BY_RUN.contains("ORDER BY node_id,iteration"),
+            "{JOINS_BY_RUN}"
+        );
+        assert!(UPDATE_JOIN.contains("revision=$13"), "{UPDATE_JOIN}");
+        assert!(UPDATE_JOIN.contains("version=$14"), "{UPDATE_JOIN}");
+        assert!(UPDATE_JOIN.contains("updated_at<=$12"), "{UPDATE_JOIN}");
+    }
+
+    #[test]
+    fn store_constructs_as_default() {
+        assert_eq!(PgGraphJoinStore::new(), PgGraphJoinStore::default());
+        assert!(scope().validate().is_ok());
+    }
+}

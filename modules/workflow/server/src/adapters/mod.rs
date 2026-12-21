@@ -73,3 +73,5 @@ pub(crate) mod task_reroute;
 pub(crate) mod task_revise;
 pub mod work_review_flow;
 pub mod graph_loop_postgres;
+pub mod graph_branch_postgres;
+pub mod graph_join_postgres;
