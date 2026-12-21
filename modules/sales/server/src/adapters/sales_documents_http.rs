@@ -739,6 +739,108 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn pg_plan_executor_executes_reads_and_keeps_guard_planned() {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool,
+        };
+        use sqlx::{Connection, postgres::PgConnectOptions};
+        use std::{str::FromStr, time::Duration};
+        let Ok(admin_url) = std::env::var("ERPX_TEST_ADMIN_URL") else {
+            return;
+        };
+        let admin_options =
+            PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
+        let mut admin = sqlx::PgConnection::connect_with(&admin_options)
+            .await
+            .expect("test administrator unavailable");
+        let token = format!(
+            "{}{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let name = format!("erpx_dev_rust_{token}");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE DATABASE \"{name}\" TEMPLATE template0"
+        )))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+        let run = async {
+            let config =
+                DatabaseConfig::from_options(admin_options.clone().database(&name)).unwrap();
+            let pool = connect_pool(
+                &config,
+                PoolLimits {
+                    max_connections: 2,
+                    acquire_timeout: Duration::from_secs(5),
+                },
+            )
+            .await
+            .unwrap();
+            sqlx::raw_sql(
+                "CREATE TABLE commerce_customer_notification_settings(company_id text PRIMARY KEY,notify_default boolean NOT NULL);\
+                 INSERT INTO commerce_customer_notification_settings VALUES('company-1',true),('company-2',false)",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let executor: Arc<dyn SalesPlanExecute> = Arc::new(PgSalesPlanExecutor::new(pool.clone()));
+            let router = sales_documents_router_with_plan_executors(
+                vec![target()],
+                vec![(("acme.example.test".into(), "acme".into()), executor)],
+            )
+            .unwrap();
+            let (port, server) = serve_router(router).await;
+            let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+            let (status, value) = http(
+                addr,
+                post(
+                    "acme.example.test",
+                    r#"{"kind":"sales_rd_notification_settings","values":["company-1"]}"#,
+                ),
+            )
+            .await;
+            assert_eq!(status, 200);
+            assert_eq!(value["data"]["rows"].as_array().unwrap().len(), 1);
+            assert_eq!(value["data"]["rows"][0]["company_id"], "company-1");
+            assert!(value["data"]["statements"][0]["sql"].is_string());
+            let (status, value) = http(
+                addr,
+                post(
+                    "acme.example.test",
+                    r#"{"kind":"sales_rd_notification_settings","values":["missing"]}"#,
+                ),
+            )
+            .await;
+            assert_eq!(status, 200);
+            assert_eq!(value["data"]["rows"].as_array().unwrap().len(), 0);
+            let (status, value) = http(
+                addr,
+                post(
+                    "acme.example.test",
+                    r#"{"kind":"sales_rd_followup_guard","values":["followup-1"]}"#,
+                ),
+            )
+            .await;
+            assert_eq!(status, 200);
+            assert!(value["data"].get("rows").is_none());
+            assert!(value["data"]["statements"][0]["sql"].is_string());
+            server.abort();
+            pool.close().await;
+        };
+        run.await;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE \"{name}\" WITH (FORCE)"
+        )))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+    }
+
     #[test]
     fn plan_executor_configuration_requires_registered_targets() {
         let probe: Arc<dyn SalesPlanExecute> =
