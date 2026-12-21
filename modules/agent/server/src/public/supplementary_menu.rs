@@ -32,4 +32,8 @@ pub use crate::application::workspace_projection::{
     ProjectedFieldValue, ProjectedWorkspaceDocument, ProjectedWorkspaceNode,
     ProjectedWorkspacePage, WorkspaceProjectionInput, project_workspace_view,
 };
+pub use crate::application::workspace_form::{
+    WorkspaceFormEditInput, WorkspaceFormInput, WorkspaceFormSubmitInput, edit_workspace_form,
+    submit_workspace_form, workspace_form_fields,
+};
 pub use crate::domain::synthetic_rows::{SyntheticRow, synthetic_rows};

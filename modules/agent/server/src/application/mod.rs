@@ -9,3 +9,4 @@ pub mod assistant_ask;
 pub mod transport;
 pub mod supplementary_menu;
 pub mod workspace_projection;
+pub mod workspace_form;

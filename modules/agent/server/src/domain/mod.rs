@@ -10,5 +10,7 @@ pub mod schema_projection;
 pub mod supplementary_menu;
 pub mod synthetic_rows;
 pub mod transport;
+pub mod workspace_collection;
 pub mod workspace_components;
 pub mod workspace_document;
+pub mod workspace_impact;
