@@ -2,9 +2,9 @@
 use erpx_platform_runtime_server::public::http_support::{serde_json, serve};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use erpx_talent_server::public::requisition_http::{
-    TalentRequisitionHttpBackend, TalentRequisitionHttpCommand, TalentRequisitionHttpFuture,
-    TalentRequisitionHttpRequest, TalentRequisitionHttpResponse, TalentRequisitionHttpTarget,
-    talent_requisition_http_router,
+    TalentPlanOnlyBackend, TalentRequisitionHttpBackend, TalentRequisitionHttpCommand,
+    TalentRequisitionHttpFuture, TalentRequisitionHttpRequest, TalentRequisitionHttpResponse,
+    TalentRequisitionHttpTarget, talent_requisition_http_router,
 };
 use std::sync::{Arc, Mutex};
 
@@ -348,7 +348,7 @@ async fn command_plan_returns_only_owner_authored_select_statements() {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
-        backend: Arc::new(Noop),
+        backend: Arc::new(TalentPlanOnlyBackend::new(Arc::new(Noop))),
     }])
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -419,7 +419,7 @@ async fn command_plan_returns_owner_authored_privacy_history_read() {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
-        backend: Arc::new(Noop),
+        backend: Arc::new(TalentPlanOnlyBackend::new(Arc::new(Noop))),
     }])
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -471,7 +471,7 @@ async fn command_plan_returns_owner_authored_hire_handoff_reads() {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
-        backend: Arc::new(Noop),
+        backend: Arc::new(TalentPlanOnlyBackend::new(Arc::new(Noop))),
     }])
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -528,7 +528,7 @@ async fn command_plan_returns_owner_authored_receipt_write_and_witness_guard() {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
-        backend: Arc::new(Noop),
+        backend: Arc::new(TalentPlanOnlyBackend::new(Arc::new(Noop))),
     }])
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -661,7 +661,7 @@ async fn command_plan_returns_owner_authored_workspace_list_reads() {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
-        backend: Arc::new(Noop),
+        backend: Arc::new(TalentPlanOnlyBackend::new(Arc::new(Noop))),
     }])
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -724,7 +724,7 @@ async fn command_plan_returns_owner_authored_sensitive_offer_read() {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
-        backend: Arc::new(Noop),
+        backend: Arc::new(TalentPlanOnlyBackend::new(Arc::new(Noop))),
     }])
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -778,7 +778,7 @@ async fn command_plan_returns_owner_authored_sensitive_application_read() {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
-        backend: Arc::new(Noop),
+        backend: Arc::new(TalentPlanOnlyBackend::new(Arc::new(Noop))),
     }])
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -830,7 +830,7 @@ async fn command_plan_returns_owner_authored_hire_handoff_fact_reads() {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
-        backend: Arc::new(Noop),
+        backend: Arc::new(TalentPlanOnlyBackend::new(Arc::new(Noop))),
     }])
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -848,7 +848,7 @@ async fn command_plan_returns_owner_authored_hire_handoff_fact_reads() {
         (
             "talent_rd_hire_handoff_queue",
             r#"["company"]"#,
-            "SELECT h.*,o.application_id,o.currency,o.base_amount_minor,o.start_date,o.version offer_version,c.legal_name,c.version candidate_version,c.status candidate_status,r.job_title,x.id receipt_id,x.person_id,x.engagement_id FROM talent_hire_handoffs h JOIN talent_offers o ON o.id=h.offer_id JOIN talent_candidates c ON c.id=h.candidate_id JOIN talent_applications a ON a.id=o.application_id JOIN talent_requisitions r ON r.id=a.requisition_id LEFT JOIN talent_hire_consumption_receipts x ON x.handoff_id=h.id WHERE h.company_id=? ORDER BY h.created_at,h.id",
+            "SELECT h.*,o.application_id,o.currency,o.base_amount_minor,o.start_date,o.version offer_version,c.legal_name,c.version candidate_version,c.status candidate_status,r.job_title,x.id receipt_id,x.person_id,x.engagement_id FROM talent_hire_handoffs h JOIN talent_offers o ON o.id=h.offer_id AND o.company_id=h.company_id JOIN talent_candidates c ON c.id=h.candidate_id AND c.company_id=h.company_id JOIN talent_applications a ON a.id=o.application_id AND a.company_id=h.company_id AND a.candidate_id=c.id JOIN talent_requisitions r ON r.id=a.requisition_id AND r.company_id=h.company_id AND r.branch_id=h.branch_id AND r.department_id IS NOT DISTINCT FROM h.department_id LEFT JOIN talent_hire_consumption_receipts x ON x.handoff_id=h.id AND x.company_id=h.company_id WHERE h.company_id=? ORDER BY h.created_at,h.id",
         ),
     ];
     for (kind, values, sql) in cases {
@@ -896,7 +896,7 @@ async fn command_plan_resolves_the_native_workspace_record_point_read() {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
-        backend: Arc::new(Noop),
+        backend: Arc::new(TalentPlanOnlyBackend::new(Arc::new(Noop))),
     }])
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

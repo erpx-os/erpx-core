@@ -64,6 +64,11 @@ pub struct FinanceToday {
     pub attention: Vec<FinanceAttention>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct FinanceTodayResponse {
+    pub data: FinanceToday,
+}
+
 fn attention(
     id: &str,
     label: &str,
@@ -557,7 +562,7 @@ impl FinanceTodayHttpState {
         query_raw: Option<&str>,
     ) -> Response {
         match self.today_inner(headers, holding_slug, query_raw).await {
-            Ok(data) => bounded(serde_json::json!({"data": data})),
+            Ok(data) => bounded(FinanceTodayResponse { data }),
             Err(error) => error_response(error),
         }
     }

@@ -191,7 +191,7 @@ impl TalentRequisitionHttpBackend for TalentPlanOnlyBackend {
                 request.write,
             )?;
             Ok(TalentRequisitionHttpResponse {
-                data: serde_json::json!({"statements": [{"sql": resolved.sql, "values": resolved.binds}]}),
+                data: serde_json::json!({"statements": [{"sql": resolved.sql, "values": resolved.binds, "guard": resolved.guard}]}),
                 context: serde_json::json!({}),
             })
         })
