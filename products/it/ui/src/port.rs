@@ -2162,6 +2162,9 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
             let Some(entry) = entry_of(nested(&data, "entry")) else {
                 return Err(ItError::Unavailable("malformed entry record".into()));
             };
+            if entry.id != id {
+                return Err(ItError::Unavailable("malformed entry record".into()));
+            }
             Ok(Some(EntryDetail {
                 entry,
                 assignments: strict_rows(
@@ -4177,6 +4180,27 @@ mod agent_tests {
             run(port.get_assignment("as-1")),
             Err(ItError::Unavailable("duplicate assignment".to_owned()))
         );
+    }
+
+    #[test]
+    fn entry_detail_mismatched_id_is_unavailable_and_denied_stays_denied() {
+        let matching =
+            r#"{"data":{"entry":{"id":"entry-1","label":"Ada"},"assignments":[],"linked":[]}}"#;
+        let port = http(rec_at(200, matching, ""));
+        let detail = run(port.get_entry("entry-1"))
+            .expect("entry read")
+            .expect("some entry");
+        assert_eq!(detail.entry.id, "entry-1");
+        let mismatched =
+            r#"{"data":{"entry":{"id":"entry-other","label":"Other"},"assignments":[],"linked":[]}}"#;
+        let port = http(rec_at(200, mismatched, ""));
+        assert_eq!(
+            run(port.get_entry("entry-1")),
+            Err(ItError::Unavailable("malformed entry record".to_owned()))
+        );
+        let denied = run(http(rec_at(403, r#"{"error":{"message":"denied"}}"#, ""))
+            .get_entry("entry-1"));
+        assert_eq!(denied, Err(ItError::Denied("denied".to_owned())));
     }
 
     fn assignment_body() -> String {

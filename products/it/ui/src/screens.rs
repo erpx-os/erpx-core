@@ -760,6 +760,24 @@ pub fn pick_agent(page: &AgentPage, kind: AgentKind, id: &str) -> Pick {
     }
 }
 
+pub fn picked_assignment<'a>(want: &str, got: Option<&'a Assignment>) -> Option<&'a Assignment> {
+    got.filter(|assignment| assignment.id == want)
+}
+
+pub fn picked_agent<'a>(
+    kind: AgentKind,
+    want: &str,
+    got: Option<&'a AgentDetail>,
+) -> Option<&'a AgentDetail> {
+    got.filter(|detail| match detail {
+        AgentDetail::Version(row) => kind == AgentKind::Version && row.id == want,
+        AgentDetail::Pool(row) => kind == AgentKind::Pool && row.id == want,
+        AgentDetail::Assignment(row) => kind == AgentKind::Assignment && row.id == want,
+        AgentDetail::Invocation(row) => kind == AgentKind::Invocation && row.id == want,
+        AgentDetail::Session(row) => kind == AgentKind::Session && row.id == want,
+    })
+}
+
 fn ts_text(value: i64) -> String {
     if value > 0 {
         format_millis(value)
@@ -1196,7 +1214,7 @@ fn EntryDetailView(port: PortHandle, detail: EntryDetail) -> Element {
                     match view((*got_linked).as_ref()) {
                         View::Wait => rsx! { p { class: "it-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_linked),
-                        View::Ready(Some(linked_detail)) => {
+                        View::Ready(Some(linked_detail)) if Some(&linked_detail.entry.id) == open_link_id.as_ref() => {
                             let linked_entry = linked_detail.entry.clone();
                             let linked_assignments = linked_detail.assignments.len();
                             let linked_linked = linked_detail.linked.len();
@@ -1209,6 +1227,7 @@ fn EntryDetailView(port: PortHandle, detail: EntryDetail) -> Element {
                                 }
                             }
                         }
+                        View::Ready(Some(_)) => fail_block(&ItError::Unavailable("malformed entry record".to_owned()), retry_linked),
                         View::Ready(None) => not_found("Linked record not found"),
                     }
                 }
@@ -2573,13 +2592,18 @@ pub fn EntryList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         }
     });
     let mut shown = use_signal(|| None::<EntryPage>);
+    let mut picked = use_signal(|| None::<String>);
     use_effect(move || {
         let got = list.read();
-        if let Some(Ok(page)) = &*got {
-            shown.set(Some(page.clone()));
+        match &*got {
+            Some(Ok(page)) => shown.set(Some(page.clone())),
+            Some(Err(ItError::Denied(_) | ItError::Unavailable(_))) => {
+                shown.set(None);
+                picked.set(None);
+            }
+            _ => {}
         }
     });
-    let mut picked = use_signal(|| None::<String>);
     let second = port.clone();
     let record = use_resource(move || {
         let p = second.clone();
@@ -2593,11 +2617,19 @@ pub fn EntryList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
     });
     let mut query = use_signal(String::new);
     let got_list = list.read();
-    let page_now = shown.read().clone();
     let busy = (*got_list).is_none();
     let load_error = match &*got_list {
         Some(Err(error)) => Some(error.clone()),
         _ => None,
+    };
+    let blocked = matches!(
+        &load_error,
+        Some(ItError::Denied(_) | ItError::Unavailable(_))
+    );
+    let page_now = if blocked {
+        None
+    } else {
+        shown.read().clone()
     };
     let query_text = query.read().clone();
     let rows: Vec<Row> = page_now
@@ -2615,7 +2647,11 @@ pub fn EntryList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         .as_ref()
         .map(|page| page.next_cursor.is_some())
         .unwrap_or(false);
-    let want = picked.read().clone();
+    let want = if blocked {
+        None
+    } else {
+        picked.read().clone()
+    };
     let got_record = record.read();
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
@@ -2718,7 +2754,13 @@ pub fn EntryList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "it-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! { EntryDetailView { port: PortHandle(port.clone()), detail: detail.clone() } },
+                        View::Ready(Some(detail)) => {
+                            if detail.entry.id == *id {
+                                rsx! { EntryDetailView { port: PortHandle(port.clone()), detail: detail.clone() } }
+                            } else {
+                                fail_block(&ItError::Unavailable("malformed entry record".to_owned()), retry_record)
+                            }
+                        }
                         View::Ready(None) => not_found("Entry not found"),
                     }
                 }
@@ -2755,7 +2797,13 @@ pub fn EntryRecord(port: Arc<dyn ItPort>, holding_slug: String, id: String) -> E
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "it-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => rsx! { EntryDetailView { port: PortHandle(port.clone()), detail: detail.clone() } },
+                    View::Ready(Some(detail)) => {
+                        if detail.entry.id == id {
+                            rsx! { EntryDetailView { port: PortHandle(port.clone()), detail: detail.clone() } }
+                        } else {
+                            fail_block(&ItError::Unavailable("malformed entry record".to_owned()), retry)
+                        }
+                    }
                     View::Ready(None) => not_found("Entry not found"),
                 }
             }
@@ -2805,6 +2853,9 @@ pub fn AssignmentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
         let Some(current) = current else {
             return;
         };
+        if picked.read().as_ref() != Some(&current.assignment.id) {
+            return;
+        }
         let outcome = (*trans.read()).clone();
         let Some(Some((came_key, result))) = outcome else {
             return;
@@ -2911,7 +2962,12 @@ pub fn AssignmentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "it-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(assignment)) => assignment_panel(assignment, reason, attempt, notice, failed, busy, check_revoke),
+                        View::Ready(Some(assignment)) => {
+                            match picked_assignment(id, Some(assignment)) {
+                                Some(shown) => assignment_panel(shown, reason, attempt, notice, failed, busy, check_revoke),
+                                None => fail_block(&ItError::Unavailable("malformed assignment record".to_owned()), retry_record),
+                            }
+                        }
                         View::Ready(None) => not_found("Assignment not found"),
                     }
                 }
@@ -3004,7 +3060,12 @@ pub fn AssignmentRecord(port: Arc<dyn ItPort>, holding_slug: String, id: String)
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "it-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(assignment)) => assignment_panel(assignment, reason, attempt, notice, failed, busy, check_revoke),
+                    View::Ready(Some(assignment)) => {
+                        match picked_assignment(&id, Some(assignment)) {
+                            Some(shown) => assignment_panel(shown, reason, attempt, notice, failed, busy, check_revoke),
+                            None => fail_block(&ItError::Unavailable("malformed assignment record".to_owned()), retry),
+                        }
+                    }
                     View::Ready(None) => not_found("Assignment not found"),
                 }
             }
@@ -3152,6 +3213,12 @@ pub fn AgentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                                     onclick: move |_| {
                                         kind.set(k);
                                         picked.set(None);
+                                        let mut a = revoke_attempt;
+                                        a.set(None);
+                                        let mut f = revoke_failed;
+                                        f.set(None);
+                                        let mut m = revoke_notice;
+                                        m.set(None);
                                     },
                                     "{k.plural()} ({count})"
                                 }
@@ -3209,7 +3276,19 @@ pub fn AgentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                             key: "{row.id}",
                             class: if want.as_ref() == Some(&row.id) { "it-row it-row-active" } else { "it-row" },
                             aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
-                            onclick: move |_| picked.set(Some(row.id.clone())),
+                            onclick: move |_| {
+                                let same = picked.read().as_ref() == Some(&row.id);
+                                let mut p = picked;
+                                p.set(Some(row.id.clone()));
+                                if !same {
+                                    let mut a = revoke_attempt;
+                                    a.set(None);
+                                    let mut f = revoke_failed;
+                                    f.set(None);
+                                    let mut m = revoke_notice;
+                                    m.set(None);
+                                }
+                            },
                             span {
                                 span { class: "it-row-title", "{row.title}" }
                                 span { class: "it-row-sub", "{row.sub}" }
@@ -3225,10 +3304,15 @@ pub fn AgentList(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "it-muted", "Loading\u{2026}" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! {
-                            { agent_detail_view(detail) }
-                            if let AgentDetail::Assignment(assign) = detail {
-                                { agent_revoke_panel(assign, revoke_reason, revoke_attempt, revoke_notice, revoke_failed, revoke_busy, check_revoke_agent) }
+                        View::Ready(Some(detail)) => {
+                            match picked_agent(kind_now, id, Some(detail)) {
+                                Some(shown) => rsx! {
+                                    { agent_detail_view(shown) }
+                                    if let AgentDetail::Assignment(assign) = shown {
+                                        { agent_revoke_panel(assign, revoke_reason, revoke_attempt, revoke_notice, revoke_failed, revoke_busy, check_revoke_agent) }
+                                    }
+                                },
+                                None => fail_block(&ItError::Unavailable("malformed agent record".to_owned()), retry_record),
                             }
                         },
                         View::Ready(None) => not_found("Agent record not found"),
@@ -3335,10 +3419,15 @@ pub fn AgentRecord(
                     match view((*got).as_ref()) {
                         View::Wait => rsx! { p { class: "it-muted", "Loading\u{2026}" } },
                         View::Fail(error) => fail_block(error, retry),
-                        View::Ready(Some(detail)) => rsx! {
-                            { agent_detail_view(detail) }
-                            if let AgentDetail::Assignment(assign) = detail {
-                                { agent_revoke_panel(assign, revoke_reason, revoke_attempt, revoke_notice, revoke_failed, revoke_busy, check_revoke_agent) }
+                        View::Ready(Some(detail)) => {
+                            match picked_agent(k, &id, Some(detail)) {
+                                Some(shown) => rsx! {
+                                    { agent_detail_view(shown) }
+                                    if let AgentDetail::Assignment(assign) = shown {
+                                        { agent_revoke_panel(assign, revoke_reason, revoke_attempt, revoke_notice, revoke_failed, revoke_busy, check_revoke_agent) }
+                                    }
+                                },
+                                None => fail_block(&ItError::Unavailable("malformed agent record".to_owned()), retry),
                             }
                         },
                         View::Ready(None) => not_found("Agent record not found"),
@@ -5980,6 +6069,41 @@ mod suite_tests {
                 updated_at: 0,
             }],
         }
+    }
+
+    #[test]
+    fn picked_projection_rejects_late_previous_record() {
+        let mut first = sample_assignment(true, 3);
+        first.id = "as-1".to_owned();
+        let mut second = sample_assignment(true, 3);
+        second.id = "as-2".to_owned();
+        assert_eq!(picked_assignment("as-1", Some(&first)), Some(&first));
+        assert_eq!(picked_assignment("as-2", Some(&second)), Some(&second));
+        assert_eq!(picked_assignment("as-2", Some(&first)), None);
+        assert_eq!(picked_assignment("as-2", None), None);
+        let mut first_agent = sample_agent_assign("active", 3);
+        first_agent.id = "aga-1".to_owned();
+        let mut second_agent = sample_agent_assign("active", 3);
+        second_agent.id = "aga-2".to_owned();
+        let first_detail = AgentDetail::Assignment(first_agent);
+        let second_detail = AgentDetail::Assignment(second_agent);
+        assert_eq!(
+            picked_agent(AgentKind::Assignment, "aga-1", Some(&first_detail)),
+            Some(&first_detail)
+        );
+        assert_eq!(
+            picked_agent(AgentKind::Assignment, "aga-2", Some(&second_detail)),
+            Some(&second_detail)
+        );
+        assert_eq!(
+            picked_agent(AgentKind::Assignment, "aga-2", Some(&first_detail)),
+            None
+        );
+        assert_eq!(
+            picked_agent(AgentKind::Pool, "aga-1", Some(&first_detail)),
+            None
+        );
+        assert_eq!(picked_agent(AgentKind::Assignment, "aga-2", None), None);
     }
 
     #[test]
