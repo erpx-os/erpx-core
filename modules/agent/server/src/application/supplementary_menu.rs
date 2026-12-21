@@ -1416,6 +1416,9 @@ pub async fn edit_menu_submission<P: SupplementaryMenuPorts>(
     if stored.version != input.expected_version {
         return Err(submission_record_not_found().into());
     }
+    if !input.write_all_records && stored.actor_id != actor_id {
+        return Err(submission_record_not_found().into());
+    }
     let validated = validate_menu_submission(
         ports,
         &MenuSubmissionInput {
@@ -5323,6 +5326,136 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code, "MENU_SUBMISSION_EDIT_UNAVAILABLE");
         assert_eq!(err.kind, FailureKind::Unavailable);
+    }
+
+    struct PermissiveEditPorts {
+        published: Option<MenuDefinition>,
+        stored: StoredMenuSubmission,
+        edits: Vec<MenuSubmissionEditRecord>,
+    }
+
+    impl SupplementaryMenuPorts for PermissiveEditPorts {
+        type Error = BusinessError;
+
+        async fn published(
+            &mut self,
+            menu_id: &str,
+            company_id: &str,
+        ) -> Result<Option<MenuDefinition>, BusinessError> {
+            Ok(self
+                .published
+                .clone()
+                .filter(|value| value.id == menu_id && value.company_id == company_id))
+        }
+
+        async fn pending_review(
+            &mut self,
+            _menu_id: &str,
+            _company_id: &str,
+        ) -> Result<Option<(MenuDefinition, MenuPublishGate)>, BusinessError> {
+            Ok(None)
+        }
+
+        async fn save_pending_review(
+            &mut self,
+            _draft: &MenuDefinition,
+            _gate: &MenuPublishGate,
+        ) -> Result<(), BusinessError> {
+            Ok(())
+        }
+
+        async fn save_published(
+            &mut self,
+            _definition: &MenuDefinition,
+            _gate: &MenuPublishGate,
+        ) -> Result<(), BusinessError> {
+            Ok(())
+        }
+
+        async fn save_draft(
+            &mut self,
+            _draft: &MenuDraftRecord,
+        ) -> Result<(), BusinessError> {
+            Ok(())
+        }
+
+        async fn load_draft(
+            &mut self,
+            _menu_id: &str,
+            _company_id: &str,
+        ) -> Result<Option<MenuDraftRecord>, BusinessError> {
+            Ok(None)
+        }
+
+        async fn stored_submissions(
+            &mut self,
+            _menu_id: &str,
+            _company_id: &str,
+            version: i64,
+            _limit: usize,
+        ) -> Result<Vec<StoredMenuSubmission>, BusinessError> {
+            Ok(if self.stored.version == version {
+                vec![self.stored.clone()]
+            } else {
+                Vec::new()
+            })
+        }
+
+        async fn update_submission(
+            &mut self,
+            record: &MenuSubmissionEditRecord,
+        ) -> Result<(), BusinessError> {
+            self.edits.push(record.clone());
+            Ok(())
+        }
+    }
+
+    fn placed_edit_ports(actor_id: &str) -> PermissiveEditPorts {
+        PermissiveEditPorts {
+            published: Some(definition(MenuDefinitionState::Published, 1)),
+            stored: StoredMenuSubmission {
+                id: 9,
+                version: 1,
+                actor_id: actor_id.to_owned(),
+                branch_id: Some("branch-1".to_owned()),
+                department_id: Some("department-1".to_owned()),
+                values: [("note".to_owned(), json!("Other shift"))]
+                    .into_iter()
+                    .collect(),
+            },
+            edits: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn edit_submission_denies_same_scope_non_owner_before_persistence() {
+        let mut ports = placed_edit_ports("other-1");
+        let mut input = edit_input(9, 1, false, json!({"note": "Forged shift"}));
+        input.branch_id = Some("branch-1".to_owned());
+        input.department_id = Some("department-1".to_owned());
+        let err = edit_menu_submission(&mut ports, &input, "colleague-1")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "MENU_SUBMISSION_NOT_FOUND");
+        assert_eq!(err.kind, FailureKind::NotFound);
+        assert!(ports.edits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn edit_submission_allows_same_scope_owner_before_persistence() {
+        let mut ports = placed_edit_ports("colleague-1");
+        let mut input = edit_input(9, 1, false, json!({"note": "Evening shift"}));
+        input.branch_id = Some("branch-1".to_owned());
+        input.department_id = Some("department-1".to_owned());
+        let validated = edit_menu_submission(&mut ports, &input, "colleague-1")
+            .await
+            .unwrap();
+        assert_eq!(
+            validated.values.get("note"),
+            Some(&MenuSubmissionValue::Text("Evening shift".to_owned()))
+        );
+        assert_eq!(ports.edits.len(), 1);
+        assert_eq!(ports.edits[0].editor_id, "colleague-1");
     }
 
 }
