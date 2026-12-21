@@ -306,14 +306,28 @@ export function nativeRequestPreviewUnavailable(res: ServerResponse): void {
   nativeApiError(res, 503, "RECORDS_NATIVE_REQUEST_UNAVAILABLE", "The native employee-request service is unavailable.");
 }
 
-async function liveAssignmentScopeKind(base: URL, req: IncomingMessage, slug: string, assignmentId: string | undefined, assignmentVersion: unknown): Promise<string | undefined> {
-  if (assignmentId === undefined || typeof assignmentVersion !== "number" || !req.headers.cookie) return undefined;
+type LiveAssignmentFacts = { role?: string; scopeKind?: string; scopeNodeId?: string; branchId?: string };
+
+function liveOptionFacts(option: Record<string, unknown> | undefined): LiveAssignmentFacts | undefined {
+  if (option === undefined) return undefined;
+  const text = (key: string) => typeof option[key] === "string" && option[key] !== "" ? String(option[key]) : undefined;
+  return { role: text("role"), scopeKind: text("scopeKind"), scopeNodeId: text("scopeNodeId"), branchId: text("branchId") };
+}
+
+function liveMatchedOption(options: unknown, assignmentId: string, assignmentVersion: unknown): Record<string, unknown> | undefined {
+  if (typeof assignmentVersion !== "number" || !Array.isArray(options)) return undefined;
+  return options.find((item): item is Record<string, unknown> => typeof item === "object" && item !== null
+    && (item as Record<string, unknown>).id === assignmentId
+    && (item as Record<string, unknown>).version === assignmentVersion);
+}
+
+async function liveNativeJson(base: URL, req: IncomingMessage, path: string): Promise<unknown> {
   const body = await new Promise<string | undefined>((done) => {
     const call = httpRequest({
       host: base.hostname,
       port: Number(base.port || 80),
       method: "GET",
-      path: `/api/v1/holdings/${encodeURIComponent(slug)}/assignments/active`,
+      path,
       headers: {
         host: req.headers.host ?? base.host,
         cookie: req.headers.cookie ?? "",
@@ -330,14 +344,28 @@ async function liveAssignmentScopeKind(base: URL, req: IncomingMessage, slug: st
     call.once("error", () => done(undefined)); call.end();
   });
   if (body === undefined) return undefined;
-  let options: unknown;
-  try { options = (JSON.parse(body) as { data?: { options?: unknown } }).data?.options; } catch { return undefined; }
-  if (!Array.isArray(options)) return undefined;
-  const option = options.find((item): item is Record<string, unknown> => typeof item === "object" && item !== null
-    && (item as Record<string, unknown>).id === assignmentId
-    && (item as Record<string, unknown>).version === assignmentVersion);
-  const scopeKind = option?.scopeKind;
-  return typeof scopeKind === "string" && scopeKind !== "" ? scopeKind : undefined;
+  try { return JSON.parse(body) as unknown; } catch { return undefined; }
+}
+
+async function liveAssignmentOption(base: URL, req: IncomingMessage, slug: string, assignmentId: string | undefined, assignmentVersion: unknown): Promise<LiveAssignmentFacts | undefined> {
+  if (assignmentId === undefined || typeof assignmentVersion !== "number" || !req.headers.cookie) return undefined;
+  const parsed = await liveNativeJson(base, req, `/api/v1/holdings/${encodeURIComponent(slug)}/assignments/active`);
+  const options = (parsed as { data?: { options?: unknown } } | undefined)?.data?.options;
+  return liveOptionFacts(liveMatchedOption(options, assignmentId, assignmentVersion));
+}
+
+async function liveBillingUsageRead(base: URL, req: IncomingMessage, slug: string, assignmentId: string | undefined, assignmentVersion: unknown, option: LiveAssignmentFacts): Promise<boolean> {
+  if (assignmentId === undefined || typeof assignmentVersion !== "number" || !req.headers.cookie) return false;
+  const parsed = await liveNativeJson(base, req, `/api/v1/holdings/${encodeURIComponent(slug)}/field-service/work-roles/context`);
+  const data = (parsed as { data?: Record<string, unknown> } | undefined)?.data;
+  if (!data || typeof data !== "object" || data.valid !== true) return false;
+  const selection = data.selection as { assignmentId?: unknown; assignmentVersion?: unknown } | undefined;
+  if (!selection || selection.assignmentId !== assignmentId || selection.assignmentVersion !== assignmentVersion) return false;
+  const permissions = (data.context as { iam?: { permissions?: unknown } } | undefined)?.iam?.permissions;
+  if (!Array.isArray(permissions) || !permissions.includes("billing.usage.read")) return false;
+  const workctxFacts = liveOptionFacts(liveMatchedOption(data.options, assignmentId, assignmentVersion));
+  return workctxFacts !== undefined && workctxFacts.role === option.role && workctxFacts.scopeKind === option.scopeKind
+    && workctxFacts.scopeNodeId === option.scopeNodeId && workctxFacts.branchId === option.branchId;
 }
 
 export async function nativeSessionContext(base: URL, req: IncomingMessage, url = req.url ?? "", workspace?: HoldingNativeWorkspace): Promise<Record<string, string>> {
@@ -384,18 +412,31 @@ export async function nativeSessionContext(base: URL, req: IncomingMessage, url 
   const text = (key: string) => typeof value[key] === "string" && value[key] !== "" ? String(value[key]) : undefined;
   const usagePath = req.method === "GET"
     && /^\/api\/v1\/holdings\/[^/]+\/usage$/.test(url.split("?")[0] ?? "");
-  const usageRead = usagePath && value.billingUsageRead === true;
-  const usageOwner = usageRead && text("role") === "holding_owner"
-    && text("assignmentScopeKind") === "holding";
-  const usageBranchId = text("branchId");
-  const usageBranch = usageRead && text("role") === "operations_manager"
-    && text("assignmentScopeKind") === "branch"
-    && usageBranchId !== undefined && text("scopeNodeId") === usageBranchId;
+  let usageRead = usagePath && value.billingUsageRead === true;
+  let usageRole = text("role");
+  let usageScopeKind = text("assignmentScopeKind");
+  let usageBranchId = text("branchId");
+  let usageScopeNodeId = text("scopeNodeId");
+  if (usagePath && value.billingUsageRead === undefined && usageRole === undefined && usageScopeKind === undefined) {
+    const option = await liveAssignmentOption(base, req, slug, text("assignmentId"), value.assignmentVersion);
+    if (option !== undefined && await liveBillingUsageRead(base, req, slug, text("assignmentId"), value.assignmentVersion, option)) {
+      usageRead = true;
+      usageRole = option.role;
+      usageScopeKind = option.scopeKind;
+      usageBranchId = option.branchId;
+      usageScopeNodeId = option.scopeNodeId;
+    }
+  }
+  const usageOwner = usageRead && usageRole === "holding_owner"
+    && usageScopeKind === "holding";
+  const usageBranch = usageRead && usageRole === "operations_manager"
+    && usageScopeKind === "branch"
+    && usageBranchId !== undefined && usageScopeNodeId === usageBranchId;
   const readinessPath = req.method === "GET"
     && /^\/api\/v1\/holdings\/[^/]+\/business-readiness$/.test(url.split("?")[0] ?? "");
   let readinessScopeKind = text("assignmentScopeKind");
   if (readinessPath && readinessScopeKind === undefined)
-    readinessScopeKind = await liveAssignmentScopeKind(base, req, slug, text("assignmentId"), value.assignmentVersion);
+    readinessScopeKind = (await liveAssignmentOption(base, req, slug, text("assignmentId"), value.assignmentVersion))?.scopeKind;
   const readinessHolding = readinessPath && readinessScopeKind === "holding";
   const headers: Record<string, string | undefined> = {
     "x-erpx-context-company": text("companyId"),

@@ -4,8 +4,9 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_support_product_ui::port::{
-    BindEvidence, CreateIncident, CreatePortalBinding, CreateSession, CreateSlaPolicy,
-    CreateTicket, EvidenceItem, EvidenceWorkspace, Fut, HttpSupportPort, Incident,
+    BindEvidence, CreateDeskRequest, CreateIncident, CreatePortalBinding, CreateSession,
+    CreateSlaPolicy, CreateTicket, DeskRequestItem, EvidenceItem, EvidenceWorkspace, Fut,
+    HttpSupportPort, Incident,
     IncidentCandidate, IncidentChangeInput, IncidentDetail, IncidentEvent, IncidentLink,
     IncidentPage, PortalBinding, PortalDecisionInput, PortalRespond, PortalResponse,
     PortalTicket, PortalWorkspace, RevokeEvidence, ServiceTeamCategoryChoice, ServiceTeamInput,
@@ -19,10 +20,11 @@ use erpx_support_product_ui::screens::{
     build_create_general, build_revoke_evidence, build_service_team_input, case_tickets,
     desk_tickets, error_line,
     evidence_ready, incident_actions, incident_event_row, incident_rows, is_case_ticket,
-    is_desk_ticket, portal_actions, portal_ready, portal_row, retryable, same_portal_decision,
-    same_portal_prepare, same_portal_respond, same_service_team_input, service_team_ready,
-    service_team_row, ticket_actions, ticket_event_row, ticket_key_plan, TicketKeyPlan,
-    ticket_rows,
+    is_desk_ticket, key_plan, portal_actions, portal_ready, portal_row, retryable,
+    same_create_desk_request, same_create_sla_policy, same_incident_create, same_portal_decision,
+    same_portal_prepare, same_portal_respond, same_service_team_input, same_session_create,
+    service_team_ready, service_team_row, ticket_actions, ticket_event_row, ticket_key_plan,
+    KeyPlan, TicketKeyPlan, ticket_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -4235,4 +4237,172 @@ fn ticket_resubmit_after_reload_reuses_kept_key_for_identical_intent() {
         &changed,
     );
     assert_eq!(plan, TicketKeyPlan::BlockEdit);
+}
+
+#[test]
+fn sibling_resubmit_after_reload_reuses_kept_key_for_identical_intent() {
+    let incident = CreateIncident {
+        ticket_id: "ticket-1".to_owned(),
+        ticket_version: 3,
+        title: "Bridge down".to_owned(),
+        impact: "Branch offline".to_owned(),
+        severity: "high".to_owned(),
+        owner_id: "user-1".to_owned(),
+        due_date: "2026-12-21".to_owned(),
+    };
+    let plan = key_plan(
+        false,
+        "",
+        None,
+        "support-incident-kept-1",
+        Some(&incident),
+        &incident,
+        same_incident_create,
+        true,
+    );
+    assert_eq!(plan, KeyPlan::ReuseKept);
+    let mut changed_incident = incident.clone();
+    changed_incident.title = "Bridge down again".to_owned();
+    let plan = key_plan(
+        false,
+        "",
+        None,
+        "support-incident-kept-1",
+        Some(&incident),
+        &changed_incident,
+        same_incident_create,
+        true,
+    );
+    assert_eq!(plan, KeyPlan::Mint);
+
+    let session = CreateSession {
+        ticket_id: "ticket-1".to_owned(),
+        ticket_version: 3,
+        requested_for: "user-1".to_owned(),
+        expires_at: 1766304000000,
+        reason: "Needs remote help".to_owned(),
+    };
+    let plan = key_plan(
+        false,
+        "",
+        None,
+        "support-session-kept-1",
+        Some(&session),
+        &session,
+        same_session_create,
+        false,
+    );
+    assert_eq!(plan, KeyPlan::ReuseKept);
+    let mut changed_session = session.clone();
+    changed_session.reason = "Needs onsite help".to_owned();
+    let plan = key_plan(
+        true,
+        "support-session-live-1",
+        Some(&session),
+        "support-session-live-1",
+        Some(&session),
+        &changed_session,
+        same_session_create,
+        false,
+    );
+    assert_eq!(plan, KeyPlan::BlockEdit);
+
+    let policy = CreateSlaPolicy {
+        name: "Support hours".to_owned(),
+        reason: "Contract terms".to_owned(),
+        spec: SlaPolicySpec {
+            target_minutes: 480,
+            pause_while_waiting: true,
+            calendar: SlaCalendar {
+                timezone: "Asia/Bangkok".to_owned(),
+                weekdays: vec![1, 2, 3, 4, 5],
+                opens_at_minute: 540,
+                closes_at_minute: 1020,
+                holidays: Vec::new(),
+            },
+        },
+    };
+    let plan = key_plan(
+        false,
+        "",
+        None,
+        "support-sla-policy-kept-1",
+        Some(&policy),
+        &policy,
+        same_create_sla_policy,
+        false,
+    );
+    assert_eq!(plan, KeyPlan::ReuseKept);
+
+    let desk = CreateDeskRequest {
+        kind: "it".to_owned(),
+        category: "it".to_owned(),
+        title: "Laptop".to_owned(),
+        description: "Need laptop".to_owned(),
+        location: "Bangkok".to_owned(),
+        impact: "normal".to_owned(),
+        branch_id: None,
+        department_id: None,
+        needed_date: "2026-12-24".to_owned(),
+        currency: "THB".to_owned(),
+        items: vec![DeskRequestItem {
+            description: "Laptop".to_owned(),
+            quantity: "1".to_owned(),
+            unit: "piece".to_owned(),
+            estimated_cost: "1000".to_owned(),
+        }],
+        parent_request_id: None,
+    };
+    let plan = key_plan(
+        false,
+        "",
+        None,
+        "support-desk-kept-1",
+        Some(&desk),
+        &desk,
+        same_create_desk_request,
+        true,
+    );
+    assert_eq!(plan, KeyPlan::ReuseKept);
+
+    let team = ServiceTeamInput {
+        name: "Field team".to_owned(),
+        active: true,
+        expected_version: 1,
+        members: Vec::new(),
+        coverage: Vec::new(),
+    };
+    let plan = key_plan(
+        false,
+        "",
+        None,
+        "support-team-kept-1",
+        Some(&team),
+        &team,
+        same_service_team_input,
+        false,
+    );
+    assert_eq!(plan, KeyPlan::ReuseKept);
+
+    let portal = CreatePortalBinding {
+        ticket_id: "ticket-1".to_owned(),
+        ticket_version: 2,
+        customer_name: "Ada".to_owned(),
+        email: "ada@example.com".to_owned(),
+        subject: "Case update".to_owned(),
+        summary: "Summary".to_owned(),
+        expires_at: 1893456000000,
+        reason: "Customer request".to_owned(),
+    };
+    let plan = key_plan(
+        false,
+        "",
+        None,
+        "support-portal-kept-1",
+        Some(&portal),
+        &portal,
+        same_portal_prepare,
+        false,
+    );
+    assert_eq!(plan, KeyPlan::ReuseKept);
 }

@@ -1022,7 +1022,13 @@ it('proxies Handover, Social, supplier bill policy, Guided Intake and Portal wit
     const scopedAssets = assetsPath.replace('/acme/', '/acme/branches/bangkok/departments/asset-ops/');
     expect(await call('OPTIONS', assetsPath)).toEqual({status:204, allow:'OPTIONS, POST'});
     for (const method of ['GET', 'HEAD', 'PUT', 'PATCH', 'DELETE']) {
-      expect(await call(method, assetsPath, assetHeaders)).toEqual({status:405, allow:undefined});
+      const result = await call(method, assetsPath, assetHeaders);
+      if (compiled && method === 'GET') {
+        expect(result).toMatchObject({status:200});
+        seen.length = 0;
+      } else {
+        expect(result).toEqual({status:405, allow:undefined});
+      }
     }
     expect(await call('POST', '/__erpx/finance' + assetsPath, assetHeaders, assetCommand))
       .toMatchObject({status:404});
@@ -1866,6 +1872,111 @@ it('dispatches registered assets reads and downtime evidence past the direct-res
     await rm(root, { recursive: true, force: true });
   }
 }, 15_000);
+it('dispatches compiled price-list, assets, sign-out, forecast, marketing and inventory legs to the native owner', async () => {
+  await free(3104); await free(3299);
+  const { startCompiledWorkspaceGateway } = await import('../../../scripts/local/compiled-workspace-gateway');
+  const calls: Array<{ method?: string; url?: string; host?: string; transport?: string; user?: string; company?: string; assignment?: string; cookie?: string; platformAssignment?: string; publicIp?: string; body: string }> = [];
+  let sessionCalls = 0;
+  const owner = createServer((req, res) => {
+    if (req.url?.startsWith('/internal/session-context')) {
+      sessionCalls++;
+      req.resume();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: true, data: { companyId: 'acme-co', userId: 'native-user', assignmentId: 'assignment-1', revision: 1, assignmentVersion: 2, modules: ['sales.read'] } }));
+      return;
+    }
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.once('end', () => {
+      calls.push({ method: req.method, url: req.url, host: req.headers.host, transport: req.headers['x-erpx-api-transport'] as string | undefined, user: req.headers['x-erpx-context-user'] as string | undefined, company: req.headers['x-erpx-context-company'] as string | undefined, assignment: req.headers['x-erpx-context-assignment'] as string | undefined, cookie: req.headers.cookie, platformAssignment: req.headers['x-erpx-platform-assignment'] as string | undefined, publicIp: req.headers['x-erpx-public-ip'] as string | undefined, body: Buffer.concat(chunks).toString('utf8') });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: true, data: { ok: true } }));
+    });
+  });
+  await new Promise<void>((resolve, reject) => { owner.once('error', reject); owner.listen(3299, '127.0.0.1', resolve); });
+  const base = compiledRouting();
+  let gateway: Awaited<ReturnType<typeof startCompiledWorkspaceGateway>> | undefined;
+  try {
+    gateway = await startCompiledWorkspaceGateway({ ...base, hosts: { ...base.hosts, 'acme.jesadakorn.com': 'sales', 'northstar.jesadakorn.com': 'sales' }, api: 3299 }, 3104);
+    const send = (host: string, path: string, method: string, headers: Record<string, string> = {}, body?: string) => new Promise<{ status: number; body: string; allow?: string }>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port: 3104, path, method, agent: false, headers: { Host: host, ...headers } }, res => {
+        let text = '';
+        res.on('data', chunk => { text += chunk; });
+        res.once('end', () => resolve({ status: res.statusCode!, body: text, allow: res.headers.allow }));
+      });
+      req.once('error', reject);
+      req.end(body);
+    });
+    const acme = 'acme.jesadakorn.com', northstar = 'northstar.jesadakorn.com', account = 'account.fixture.invalid', admin = 'admin.fixture.invalid', forms = 'forms.fixture.invalid';
+    const cookie = { Cookie: 'session=synthetic' };
+    const selection = { 'x-erpx-context-company': 'browser-co', 'x-erpx-context-assignment': 'assignment-1', 'x-erpx-context-revision': '1', 'x-erpx-context-assignment-version': '2' };
+    const priceList = '/api/v1/holdings/acme/sales/price-list-workspace';
+    const northstarPriceList = '/api/v1/holdings/northstar/sales/price-list-workspace';
+    const assets = '/api/v1/holdings/acme/assets';
+    expect((await send(acme, priceList, 'GET', cookie)).status).toBe(200);
+    expect((await send(acme, priceList + '?x=1', 'GET', cookie)).status).toBe(200);
+    expect((await send(northstar, northstarPriceList, 'GET', cookie)).status).toBe(200);
+    expect((await send(acme, assets, 'GET', { ...cookie, ...selection })).status).toBe(200);
+    expect((await send(acme, assets + '?id=asset-1', 'GET', { ...cookie, ...selection })).status).toBe(200);
+    expect((await send(acme, '/api/auth/sign-out', 'POST', { ...cookie, Origin: `https://${acme}` }, '{}')).status).toBe(200);
+    expect((await send(account, '/api/auth/sign-out', 'POST', { ...cookie, Origin: `https://${account}` }, '{}')).status).toBe(200);
+    expect((await send(admin, '/api/v1/platform/billing/forecast', 'GET', { ...cookie, 'x-erpx-platform-assignment': 'platform-1' })).status).toBe(200);
+    expect((await send(forms, '/api/public/marketing/acme/form-1', 'GET', cookie)).status).toBe(200);
+    expect((await send(forms, '/api/public/marketing/acme/form-1', 'POST', { Origin: `https://${forms}`, 'Content-Type': 'application/json', 'Idempotency-Key': 'form-submit-001' }, '{"name":"Fixture"}')).status).toBe(200);
+    expect((await send(acme, '/api/v1/holdings/acme/inventory/availability', 'GET', { ...cookie, ...selection })).status).toBe(200);
+    const sessionsBeforeTransfer = sessionCalls;
+    expect((await send(acme, '/api/v1/holdings/acme/inventory/native-transfer-list/read', 'POST', { ...cookie, ...selection, 'Content-Type': 'application/json' }, '{}')).status).toBe(200);
+    expect(sessionCalls).toBe(sessionsBeforeTransfer);
+    expect((await send(acme, '/api/v1/holdings/acme/projects/project-1/handoffs', 'GET', cookie)).status).toBe(200);
+    expect((await send(acme, '/api/v1/holdings/acme/talent/requisitions', 'POST', { ...cookie, 'Content-Type': 'application/json' }, '{}')).status).toBe(200);
+    expect((await send(acme, '/api/v1/holdings/acme/projects/project-1/cost-sources', 'GET', cookie)).status).toBe(200);
+    expect(calls.map(({ method, url, host }) => ({ method, url, host }))).toEqual([
+      { method: 'GET', url: priceList, host: acme },
+      { method: 'GET', url: priceList + '?x=1', host: acme },
+      { method: 'GET', url: northstarPriceList, host: northstar },
+      { method: 'GET', url: assets, host: acme },
+      { method: 'GET', url: assets + '?id=asset-1', host: acme },
+      { method: 'POST', url: '/api/auth/sign-out', host: acme },
+      { method: 'POST', url: '/api/auth/sign-out', host: account },
+      { method: 'GET', url: '/api/v1/platform/billing/forecast', host: admin },
+      { method: 'GET', url: '/api/v1/holdings/acme/marketing/public-forms/form-1/presentation', host: acme },
+      { method: 'POST', url: '/api/v1/holdings/acme/marketing/public-forms/form-1/submissions', host: acme },
+      { method: 'GET', url: '/api/v1/holdings/acme/inventory/availability', host: acme },
+      { method: 'POST', url: '/api/v1/holdings/acme/inventory/native-transfer-list/read', host: acme },
+      { method: 'GET', url: '/api/v1/holdings/acme/projects/project-1/handoffs', host: acme },
+      { method: 'POST', url: '/api/v1/holdings/acme/talent/requisitions', host: acme },
+      { method: 'GET', url: '/api/v1/holdings/acme/projects/project-1/cost-sources', host: acme },
+    ]);
+    expect(calls[0]).toMatchObject({ transport: 'public', user: 'native-user', company: 'acme-co' });
+    expect(calls[3]).toMatchObject({ transport: 'public', user: 'native-user', company: 'acme-co' });
+    expect(calls[5]).toMatchObject({ transport: 'public', user: undefined });
+    expect(calls[6]).toMatchObject({ transport: undefined });
+    expect(calls[7]).toMatchObject({ platformAssignment: 'platform-1' });
+    expect(calls[8]).toMatchObject({ transport: 'public', cookie: undefined });
+    expect(calls[9]).toMatchObject({ transport: 'public', publicIp: 'local' });
+    expect(JSON.parse(calls[9]!.body)).toEqual({ name: 'Fixture', versioned: true });
+    expect(calls[10]).toMatchObject({ user: 'native-user', company: 'acme-co', assignment: 'assignment-1' });
+    expect(calls[11]).toMatchObject({ user: undefined, company: 'browser-co', assignment: 'assignment-1' });
+    expect(sessionCalls).toBe(9);
+    expect((await send(acme, priceList, 'POST', { ...cookie, 'Content-Type': 'application/json' }, '{}')).status).toBe(404);
+    expect((await send(acme, priceList, 'OPTIONS', cookie)).status).toBe(404);
+    expect((await send(acme, northstarPriceList, 'GET', cookie)).status).toBe(404);
+    expect((await send(acme, '/api/v1/holdings/acme/people-payroll/leave-policy-history', 'GET', cookie)).status).toBe(404);
+    expect((await send(acme, '/api/v1/holdings/acme/routine-template-editor-context', 'GET', cookie)).status).toBe(404);
+    expect((await send(acme, assets, 'HEAD', { ...cookie, ...selection })).status).toBe(405);
+    expect(await send(acme, assets, 'OPTIONS', cookie)).toMatchObject({ status: 204, allow: 'OPTIONS, POST' });
+    expect((await send(account, assets, 'GET', cookie)).status).toBe(404);
+    expect((await send(acme, '/api/auth/sign-in/email', 'POST', { ...cookie, Origin: `https://${acme}` }, '{}')).status).toBe(404);
+    expect((await send(acme, '/api/v1/platform/billing/forecast', 'GET', cookie)).status).toBe(404);
+    expect((await send(forms, '/api/public/marketing/acme/form-1?x=1', 'POST', { Origin: `https://${forms}`, 'Content-Type': 'application/json', 'Idempotency-Key': 'form-submit-001' }, '{}')).status).toBe(422);
+    expect(calls).toHaveLength(15);
+    expect(sessionCalls).toBe(9);
+  } finally {
+    await gateway?.close();
+    owner.closeAllConnections();
+    await new Promise<void>((resolve, reject) => owner.close(error => error ? reject(error) : resolve()));
+  }
+}, 15_000);
 it('dispatches registered pos front-workspace reads to the native owner', async () => {
   await free(3104);
   const root = await realpath(await mkdtemp(join(tmpdir(), 'erpx-pos-front-dispatch-')));
@@ -2401,3 +2512,110 @@ it('forwards business-readiness with a gateway-derived holding scope stamp only 
   const liveBranchCalls = await run(liveBase, liveAssignments(liveOption({ role: 'operations_manager', scopeKind: 'branch', branchId: 'branch-1', scopeNodeId: 'branch-1', branchSlug: 'bangkok', href: '/holdings/acme/branches/bangkok/home' })));
   expect(liveBranchCalls[0]).toEqual({ method: 'GET', scope: undefined, transport: 'public', url: '/api/v1/holdings/acme/business-readiness', user: 'native-user' });
 }, 30_000);
+
+it('stamps holding usage scope only for billing-authorized owner and branch assignments', async () => {
+  const run = async (contextData: Record<string, unknown>, assignmentsData?: Record<string, unknown>, workctxData?: Record<string, unknown>) => {
+    await free(3104);
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'erpx-usage-scope-dispatch-')));
+    const calls: Array<{ method?: string; scope?: string; branch?: string; url?: string; user?: string }> = [];
+    const fetches = { assignments: 0, workctx: 0 };
+    const owner = createServer((req, res) => {
+      if (req.url?.startsWith('/internal/session-context')) {
+        req.resume();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: contextData }));
+        return;
+      }
+      if (req.url?.startsWith('/api/v1/holdings/acme/assignments/active')) {
+        fetches.assignments += 1;
+        req.resume();
+        if (assignmentsData === undefined) { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'Not found.' } })); return; }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: assignmentsData }));
+        return;
+      }
+      if (req.url?.startsWith('/api/v1/holdings/acme/field-service/work-roles/context')) {
+        fetches.workctx += 1;
+        req.resume();
+        if (workctxData === undefined) { res.writeHead(404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'Not found.' } })); return; }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: workctxData }));
+        return;
+      }
+      calls.push({ method: req.method, scope: req.headers['x-erpx-context-scope'] as string | undefined, branch: req.headers['x-erpx-context-branch'] as string | undefined, url: req.url, user: req.headers['x-erpx-context-user'] as string | undefined });
+      req.resume();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: true, data: {} }));
+    });
+    await new Promise<void>((resolve, reject) => { owner.once('error', reject); owner.listen(0, '127.0.0.1', resolve); });
+    const ownerAddress = owner.address();
+    if (!ownerAddress || typeof ownerAddress === 'string') throw new Error('EXPECTED_OWNER_LISTENER');
+    let gateway: Awaited<ReturnType<typeof startWorkspaceGateway>> | undefined;
+    try {
+      await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'erpx' }));
+      gateway = await startWorkspaceGateway({ root, node: process.execPath, port: 3104, preview: false, fallback: null,
+        appPorts: new Map([['account', 3298]]),
+        environment: { PATH: process.env.PATH, NODE_ENV: 'development', ERPX_HOLDING_ROUTING: 'enabled', ERPX_ENVIRONMENT: 'local', ERPX_PRODUCT_ENVIRONMENT: 'development', ERPX_DEV_NATIVE_API: `http://127.0.0.1:${ownerAddress.port}`, ERPX_DEV_NATIVE_PATHS: 'acme.jesadakorn.com|GET|/api/v1/holdings/acme/usage,acme.jesadakorn.com|GET|/api/v1/holdings/acme/workflow/approvals' },
+        settings: () => ({ version: 1, activeApps: ['account'], maxApps: 1, idleMinutes: 10, bundlers: {}, defaultBundler: 'webpack' }) });
+      const send = (host: string, path: string, method: string) => new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = request({ host: '127.0.0.1', port: 3104, path, method, agent: false, headers: { Host: host, Origin: `https://${host}`, Cookie: 'session=synthetic', 'x-erpx-context-company': 'acme-co', 'x-erpx-context-assignment': 'assignment-1', 'x-erpx-context-revision': '1', 'x-erpx-context-assignment-version': '2' } }, res => {
+          let text = '';
+          res.on('data', chunk => { text += chunk; });
+          res.once('end', () => resolve({ status: res.statusCode!, body: text }));
+        });
+        req.once('error', reject);
+        req.end();
+      });
+      const acme = 'acme.jesadakorn.com';
+      const usage = '/api/v1/holdings/acme/usage';
+      const ownerStatus = (await send(acme, usage, 'GET')).status;
+      const siblingStatus = (await send(acme, '/api/v1/holdings/acme/workflow/approvals', 'GET')).status;
+      return { calls, fetches, ownerStatus, siblingStatus };
+    } finally {
+      await gateway?.close();
+      owner.closeAllConnections();
+      await new Promise<void>((resolve, reject) => owner.close(error => error ? reject(error) : resolve()));
+      await rm(root, { recursive: true, force: true });
+    }
+  };
+  const liveBase = { holdingId: 'acme', companyId: 'acme-co', assignmentId: 'assignment-1', revision: 1, assignmentVersion: 2, branchSlug: null, departmentSlug: null, userId: 'native-user', modules: [] as string[] };
+  const liveOption = (overrides: Record<string, unknown>) => ({ id: 'assignment-1', version: 2, role: 'holding_owner', companyId: 'acme-co', branchId: null, modules: [] as string[], scopeKind: 'holding', scopeNodeId: null, label: 'Holding owner', validUntil: 1893456000000, branchSlug: null, departmentSlug: null, href: '/holdings/acme/home', ...overrides });
+  const liveAssignments = (option: Record<string, unknown>) => ({ valid: true, revision: 1, assignmentVersion: 2, assignmentId: 'assignment-1', companyId: 'acme-co', userId: 'native-user', options: [option] });
+  const liveWorkctxOption = (option: Record<string, unknown>) => { const { href, ...rest } = option; void href; return rest; };
+  const liveWorkctx = (option: Record<string, unknown>, permissions: string[], selectionVersion = 2) => ({
+    holdingId: 'acme', holdingName: 'Acme', companyId: 'acme-co', companyName: 'Acme Co', companySlug: 'acme-co',
+    userId: 'native-user', sessionId: 'session-synthetic', expiresAt: 1893456000000, branchName: null, departmentName: null,
+    workspaces: [{ kind: 'holding', id: 'acme', label: 'Acme', branchSlug: null, departmentSlug: null, inherited: false }],
+    context: { iam: { roleRevision: 1, identityVersion: 1, permissions, grantablePermissions: [] as string[], principalId: 'synthetic', personId: null, personUserIds: ['native-user'], hrAppointmentVersion: null, emergencyUntil: null, freshUntil: null }, modules: [] as string[], sections: [{ id: 'synthetic', label: 'Synthetic' }], beta: false, expiresAt: 1893456000000 },
+    options: [liveWorkctxOption(option)],
+    selection: { assignmentId: 'assignment-1', assignmentVersion: selectionVersion, revision: 1, expiresAt: 1893456000000 },
+    valid: true, branchId: null, departmentId: null, branchSlug: null, departmentSlug: null,
+  });
+  const ownerOption = liveOption({});
+  const ownerRun = await run(liveBase, liveAssignments(ownerOption), liveWorkctx(ownerOption, ['billing.usage.read', 'organization.manage']));
+  expect(ownerRun.ownerStatus).toBe(200);
+  expect(ownerRun.siblingStatus).toBe(200);
+  expect(ownerRun.calls).toEqual([
+    { method: 'GET', scope: 'holding', branch: undefined, url: '/api/v1/holdings/acme/usage', user: 'native-user' },
+    { method: 'GET', scope: undefined, branch: undefined, url: '/api/v1/holdings/acme/workflow/approvals', user: 'native-user' },
+  ]);
+  expect(ownerRun.fetches).toEqual({ assignments: 1, workctx: 1 });
+  const deniedRun = await run(liveBase, liveAssignments(ownerOption), liveWorkctx(ownerOption, ['organization.manage']));
+  expect(deniedRun.ownerStatus).toBe(403);
+  expect(deniedRun.calls).toEqual([
+    { method: 'GET', scope: undefined, branch: undefined, url: '/api/v1/holdings/acme/workflow/approvals', user: 'native-user' },
+  ]);
+  const branchOption = liveOption({ role: 'operations_manager', scopeKind: 'branch', branchId: 'branch-1', scopeNodeId: 'branch-1', branchSlug: 'bangkok', label: 'Operations manager', href: '/holdings/acme/branches/bangkok/home' });
+  const branchRun = await run(liveBase, liveAssignments(branchOption), liveWorkctx(branchOption, ['billing.usage.read']));
+  expect(branchRun.ownerStatus).toBe(200);
+  expect(branchRun.calls[0]).toEqual({ method: 'GET', scope: 'branch', branch: 'branch-1', url: '/api/v1/holdings/acme/usage', user: 'native-user' });
+  const mismatchRun = await run(liveBase, liveAssignments(ownerOption), liveWorkctx(ownerOption, ['billing.usage.read'], 9));
+  expect(mismatchRun.ownerStatus).toBe(403);
+  expect(mismatchRun.calls).toEqual([
+    { method: 'GET', scope: undefined, branch: undefined, url: '/api/v1/holdings/acme/workflow/approvals', user: 'native-user' },
+  ]);
+  const stubRun = await run({ holdingId: 'acme', companyId: 'acme-co', assignmentId: 'assignment-1', revision: 1, assignmentVersion: 2, userId: 'native-user', modules: [], role: 'holding_owner', assignmentScopeKind: 'holding', billingUsageRead: true });
+  expect(stubRun.ownerStatus).toBe(200);
+  expect(stubRun.calls[0]).toEqual({ method: 'GET', scope: 'holding', branch: undefined, url: '/api/v1/holdings/acme/usage', user: 'native-user' });
+  expect(stubRun.fetches).toEqual({ assignments: 0, workctx: 0 });
+}, 60_000);

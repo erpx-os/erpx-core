@@ -4,10 +4,10 @@ import { hasPortListener } from './port-listeners';
 import { accountNativeRoute, accountNativeTransportOptions, accountSsoRoute, proxyNativeAccount } from './native-account-cutover';
 import { edgeSsoBase, edgeSsoDelegated, proxyEdgeSso } from './edge-sso-proxy';
 import { appIds } from '@erpx/platform-contracts/apps';
-import { holdingUiUrl, oasisDemoAccountHost, oasisDemoHolding, parseHoldingRoute } from '@erpx/platform-contracts/holding-hosts';
+import { holdingHostForSlug, holdingUiUrl, oasisDemoAccountHost, oasisDemoHolding, parseHoldingRoute } from '@erpx/platform-contracts/holding-hosts';
 import { holdingHostForHost } from '@erpx/platform-runtime-ui/lib/holding-hosts';
 import { proxyOperatorReadiness, readinessPath } from './native-api-proxy';
-import { nativeApiError, nativeBrandingBrowserUnavailable, nativeGuidedIntakeUnavailable, nativeHandoverAckUnavailable, nativeHoldingRouteUnavailable, nativeMemberProfileUnavailable, nativePortalTicketUnavailable, nativeRequestPreviewUnavailable, nativeSupplierBillPolicyUnavailable, proxyNativeApi, renderedSelectionHeaders, stripInternalHeaders, workspacePreferencePreconditions } from './native-api-proxy';
+import { isPlatformBillingForecastPath, marketingPublicRoute, nativeApiError, nativeBrandingBrowserUnavailable, nativeGuidedIntakeUnavailable, nativeHandoverAckUnavailable, nativeHoldingRouteUnavailable, nativeMemberProfileUnavailable, nativePortalTicketUnavailable, nativeRequestPreviewUnavailable, nativeSupplierBillPolicyUnavailable, proxyNativeApi, proxyNativeMarketingPublic, renderedSelectionHeaders, stripInternalHeaders, workspacePreferencePreconditions } from './native-api-proxy';
 import { holdingBrandingBrowserRoute, respondToBrandingBrowserMethod, holdingSharedWriteAppAllowed, directHoldingResourceRoute, directHoldingResourceAppAllowed, respondToDirectHoldingResourceMethod, holdingNativeCutoverPath, isHoldingAssignmentSelectionPath, isHoldingCompanySelectionPath, isHoldingGuidedIntakePath, isHoldingHandoverAckPath, isHoldingMemberProfilePath, isHoldingMemberProfileViewPath, isHoldingQualityPath, isHoldingRequestPreviewPath, isHoldingSocialActionPath, isHoldingSupplierBillPolicyPath, normalizeHoldingNativePath, portalTicketAcknowledgementSlug, portalTicketFilePreviewSlug, oasisDemoNativeRoute, respondToPostOnlyMethod, respondToHoldingQualityMethod, respondToHoldingWriteMethod, respondToShellPreferenceMethod, respondToSupplierBillPolicyMethod, shellPreferenceRoute, supplierBillPolicyUsesLegacyMethods, type HoldingNativeWorkspace } from './native-cutover-routes';
 
 export type CompiledGatewayRouting = { schema: 'erpx-compiled-routing/v1'; hosts: Record<string,string>; ports: Record<string,number>; api?: number };
@@ -218,7 +218,12 @@ export async function startCompiledWorkspaceGateway(routing: CompiledGatewayRout
       void proxyEdgeSso({ base: edgeBase, req, res }).catch(() => unavailable(res));
       return;
     }
-    if (accountNativeRoute(req.url ?? '/')) {
+    const accountRouteKind = accountNativeRoute(req.url ?? '/');
+    const holdingSignOut = accountRouteKind === 'auth-write' && req.method === 'POST' &&
+      (req.url ?? '/').split('?', 1)[0] === '/api/auth/sign-out' && !!config!.api &&
+      config!.hosts[req.headers.host ?? ''] !== undefined && config!.hosts[req.headers.host ?? ''] !== 'account' &&
+      holdingHostForHost(req.headers.host)?.holdingSlug !== undefined;
+    if (accountRouteKind && !holdingSignOut) {
       const host = req.headers.host;
       const ssoClient = accountSsoRoute(req.url ?? '/') === 'sso-client';
       const accountHost = ssoClient ? Object.keys(config!.hosts).find(candidate => config!.hosts[candidate] === 'account') : host;
@@ -268,6 +273,20 @@ export async function startCompiledWorkspaceGateway(routing: CompiledGatewayRout
     const url = req.url ?? '/';
     const appTransport = /^\/__erpx\/([^/]+)(\/api\/.*)$/.exec(url);
     const actionPath = appTransport?.[2] ?? url;
+    const marketing = (req.method === 'GET' || req.method === 'POST') ? marketingPublicRoute(actionPath) : undefined;
+    if (marketing) {
+      const formsApp = appTransport?.[1] === 'forms' || config!.hosts[req.headers.host ?? ''] === 'forms' ||
+        holdingHostForHost(req.headers.host)?.holdingSlug === marketing.slug;
+      if (formsApp) {
+        const registered = holdingHostForSlug(marketing.slug);
+        void proxyNativeMarketingPublic({
+          base: config!.api === undefined ? undefined : new URL(`http://127.0.0.1:${config!.api}`),
+          req, res, route: marketing, host: registered?.hostname,
+          arrivingOrigin: process.env.ERPX_PUBLIC_ORIGIN ?? `https://${req.headers.host}`, versioned: true,
+        }).catch(() => unavailable(res));
+        return;
+      }
+    }
     const portalFileSlug = portalTicketFilePreviewSlug(actionPath);
     if (portalFileSlug) {
       if (holdingHostForHost(req.headers.host)?.holdingSlug !== portalFileSlug ||
@@ -313,6 +332,15 @@ export async function startCompiledWorkspaceGateway(routing: CompiledGatewayRout
       return;
     }
     const read = directHoldingResourceRoute(actionPath, req.method);
+    const assetsNativeRead = !!read && read.resource === 'assets' && req.method === 'GET' && !!config!.api &&
+      config!.hosts[req.headers.host ?? ''] !== 'account' &&
+      holdingHostForHost(req.headers.host)?.holdingSlug === read.holdingSlug &&
+      actionPath.split('?', 1)[0] === `/api/v1/holdings/${read.holdingSlug}/assets`;
+    if (read && assetsNativeRead) {
+      void proxyNativeApi({ base: new URL(`http://127.0.0.1:${config!.api}`), req, res, url: actionPath })
+        .catch(() => unavailable(res));
+      return;
+    }
     if (read) {
       if (holdingHostForHost(req.headers.host)?.holdingSlug !== read.holdingSlug ||
           (appTransport && !directHoldingResourceAppAllowed(read.resource, appTransport[1]!))) {
@@ -326,6 +354,18 @@ export async function startCompiledWorkspaceGateway(routing: CompiledGatewayRout
       if (!config!.api) return nativeHoldingRouteUnavailable(res, read.resource);
       void proxyNativeApi({ base: new URL(`http://127.0.0.1:${config!.api}`), req, res,
         url: read.url, workspace: read.workspace, directHoldingResource: read.resource }).catch(() => unavailable(res));
+      return;
+    }
+    if (isPlatformBillingForecastPath(actionPath)) {
+      if ((config!.hosts[req.headers.host ?? ''] !== 'admin' && req.headers.host !== 'admin.jesadakorn.com') ||
+          (appTransport && appTransport[1] !== 'admin')) {
+        return nativeApiError(res, 404, 'NOT_FOUND', 'Not found.');
+      }
+      if (!config!.api) {
+        return nativeApiError(res, 503, 'NATIVE_BILLING_UNAVAILABLE', 'The native Billing forecast is not configured.');
+      }
+      void proxyNativeApi({ base: new URL(`http://127.0.0.1:${config!.api}`), req, res, url: actionPath })
+        .catch(() => unavailable(res));
       return;
     }
     const actionSlug = /^\/api\/v1\/holdings\/([a-z0-9-]+)\//.exec(actionPath)?.[1];
@@ -411,7 +451,11 @@ export async function startCompiledWorkspaceGateway(routing: CompiledGatewayRout
       if (holdingSlug && scoped && (isHoldingQualityPath(scoped.url, holdingSlug) ||
           isHoldingAssignmentSelectionPath(scoped.url, holdingSlug)) && respondToHoldingQualityMethod(res, req.method)) return;
       const cutover = holdingSlug && scoped && holdingNativeCutoverPath(scoped.url, holdingSlug, req.method);
-      if (cutover === 'native-private-read') {
+      const priceListWorkspaceNativeRead = cutover === 'native-private-read' && req.method === 'GET' && !!scoped &&
+        scoped.url.split('?', 1)[0] === `/api/v1/holdings/${holdingSlug}/sales/price-list-workspace` &&
+        holdingHostForHost(req.headers.host)?.holdingSlug === holdingSlug &&
+        config!.hosts[req.headers.host ?? ''] !== 'account';
+      if (cutover === 'native-private-read' && !priceListWorkspaceNativeRead) {
         res.writeHead(404, {'Cache-Control':'private, no-store'});
         res.end();
         return;

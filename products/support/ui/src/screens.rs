@@ -115,11 +115,45 @@ pub fn same_order_ticket(a: &CreateTicket, b: &CreateTicket) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TicketKeyPlan {
+pub enum KeyPlan {
     BlockEdit,
     ReuseLive,
     ReuseKept,
     Mint,
+}
+
+pub type TicketKeyPlan = KeyPlan;
+
+pub fn key_plan<T, F: Fn(&T, &T) -> bool>(
+    held_uncertain: bool,
+    live_key: &str,
+    live_intent: Option<&T>,
+    kept_key: &str,
+    kept_intent: Option<&T>,
+    input: &T,
+    same: F,
+    reuse_live: bool,
+) -> KeyPlan {
+    if held_uncertain
+        && !live_key.is_empty()
+        && live_intent.is_some_and(|prev| !same(prev, input))
+    {
+        return KeyPlan::BlockEdit;
+    }
+    if reuse_live
+        && !live_key.is_empty()
+        && live_intent.is_some_and(|prev| same(prev, input))
+    {
+        return KeyPlan::ReuseLive;
+    }
+    if !kept_key.is_empty()
+        && kept_intent.is_some_and(|prev| same(prev, input))
+        && (live_intent.is_none()
+            || (held_uncertain && live_intent.is_some_and(|prev| same(prev, input))))
+    {
+        return KeyPlan::ReuseKept;
+    }
+    KeyPlan::Mint
 }
 
 pub fn ticket_key_plan(
@@ -130,16 +164,16 @@ pub fn ticket_key_plan(
     kept_intent: Option<&CreateTicket>,
     input: &CreateTicket,
 ) -> TicketKeyPlan {
-    if held_uncertain && !live_key.is_empty() && live_intent.is_some_and(|prev| prev != input) {
-        return TicketKeyPlan::BlockEdit;
-    }
-    if !live_key.is_empty() && live_intent == Some(input) {
-        return TicketKeyPlan::ReuseLive;
-    }
-    if !kept_key.is_empty() && kept_intent == Some(input) {
-        return TicketKeyPlan::ReuseKept;
-    }
-    TicketKeyPlan::Mint
+    key_plan(
+        held_uncertain,
+        live_key,
+        live_intent,
+        kept_key,
+        kept_intent,
+        input,
+        |left, right| left == right,
+        true,
+    )
 }
 
 pub fn same_incident_create(a: &CreateIncident, b: &CreateIncident) -> bool {
@@ -5417,6 +5451,8 @@ fn portal_panel(
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<CreatePortalBinding>);
     let mut key = use_signal(String::new);
+    let mut kept_key = use_signal(String::new);
+    let mut kept_intent = use_signal(|| None::<CreatePortalBinding>);
     let mut seq = use_signal(|| 0u64);
     let mut validation = use_signal(|| None::<String>);
     let second = port.clone();
@@ -5464,6 +5500,8 @@ fn portal_panel(
         } else {
             intent.set(None);
             key.set(String::new());
+            kept_key.set(String::new());
+            kept_intent.set(None);
             let mut s = submit;
             s.restart();
             refresh_for_retry.call(());
@@ -5581,14 +5619,10 @@ fn portal_panel(
                                         class: "sup-btn sup-btn-ghost",
                                         type: "button",
                                         onclick: move |_| {
+                                            kept_key.set(key.read().clone());
+                                            kept_intent.set(intent.read().clone());
                                             intent.set(None);
                                             key.set(String::new());
-                                            customer_name.set(String::new());
-                                            email.set(String::new());
-                                            subject.set(String::new());
-                                            summary.set(String::new());
-                                            expires_local.set(String::new());
-                                            reason.set(String::new());
                                             validation.set(None);
                                             let mut s = submit;
                                             s.restart();
@@ -5616,31 +5650,39 @@ fn portal_panel(
                                         ) {
                                             Ok(change) => {
                                                 validation.set(None);
-                                                let held = intent.read().clone();
-                                                match held {
-                                                    Some(prev)
-                                                        if held_uncertain
-                                                            && !key.read().is_empty()
-                                                            && same_portal_prepare(&change, &prev) =>
-                                                    {
-                                                        intent.set(Some(prev));
-                                                    }
-                                                    Some(prev)
-                                                        if held_uncertain
-                                                            && !key.read().is_empty()
-                                                            && !same_portal_prepare(&change, &prev) =>
-                                                    {
+                                                let live_key = key.read().clone();
+                                                let live_intent = intent.read().clone();
+                                                let held_key = kept_key.read().clone();
+                                                let held_intent = kept_intent.read().clone();
+                                                match key_plan(
+                                                    held_uncertain,
+                                                    &live_key,
+                                                    live_intent.as_ref(),
+                                                    &held_key,
+                                                    held_intent.as_ref(),
+                                                    &change,
+                                                    same_portal_prepare,
+                                                    false,
+                                                ) {
+                                                    KeyPlan::BlockEdit => {
                                                         validation.set(Some(
                                                             EDIT_AFTER_UNCERTAIN.to_owned(),
                                                         ));
                                                         return;
                                                     }
-                                                    _ => {
+                                                    KeyPlan::ReuseLive => {}
+                                                    KeyPlan::ReuseKept => {
+                                                        key.set(held_key);
+                                                    }
+                                                    KeyPlan::Mint => {
                                                         let next = seq.read().saturating_add(1);
                                                         match mint("portal-prepare", next) {
                                                             Some(fresh) => {
                                                                 seq.set(next);
-                                                                key.set(fresh);
+                                                                key.set(fresh.clone());
+                                                                kept_key.set(fresh);
+                                                                kept_intent
+                                                                    .set(Some(change.clone()));
                                                             }
                                                             None => {
                                                                 validation.set(Some(
@@ -5649,9 +5691,9 @@ fn portal_panel(
                                                                 return;
                                                             }
                                                         }
-                                                        intent.set(Some(change));
                                                     }
                                                 }
+                                                intent.set(Some(change));
                                                 let mut s = submit;
                                                 s.restart();
                                             }
@@ -6635,6 +6677,8 @@ fn sla_policy_create_panel(port: Arc<dyn SupportPort>, on_refresh: Callback<()>)
     let mut weekdays = use_signal(|| vec![false, true, true, true, true, true, false]);
     let mut intent = use_signal(|| None::<CreateSlaPolicy>);
     let mut key = use_signal(String::new);
+    let mut kept_key = use_signal(String::new);
+    let mut kept_intent = use_signal(|| None::<CreateSlaPolicy>);
     let mut seq = use_signal(|| 0u64);
     let mut validation = use_signal(|| None::<String>);
     let second = port.clone();
@@ -6677,6 +6721,8 @@ fn sla_policy_create_panel(port: Arc<dyn SupportPort>, on_refresh: Callback<()>)
         } else {
             intent.set(None);
             key.set(String::new());
+            kept_key.set(String::new());
+            kept_intent.set(None);
             let mut s = submit;
             s.restart();
         }
@@ -6799,17 +6845,10 @@ fn sla_policy_create_panel(port: Arc<dyn SupportPort>, on_refresh: Callback<()>)
                         class: "sup-btn sup-btn-ghost",
                         type: "button",
                         onclick: move |_| {
+                            kept_key.set(key.read().clone());
+                            kept_intent.set(intent.read().clone());
                             intent.set(None);
                             key.set(String::new());
-                            name.set(String::new());
-                            reason.set(String::new());
-                            timezone.set(String::new());
-                            opens.set("09:00".to_owned());
-                            closes.set("17:00".to_owned());
-                            target.set("480".to_owned());
-                            holidays.set(String::new());
-                            pause.set(false);
-                            weekdays.set(vec![false, true, true, true, true, true, false]);
                             validation.set(None);
                             let mut s = submit;
                             s.restart();
@@ -6863,38 +6902,46 @@ fn sla_policy_create_panel(port: Arc<dyn SupportPort>, on_refresh: Callback<()>)
                         ) {
                             Ok(input) => {
                                 validation.set(None);
-                                let held = intent.read().clone();
-                                match held {
-                                    Some(prev)
-                                        if held_uncertain
-                                            && !key.read().is_empty()
-                                            && same_create_sla_policy(&input, &prev) =>
-                                    {
-                                        intent.set(Some(prev));
-                                    }
-                                    Some(prev)
-                                        if held_uncertain
-                                            && !key.read().is_empty()
-                                            && !same_create_sla_policy(&input, &prev) =>
-                                    {
-                                        validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                let live_key = key.read().clone();
+                                let live_intent = intent.read().clone();
+                                let held_key = kept_key.read().clone();
+                                let held_intent = kept_intent.read().clone();
+                                match key_plan(
+                                    held_uncertain,
+                                    &live_key,
+                                    live_intent.as_ref(),
+                                    &held_key,
+                                    held_intent.as_ref(),
+                                    &input,
+                                    same_create_sla_policy,
+                                    false,
+                                ) {
+                                    KeyPlan::BlockEdit => {
+                                        validation
+                                            .set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
                                         return;
                                     }
-                                    _ => {
+                                    KeyPlan::ReuseLive => {}
+                                    KeyPlan::ReuseKept => {
+                                        key.set(held_key);
+                                    }
+                                    KeyPlan::Mint => {
                                         let next = seq.read().saturating_add(1);
                                         match mint("sla-policy-create", next) {
                                             Some(fresh) => {
                                                 seq.set(next);
-                                                key.set(fresh);
+                                                key.set(fresh.clone());
+                                                kept_key.set(fresh);
+                                                kept_intent.set(Some(input.clone()));
                                             }
                                             None => {
                                                 validation.set(Some(ENTROPY_ERROR.to_owned()));
                                                 return;
                                             }
                                         }
-                                        intent.set(Some(input));
                                     }
                                 }
+                                intent.set(Some(input));
                                 let mut s = submit;
                                 s.restart();
                             }
@@ -7407,6 +7454,8 @@ fn incident_create_panel(
     let mut intent = use_signal(|| None::<CreateIncident>);
     let mut validation = use_signal(|| None::<String>);
     let mut key = use_signal(String::new);
+    let mut kept_key = use_signal(String::new);
+    let mut kept_intent = use_signal(|| None::<CreateIncident>);
     let mut seq = use_signal(|| 0u64);
     let first = port.clone();
     let submit = use_resource(move || {
@@ -7575,10 +7624,10 @@ fn incident_create_panel(
                         class: "sup-btn sup-btn-ghost",
                         type: "button",
                         onclick: move |_| {
+                            kept_key.set(key.read().clone());
+                            kept_intent.set(intent.read().clone());
                             intent.set(None);
                             key.set(String::new());
-                            title.set(String::new());
-                            impact.set(String::new());
                             validation.set(None);
                             let mut s = submit;
                             s.restart();
@@ -7608,44 +7657,48 @@ fn incident_create_panel(
                         ) {
                             Ok(input) => {
                                 validation.set(None);
-                                let held = intent.read().clone();
-                                if key.read().is_empty() || held.as_ref() != Some(&input) {
-                                    match held {
-                                        Some(prev)
-                                            if held_uncertain
-                                                && !key.read().is_empty()
-                                                && same_incident_create(&input, &prev) =>
-                                        {
-                                            intent.set(Some(prev));
-                                        }
-                                        Some(prev)
-                                            if held_uncertain
-                                                && !key.read().is_empty()
-                                                && !same_incident_create(&input, &prev) =>
-                                        {
-                                            validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
-                                            return;
-                                        }
-                                        _ => {
-                                            let next = seq.read().saturating_add(1);
-                                            match mint("incident", next) {
-                                                Some(fresh) => {
-                                                    seq.set(next);
-                                                    key.set(fresh);
-                                                }
-                                                None => {
-                                                    validation.set(Some(
-                                                        ENTROPY_ERROR.to_owned(),
-                                                    ));
-                                                    return;
-                                                }
+                                let live_key = key.read().clone();
+                                let live_intent = intent.read().clone();
+                                let held_key = kept_key.read().clone();
+                                let held_intent = kept_intent.read().clone();
+                                match key_plan(
+                                    held_uncertain,
+                                    &live_key,
+                                    live_intent.as_ref(),
+                                    &held_key,
+                                    held_intent.as_ref(),
+                                    &input,
+                                    same_incident_create,
+                                    true,
+                                ) {
+                                    KeyPlan::BlockEdit => {
+                                        validation
+                                            .set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                        return;
+                                    }
+                                    KeyPlan::ReuseLive => {}
+                                    KeyPlan::ReuseKept => {
+                                        key.set(held_key);
+                                    }
+                                    KeyPlan::Mint => {
+                                        let next = seq.read().saturating_add(1);
+                                        match mint("incident", next) {
+                                            Some(fresh) => {
+                                                seq.set(next);
+                                                key.set(fresh.clone());
+                                                kept_key.set(fresh);
+                                                kept_intent.set(Some(input.clone()));
                                             }
-                                            intent.set(Some(input));
+                                            None => {
+                                                validation.set(Some(
+                                                    ENTROPY_ERROR.to_owned(),
+                                                ));
+                                                return;
+                                            }
                                         }
                                     }
-                                } else {
-                                    intent.set(Some(input));
                                 }
+                                intent.set(Some(input));
                                 let mut s = submit;
                                 s.restart();
                             }
@@ -7679,6 +7732,8 @@ fn session_request_panel(
     let mut intent = use_signal(|| None::<CreateSession>);
     let mut validation = use_signal(|| None::<String>);
     let mut key = use_signal(String::new);
+    let mut kept_key = use_signal(String::new);
+    let mut kept_intent = use_signal(|| None::<CreateSession>);
     let mut seq = use_signal(|| 0u64);
     let first = port.clone();
     let submit = use_resource(move || {
@@ -7773,10 +7828,10 @@ fn session_request_panel(
                         class: "sup-btn sup-btn-ghost",
                         type: "button",
                         onclick: move |_| {
+                            kept_key.set(key.read().clone());
+                            kept_intent.set(intent.read().clone());
                             intent.set(None);
                             key.set(String::new());
-                            expires.set(String::new());
-                            reason.set(String::new());
                             validation.set(None);
                             let mut s = submit;
                             s.restart();
@@ -7805,29 +7860,37 @@ fn session_request_panel(
                         match build_create_session(&source, &actor_id, expires_at, &reason.read()) {
                             Ok(input) => {
                                 validation.set(None);
-                                let held = intent.read().clone();
-                                match held {
-                                    Some(prev)
-                                        if held_uncertain
-                                            && !key.read().is_empty()
-                                            && same_session_create(&input, &prev) =>
-                                    {
-                                        intent.set(Some(prev));
-                                    }
-                                    Some(prev)
-                                        if held_uncertain
-                                            && !key.read().is_empty()
-                                            && !same_session_create(&input, &prev) =>
-                                    {
-                                        validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                let live_key = key.read().clone();
+                                let live_intent = intent.read().clone();
+                                let held_key = kept_key.read().clone();
+                                let held_intent = kept_intent.read().clone();
+                                match key_plan(
+                                    held_uncertain,
+                                    &live_key,
+                                    live_intent.as_ref(),
+                                    &held_key,
+                                    held_intent.as_ref(),
+                                    &input,
+                                    same_session_create,
+                                    false,
+                                ) {
+                                    KeyPlan::BlockEdit => {
+                                        validation
+                                            .set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
                                         return;
                                     }
-                                    _ => {
+                                    KeyPlan::ReuseLive => {}
+                                    KeyPlan::ReuseKept => {
+                                        key.set(held_key);
+                                    }
+                                    KeyPlan::Mint => {
                                         let next = seq.read().saturating_add(1);
                                         match mint("session", next) {
                                             Some(fresh) => {
                                                 seq.set(next);
-                                                key.set(fresh);
+                                                key.set(fresh.clone());
+                                                kept_key.set(fresh);
+                                                kept_intent.set(Some(input.clone()));
                                             }
                                             None => {
                                                 validation.set(Some(
@@ -7836,9 +7899,9 @@ fn session_request_panel(
                                                 return;
                                             }
                                         }
-                                        intent.set(Some(input));
                                     }
                                 }
+                                intent.set(Some(input));
                                 let mut s = submit;
                                 s.restart();
                             }
@@ -8840,6 +8903,8 @@ pub fn DeskNew(
     let mut intent = use_signal(|| None::<CreateDeskRequest>);
     let mut validation = use_signal(|| None::<String>);
     let mut key = use_signal(String::new);
+    let mut kept_key = use_signal(String::new);
+    let mut kept_intent = use_signal(|| None::<CreateDeskRequest>);
     let mut seq = use_signal(|| 0u64);
     let mut seeded_opts = use_signal(|| false);
     let mut seeded_parent = use_signal(|| false);
@@ -9314,6 +9379,8 @@ pub fn DeskNew(
                                 class: "sup-btn sup-btn-ghost",
                                 type: "button",
                                 onclick: move |_| {
+                                    kept_key.set(key.read().clone());
+                                    kept_intent.set(intent.read().clone());
                                     intent.set(None);
                                     key.set(String::new());
                                     validation.set(None);
@@ -9345,32 +9412,46 @@ pub fn DeskNew(
                                 ) {
                                     Ok(input) => {
                                         validation.set(None);
-                                        if key.read().is_empty()
-                                            || intent.read().as_ref() != Some(&input)
-                                        {
-                                            if held_uncertain
-                                                && !key.read().is_empty()
-                                                && intent
-                                                    .read()
-                                                    .as_ref()
-                                                    .is_some_and(|prev| prev != &input)
-                                            {
+                                        let live_key = key.read().clone();
+                                        let live_intent = intent.read().clone();
+                                        let held_key = kept_key.read().clone();
+                                        let held_intent = kept_intent.read().clone();
+                                        match key_plan(
+                                            held_uncertain,
+                                            &live_key,
+                                            live_intent.as_ref(),
+                                            &held_key,
+                                            held_intent.as_ref(),
+                                            &input,
+                                            same_create_desk_request,
+                                            true,
+                                        ) {
+                                            KeyPlan::BlockEdit => {
                                                 validation.set(Some(
                                                     EDIT_AFTER_UNCERTAIN.to_owned(),
                                                 ));
                                                 return;
                                             }
-                                            let next = seq.read().saturating_add(1);
-                                            match mint("desk-request", next) {
-                                                Some(fresh) => {
-                                                    seq.set(next);
-                                                    key.set(fresh);
-                                                }
-                                                None => {
-                                                    validation.set(Some(
-                                                        ENTROPY_ERROR.to_owned(),
-                                                    ));
-                                                    return;
+                                            KeyPlan::ReuseLive => {}
+                                            KeyPlan::ReuseKept => {
+                                                key.set(held_key);
+                                            }
+                                            KeyPlan::Mint => {
+                                                let next = seq.read().saturating_add(1);
+                                                match mint("desk-request", next) {
+                                                    Some(fresh) => {
+                                                        seq.set(next);
+                                                        key.set(fresh.clone());
+                                                        kept_key.set(fresh);
+                                                        kept_intent
+                                                            .set(Some(input.clone()));
+                                                    }
+                                                    None => {
+                                                        validation.set(Some(
+                                                            ENTROPY_ERROR.to_owned(),
+                                                        ));
+                                                        return;
+                                                    }
                                                 }
                                             }
                                         }
@@ -11638,6 +11719,8 @@ fn service_team_editor(
     let mut intent = use_signal(|| None::<ServiceTeamInput>);
     let mut preview_intent = use_signal(|| None::<ServiceTeamInput>);
     let mut key = use_signal(String::new);
+    let mut kept_key = use_signal(String::new);
+    let mut kept_intent = use_signal(|| None::<ServiceTeamInput>);
     let mut seq = use_signal(|| 0u64);
     let mut validation = use_signal(|| None::<String>);
     let edit_for_submit = editing_id.clone();
@@ -11702,6 +11785,8 @@ fn service_team_editor(
         } else {
             intent.set(None);
             key.set(String::new());
+            kept_key.set(String::new());
+            kept_intent.set(None);
             let mut s = submit;
             s.restart();
         }
@@ -11907,6 +11992,8 @@ fn service_team_editor(
                         class: "sup-btn sup-btn-ghost",
                         type: "button",
                         onclick: move |_| {
+                            kept_key.set(key.read().clone());
+                            kept_intent.set(intent.read().clone());
                             intent.set(None);
                             key.set(String::new());
                             preview_intent.set(None);
@@ -11961,38 +12048,49 @@ fn service_team_editor(
                             ) {
                                 Ok(input) => {
                                     validation.set(None);
-                                    let held = intent.read().clone();
-                                    match held {
-                                        Some(prev)
-                                            if held_uncertain
-                                                && !key.read().is_empty()
-                                                && same_service_team_input(&input, &prev) =>
-                                        {
-                                            intent.set(Some(prev));
-                                        }
-                                        Some(prev)
-                                            if held_uncertain
-                                                && !key.read().is_empty()
-                                                && !same_service_team_input(&input, &prev) =>
-                                        {
-                                            validation.set(Some(EDIT_AFTER_UNCERTAIN.to_owned()));
+                                    let live_key = key.read().clone();
+                                    let live_intent = intent.read().clone();
+                                    let held_key = kept_key.read().clone();
+                                    let held_intent = kept_intent.read().clone();
+                                    match key_plan(
+                                        held_uncertain,
+                                        &live_key,
+                                        live_intent.as_ref(),
+                                        &held_key,
+                                        held_intent.as_ref(),
+                                        &input,
+                                        same_service_team_input,
+                                        false,
+                                    ) {
+                                        KeyPlan::BlockEdit => {
+                                            validation.set(Some(
+                                                EDIT_AFTER_UNCERTAIN.to_owned(),
+                                            ));
                                             return;
                                         }
-                                        _ => {
+                                        KeyPlan::ReuseLive => {}
+                                        KeyPlan::ReuseKept => {
+                                            key.set(held_key);
+                                        }
+                                        KeyPlan::Mint => {
                                             let next = seq.read().saturating_add(1);
                                             match mint("service-team-save", next) {
                                                 Some(fresh) => {
                                                     seq.set(next);
-                                                    key.set(fresh);
+                                                    key.set(fresh.clone());
+                                                    kept_key.set(fresh);
+                                                    kept_intent.set(Some(input.clone()));
                                                 }
                                                 None => {
-                                                    validation.set(Some(ENTROPY_ERROR.to_owned()));
+                                                    validation.set(Some(
+                                                        ENTROPY_ERROR.to_owned(),
+                                                    ));
                                                     return;
                                                 }
                                             }
-                                            intent.set(Some(input));
                                         }
                                     }
+                                    intent.set(Some(input));
                                     let mut s = submit;
                                     s.restart();
                                 }
@@ -12578,6 +12676,417 @@ mod tests {
             &kept,
         );
         assert_eq!(plan, TicketKeyPlan::ReuseLive);
+    }
+
+    #[test]
+    fn incident_key_plan_reuses_kept_after_reload_for_identical_intent() {
+        let kept = CreateIncident {
+            ticket_id: "ticket-1".to_owned(),
+            ticket_version: 3,
+            title: "Bridge down".to_owned(),
+            impact: "Branch offline".to_owned(),
+            severity: "high".to_owned(),
+            owner_id: "user-1".to_owned(),
+            due_date: "2026-12-21".to_owned(),
+        };
+        let plan = key_plan(
+            false,
+            "",
+            None,
+            "support-incident-kept-1",
+            Some(&kept),
+            &kept,
+            same_incident_create,
+            true,
+        );
+        assert_eq!(plan, KeyPlan::ReuseKept);
+        let mut changed = kept.clone();
+        changed.title = "Bridge down again".to_owned();
+        let plan = key_plan(
+            false,
+            "",
+            None,
+            "support-incident-kept-1",
+            Some(&kept),
+            &changed,
+            same_incident_create,
+            true,
+        );
+        assert_eq!(plan, KeyPlan::Mint);
+        let plan = key_plan(
+            true,
+            "support-incident-live-1",
+            Some(&kept),
+            "support-incident-live-1",
+            Some(&kept),
+            &kept,
+            same_incident_create,
+            true,
+        );
+        assert_eq!(plan, KeyPlan::ReuseLive);
+        let plan = key_plan(
+            true,
+            "support-incident-live-1",
+            Some(&kept),
+            "support-incident-live-1",
+            Some(&kept),
+            &changed,
+            same_incident_create,
+            true,
+        );
+        assert_eq!(plan, KeyPlan::BlockEdit);
+    }
+
+    #[test]
+    fn session_key_plan_reuses_kept_after_reload_for_identical_intent() {
+        let kept = CreateSession {
+            ticket_id: "ticket-1".to_owned(),
+            ticket_version: 3,
+            requested_for: "user-1".to_owned(),
+            expires_at: 1766304000000,
+            reason: "Needs remote help".to_owned(),
+        };
+        let plan = key_plan(
+            false,
+            "",
+            None,
+            "support-session-kept-1",
+            Some(&kept),
+            &kept,
+            same_session_create,
+            false,
+        );
+        assert_eq!(plan, KeyPlan::ReuseKept);
+        let mut changed = kept.clone();
+        changed.reason = "Needs onsite help".to_owned();
+        let plan = key_plan(
+            false,
+            "",
+            None,
+            "support-session-kept-1",
+            Some(&kept),
+            &changed,
+            same_session_create,
+            false,
+        );
+        assert_eq!(plan, KeyPlan::Mint);
+        let plan = key_plan(
+            false,
+            "support-session-live-1",
+            Some(&kept),
+            "support-session-live-1",
+            Some(&kept),
+            &kept,
+            same_session_create,
+            false,
+        );
+        assert_eq!(plan, KeyPlan::Mint);
+        let plan = key_plan(
+            true,
+            "support-session-live-1",
+            Some(&kept),
+            "support-session-live-1",
+            Some(&kept),
+            &kept,
+            same_session_create,
+            false,
+        );
+        assert_eq!(plan, KeyPlan::ReuseKept);
+        let plan = key_plan(
+            true,
+            "support-session-live-1",
+            Some(&kept),
+            "support-session-live-1",
+            Some(&kept),
+            &changed,
+            same_session_create,
+            false,
+        );
+        assert_eq!(plan, KeyPlan::BlockEdit);
+    }
+
+    #[test]
+    fn sla_policy_key_plan_reuses_kept_after_reload_for_identical_intent() {
+        let kept = CreateSlaPolicy {
+            name: "Support hours".to_owned(),
+            reason: "Contract terms".to_owned(),
+            spec: SlaPolicySpec {
+                target_minutes: 480,
+                pause_while_waiting: true,
+                calendar: SlaCalendar {
+                    timezone: "Asia/Bangkok".to_owned(),
+                    weekdays: vec![1, 2, 3, 4, 5],
+                    opens_at_minute: 540,
+                    closes_at_minute: 1020,
+                    holidays: Vec::new(),
+                },
+            },
+        };
+        let plan = key_plan(
+            false,
+            "",
+            None,
+            "support-sla-policy-kept-1",
+            Some(&kept),
+            &kept,
+            same_create_sla_policy,
+            false,
+        );
+        assert_eq!(plan, KeyPlan::ReuseKept);
+        let mut changed = kept.clone();
+        changed.name = "Support hours revised".to_owned();
+        let plan = key_plan(
+            false,
+            "",
+            None,
+            "support-sla-policy-kept-1",
+            Some(&kept),
+            &changed,
+            same_create_sla_policy,
+            false,
+        );
+        assert_eq!(plan, KeyPlan::Mint);
+        let plan = key_plan(
+            false,
+            "support-sla-policy-live-1",
+            Some(&kept),
+            "support-sla-policy-live-1",
+            Some(&kept),
+            &kept,
+            same_create_sla_policy,
+            false,
+        );
+        assert_eq!(plan, KeyPlan::Mint);
+        let plan = key_plan(
+            true,
+            "support-sla-policy-live-1",
+            Some(&kept),
+            "support-sla-policy-live-1",
+            Some(&kept),
+            &kept,
+            same_create_sla_policy,
+            false,
+        );
+        assert_eq!(plan, KeyPlan::ReuseKept);
+        let plan = key_plan(
+            true,
+            "support-sla-policy-live-1",
+            Some(&kept),
+            "support-sla-policy-live-1",
+            Some(&kept),
+            &changed,
+            same_create_sla_policy,
+            false,
+        );
+        assert_eq!(plan, KeyPlan::BlockEdit);
+    }
+
+    #[test]
+    fn desk_key_plan_reuses_kept_after_reload_for_identical_intent() {
+        let kept = CreateDeskRequest {
+            kind: "it".to_owned(),
+            category: "it".to_owned(),
+            title: "Laptop".to_owned(),
+            description: "Need laptop".to_owned(),
+            location: "Bangkok".to_owned(),
+            impact: "normal".to_owned(),
+            branch_id: None,
+            department_id: None,
+            needed_date: "2026-12-24".to_owned(),
+            currency: "THB".to_owned(),
+            items: vec![DeskRequestItem {
+                description: "Laptop".to_owned(),
+                quantity: "1".to_owned(),
+                unit: "piece".to_owned(),
+                estimated_cost: "1000".to_owned(),
+            }],
+            parent_request_id: None,
+        };
+        let plan = key_plan(
+            false,
+            "",
+            None,
+            "support-desk-kept-1",
+            Some(&kept),
+            &kept,
+            same_create_desk_request,
+            true,
+        );
+        assert_eq!(plan, KeyPlan::ReuseKept);
+        let mut changed = kept.clone();
+        changed.title = "Desktop".to_owned();
+        let plan = key_plan(
+            false,
+            "",
+            None,
+            "support-desk-kept-1",
+            Some(&kept),
+            &changed,
+            same_create_desk_request,
+            true,
+        );
+        assert_eq!(plan, KeyPlan::Mint);
+        let plan = key_plan(
+            true,
+            "support-desk-live-1",
+            Some(&kept),
+            "support-desk-live-1",
+            Some(&kept),
+            &kept,
+            same_create_desk_request,
+            true,
+        );
+        assert_eq!(plan, KeyPlan::ReuseLive);
+        let plan = key_plan(
+            true,
+            "support-desk-live-1",
+            Some(&kept),
+            "support-desk-live-1",
+            Some(&kept),
+            &changed,
+            same_create_desk_request,
+            true,
+        );
+        assert_eq!(plan, KeyPlan::BlockEdit);
+    }
+
+    #[test]
+    fn service_team_key_plan_reuses_kept_after_reload_for_identical_intent() {
+        let kept = ServiceTeamInput {
+            name: "Field team".to_owned(),
+            active: true,
+            expected_version: 1,
+            members: Vec::new(),
+            coverage: Vec::new(),
+        };
+        let plan = key_plan(
+            false,
+            "",
+            None,
+            "support-team-kept-1",
+            Some(&kept),
+            &kept,
+            same_service_team_input,
+            false,
+        );
+        assert_eq!(plan, KeyPlan::ReuseKept);
+        let mut changed = kept.clone();
+        changed.name = "Field team revised".to_owned();
+        let plan = key_plan(
+            false,
+            "",
+            None,
+            "support-team-kept-1",
+            Some(&kept),
+            &changed,
+            same_service_team_input,
+            false,
+        );
+        assert_eq!(plan, KeyPlan::Mint);
+        let plan = key_plan(
+            false,
+            "support-team-live-1",
+            Some(&kept),
+            "support-team-live-1",
+            Some(&kept),
+            &kept,
+            same_service_team_input,
+            false,
+        );
+        assert_eq!(plan, KeyPlan::Mint);
+        let plan = key_plan(
+            true,
+            "support-team-live-1",
+            Some(&kept),
+            "support-team-live-1",
+            Some(&kept),
+            &kept,
+            same_service_team_input,
+            false,
+        );
+        assert_eq!(plan, KeyPlan::ReuseKept);
+        let plan = key_plan(
+            true,
+            "support-team-live-1",
+            Some(&kept),
+            "support-team-live-1",
+            Some(&kept),
+            &changed,
+            same_service_team_input,
+            false,
+        );
+        assert_eq!(plan, KeyPlan::BlockEdit);
+    }
+
+    #[test]
+    fn portal_key_plan_reuses_kept_after_reload_for_identical_intent() {
+        let kept = CreatePortalBinding {
+            ticket_id: "ticket-1".to_owned(),
+            ticket_version: 2,
+            customer_name: "Ada".to_owned(),
+            email: "ada@example.com".to_owned(),
+            subject: "Case update".to_owned(),
+            summary: "Summary".to_owned(),
+            expires_at: 1893456000000,
+            reason: "Customer request".to_owned(),
+        };
+        let plan = key_plan(
+            false,
+            "",
+            None,
+            "support-portal-kept-1",
+            Some(&kept),
+            &kept,
+            same_portal_prepare,
+            false,
+        );
+        assert_eq!(plan, KeyPlan::ReuseKept);
+        let mut changed = kept.clone();
+        changed.subject = "Case update revised".to_owned();
+        let plan = key_plan(
+            false,
+            "",
+            None,
+            "support-portal-kept-1",
+            Some(&kept),
+            &changed,
+            same_portal_prepare,
+            false,
+        );
+        assert_eq!(plan, KeyPlan::Mint);
+        let plan = key_plan(
+            false,
+            "support-portal-live-1",
+            Some(&kept),
+            "support-portal-live-1",
+            Some(&kept),
+            &kept,
+            same_portal_prepare,
+            false,
+        );
+        assert_eq!(plan, KeyPlan::Mint);
+        let plan = key_plan(
+            true,
+            "support-portal-live-1",
+            Some(&kept),
+            "support-portal-live-1",
+            Some(&kept),
+            &kept,
+            same_portal_prepare,
+            false,
+        );
+        assert_eq!(plan, KeyPlan::ReuseKept);
+        let plan = key_plan(
+            true,
+            "support-portal-live-1",
+            Some(&kept),
+            "support-portal-live-1",
+            Some(&kept),
+            &changed,
+            same_portal_prepare,
+            false,
+        );
+        assert_eq!(plan, KeyPlan::BlockEdit);
     }
 
     #[test]
