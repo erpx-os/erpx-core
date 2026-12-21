@@ -735,20 +735,86 @@ pub async fn drain_once<R: LifecycleDrainRepository>(
     })
 }
 
+fn lifecycle_retry_code(code: &str) -> Option<String> {
+    let suffix = code.strip_prefix("LIFECYCLE_")?;
+    if !suffix.is_empty()
+        && suffix
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c == '_')
+    {
+        Some(code.to_owned())
+    } else {
+        None
+    }
+}
+
 pub fn retry_code<E>(failure: &LifecycleDrainFailure<E>) -> String {
     match failure {
         LifecycleDrainFailure::Business { error, .. } => {
-            if error.code.starts_with("LIFECYCLE_")
-                && error
-                    .code
-                    .chars()
-                    .all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit())
-            {
-                error.code.to_owned()
-            } else {
+            if let Some(code) = lifecycle_retry_code(error.code) {
+                code
+            } else if error.code.starts_with("LIFECYCLE_") || error.code.is_empty() {
                 "LIFECYCLE_RETRY_REQUIRED".to_owned()
+            } else {
+                error.code.to_owned()
             }
         }
         LifecycleDrainFailure::Repository { .. } => "LIFECYCLE_RETRY_REQUIRED".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn business(code: &'static str) -> LifecycleDrainFailure<()> {
+        LifecycleDrainFailure::Business {
+            case_id: Some("case-1".to_owned()),
+            error: BusinessError::new(
+                FailureKind::Conflict,
+                code,
+                "The lifecycle case changed. Review it again.",
+            ),
+        }
+    }
+
+    #[test]
+    fn retry_code_stamps_reviewed_lifecycle_codes() {
+        for code in [
+            "LIFECYCLE_REFERENCE_UNAVAILABLE",
+            "LIFECYCLE_REVIEW_CHANGED",
+            "LIFECYCLE_AUTHORITY_CHANGED",
+            "LIFECYCLE_PLACEMENT_CHANGED",
+            "LIFECYCLE_MANAGER_CHANGED",
+            "LIFECYCLE_LEAVE_ASSIGNMENT_OVERLAP",
+            "LIFECYCLE_PURCHASE_SOURCE_CHANGED",
+            "LIFECYCLE_RETRY_REQUIRED",
+        ] {
+            assert_eq!(retry_code(&business(code)), code);
+        }
+    }
+
+    #[test]
+    fn retry_code_rejects_digit_empty_and_lowercase_suffixes() {
+        for code in ["LIFECYCLE_2STEP", "LIFECYCLE_", "LIFECYCLE_review"] {
+            assert_eq!(retry_code(&business(code)), "LIFECYCLE_RETRY_REQUIRED");
+        }
+    }
+
+    #[test]
+    fn retry_code_stamps_foreign_business_codes() {
+        assert_eq!(
+            retry_code(&business("PURCHASE_LIMIT_REACHED")),
+            "PURCHASE_LIMIT_REACHED"
+        );
+    }
+
+    #[test]
+    fn retry_code_maps_repository_failures_to_retry() {
+        let failure = LifecycleDrainFailure::<()>::Repository {
+            case_id: Some("case-1".to_owned()),
+            error: (),
+        };
+        assert_eq!(retry_code(&failure), "LIFECYCLE_RETRY_REQUIRED");
     }
 }
