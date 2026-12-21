@@ -193,6 +193,10 @@
     },
     {
       "method": "GET",
+      "path": "projects/{id}/members"
+    },
+    {
+      "method": "GET",
       "path": "projects/{id}/handoffs"
     },
     {
@@ -290,6 +294,14 @@
     {
       "method": "GET",
       "path": "talent/requisitions/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "talent/workspace"
+    },
+    {
+      "method": "GET",
+      "path": "talent/hire-handoffs"
     },
     {
       "method": "GET",
