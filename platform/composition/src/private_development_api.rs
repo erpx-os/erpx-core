@@ -7136,18 +7136,42 @@ struct RestoreBarrierGate {
     misconfigured: bool,
     probes: Vec<RestoreBarrierProbe>,
     clock: Arc<dyn Clock + Send + Sync>,
+    recheck_lock: tokio::sync::Mutex<()>,
 }
 
 impl RestoreBarrierGate {
+    fn new(
+        misconfigured: bool,
+        probes: Vec<RestoreBarrierProbe>,
+        clock: Arc<dyn Clock + Send + Sync>,
+    ) -> Self {
+        let pending = misconfigured || !probes.is_empty();
+        Self {
+            pending: std::sync::atomic::AtomicBool::new(pending),
+            misconfigured,
+            probes,
+            clock,
+            recheck_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
     fn pending(&self) -> bool {
         self.pending.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     async fn recheck(&self) -> bool {
+        let _guard = self.recheck_lock.lock().await;
         let pending = self.misconfigured
             || restore_barrier_probes_pending(&self.probes, self.clock.now().get()).await;
         self.pending.store(pending, std::sync::atomic::Ordering::SeqCst);
         pending
+    }
+}
+
+async fn restore_barrier_drain_blocked(barrier: &Option<Arc<RestoreBarrierGate>>) -> bool {
+    match barrier {
+        Some(gate) => gate.recheck().await,
+        None => false,
     }
 }
 
@@ -7164,7 +7188,7 @@ async fn restore_barrier_gate(
     request: Request,
     next: Next,
 ) -> Response {
-    if gate.pending() && gate.recheck().await {
+    if gate.recheck().await {
         let error = restore_barrier_pending_error();
         let status = match error.kind {
             FailureKind::InvalidInput => StatusCode::UNPROCESSABLE_ENTITY,
@@ -7418,11 +7442,20 @@ const PAIR_WORKER_BUSY_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 fn pair_worker_error_delay(interval: Duration, consecutive_errors: u32) -> Duration {
     let ceiling = interval.max(PAIR_WORKER_MAX_RETRY_DELAY);
-    let shift = consecutive_errors.saturating_sub(1).min(16);
-    match interval.checked_mul(1u32 << shift) {
-        Some(delay) => delay.min(ceiling).max(interval),
-        None => ceiling,
+    if interval.is_zero() {
+        return interval;
     }
+    let mut delay = interval;
+    for _ in 1..consecutive_errors {
+        delay = match delay.checked_mul(2) {
+            Some(next) => next.min(ceiling),
+            None => ceiling,
+        };
+        if delay >= ceiling {
+            break;
+        }
+    }
+    delay.min(ceiling).max(interval)
 }
 
 fn pair_worker_success_delay(
@@ -8356,10 +8389,7 @@ impl PairReplayWorkerHandle {
                 let barrier = barrier.clone();
                 Box::pin(async move {
                     let now = SystemAccountClock.now().get();
-                    let barrier_pending = match &barrier {
-                        Some(gate) => gate.pending() && gate.recheck().await,
-                        None => false,
-                    };
+                    let barrier_pending = restore_barrier_drain_blocked(&barrier).await;
                     if barrier_pending {
                         Ok(crate::pair_command_transport::PairReplayPollAllReport {
                             trigger: erpx_identity_access_server::public::field_sharing::QueuedReplayTrigger::NetworkRecovered,
@@ -10232,12 +10262,7 @@ async fn assemble_checked(
         if misconfigured {
             eprintln!("{RESTORE_BARRIER_CONFIGURATION_INVALID}");
         }
-        Arc::new(RestoreBarrierGate {
-            pending: std::sync::atomic::AtomicBool::new(misconfigured),
-            misconfigured,
-            probes,
-            clock: clock.clone(),
-        })
+        Arc::new(RestoreBarrierGate::new(misconfigured, probes, clock.clone()))
     };
     restore_gate.recheck().await;
     let mut pair_worker: Option<PairReplayWorkerHandle> = None;
@@ -37320,6 +37345,123 @@ mod pair_transport_configuration_tests {
             pair_detach_pins_from_json(&format!("[{}]", over_bound.join(","))).err(),
             Some(PAIR_DETACH_PIN_CONFIGURATION_INVALID)
         );
+    }
+}
+
+#[cfg(test)]
+mod restore_barrier_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tower::ServiceExt;
+
+    fn clock() -> Arc<dyn Clock + Send + Sync> {
+        Arc::new(SystemAccountClock)
+    }
+
+    fn probe() -> RestoreBarrierProbe {
+        use erpx_platform_runtime_server::public::postgres::connect_pool_lazy;
+        RestoreBarrierProbe {
+            request: erpx_identity_access_server::public::field_sharing::RestoreBarrierRequest {
+                pair_id: erpx_platform_shared_server::public::RecordId::new("pair-1".to_owned())
+                    .ok()
+                    .unwrap(),
+                holding_id: HoldingId::new("h001".to_owned()).ok().unwrap(),
+                company_id: CompanyId::new("co-1".to_owned()).ok().unwrap(),
+                backup_at: 1,
+            },
+            connected: erpx_identity_access_server::public::field_sharing::InstallationId::new(
+                "install-peer".to_owned(),
+            )
+            .ok()
+            .unwrap(),
+            restored: connect_pool_lazy(
+                &DatabaseConfig::from_url("postgres://erpx_test_admin@127.0.0.1:5432/postgres")
+                    .unwrap(),
+                PoolLimits::default(),
+            )
+            .unwrap(),
+            authoritative_url: String::new(),
+        }
+    }
+
+    fn gate(misconfigured: bool, probes: Vec<RestoreBarrierProbe>) -> Arc<RestoreBarrierGate> {
+        Arc::new(RestoreBarrierGate::new(misconfigured, probes, clock()))
+    }
+
+    async fn counted(State(calls): State<Arc<AtomicUsize>>) -> StatusCode {
+        calls.fetch_add(1, Ordering::SeqCst);
+        StatusCode::OK
+    }
+
+    fn guarded_router(gate: Arc<RestoreBarrierGate>, calls: Arc<AtomicUsize>) -> Router {
+        Router::new()
+            .route("/pair", axum::routing::get(counted))
+            .with_state(calls)
+            .layer(middleware::from_fn_with_state(gate, restore_barrier_gate))
+    }
+
+    async fn get_pair(router: &Router) -> (StatusCode, String) {
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/pair")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[tokio::test]
+    async fn gate_with_probes_starts_pending_before_first_recheck() {
+        assert!(gate(false, vec![probe()]).pending());
+        assert!(!gate(false, vec![]).pending());
+        assert!(gate(true, vec![]).pending());
+    }
+
+    #[tokio::test]
+    async fn recheck_fails_closed_when_probe_cannot_verify() {
+        let gate = gate(false, vec![probe()]);
+        assert!(gate.recheck().await);
+        assert!(gate.pending());
+    }
+
+    #[tokio::test]
+    async fn http_guard_blocks_handler_until_barrier_applied_then_serves() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (status, body) = get_pair(&guarded_router(gate(false, vec![probe()]), calls.clone())).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(body.contains("RESTORE_BARRIER_PENDING"), "{body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let (status, _) = get_pair(&guarded_router(gate(false, vec![]), calls.clone())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn http_guard_rechecks_instead_of_trusting_stale_clear() {
+        let gate = gate(true, vec![]);
+        gate.pending.store(false, Ordering::SeqCst);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (status, _) = get_pair(&guarded_router(gate, calls.clone())).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn pair_drain_blocked_until_applied_including_stale_clear() {
+        assert!(restore_barrier_drain_blocked(&Some(gate(false, vec![probe()]))).await);
+        let stale = gate(true, vec![]);
+        stale.pending.store(false, Ordering::SeqCst);
+        assert!(restore_barrier_drain_blocked(&Some(stale)).await);
+        assert!(!restore_barrier_drain_blocked(&Some(gate(false, vec![]))).await);
+        assert!(!restore_barrier_drain_blocked(&None).await);
     }
 }
 
