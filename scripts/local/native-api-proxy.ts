@@ -134,7 +134,15 @@ export function isPlatformBillingForecastPath(url: string): boolean {
   return url.split("?", 1)[0] === "/api/v1/platform/billing/forecast";
 }
 
-export function nativeApiRewrite(environment: NodeJS.ProcessEnv, url: string): string {
+export function nativeApiRewrite(environment: NodeJS.ProcessEnv, url: string, host?: string, method?: string): string {
+  if (host !== undefined && method !== undefined) {
+    const path = url.split("?")[0]!;
+    const registered = (environment.ERPX_DEV_NATIVE_PATHS ?? "").split(",").filter(Boolean).some(entry => {
+      const fields = entry.split("|");
+      return fields.length === 3 && fields[0] === host && fields[1] === method && matchesNativeTemplate(fields[2]!, path);
+    });
+    if (registered) return url;
+  }
   for (const entry of (environment.ERPX_DEV_NATIVE_REWRITES ?? "").split(",").filter(Boolean)) {
     const [from, to] = entry.split("=");
     if (from && to && url.includes(from)) return url.replace(from, to);
@@ -575,6 +583,8 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
   const signedDirectRoute = withdrawal || staffWork || assetCommand || maintenance || customerAccess ||
     directHoldingResource === "customer-reviews/counts" || directHoldingResource === "finance" ||
     directHoldingResource === "finance-project-cost-sources" || directHoldingResource === "agents";
+  const transferDetailDirect = !directHoldingResource && req.method === "POST"
+    && /^\/api\/v1\/holdings\/[^/]+\/inventory\/native-transfer-detail\/read$/.test(apiPath);
   if (withdrawal) {
     if (req.headers.origin && req.headers.origin !== `https://${req.headers.host}`)
       return nativeApiError(res, 403, "ORIGIN_FORBIDDEN", "Use the application origin.");
@@ -632,11 +642,11 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
     if (Buffer.byteLength(req.headers.cookie ?? "") > 8192)
       return nativeApiError(res, 431, "NATIVE_GUIDED_INTAKE_COOKIE_LIMIT", "Use a smaller session cookie.");
   }
-  if (!betaWebhook && (signedDirectRoute || (!brandingBrowser && !options.directHoldingResource && (requiresSession || routineCommand || workspace))) && !req.headers.cookie)
+  if (!betaWebhook && (signedDirectRoute || (!brandingBrowser && !options.directHoldingResource && !transferDetailDirect && (requiresSession || routineCommand || workspace))) && !req.headers.cookie)
     return nativeApiError(res, 401, "UNAUTHENTICATED", "Sign in to continue.");
   let context: Record<string, string> = {};
   try {
-    if (!betaWebhook && (signedDirectRoute || (!brandingBrowser && !options.shellPreference && !options.portalTicketAcknowledgement && !options.directHoldingResource)))
+    if (!betaWebhook && (signedDirectRoute || (!brandingBrowser && !options.shellPreference && !options.portalTicketAcknowledgement && !options.directHoldingResource && !transferDetailDirect)))
       context = await nativeSessionContext(base, req, url, workspace);
   } catch (error) {
     if (signedDirectRoute || requiresSession || routineCommand || workspace) {
@@ -693,7 +703,7 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
       host: upstreamBase.hostname,
       port: Number(upstreamBase.port || 80),
       method: req.method,
-      path: brandingBrowser || betaWebhook || platformForecast || options.shellPreference || options.portalTicketAcknowledgement || options.directHoldingResource || guidedIntake || memberProfile || contextGuard === "supplier-bill-policy" ? target : nativeApiRewrite(environment ?? process.env, target),
+      path: brandingBrowser || betaWebhook || platformForecast || options.shellPreference || options.portalTicketAcknowledgement || options.directHoldingResource || transferDetailDirect || guidedIntake || memberProfile || contextGuard === "supplier-bill-policy" ? target : nativeApiRewrite(environment ?? process.env, target, req.headers.host, req.method),
       headers: { ...stripInternalHeaders(req.headers), ...upstreamContext, ...clientContextAssertions,
         ...(platformProvision ? provisionPreconditions(req.headers) : {}),
         ...(brandingBrowser ? {
@@ -704,7 +714,7 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
         ...(platformForecast && req.headers["x-erpx-platform-assignment"] !== undefined
           ? {"x-erpx-platform-assignment": req.headers["x-erpx-platform-assignment"]} : {}),
         ...(options.shellPreference === "workspace" ? workspacePreferencePreconditions(req.headers) : {}),
-        ...(options.directHoldingResource && !signedDirectRoute ? directReadPreconditions(req.headers, workspace) : {}),
+        ...((options.directHoldingResource && !signedDirectRoute) || transferDetailDirect ? directReadPreconditions(req.headers, workspace) : {}),
         ...(withdrawal || assetCommand || maintenanceCommand || customerAccessCommand || (staffWork && req.method === "POST") ? { "content-type": "application/json" } : {}),
         ...(maintenanceCommand ? { origin: req.headers.origin ?? `https://${req.headers.host}` } : {}),
         ...(withdrawal && renderedSelectionHeaders.every(name => req.headers[name] === context[name])

@@ -152,6 +152,10 @@
       "path": "inventory/native-transfer-list/read"
     },
     {
+      "method": "POST",
+      "path": "inventory/native-transfer-detail/read"
+    },
+    {
       "method": "GET",
       "path": "customer-followups"
     },
@@ -582,6 +586,10 @@
     {
       "method": "POST",
       "path": "posts/{id}"
+    },
+    {
+      "method": "GET",
+      "path": "posts/{id}/comments"
     },
     {
       "method": "GET",
@@ -2498,6 +2506,14 @@
     {
       "method": "POST",
       "path": "agent/workspace-read"
+    },
+    {
+      "method": "GET",
+      "path": "agent/supplementary-menus/published"
+    },
+    {
+      "method": "GET",
+      "path": "agent/supplementary-menus/{id}/published"
     },
     {
       "method": "GET",

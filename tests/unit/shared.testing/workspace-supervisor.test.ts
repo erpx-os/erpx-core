@@ -2358,8 +2358,8 @@ it('dispatches registered inventory reads and forwards the transfer list read wi
     { method: 'GET', path: 'inventory/stock-register' },
     { method: 'GET', path: 'inventory/receipts/{order_id}' },
     { method: 'POST', path: 'inventory/native-transfer-list/read' },
+    { method: 'POST', path: 'inventory/native-transfer-detail/read' },
   ]) expect(checkedIn.holdingPaths).toContainEqual(entry);
-  expect(checkedIn.holdingPaths).not.toContainEqual({ method: 'POST', path: 'inventory/native-transfer-detail/read' });
   const root = await realpath(await mkdtemp(join(tmpdir(), 'erpx-supply-inventory-dispatch-')));
   const calls: Array<{ assignment?: string; company?: string; method?: string; modules?: string; revision?: string; transport?: string; url?: string; user?: string }> = [];
   let contextCalls = 0;
@@ -2384,7 +2384,7 @@ it('dispatches registered inventory reads and forwards the transfer list read wi
     await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'erpx' }));
     gateway = await startWorkspaceGateway({ root, node: process.execPath, port: 3104, preview: false, fallback: null,
       appPorts: new Map([['account', 3297]]),
-      environment: { PATH: process.env.PATH, NODE_ENV: 'development', ERPX_HOLDING_ROUTING: 'enabled', ERPX_ENVIRONMENT: 'local', ERPX_PRODUCT_ENVIRONMENT: 'development', ERPX_DEV_NATIVE_API: `http://127.0.0.1:${ownerAddress.port}`, ERPX_DEV_NATIVE_PATHS: 'acme.jesadakorn.com|GET|/api/v1/holdings/acme/inventory/availability,acme.jesadakorn.com|GET|/api/v1/holdings/acme/inventory/availability/{warehouse_id}/{product_id},acme.jesadakorn.com|GET|/api/v1/holdings/acme/inventory/movements,acme.jesadakorn.com|GET|/api/v1/holdings/acme/inventory/movements/{id},acme.jesadakorn.com|GET|/api/v1/holdings/acme/inventory/stock-register,acme.jesadakorn.com|GET|/api/v1/holdings/acme/inventory/receipts/{order_id},acme.jesadakorn.com|POST|/api/v1/holdings/acme/inventory/native-transfer-list/read' },
+      environment: { PATH: process.env.PATH, NODE_ENV: 'development', ERPX_HOLDING_ROUTING: 'enabled', ERPX_ENVIRONMENT: 'local', ERPX_PRODUCT_ENVIRONMENT: 'development', ERPX_DEV_NATIVE_API: `http://127.0.0.1:${ownerAddress.port}`, ERPX_DEV_NATIVE_PATHS: 'acme.jesadakorn.com|GET|/api/v1/holdings/acme/inventory/availability,acme.jesadakorn.com|GET|/api/v1/holdings/acme/inventory/availability/{warehouse_id}/{product_id},acme.jesadakorn.com|GET|/api/v1/holdings/acme/inventory/movements,acme.jesadakorn.com|GET|/api/v1/holdings/acme/inventory/movements/{id},acme.jesadakorn.com|GET|/api/v1/holdings/acme/inventory/stock-register,acme.jesadakorn.com|GET|/api/v1/holdings/acme/inventory/receipts/{order_id},acme.jesadakorn.com|POST|/api/v1/holdings/acme/inventory/native-transfer-list/read,acme.jesadakorn.com|POST|/api/v1/holdings/acme/inventory/native-transfer-detail/read' },
       settings: () => ({ version: 1, activeApps: ['account'], maxApps: 1, idleMinutes: 10, bundlers: {}, defaultBundler: 'webpack' }) });
     const send = (host: string, path: string, method: string) => new Promise<{ status: number; body: string }>((resolve, reject) => {
       const payload = method === 'POST' ? '{}' : undefined;
@@ -2401,6 +2401,7 @@ it('dispatches registered inventory reads and forwards the transfer list read wi
     const movements = '/api/v1/holdings/acme/inventory/movements';
     const register = '/api/v1/holdings/acme/inventory/stock-register';
     const transferList = '/api/v1/holdings/acme/inventory/native-transfer-list/read';
+    const transferDetail = '/api/v1/holdings/acme/inventory/native-transfer-detail/read';
     expect((await send(acme, avail, 'GET')).status).toBe(200);
     expect((await send(acme, movements, 'GET')).status).toBe(200);
     expect((await send(acme, movements + '?cursor=cursor-575', 'GET')).status).toBe(200);
@@ -2409,6 +2410,7 @@ it('dispatches registered inventory reads and forwards the transfer list read wi
     expect((await send(acme, movements + '/movement-1', 'GET')).status).toBe(200);
     expect((await send(acme, '/api/v1/holdings/acme/inventory/receipts/order-1', 'GET')).status).toBe(200);
     expect((await send(acme, transferList, 'POST')).status).toBe(200);
+    expect((await send(acme, transferDetail, 'POST')).status).toBe(200);
     expect(contextCalls).toBe(7);
     expect(calls).toEqual([
       { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: 'procurement,supply', revision: '1', transport: 'public', url: avail, user: 'native-user' },
@@ -2419,11 +2421,86 @@ it('dispatches registered inventory reads and forwards the transfer list read wi
       { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: 'procurement,supply', revision: '1', transport: 'public', url: movements + '/movement-1', user: 'native-user' },
       { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: 'procurement,supply', revision: '1', transport: 'public', url: '/api/v1/holdings/acme/inventory/receipts/order-1', user: 'native-user' },
       { assignment: 'assignment-1', company: 'acme-co', method: 'POST', modules: undefined, revision: '1', transport: 'public', url: transferList, user: undefined },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'POST', modules: undefined, revision: '1', transport: 'public', url: transferDetail, user: undefined },
     ]);
     expect((await send(acme, avail, 'POST')).status).toBe(404);
-    expect((await send(acme, '/api/v1/holdings/acme/inventory/native-transfer-detail/read', 'POST')).status).toBe(404);
     expect((await send(northstar, avail, 'GET')).status).toBe(404);
-    expect(calls).toHaveLength(8);
+    expect(calls).toHaveLength(9);
+    expect(contextCalls).toBe(7);
+  } finally {
+    await gateway?.close();
+    owner.closeAllConnections();
+    await new Promise<void>((resolve, reject) => owner.close(error => error ? reject(error) : resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+}, 15_000);
+it('dispatches registered supplementary-menu published reads and keeps registered post paths ahead of the feed rewrite', async () => {
+  await free(3104);
+  const checkedIn = JSON.parse(await readFile(fileURLToPath(new URL('../../../scripts/local/native-api-paths.json', import.meta.url)), 'utf8')) as { holdingPaths: Array<{ method: string; path: string }> };
+  for (const entry of [
+    { method: 'GET', path: 'agent/supplementary-menus/published' },
+    { method: 'GET', path: 'agent/supplementary-menus/{id}/published' },
+    { method: 'GET', path: 'posts/{id}/comments' },
+  ]) expect(checkedIn.holdingPaths).toContainEqual(entry);
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'erpx-apps-posts-dispatch-')));
+  const calls: Array<{ method?: string; modules?: string; transport?: string; url?: string; user?: string }> = [];
+  let contextCalls = 0;
+  const owner = createServer((req, res) => {
+    if (req.url?.startsWith('/internal/session-context')) {
+      contextCalls++;
+      req.resume();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: { companyId: 'acme-co', holdingId: 'acme', userId: 'native-user', assignmentId: 'assignment-1', revision: 1, assignmentVersion: 2, role: 'holding_owner', assignmentScopeKind: 'holding', modules: ['apps'] } }));
+      return;
+    }
+    calls.push({ method: req.method, url: req.url, user: req.headers['x-erpx-context-user'] as string | undefined, modules: req.headers['x-erpx-context-modules'] as string | undefined, transport: req.headers['x-erpx-api-transport'] as string | undefined });
+    req.resume();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ status: true, data: {} }));
+  });
+  await new Promise<void>((resolve, reject) => { owner.once('error', reject); owner.listen(0, '127.0.0.1', resolve); });
+  const ownerAddress = owner.address();
+  if (!ownerAddress || typeof ownerAddress === 'string') throw new Error('EXPECTED_OWNER_LISTENER');
+  let gateway: Awaited<ReturnType<typeof startWorkspaceGateway>> | undefined;
+  try {
+    await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'erpx' }));
+    gateway = await startWorkspaceGateway({ root, node: process.execPath, port: 3104, preview: false, fallback: null,
+      appPorts: new Map([['account', 3297]]),
+      environment: { PATH: process.env.PATH, NODE_ENV: 'development', ERPX_HOLDING_ROUTING: 'enabled', ERPX_ENVIRONMENT: 'local', ERPX_PRODUCT_ENVIRONMENT: 'development', ERPX_DEV_NATIVE_API: `http://127.0.0.1:${ownerAddress.port}`, ERPX_DEV_NATIVE_REWRITES: '/posts/=/feed/', ERPX_DEV_NATIVE_PATHS: 'acme.jesadakorn.com|GET|/api/v1/holdings/acme/agent/supplementary-menus/published,acme.jesadakorn.com|GET|/api/v1/holdings/acme/agent/supplementary-menus/{id}/published,acme.jesadakorn.com|GET|/api/v1/holdings/acme/posts/{id}/revisions,acme.jesadakorn.com|GET|/api/v1/holdings/acme/posts/{id},acme.jesadakorn.com|POST|/api/v1/holdings/acme/posts/{id},acme.jesadakorn.com|GET|/api/v1/holdings/acme/posts/{id}/comments' },
+      settings: () => ({ version: 1, activeApps: ['account'], maxApps: 1, idleMinutes: 10, bundlers: {}, defaultBundler: 'webpack' }) });
+    const send = (host: string, path: string, method: string) => new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const payload = method === 'POST' ? '{}' : undefined;
+      const req = request({ host: '127.0.0.1', port: 3104, path, method, agent: false, headers: { Host: host, Origin: `https://${host}`, Cookie: 'session=synthetic', 'x-erpx-context-company': 'acme-co', 'x-erpx-context-assignment': 'assignment-1', 'x-erpx-context-revision': '1', 'x-erpx-context-assignment-version': '2', ...(payload === undefined ? {} : { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(payload)) }) } }, res => {
+        let text = '';
+        res.on('data', chunk => { text += chunk; });
+        res.once('end', () => resolve({ status: res.statusCode!, body: text }));
+      });
+      req.once('error', reject);
+      req.end(payload);
+    });
+    const acme = 'acme.jesadakorn.com', northstar = 'northstar.jesadakorn.com';
+    const base = '/api/v1/holdings/acme';
+    expect((await send(acme, `${base}/agent/supplementary-menus/published`, 'GET')).status).toBe(200);
+    expect((await send(acme, `${base}/agent/supplementary-menus/menu-1/published`, 'GET')).status).toBe(200);
+    expect((await send(acme, `${base}/posts/post-1`, 'GET')).status).toBe(200);
+    expect((await send(acme, `${base}/posts/post-1`, 'POST')).status).toBe(200);
+    expect((await send(acme, `${base}/posts/post-1/comments`, 'GET')).status).toBe(200);
+    expect((await send(acme, `${base}/posts/post-1/revisions`, 'GET')).status).toBe(200);
+    expect((await send(acme, `${base}/feed`, 'GET')).status).toBe(200);
+    expect(contextCalls).toBe(7);
+    expect(calls).toEqual([
+      { method: 'GET', modules: 'apps', transport: 'public', url: `${base}/agent/supplementary-menus/published`, user: 'native-user' },
+      { method: 'GET', modules: 'apps', transport: 'public', url: `${base}/agent/supplementary-menus/menu-1/published`, user: 'native-user' },
+      { method: 'GET', modules: 'apps', transport: 'public', url: `${base}/posts/post-1`, user: 'native-user' },
+      { method: 'POST', modules: 'apps', transport: 'public', url: `${base}/posts/post-1`, user: 'native-user' },
+      { method: 'GET', modules: 'apps', transport: 'public', url: `${base}/posts/post-1/comments`, user: 'native-user' },
+      { method: 'GET', modules: 'apps', transport: 'public', url: `${base}/posts/post-1/revisions`, user: 'native-user' },
+      { method: 'GET', modules: 'apps', transport: 'public', url: `${base}/feed`, user: 'native-user' },
+    ]);
+    expect((await send(acme, `${base}/agent/supplementary-menus/published`, 'POST')).status).toBe(404);
+    expect((await send(acme, `${base}/posts/post-1/unknown-action`, 'GET')).status).toBe(404);
+    expect((await send(northstar, `${base}/posts/post-1`, 'GET')).status).toBe(404);
+    expect(calls).toHaveLength(7);
     expect(contextCalls).toBe(7);
   } finally {
     await gateway?.close();
