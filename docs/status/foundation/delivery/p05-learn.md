@@ -434,6 +434,10 @@ An authenticated bootstrap read can omit the entire selection. The server then r
 
 The native PostgreSQL test `learn_live_course_assignment_completion_round_trip_and_denied_role` exercised bootstrap, invalid selection, stamped reads and writes, and denied-role behavior on 2026-12-19. This supersedes the open stamp decision in section 7. Browser and release checks remain separate.
 
+#### Rebuilt-bundle browser drive (lane 554, 2026-12-21)
+
+Lane 554 drove Learn on the lane 524 bundles: Shell tile + standalone home PASS (lane 276 trap and malformed-row findings closed live), Courses list PASS (9 rows), Assignments list PASS, signed-out denied PASS, 0 pageerrors. One defect: course detail `GET /learning/courses/{id}` `404`s for every workspace-emitted legacy `learning-course-erpx-v1-<hash>` id (draft and published) — id-space mismatch between workspace emission and the detail repository (lane 558 fixing). `-04` witnessed: allowed list reads (J6 list, J7 list) + signed-out denied. J6 record half and all writes remain owed. Evidence: `.scratch/dev/ember-native/lane554/REPORT.md`.
+
 #### Context-user strip verified DELIBERATE (lane 511, 2026-12-21)
 
 Lane 511 re-verified the lane 477 deliberate-strip classification leg-by-leg; Learn is DELIBERATE on every leg, no fix owed. The port's `CTX_HEADERS[13]` includes user+permissions (`products/learn/ui-dioxus/src/port.rs:1124`) and re-emits only `[0..5]`, pinned by `http_worker_actor_constructor_spoof_stripped`; the server actor is the cookie proof plus `CapturedHoldingMutation` (worker-startup mounts included). Live PDA stamp4 vs stamp5 identical `200` on workspace and worker-startup. Evidence: `.scratch/dev/ember-native/lane511/REPORT.md`.
