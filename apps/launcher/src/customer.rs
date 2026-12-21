@@ -193,33 +193,26 @@ impl Screen {
     fn portal_surface(self) -> bool {
         matches!(
             self,
-            Screen::Home
-                | Screen::Documents
-                | Screen::Document
-                | Screen::Tickets
-                | Screen::Ticket
+            Screen::Home | Screen::Documents | Screen::Document | Screen::Tickets | Screen::Ticket
         )
     }
 }
 
 fn lookup_ready(value: &str) -> bool {
     let trimmed = value.trim();
-    !trimmed.is_empty()
-        && trimmed.chars().count() <= 200
-        && !trimmed.chars().any(char::is_control)
+    !trimmed.is_empty() && trimmed.chars().count() <= 200 && !trimmed.chars().any(char::is_control)
 }
 
 fn token_ready(value: &str) -> bool {
     let trimmed = value.trim();
-    !trimmed.is_empty()
-        && trimmed.chars().count() <= 8000
-        && !trimmed.chars().any(char::is_control)
+    !trimmed.is_empty() && trimmed.chars().count() <= 8000 && !trimmed.chars().any(char::is_control)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Entry {
     Nav,
     Public(PublicRoute),
+    PortalHome(String),
     Unavailable,
 }
 
@@ -239,17 +232,107 @@ fn strip_base(raw: &str) -> &str {
 
 pub(crate) fn ticket_entry_path(path: &str) -> bool {
     path.starts_with("/dom/customer-portal/")
-        && matches!(PublicRoute::parse(strip_base(path)), Ok(PublicRoute::TicketList { .. }))
+        && matches!(
+            PublicRoute::parse(strip_base(path)),
+            Ok(PublicRoute::TicketList { .. })
+        )
+}
+
+fn decoded_segment(segment: &str) -> String {
+    fn hex_value(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
+    let bytes = segment.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (
+                hex_value(bytes[index + 1]),
+                hex_value(bytes[index + 2]),
+            ) {
+                out.push((high << 4) | low);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| segment.to_owned())
+}
+
+fn unknown_under_public_root(slug: &str, stripped: &str) -> bool {
+    let path = stripped.split(['?', '#']).next().unwrap_or_default();
+    let segments: Vec<String> = path
+        .strip_prefix('/')
+        .unwrap_or(path)
+        .split('/')
+        .map(decoded_segment)
+        .collect();
+    match segments.first().map(String::as_str) {
+        Some("forms" | "book" | "legal-portal") => true,
+        Some("customer-portal") => {
+            !(segments.len() == 2 && !slug.is_empty() && segments[1] == slug)
+        }
+        _ => false,
+    }
+}
+
+fn portal_home_slug(permitted: &str, requested: &str) -> Option<String> {
+    if erpx_client::slug(permitted) && erpx_client::slug(requested) && requested == permitted {
+        Some(permitted.to_owned())
+    } else {
+        None
+    }
+}
+
+fn portal_home_entry(permitted: &str, stripped: &str) -> Option<Entry> {
+    let path = stripped.split(['?', '#']).next().unwrap_or_default();
+    let has_suffix = path.len() != stripped.len();
+    if stripped.starts_with("//") && path.trim_start_matches('/').starts_with("customer-portal") {
+        return Some(Entry::Unavailable);
+    }
+    let segments: Vec<String> = path
+        .strip_prefix('/')
+        .unwrap_or(path)
+        .split('/')
+        .map(decoded_segment)
+        .collect();
+    if segments.len() != 2 || segments[0] != "customer-portal" {
+        return None;
+    }
+    if has_suffix {
+        return Some(Entry::Unavailable);
+    }
+    match portal_home_slug(permitted, &segments[1]) {
+        Some(slug) => Some(Entry::PortalHome(slug)),
+        None => Some(Entry::Unavailable),
+    }
 }
 
 fn entry_for(stand: &crate::select::Stand, raw: Option<String>) -> Entry {
     let Some(raw) = raw else {
         return Entry::Nav;
     };
-    match PublicRoute::parse(strip_base(&raw)) {
+    let stripped = strip_base(&raw);
+    match PublicRoute::parse(stripped) {
         Ok(route) if route.scoped_to(&stand.slug) => Entry::Public(route),
         Ok(_) => Entry::Unavailable,
-        Err(PublicRouteError::UnknownRoute) => Entry::Nav,
+        Err(PublicRouteError::UnknownRoute) => {
+            if let Some(entry) = portal_home_entry(&stand.slug, stripped) {
+                entry
+            } else if unknown_under_public_root(&stand.slug, stripped) {
+                Entry::Unavailable
+            } else {
+                Entry::Nav
+            }
+        }
         Err(_) => Entry::Unavailable,
     }
 }
@@ -290,7 +373,10 @@ fn portal_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
         })
         .cloned()
         .collect();
-    if !out.iter().any(|(name, _)| name.eq_ignore_ascii_case("accept")) {
+    if !out
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
+    {
         out.push(("accept".to_owned(), "application/json".to_owned()));
     }
     out
@@ -313,34 +399,74 @@ fn portal_session_valid(base: &str, slug: &str, headers: &[(String, String)]) ->
     portal_open(slug, status)
 }
 
-#[cfg(target_arch = "wasm32")]
-fn company_selector() -> Option<String> {
-    crate::select::stored_company_selector()
+fn header_fingerprint(value: &str) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in value.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn company_selector() -> Option<String> {
-    None
-}
-
-fn live_context(
-    base: &str,
+fn boot_key(
     slug: &str,
+    base: &str,
     headers: &[(String, String)],
-    fallback: Option<erpx_client::Context>,
-) -> (Option<erpx_client::Context>, Option<String>) {
-    let mut inbox = erpx_client::HttpInbox::new(
-        base.to_owned(),
-        slug.to_owned(),
-        headers.to_vec(),
-        erpx_ui::live_transport(),
-    )
-    .with_requested_company(company_selector());
-    let _ = inbox.bootstrap();
-    let user_id = inbox
-        .work_context()
-        .and_then(|work| work.user_id().map(str::to_owned));
-    (inbox.context().cloned().or(fallback), user_id)
+    selector: Option<&str>,
+) -> String {
+    let mut key = format!("{slug}\u{1f}{base}\u{1f}{}", selector.unwrap_or(""));
+    for (name, value) in headers {
+        key.push('\u{1f}');
+        key.push_str(name);
+        key.push('\u{1f}');
+        key.push_str(&value.len().to_string());
+        key.push(':');
+        key.push_str(&header_fingerprint(value).to_string());
+    }
+    key
+}
+
+fn port_key(
+    boot: &str,
+    context: Option<&erpx_client::Context>,
+    user: Option<&str>,
+    transport: &str,
+) -> String {
+    fn push(out: &mut String, value: &str) {
+        out.push_str(&value.len().to_string());
+        out.push(':');
+        out.push_str(value);
+        out.push(';');
+    }
+    fn push_opt(out: &mut String, value: Option<&str>) {
+        match value {
+            Some(value) => push(out, value),
+            None => out.push_str("-;"),
+        }
+    }
+    let mut out = String::new();
+    push(&mut out, boot);
+    push(&mut out, transport);
+    push_opt(&mut out, user);
+    match context {
+        Some(context) => {
+            push(&mut out, context.company());
+            push(&mut out, context.assignment());
+            push(&mut out, &context.revision().to_string());
+            push(&mut out, &context.assignment_version().to_string());
+            push_opt(&mut out, context.branch());
+            push_opt(&mut out, context.department());
+            push_opt(&mut out, context.module());
+            push_opt(&mut out, context.destination());
+            push_opt(&mut out, context.proof());
+        }
+        None => {
+            for _ in 0..8 {
+                out.push_str("-;");
+            }
+        }
+    }
+    out
 }
 
 #[component]
@@ -476,50 +602,57 @@ fn LookupPanel(
 
 #[component]
 pub fn CustomerStandalone() -> Element {
+    let route_tick = crate::select::use_route_tick();
+    let _seen_route_tick = route_tick;
     let stand = crate::select::stand("CUSTOMER");
     let fallback = crate::select::context("CUSTOMER");
     let entry = entry_for(&stand, raw_route(&stand));
     let nav_entry = matches!(&entry, Entry::Nav);
+    let portal_entry = matches!(&entry, Entry::PortalHome(_));
     let boot_base = stand.base.clone();
     let boot_slug = stand.slug.clone();
     let boot_headers = stand.headers.clone();
-    let decided = use_signal(move || {
-        let (staff, held_user) = live_context(&boot_base, &boot_slug, &boot_headers, fallback);
-        let portal = staff.is_none()
-            && nav_entry
-            && portal_session_valid(&boot_base, &boot_slug, &boot_headers);
-        (gate(staff, portal), held_user)
+    let boot_selector = crate::select::company_selector();
+    let boot_key_now = boot_key(
+        &stand.slug,
+        &stand.base,
+        &stand.headers,
+        boot_selector.as_deref(),
+    );
+    let (held_live, held_user, denied) = crate::select::use_bound_context(&stand);
+    let portal_live_missing = held_live.is_none();
+    let portal_held = use_signal(move || {
+        portal_live_missing
+            && !denied
+            && (nav_entry || portal_entry)
+            && portal_session_valid(&boot_base, &boot_slug, &boot_headers)
     });
-    let (decided_value, held_user) = decided.read().clone();
+    let portal = *portal_held.read();
+    let decided_value = match crate::select::resolve_context(held_live, fallback, denied) {
+        Ok(staff) => gate(staff, portal),
+        Err(()) => Gate::SignInRequired,
+    };
     let opened = match &decided_value {
         Gate::Open(context) => Some(context.clone()),
         Gate::Portal | Gate::SignInRequired => None,
     };
     let portal_only = matches!(&decided_value, Gate::Portal);
-    if matches!(&entry, Entry::Nav) && matches!(&decided_value, Gate::SignInRequired) {
-        return rsx! {
-            div { class: "cus-root",
-                section { class: "cus-card", aria_label: "Customer sign in required",
-                    h2 { class: "cus-h2", "Sign in required" }
-                    p { class: "cus-muted", "Sign in and choose a company workspace to open Customer." }
-                }
-            }
-        };
-    }
-    let mut http = HttpCustomerPort::new(
-        stand.base.clone(),
-        stand.slug.clone(),
-        stand.headers.clone(),
-        erpx_ui::live_transport(),
+    let transport = format!(
+        "{}\u{1f}{}\u{1f}{}",
+        std::any::type_name::<erpx_ui::Live>(),
+        page_origin().unwrap_or_default(),
+        crate::select::account_origin().unwrap_or_default()
     );
-    if let Some(context) = opened {
-        http = http.with_context(context);
-    }
-    if let Some(user_id) = held_user {
-        http = http.with_context_user(user_id);
-    }
-    let port: Arc<dyn CustomerPort> = Arc::new(http);
-    let slug = stand.slug.clone();
+    let port_key_now = port_key(
+        &boot_key_now,
+        opened.as_ref(),
+        held_user.as_ref().map(String::as_str),
+        &transport,
+    );
+    let mut port_memo = use_signal({
+        let key = port_key_now.clone();
+        move || (key, None::<Arc<dyn CustomerPort>>)
+    });
     let mut screen = use_signal(|| Screen::Home);
     let customer_text = use_signal(String::new);
     let customer_id = use_signal(|| None::<String>);
@@ -542,30 +675,134 @@ pub fn CustomerStandalone() -> Element {
     let portal_token = use_signal(|| None::<String>);
     let share_text = use_signal(String::new);
     let share_id = use_signal(|| None::<String>);
-    let tickets_source = port.clone();
-    let tickets_memo = use_signal(move || tickets_source.ticket_port());
-    let legal_source = port.clone();
-    let legal_memo = use_signal(move || legal_source.legal_port());
-    let forms_source = port.clone();
-    let forms_memo = use_signal(move || forms_source.form_port());
-    let portal_source = port.clone();
-    let portal_memo = use_signal(move || portal_source.portal_enroll_port());
-    let booking_source = port.clone();
-    let booking_stand = crate::select::Stand {
-        slug: stand.slug.clone(),
-        base: stand.base.clone(),
-        headers: stand.headers.clone(),
-    };
-    let booking_slug = slug.clone();
-    let booking_memo = use_signal(move || {
-        booking_port(&booking_stand, &booking_slug).or_else(|| booking_source.booking_port())
+    let tickets_memo = use_signal(|| (String::new(), None::<Arc<dyn TicketPort>>));
+    let legal_memo = use_signal(|| (String::new(), None::<Arc<dyn LegalPortalPort>>));
+    let forms_memo = use_signal(|| (String::new(), None::<Arc<dyn PublicFormPort>>));
+    let portal_memo = use_signal(|| (String::new(), None::<Arc<dyn PortalEnrollPort>>));
+    let booking_memo = use_signal(|| (String::new(), None::<Arc<dyn BookingPort>>));
+    let enroll_memo = use_signal(|| (String::new(), None::<Arc<dyn LegalPortalPort>>));
+    let route_memo = use_signal(|| (String::new(), None::<PublicRoute>, HomePorts::none()));
+    let seen_key = use_signal({
+        let key = port_key_now.clone();
+        move || key
     });
-    let enroll_stand = crate::select::Stand {
-        slug: stand.slug.clone(),
-        base: stand.base.clone(),
-        headers: stand.headers.clone(),
+    if (nav_entry || portal_entry) && matches!(&decided_value, Gate::SignInRequired) {
+        return rsx! {
+            div { class: "cus-root",
+                section { class: "cus-card", aria_label: "Customer sign in required",
+                    h2 { class: "cus-h2", "Sign in required" }
+                    p { class: "cus-muted", "Sign in and choose a company workspace to open Customer." }
+                }
+            }
+        };
+    }
+    let current = port_memo.read().clone();
+    if current.0 != port_key_now || current.1.is_none() {
+        let mut http = HttpCustomerPort::new(
+            stand.base.clone(),
+            stand.slug.clone(),
+            stand.headers.clone(),
+            erpx_ui::live_transport(),
+        );
+        if let Some(context) = opened.clone() {
+            http = http.with_context(context);
+        }
+        if let Some(user_id) = held_user.clone() {
+            http = http.with_context_user(user_id);
+        }
+        port_memo.set((
+            port_key_now.clone(),
+            Some(Arc::new(http) as Arc<dyn CustomerPort>),
+        ));
+    }
+    let port: Arc<dyn CustomerPort> = port_memo
+        .read()
+        .clone()
+        .1
+        .expect("memoized customer port");
+    let slug = stand.slug.clone();
+    let mut tickets_memo = tickets_memo;
+    if tickets_memo.read().0 != port_key_now {
+        tickets_memo.set((port_key_now.clone(), port.ticket_port()));
+    }
+    let mut legal_memo = legal_memo;
+    if legal_memo.read().0 != port_key_now {
+        legal_memo.set((port_key_now.clone(), port.legal_port()));
+    }
+    let mut forms_memo = forms_memo;
+    if forms_memo.read().0 != port_key_now {
+        forms_memo.set((port_key_now.clone(), port.form_port()));
+    }
+    let mut portal_memo = portal_memo;
+    if portal_memo.read().0 != port_key_now {
+        portal_memo.set((port_key_now.clone(), port.portal_enroll_port()));
+    }
+    let mut booking_memo = booking_memo;
+    if booking_memo.read().0 != port_key_now {
+        let fresh = booking_port(&stand, &slug).or_else(|| port.booking_port());
+        booking_memo.set((port_key_now.clone(), fresh));
+    }
+    let mut enroll_memo = enroll_memo;
+    if enroll_memo.read().0 != port_key_now {
+        enroll_memo.set((port_key_now.clone(), enroll_port(&stand)));
+    }
+    let mut route_memo = route_memo;
+    let wanted_route = match &entry {
+        Entry::Public(route) => Some(route.clone()),
+        _ => None,
     };
-    let enroll_memo = use_signal(move || enroll_port(&enroll_stand));
+    if route_memo.read().0 != port_key_now || route_memo.read().1 != wanted_route {
+        let ports = match &wanted_route {
+            Some(route) => route_ports(&stand, &port, route),
+            None => HomePorts::none(),
+        };
+        route_memo.set((port_key_now.clone(), wanted_route, ports));
+    }
+    let mut seen_key = seen_key;
+    if *seen_key.read() != port_key_now {
+        seen_key.set(port_key_now.clone());
+        screen.set(Screen::Home);
+        let mut cleared = customer_text;
+        cleared.set(String::new());
+        let mut cleared = customer_id;
+        cleared.set(None);
+        let mut cleared = notes_text;
+        cleared.set(String::new());
+        let mut cleared = notes_id;
+        cleared.set(None);
+        let mut cleared = doc_text;
+        cleared.set(String::new());
+        let mut cleared = doc_id;
+        cleared.set(None);
+        let mut cleared = ticket_text;
+        cleared.set(String::new());
+        let mut cleared = ticket_id;
+        cleared.set(None);
+        let mut cleared = property_text;
+        cleared.set(String::new());
+        let mut cleared = property_id;
+        cleared.set(None);
+        let mut cleared = form_text;
+        cleared.set(String::new());
+        let mut cleared = form_id;
+        cleared.set(None);
+        let mut cleared = token_text;
+        cleared.set(String::new());
+        let mut cleared = token;
+        cleared.set(None);
+        let mut cleared = dup_text;
+        cleared.set(String::new());
+        let mut cleared = dup_id;
+        cleared.set(None);
+        let mut cleared = portal_text;
+        cleared.set(String::new());
+        let mut cleared = portal_token;
+        cleared.set(None);
+        let mut cleared = share_text;
+        cleared.set(String::new());
+        let mut cleared = share_id;
+        cleared.set(None);
+    }
     let raw_active = *screen.read();
     let active = if portal_only && !raw_active.portal_surface() {
         Screen::Home
@@ -593,12 +830,12 @@ pub fn CustomerStandalone() -> Element {
     let open_portal = portal_token.read().clone();
     let share_value = share_text.read().clone();
     let open_share = share_id.read().clone();
-    let tickets_value = tickets_memo.read().clone();
-    let legal_value = legal_memo.read().clone();
-    let forms_value = forms_memo.read().clone();
-    let portal_value = portal_memo.read().clone();
-    let booking_value = booking_memo.read().clone();
-    let enroll_value = enroll_memo.read().clone();
+    let tickets_value = tickets_memo.read().clone().1;
+    let legal_value = legal_memo.read().clone().1;
+    let forms_value = forms_memo.read().clone().1;
+    let portal_value = portal_memo.read().clone().1;
+    let booking_value = booking_memo.read().clone().1;
+    let enroll_value = enroll_memo.read().clone().1;
     let view = Port(port.clone());
     let body = match active {
         Screen::Home if portal_only => rsx! {
@@ -803,11 +1040,20 @@ pub fn CustomerStandalone() -> Element {
         .collect();
     match entry {
         Entry::Public(route) => {
-            let ports = route_ports(&stand, &port, &route);
+            let ports = route_memo.read().clone().2;
             rsx! {
                 { CustomerPublicRoute(port, ports, slug, route) }
             }
         }
+        Entry::PortalHome(slug) => rsx! {
+            section { class: "cus-card",
+                h2 { class: "cus-h2", "Customer home" }
+                DocumentsView { port: view.clone(), slug: slug.clone() }
+                if let Some(tickets) = &tickets_value {
+                    TicketsView { port: Tickets(tickets.clone()), slug: slug.clone() }
+                }
+            }
+        },
         Entry::Unavailable => rsx! {
             { CustomerRouteUnavailable() }
         },
@@ -1101,7 +1347,6 @@ fn route_ports(
                 ports = HomePorts::with_legal(legal);
             }
         }
-        _ => {}
     }
     ports
 }
@@ -1208,14 +1453,16 @@ fn base_origin(base: &str) -> Option<String> {
 
 #[cfg(test)]
 mod screen_tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     use super::{
-        Entry, Gate, Screen, entry_for, gate, lookup_ready, portal_headers, portal_open,
-        public_headers, route_ports, synthesized_form_route, token_ready,
+        Entry, Gate, Screen, boot_key, entry_for, gate, lookup_ready, port_key, portal_headers,
+        portal_home_slug, portal_open, public_headers, route_ports, synthesized_form_route,
+        token_ready,
     };
     use erpx_customer_product_ui::{
-        CustomerPort, EnrollToken, HttpCustomerPort, PublicRoute,
+        CustomerPort, CustomerPublicRoute, CustomerRouteUnavailable, EnrollToken, HttpCustomerPort,
+        PublicRoute,
     };
 
     fn stand(slug: &str) -> crate::select::Stand {
@@ -1270,10 +1517,7 @@ mod screen_tests {
             entry_for(&stand, Some("/book/other".to_owned())),
             Entry::Unavailable
         );
-        assert_eq!(
-            entry_for(&stand, Some("/nowhere".to_owned())),
-            Entry::Nav
-        );
+        assert_eq!(entry_for(&stand, Some("/nowhere".to_owned())), Entry::Nav);
         assert_eq!(
             entry_for(&stand, Some("/book//acme".to_owned())),
             Entry::Unavailable
@@ -1312,8 +1556,12 @@ mod screen_tests {
 
     #[test]
     fn entry_routes_portal_tickets_and_legal_links() {
-        assert!(super::ticket_entry_path("/dom/customer-portal/acme/tickets"));
-        assert!(!super::ticket_entry_path("/dom/customer-portal/acme/tickets/extra"));
+        assert!(super::ticket_entry_path(
+            "/dom/customer-portal/acme/tickets"
+        ));
+        assert!(!super::ticket_entry_path(
+            "/dom/customer-portal/acme/tickets/extra"
+        ));
         assert!(!super::ticket_entry_path("/dom/admin/acme/tickets"));
         let stand = stand("acme");
         assert_eq!(
@@ -1325,7 +1573,10 @@ mod screen_tests {
             Entry::Public(PublicRoute::ticket_list("acme").expect("ticket route"))
         );
         assert_eq!(
-            entry_for(&stand, Some("/customer-portal/enroll#token=invite-1".to_owned())),
+            entry_for(
+                &stand,
+                Some("/customer-portal/enroll#token=invite-1".to_owned())
+            ),
             Entry::Public(PublicRoute::PortalEnroll {
                 token: Some(EnrollToken::new("invite-1").expect("token")),
             })
@@ -1348,6 +1599,115 @@ mod screen_tests {
         assert_eq!(
             entry_for(&stand, Some("/legal-portal/other?share=share-1".to_owned())),
             Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn entry_fails_closed_on_unknown_public_root_links() {
+        let stand = stand("acme");
+        for raw in [
+            "/forms/acme",
+            "/book/acme/prop-1/extra",
+            "/legal-portal/acme/extra",
+            "/customer-portal/acme/tickets/extra",
+            "/customer-portal/other",
+            "/dom/customer-portal/acme/tickets/extra",
+        ] {
+            assert_eq!(
+                entry_for(&stand, Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(&stand, Some("/customer-portal/acme".to_owned())),
+            Entry::PortalHome("acme".to_owned())
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some("/customer-portal/acme/tickets?ticket=bind-1".to_owned())
+            ),
+            Entry::Public(PublicRoute::ticket_record("acme", "bind-1").expect("ticket route"))
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some("/book/acme/prop-1?attempt=att-1".to_owned())
+            ),
+            Entry::Public(
+                PublicRoute::parse("/book/acme/prop-1?attempt=att-1").expect("booking route")
+            )
+        );
+    }
+
+    #[test]
+    fn portal_home_wires_only_the_permitted_slug() {
+        assert_eq!(portal_home_slug("acme", "acme").as_deref(), Some("acme"));
+        assert_eq!(portal_home_slug("acme", "other"), None);
+        assert_eq!(portal_home_slug("acme", "ACME"), None);
+        assert_eq!(portal_home_slug("acme", ""), None);
+        assert_eq!(portal_home_slug("", "acme"), None);
+        assert_eq!(portal_home_slug("", ""), None);
+        assert_eq!(portal_home_slug("acme", "https://evil.example"), None);
+        assert_eq!(portal_home_slug("acme", "//evil.example"), None);
+        assert_eq!(portal_home_slug("acme", ".."), None);
+        let empty = stand("");
+        let stand = stand("acme");
+        for raw in ["/customer-portal/acme", "/dom/customer-portal/acme"] {
+            assert_eq!(
+                entry_for(&stand, Some(raw.to_owned())),
+                Entry::PortalHome("acme".to_owned()),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(&stand, Some("/customer-portal/acme/tickets".to_owned())),
+            Entry::Public(PublicRoute::ticket_list("acme").expect("ticket route"))
+        );
+        for raw in [
+            "/customer-portal/other",
+            "/customer-portal/northstar",
+            "/customer-portal/ACME",
+            "/customer-portal/a%20b",
+            "/customer-portal/a+b",
+            "/customer-portal/acme%2Ftickets",
+            "/customer-portal/acme%5Ctickets",
+            "/customer-portal/%2F%2Fevil.example",
+            "/customer-portal/https%3A%2F%2Fevil.example",
+            "/customer-portal/%5Cevil.example",
+            "/customer-portal/%2e%2e",
+            "/customer-portal/%2e%2e%2facme",
+            "/customer-portal/acme?next=https://evil.example",
+            "/customer-portal/acme?next=//evil.example",
+            "/customer-portal/acme#//evil.example",
+            "/customer-portal/acme#https://evil.example",
+            "//customer-portal/acme",
+            "///customer-portal/acme",
+            "/customer-portal//tickets",
+            "/customer-portal/",
+        ] {
+            assert_eq!(
+                entry_for(&stand, Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(&stand, Some(format!("/customer-portal/{}", "x".repeat(129)))),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(&empty, Some("/customer-portal/acme".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(&empty, Some("/customer-portal".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(&stand, Some("/nowhere".to_owned())),
+            Entry::Nav
         );
     }
 
@@ -1437,6 +1797,22 @@ mod screen_tests {
     }
 
     #[test]
+    fn changed_bound_context_denial_fails_closed_despite_fallback_and_portal() {
+        let fallback =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context");
+        let live =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context");
+        for held in [None, Some(live)] {
+            let decided =
+                match crate::select::resolve_context(held, Some(fallback.clone()), true) {
+                    Ok(staff) => gate(staff, true),
+                    Err(()) => Gate::SignInRequired,
+                };
+            assert_eq!(decided, Gate::SignInRequired);
+        }
+    }
+
+    #[test]
     fn portal_open_requires_correct_holding_and_success_status() {
         assert!(erpx_client::slug("acme"));
         assert!(portal_open("acme", Some(200)));
@@ -1515,25 +1891,434 @@ mod screen_tests {
     }
 
     #[test]
+    fn boot_key_changes_on_login_context_change() {
+        let headers = vec![("cookie".to_owned(), "session=a".to_owned())];
+        let first = boot_key(
+            "acme",
+            "https://api.example.test",
+            &headers,
+            Some("co-acme"),
+        );
+        assert_eq!(
+            first,
+            boot_key("acme", "https://api.example.test", &headers, Some("co-acme"))
+        );
+        assert!(!first.contains("session=a"));
+        assert_ne!(
+            first,
+            boot_key("north", "https://api.example.test", &headers, Some("co-acme"))
+        );
+        assert_ne!(
+            first,
+            boot_key("acme", "https://other.example.test", &headers, Some("co-acme"))
+        );
+        assert_ne!(
+            first,
+            boot_key("acme", "https://api.example.test", &headers, Some("co-north"))
+        );
+        assert_ne!(
+            first,
+            boot_key("acme", "https://api.example.test", &headers, None)
+        );
+        let other = vec![("cookie".to_owned(), "session=b".to_owned())];
+        assert_ne!(
+            first,
+            boot_key("acme", "https://api.example.test", &other, Some("co-acme"))
+        );
+    }
+
+    #[test]
+    fn port_key_stable_until_identity_changes() {
+        let headers = vec![("cookie".to_owned(), "session=a".to_owned())];
+        let boot = boot_key("acme", "https://api.example.test", &headers, Some("co-acme"));
+        let context = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            4,
+            2,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context");
+        let first = port_key(&boot, Some(&context), Some("u-1"), "live");
+        assert_eq!(first, port_key(&boot, Some(&context), Some("u-1"), "live"));
+        assert_ne!(
+            first,
+            port_key(
+                &boot_key(
+                    "acme",
+                    "https://api.example.test",
+                    &headers,
+                    Some("co-north")
+                ),
+                Some(&context),
+                Some("u-1"),
+                "live",
+            )
+        );
+        let other = vec![("cookie".to_owned(), "session=b".to_owned())];
+        assert_ne!(
+            first,
+            port_key(
+                &boot_key("acme", "https://api.example.test", &other, Some("co-acme")),
+                Some(&context),
+                Some("u-1"),
+                "live",
+            )
+        );
+        assert_ne!(first, port_key(&boot, Some(&context), Some("u-2"), "live"));
+        assert_ne!(first, port_key(&boot, Some(&context), None, "live"));
+        assert_ne!(first, port_key(&boot, None, Some("u-1"), "live"));
+        assert_ne!(first, port_key(&boot, None, None, "live"));
+        assert_ne!(first, port_key(&boot, Some(&context), Some("u-1"), "other"));
+        let collide = erpx_client::Context::new(
+            "co-acme-x",
+            "as-7",
+            4,
+            2,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context");
+        let split = erpx_client::Context::new(
+            "co-acme",
+            "x-as-7",
+            4,
+            2,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context");
+        assert_ne!(
+            port_key(&boot, Some(&collide), Some("u-1"), "live"),
+            port_key(&boot, Some(&split), Some("u-1"), "live")
+        );
+        for changed in [
+            erpx_client::Context::new(
+                "co-other",
+                "as-7",
+                4,
+                2,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-9",
+                4,
+                2,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                5,
+                2,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                4,
+                3,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                4,
+                2,
+                Some("east".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, Some("ops".to_owned()))
+                .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                4,
+                2,
+                Some("main".to_owned()),
+                Some("sales".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, Some("main".to_owned()), None)
+                .expect("context"),
+            context.clone().with_module("customer"),
+            context.clone().with_destination("customer"),
+            context.clone().with_proof("proof-1"),
+        ] {
+            assert_ne!(first, port_key(&boot, Some(&changed), Some("u-1"), "live"));
+        }
+    }
+
+    #[test]
+    fn route_tick_rederives_scoped_entry_without_touching_nav_drafts() {
+        let source = include_str!("customer.rs");
+        let start = source.find("pub fn CustomerStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let tick_at = mount
+            .find("crate::select::use_route_tick()")
+            .expect("route tick hook");
+        let entry_at = mount.find("entry_for(&stand, raw_route(&stand))").expect("entry");
+        let gate_at = mount.find("Sign in required").expect("sign in gate");
+        assert!(tick_at < entry_at && entry_at < gate_at);
+        assert_eq!(mount.matches("use_route_tick").count(), 1);
+        assert!(!mount.contains("watch_popstate"));
+        let stand = stand("acme");
+        assert_eq!(
+            entry_for(&stand, Some("/customer-portal/acme/tickets".to_owned())),
+            Entry::Public(PublicRoute::ticket_list("acme").expect("ticket route"))
+        );
+        assert_eq!(entry_for(&stand, Some("/dom/?product=customer".to_owned())), Entry::Nav);
+        assert_eq!(
+            entry_for(&stand, Some("/customer-portal/other/tickets".to_owned())),
+            Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn mount_memoizes_product_and_route_ports() {
+        let source = include_str!("customer.rs");
+        let start = source.find("pub fn CustomerStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains("let port_key_now = port_key("));
+        assert!(mount.contains("port_key(&boot_key_now"));
+        assert_eq!(mount.matches("HttpCustomerPort::new").count(), 1);
+        let key_at = mount.find("let port_key_now = port_key").expect("port key");
+        let memo_at = mount.find("port_memo").expect("memo");
+        let build_at = mount.find("HttpCustomerPort::new").expect("build");
+        let view_at = mount.find("HomeView").expect("view");
+        assert!(key_at < memo_at && memo_at < build_at && build_at < view_at);
+        assert!(mount.contains("current.0 != port_key_now || current.1.is_none()"));
+        assert!(mount.contains("route_memo.read().clone().2"));
+        assert!(mount.contains("tickets_memo.read().0 != port_key_now"));
+        assert!(mount.contains("legal_memo.read().0 != port_key_now"));
+        assert!(mount.contains("forms_memo.read().0 != port_key_now"));
+        assert!(mount.contains("portal_memo.read().0 != port_key_now"));
+        assert!(mount.contains("booking_memo.read().0 != port_key_now"));
+        assert!(mount.contains("enroll_memo.read().0 != port_key_now"));
+        let gate_at = mount.find("Sign in required").expect("sign in gate");
+        let seen_at = mount.find("let seen_key = use_signal").expect("seen key hook");
+        let route_at = mount.find("let route_memo = use_signal").expect("route memo hook");
+        assert!(route_at < seen_at && seen_at < gate_at);
+        assert_eq!(mount.matches("Sign in required").count(), 1);
+    }
+
+    #[test]
+    fn sign_in_gate_never_skips_the_port_memos() {
+        let source = include_str!("customer.rs");
+        let start = source.find("pub fn CustomerStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount
+            .find("Gate::SignInRequired) {")
+            .expect("gate return");
+        for hook in [
+            "let mut port_memo = use_signal",
+            "let mut screen = use_signal",
+            "let tickets_memo = use_signal",
+            "let legal_memo = use_signal",
+            "let forms_memo = use_signal",
+            "let portal_memo = use_signal",
+            "let booking_memo = use_signal",
+            "let enroll_memo = use_signal",
+            "let route_memo = use_signal",
+            "let seen_key = use_signal",
+        ] {
+            assert!(mount.find(hook).expect(hook) < gate_at, "{hook}");
+        }
+        assert!(mount.contains(
+            "let tickets_memo = use_signal(|| (String::new(), None::<Arc<dyn TicketPort>>));"
+        ));
+        assert!(mount.contains("current.0 != port_key_now || current.1.is_none()"));
+    }
+
+    #[test]
     fn standalone_mount_bootstraps_and_gates_before_any_customer_fetch() {
         let source = include_str!("customer.rs");
         let start = source.find("pub fn CustomerStandalone").expect("mount");
         let rest = &source[start..];
         let end = rest.find("#[cfg(test)]").expect("tests");
         let mount = &rest[..end];
-        let boot = mount.find("live_context").expect("bootstrap");
+        let boot = mount
+            .find("crate::select::use_bound_context(&stand)")
+            .expect("shared bound bootstrap");
         let probe = mount.find("portal_session_valid").expect("portal probe");
+        let resolved = mount
+            .find("resolve_context(held_live, fallback, denied)")
+            .expect("resolved context");
+        let denied_gate = mount
+            .find("Err(()) => Gate::SignInRequired")
+            .expect("fail closed gate");
         let gate_at = mount.find("Gate::Open").expect("gate");
         let port = mount.find("HttpCustomerPort::new").expect("port");
         let view = mount.find("HomeView").expect("view");
-        assert!(boot < probe && probe < gate_at && gate_at < port && port < view);
+        assert!(
+            boot < probe
+                && probe < resolved
+                && resolved < denied_gate
+                && denied_gate < gate_at
+                && gate_at < port
+                && port < view
+        );
+        assert_eq!(
+            mount.matches("crate::select::use_bound_context(&stand)").count(),
+            1
+        );
+        assert!(!mount.contains("live_context"));
         assert!(mount.contains(".with_context(context)"));
         assert!(mount.contains(".with_context_user(user_id)"));
         assert!(mount.contains("Sign in required"));
         assert!(mount.contains("matches!(&entry, Entry::Nav)"));
         assert!(mount.contains("Gate::Portal"));
         assert!(mount.contains("portal_surface()"));
+        assert!(mount.contains("resolve_context(held_live, fallback, denied)"));
+        assert!(mount.contains("crate::select::company_selector()"));
+        assert!(mount.contains("boot_key_now"));
+        assert!(mount.contains("seen_key"));
+        assert!(mount.contains("customer_id"));
+    }
+
+    use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+    use dioxus::prelude::*;
+
+    #[derive(Clone)]
+    struct Stub(Arc<Mutex<Vec<(String, String)>>>);
+
+    impl PartialEq for Stub {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    impl erpx_client::Transport for Stub {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<erpx_client::TransportResponse, String> {
+            self.0.lock().unwrap().push(("GET".to_owned(), url.to_owned()));
+            Ok(erpx_client::TransportResponse {
+                status: 200,
+                body: r#"{"data":{"schemaAvailable":true,"contextKey":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","items":[{"id":"bind-1","ticketId":"T-100","subject":"Delivery question","summary":"Where is my parcel?\nThanks.","customerName":"Ada Lovelace","version":2,"expiresAt":1800000000000,"response":{"id":"resp-1","version":3,"message":"We fixed it.\nSee details.","publishedAt":1700000000000},"acknowledgedAt":null,"sharedFiles":[{"linkId":"link-1","label":"Photo","previewAvailable":true}]}]}}"#
+                    .to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            Err("no network in test".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            Err("no network in test".to_owned())
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct SecondWindowProps {
+        stub: Stub,
+        slug: String,
+    }
+
+    fn second_window_root(props: SecondWindowProps) -> Element {
+        let mut window_stand = stand(&props.slug);
+        window_stand.base = "https://api.example.test".to_owned();
+        let Entry::Public(route) = entry_for(
+            &window_stand,
+            Some("/dom/customer-portal/northstar/tickets".to_owned()),
+        ) else {
+            return CustomerRouteUnavailable();
+        };
+        let port: Arc<dyn CustomerPort> = Arc::new(HttpCustomerPort::new(
+            window_stand.base.clone(),
+            window_stand.slug.clone(),
+            Vec::new(),
+            props.stub.clone(),
+        ));
+        let ports = route_ports(&window_stand, &port, &route);
+        CustomerPublicRoute(port, ports, props.slug.clone(), route)
+    }
+
+    fn collect_texts(texts: &mut Vec<String>, mutations: &Mutations) {
+        for edit in &mutations.edits {
+            match edit {
+                Mutation::CreateText { value } | Mutation::SetText { value } => {
+                    texts.push(value.clone())
+                }
+                Mutation::SetAttribute {
+                    value: AttributeValue::Text(value),
+                    ..
+                } => texts.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn second_window_entry_renders_the_shared_route_without_network() {
+        let stub = Stub(Arc::new(Mutex::new(Vec::new())));
+        let mut dom = VirtualDom::new_with_props(
+            second_window_root,
+            SecondWindowProps {
+                stub: stub.clone(),
+                slug: "northstar".to_owned(),
+            },
+        );
+        let mut texts = Vec::new();
+        collect_texts(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect_texts(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        assert!(
+            texts.iter().any(|text| text.contains("Delivery question")),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text.contains("Support tickets")),
+            "{texts:?}"
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|text| text.contains("This link is not available for this workspace.")),
+            "{texts:?}"
+        );
+        assert_eq!(
+            *stub.0.lock().unwrap(),
+            vec![(
+                "GET".to_owned(),
+                "https://api.example.test/api/customer-portal/northstar/tickets".to_owned()
+            )]
+        );
     }
 }
-
-

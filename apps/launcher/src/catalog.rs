@@ -17,6 +17,31 @@ pub struct Bundle {
     product: String,
     publisher: String,
     version: String,
+    entrypoint: String,
+}
+
+fn safe_route(route: &str) -> bool {
+    let lowered = route.to_ascii_lowercase();
+    !(route.is_empty()
+        || !route.starts_with('/')
+        || route.starts_with("//")
+        || route.contains("://")
+        || route.contains('\\')
+        || route.contains('?')
+        || route.contains('#')
+        || route.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+        || route.split('/').any(|segment| segment == "..")
+        || lowered.contains("%2e")
+        || lowered.contains("%2f")
+        || lowered.contains("%5c"))
+}
+
+fn accepted_route(entrypoint: &str, slug: &str) -> bool {
+    let root = format!("/{slug}");
+    entrypoint == root
+        || entrypoint
+            .strip_prefix(&root)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 enum V {
@@ -194,7 +219,9 @@ fn bundle_from(manifest: &str, package: &str, slug: &str) -> Option<Bundle> {
         && product
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-' | '_'));
-    if !valid_product || !product.split('.').any(|part| part == slug) {
+    let bound_product = product.rsplit('.').next() == Some(slug)
+        && product.split('.').all(|part| !part.is_empty());
+    if !valid_product || !bound_product {
         return None;
     }
     let publisher = text(field(fields, "publisher"))?;
@@ -219,7 +246,11 @@ fn bundle_from(manifest: &str, package: &str, slug: &str) -> Option<Bundle> {
         return None;
     }
     let digest = text(field(fields, "digest"))?;
-    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
         return None;
     }
     if !clean(text(field(fields, "signature"))?) {
@@ -227,7 +258,10 @@ fn bundle_from(manifest: &str, package: &str, slug: &str) -> Option<Bundle> {
     }
     let entrypoint = text(field(fields, "entrypoint"))?;
     let routes = list(field(fields, "routes"))?;
-    if routes.is_empty() || !routes.iter().any(|route| route == entrypoint) {
+    if routes.is_empty()
+        || !routes.iter().all(|route| safe_route(route))
+        || !routes.iter().any(|route| route == entrypoint)
+    {
         return None;
     }
     let surfaces = list(field(fields, "surfaces"))?;
@@ -254,6 +288,7 @@ fn bundle_from(manifest: &str, package: &str, slug: &str) -> Option<Bundle> {
         product: product.to_owned(),
         publisher: publisher.to_owned(),
         version: format!("{major}.{minor}.{patch}"),
+        entrypoint: entrypoint.to_owned(),
     })
 }
 
@@ -1318,6 +1353,11 @@ fn open_with(
         let transport = stand_transport(prefix, &stand).map_err(|reason| deny(reason))?;
         verify(&transport, &stand.base, &headers, &bundle).map_err(|reason| deny(reason))?;
     }
+    if !accepted_route(&bundle.entrypoint, product.slug()) {
+        return Err(deny(
+            "external catalog entrypoint does not match the selected product route".to_owned(),
+        ));
+    }
     Ok(Some(product))
 }
 
@@ -1328,8 +1368,9 @@ mod tests {
     use erpx_client::{Transport, TransportResponse};
 
     use super::{
-        Bundle, Kind, bound_pin, bundle_from, context_required, launch_kind, origin_of,
-        parse_global_pin, requested_selector, verify, verify_headers, with_requested_company,
+        Bundle, Kind, accepted_route, bound_pin, bundle_from, context_required, launch_kind,
+        origin_of, parse_global_pin, requested_selector, safe_route, verify, verify_headers,
+        with_requested_company,
     };
 
     struct Stub {
@@ -1742,5 +1783,142 @@ mod tests {
         };
         let error = verify(&stub, "", &[], &bundle()).expect_err("revoked must deny");
         assert!(error.contains("revoked"), "{error}");
+    }
+
+    #[test]
+    fn unsafe_stale_entrypoints_fail_closed() {
+        for route in [
+            "//evil.example/finance",
+            "https://evil.example/finance",
+            "/../finance",
+            "/finance?next=/sales",
+            "/finance#top",
+            "/%2e%2e/finance",
+            "/%2Fevil.example",
+            "/finance\\evil",
+            "/fin ance",
+            "finance",
+            "",
+        ] {
+            assert!(!safe_route(route), "{route}");
+            let stale = manifest().replace(
+                "\"routes\":[\"/finance\"],\"entrypoint\":\"/finance\"",
+                &format!("\"routes\":[\"{route}\"],\"entrypoint\":\"{route}\""),
+            );
+            assert!(bundle_from(&stale, "QUJD", "finance").is_none(), "{route}");
+        }
+        let sibling = manifest().replace(
+            "\"routes\":[\"/finance\"]",
+            "\"routes\":[\"/finance\",\"//evil.example/finance\"]",
+        );
+        assert!(bundle_from(&sibling, "QUJD", "finance").is_none());
+        assert!(safe_route("/finance"));
+        assert!(safe_route("/finance/orders"));
+    }
+
+    #[test]
+    fn accepted_route_binds_entrypoint_to_selected_product() {
+        assert!(accepted_route("/finance", "finance"));
+        assert!(accepted_route("/finance/orders", "finance"));
+        assert!(!accepted_route("/sales", "finance"));
+        assert!(!accepted_route("/finance.evil", "finance"));
+        assert!(!accepted_route("/finances", "finance"));
+        assert!(!accepted_route("finance", "finance"));
+        assert!(!accepted_route("/FINANCE", "finance"));
+        let stale = manifest().replace(
+            "\"routes\":[\"/finance\"],\"entrypoint\":\"/finance\"",
+            "\"routes\":[\"/sales\"],\"entrypoint\":\"/sales\"",
+        );
+        let stale_bundle = bundle_from(&stale, "QUJD", "finance").expect("safe stale bundle");
+        assert!(!accepted_route(&stale_bundle.entrypoint, "finance"));
+        assert!(accepted_route(&bundle().entrypoint, "finance"));
+    }
+
+    fn booking_manifest() -> String {
+        manifest()
+            .replace(
+                "\"product_id\":\"erpx.finance\"",
+                "\"product_id\":\"erpx.booking\"",
+            )
+            .replace(
+                "\"routes\":[\"/finance\"],\"entrypoint\":\"/finance\"",
+                "\"routes\":[\"/booking\"],\"entrypoint\":\"/booking\"",
+            )
+    }
+
+    #[test]
+    fn booking_launch_catalog_registration_opens() {
+        let slug = crate::select::Product::Booking.slug();
+        assert_eq!(crate::select::Product::Booking.prefix(), "BOOKING");
+        let signed = booking_manifest();
+        assert!(signed.contains("\"signature\":\"sig\""));
+        let bundle = bundle_from(&signed, "QUJD", slug).expect("valid booking bundle");
+        assert_eq!(bundle.product, "erpx.booking");
+        assert_eq!(bundle.entrypoint, "/booking");
+        assert!(accepted_route(&bundle.entrypoint, slug));
+        let stub = Stub {
+            status: 200,
+            body: r#"{"verdict":"valid","product_id":"erpx.booking","publisher":"ERPX","version":"1.4.0"}"#.to_owned(),
+            seen: RefCell::new(Vec::new()),
+        };
+        assert!(verify(&stub, "", &[], &bundle).is_ok());
+        let (marker, manifest_param, package) =
+            crate::select::catalog_from_search("?product=booking");
+        assert_eq!(
+            launch_kind(
+                manifest_param.is_some(),
+                package.is_some(),
+                marker.as_deref(),
+                false,
+            ),
+            Ok(Kind::Builtin)
+        );
+    }
+
+    #[test]
+    fn booking_signed_manifest_product_id_mismatch_never_opens() {
+        assert!(bundle_from(manifest(), "QUJD", "booking").is_none());
+        assert!(bundle_from(&booking_manifest(), "QUJD", "finance").is_none());
+        let upper_digest = booking_manifest().replace(
+            "\"digest\":\"0000000000000000000000000000000000000000000000000000000000000000\"",
+            &format!("\"digest\":\"{}\"", "A".repeat(64)),
+        );
+        assert!(bundle_from(&upper_digest, "QUJD", "booking").is_none());
+        let bundle = bundle_from(&booking_manifest(), "QUJD", "booking").expect("valid bundle");
+        let stub = Stub {
+            status: 200,
+            body: r#"{"verdict":"valid","product_id":"erpx.finance","publisher":"ERPX","version":"1.4.0"}"#.to_owned(),
+            seen: RefCell::new(Vec::new()),
+        };
+        assert!(verify(&stub, "", &[], &bundle).is_err());
+    }
+
+    #[test]
+    fn booking_builtin_alias_product_ids_rejected() {
+        for alias in [
+            "erpx.booking.evil",
+            "booking.evil",
+            "erpx.mybooking",
+            "erpx.booking2",
+            "erpx..booking",
+            "erpx.booking.",
+            "erpx.booking-",
+            "ERPX.booking",
+        ] {
+            let aliased = booking_manifest().replace("erpx.booking", alias);
+            assert!(bundle_from(&aliased, "QUJD", "booking").is_none(), "{alias}");
+        }
+        let kind = |search: &str| {
+            let (marker, manifest_param, package) = crate::select::catalog_from_search(search);
+            launch_kind(
+                manifest_param.is_some(),
+                package.is_some(),
+                marker.as_deref(),
+                false,
+            )
+        };
+        assert_eq!(kind("?product=booking"), Ok(Kind::Builtin));
+        assert!(kind("?product=booking&catalog_external=0").is_err());
+        assert!(kind("?product=booking&catalog_external=").is_err());
     }
 }

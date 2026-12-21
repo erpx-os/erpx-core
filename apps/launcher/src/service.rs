@@ -4,9 +4,14 @@ use dioxus::prelude::*;
 use erpx_service_product_ui::{
     AgreementScreen, CollaborationList, CustomerPreparationScreen, ExceptionList, ExceptionRecord,
     ExecutiveEvidenceScreen, ExecutiveScreen, HttpServicePort, InboxList, InitialCountRecordScreen,
-    InitialCountScreen, JobList, JobRecord, OrderCreateScreen, PartsPrerequisitesScreen,
+    InitialCountScreen, JobList, JobRecordSection, OrderCreateScreen, PartsPrerequisitesScreen,
     PartsSetupScreen, RequestScreen, ServiceHome, ServicePort, SupportRecord,
+    job_record_section_or_default, job_record_section_supported,
 };
+
+use erpx_service_product_ui::screens::ServiceSettingsScreen;
+
+use crate::select::{Gate, gate, record_section_from_raw, record_section_query_ok};
 
 #[derive(Clone)]
 struct Port(Arc<dyn ServicePort>);
@@ -37,10 +42,11 @@ enum Screen {
     InitialCounts,
     InitialCount,
     Inbox,
+    Settings,
 }
 
 impl Screen {
-    fn all() -> [Screen; 18] {
+    fn all() -> [Screen; 19] {
         [
             Screen::Home,
             Screen::Jobs,
@@ -60,6 +66,7 @@ impl Screen {
             Screen::InitialCounts,
             Screen::InitialCount,
             Screen::Inbox,
+            Screen::Settings,
         ]
     }
 
@@ -83,6 +90,7 @@ impl Screen {
             Screen::InitialCounts => "svc-initial-counts",
             Screen::InitialCount => "svc-initial-count",
             Screen::Inbox => "svc-inbox",
+            Screen::Settings => "svc-settings",
         }
     }
 
@@ -106,6 +114,7 @@ impl Screen {
             Screen::InitialCounts => "Initial stock counts",
             Screen::InitialCount => "Initial stock count",
             Screen::Inbox => "Inbox",
+            Screen::Settings => "Settings",
         }
     }
 }
@@ -128,9 +137,62 @@ fn clean_id(text: &str) -> Option<String> {
     id_ok(text).then(|| text.to_owned())
 }
 
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_id(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = bytes.get(index + 1).copied().and_then(hex_value)?;
+            let low = bytes.get(index + 2).copied().and_then(hex_value)?;
+            out.push(high * 16 + low);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn link_id(raw: &str) -> Option<String> {
+    let decoded = decode_id(raw)?;
+    (decoded.trim() == decoded && id_ok(&decoded)).then_some(decoded)
+}
+
+fn section_ok(section: &str) -> bool {
+    job_record_section_supported(section)
+}
+
+fn section_query_ok(raw: &str) -> bool {
+    record_section_query_ok(raw, &["overview"])
+}
+
+fn job_section_for(path_section: Option<&str>, raw: &str) -> Option<&'static str> {
+    if !section_query_ok(raw) {
+        return None;
+    }
+    let query = record_section_from_raw(raw, &["overview"]).ok()?;
+    if let (Some(path), Some(query)) = (path_section, query.as_deref()) {
+        if path != query {
+            return None;
+        }
+    }
+    job_record_section_or_default(path_section.or(query.as_deref()))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Link {
-    Job(String),
+    Job(String, &'static str),
     Exception(String),
     Support(String),
     InitialCount(String),
@@ -139,6 +201,7 @@ enum Link {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Entry {
     Nav,
+    List(Screen),
     Link(Link),
     Unavailable,
 }
@@ -148,6 +211,137 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         return Entry::Nav;
     };
     let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if let Some(rest) = path.strip_prefix("/field-service/") {
+        let mut parts = rest.split('/');
+        let raw_id = parts.next().unwrap_or_default();
+        let section = parts.next();
+        if raw_id == "settings" {
+            return match (section, parts.next()) {
+                (None, None) if section_query_ok(&raw) => Entry::List(Screen::Settings),
+                (Some("parts"), None) if section_query_ok(&raw) => {
+                    Entry::List(Screen::PartsSetup)
+                }
+                _ => Entry::Unavailable,
+            };
+        }
+        if parts.next().is_some()
+            || section.is_some_and(|section| !section_ok(section))
+            || !section_query_ok(&raw)
+        {
+            return Entry::Unavailable;
+        }
+        return match (link_id(raw_id), job_section_for(section, &raw)) {
+            (Some(id), Some(section)) => Entry::Link(Link::Job(id, section)),
+            _ => Entry::Unavailable,
+        };
+    }
+    if path.starts_with("/holdings/") {
+        let parts: Vec<&str> = path.split('/').collect();
+        if parts.len() == 7
+            && parts[1] == "holdings"
+            && parts[3] == "@record"
+            && parts[4] == "services"
+            && parts[5] == "field-service"
+            && parts[6] == "settings"
+        {
+            return if parts[2] == slug && section_query_ok(&raw) {
+                Entry::List(Screen::Settings)
+            } else {
+                Entry::Unavailable
+            };
+        }
+        if parts.len() == 8
+            && parts[1] == "holdings"
+            && parts[3] == "@record"
+            && parts[4] == "services"
+            && parts[5] == "field-service"
+            && parts[6] == "settings"
+            && parts[7] == "parts"
+        {
+            return if parts[2] == slug && section_query_ok(&raw) {
+                Entry::List(Screen::PartsSetup)
+            } else {
+                Entry::Unavailable
+            };
+        }
+        if parts.len() > 7
+            && parts[3] == "@record"
+            && parts[4] == "services"
+            && parts[5] == "field-service"
+            && parts[6] == "settings"
+        {
+            return Entry::Unavailable;
+        }
+        if parts.len() >= 7
+            && parts[3] == "@record"
+            && parts[4] == "services"
+            && parts[5] == "field-service"
+        {
+            if parts[2] != slug || parts.len() > 8 {
+                return Entry::Unavailable;
+            }
+            let section = if parts.len() == 8 {
+                Some(parts[7])
+            } else {
+                None
+            };
+            if section.is_some_and(|section| !section_ok(section)) || !section_query_ok(&raw) {
+                return Entry::Unavailable;
+            }
+            return match (link_id(parts[6]), job_section_for(section, &raw)) {
+                (Some(id), Some(section)) => Entry::Link(Link::Job(id, section)),
+                _ => Entry::Unavailable,
+            };
+        }
+        if parts.len() < 4 || parts[1] != "holdings" || parts[3] != "services" {
+            return Entry::Nav;
+        }
+        if parts[2] != slug {
+            return Entry::Unavailable;
+        }
+        if parts.len() == 4 {
+            return Entry::Nav;
+        }
+        if parts[4] != "field-service" {
+            return Entry::Nav;
+        }
+        if parts.len() == 5 {
+            return if section_query_ok(&raw) {
+                Entry::List(Screen::Jobs)
+            } else {
+                Entry::Unavailable
+            };
+        }
+        if parts[5] == "settings" {
+            if parts.len() == 7 && parts[6] == "parts" {
+                return if section_query_ok(&raw) {
+                    Entry::List(Screen::PartsSetup)
+                } else {
+                    Entry::Unavailable
+                };
+            }
+            return if parts.len() == 6 && section_query_ok(&raw) {
+                Entry::List(Screen::Settings)
+            } else {
+                Entry::Unavailable
+            };
+        }
+        if parts.len() > 7 {
+            return Entry::Unavailable;
+        }
+        let section = if parts.len() == 7 {
+            Some(parts[6])
+        } else {
+            None
+        };
+        if section.is_some_and(|section| !section_ok(section)) || !section_query_ok(&raw) {
+            return Entry::Unavailable;
+        }
+        return match (link_id(parts[5]), job_section_for(section, &raw)) {
+            (Some(id), Some(section)) => Entry::Link(Link::Job(id, section)),
+            _ => Entry::Unavailable,
+        };
+    }
     if !path.starts_with("/service/") {
         return Entry::Nav;
     }
@@ -155,19 +349,115 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     if parts.len() == 3 && parts[1] == "service" && parts[2] == slug {
         return Entry::Nav;
     }
-    if parts.len() != 5 || parts[0] != "" || parts[1] != "service" || parts[2] != slug {
+    if parts.len() == 4
+        && parts[0].is_empty()
+        && parts[1] == "service"
+        && parts[2] == slug
+        && parts[3] == "field-service"
+    {
+        return if section_query_ok(&raw) {
+            Entry::List(Screen::Jobs)
+        } else {
+            Entry::Unavailable
+        };
+    }
+    if parts.len() == 6
+        && parts[0].is_empty()
+        && parts[1] == "service"
+        && parts[2] == slug
+        && parts[3] == "field-service"
+        && parts[4] == "settings"
+        && parts[5] == "parts"
+    {
+        return if section_query_ok(&raw) {
+            Entry::List(Screen::PartsSetup)
+        } else {
+            Entry::Unavailable
+        };
+    }
+    if (parts.len() == 5 || parts.len() == 6)
+        && parts[0].is_empty()
+        && parts[1] == "service"
+        && parts[2] == slug
+        && parts[3] == "field-service"
+        && parts[4] == "settings"
+    {
+        return if parts.len() == 5 && section_query_ok(&raw) {
+            Entry::List(Screen::Settings)
+        } else {
+            Entry::Unavailable
+        };
+    }
+    if (parts.len() != 5 && parts.len() != 6)
+        || parts[0] != ""
+        || parts[1] != "service"
+        || parts[2] != slug
+    {
         return Entry::Unavailable;
     }
-    let id = parts[4];
-    if id.trim() != id || !id_ok(id) {
+    let Some(id) = link_id(parts[4]) else {
+        return Entry::Unavailable;
+    };
+    let job_kind = matches!(parts[3], "job" | "field-service");
+    if parts.len() == 6 && (!job_kind || !section_ok(parts[5])) {
+        return Entry::Unavailable;
+    }
+    if job_kind && !section_query_ok(&raw) {
+        return Entry::Unavailable;
+    }
+    let job_section = if job_kind {
+        let path_section = if parts.len() == 6 {
+            Some(parts[5])
+        } else {
+            None
+        };
+        job_section_for(path_section, &raw)
+    } else {
+        None
+    };
+    if job_kind && job_section.is_none() {
         return Entry::Unavailable;
     }
     match parts[3] {
-        "job" => Entry::Link(Link::Job(id.to_owned())),
-        "exception" => Entry::Link(Link::Exception(id.to_owned())),
-        "support" => Entry::Link(Link::Support(id.to_owned())),
-        "initial-count" => Entry::Link(Link::InitialCount(id.to_owned())),
+        "job" | "field-service" => match job_section {
+            Some(section) => Entry::Link(Link::Job(id, section)),
+            None => Entry::Unavailable,
+        },
+        "exception" => Entry::Link(Link::Exception(id)),
+        "support" => Entry::Link(Link::Support(id)),
+        "initial-count" => Entry::Link(Link::InitialCount(id)),
         _ => Entry::Unavailable,
+    }
+}
+
+fn screen_for(entry: &Entry) -> Screen {
+    match entry {
+        Entry::Link(Link::Job(..)) => Screen::Job,
+        Entry::Link(Link::Exception(_)) => Screen::Exception,
+        Entry::Link(Link::Support(_)) => Screen::Support,
+        Entry::Link(Link::InitialCount(_)) => Screen::InitialCount,
+        Entry::List(list) => *list,
+        Entry::Nav | Entry::Unavailable => Screen::Home,
+    }
+}
+
+fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
+    if prev == next {
+        return None;
+    }
+    match next {
+        Entry::Nav => Some((Screen::Home, None)),
+        Entry::List(list) => Some((*list, None)),
+        Entry::Unavailable => None,
+        Entry::Link(link) => Some((
+            match link {
+                Link::Job(..) => Screen::Job,
+                Link::Exception(_) => Screen::Exception,
+                Link::Support(_) => Screen::Support,
+                Link::InitialCount(_) => Screen::InitialCount,
+            },
+            Some(link.clone()),
+        )),
     }
 }
 
@@ -192,47 +482,78 @@ fn raw_route(slug: &str) -> Option<String> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Gate {
-    Open(erpx_client::Context),
-    SignInRequired,
+fn detail_stamp(context: &erpx_client::Context, user: Option<&str>) -> String {
+    format!(
+        "{}-{}-{}-{}-{}-{}-{}",
+        context.company(),
+        context.assignment(),
+        context.revision(),
+        context.assignment_version(),
+        context.branch().unwrap_or_default(),
+        context.department().unwrap_or_default(),
+        user.unwrap_or_default()
+    )
 }
 
-fn gate(context: Option<erpx_client::Context>) -> Gate {
-    match context {
-        Some(context) => Gate::Open(context),
-        None => Gate::SignInRequired,
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn company_selector() -> Option<String> {
-    crate::select::stored_company_selector()
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn company_selector() -> Option<String> {
-    None
-}
-
-fn live_context(
+fn port_key(
     base: &str,
     slug: &str,
     headers: &[(String, String)],
-    fallback: Option<erpx_client::Context>,
-) -> (Option<erpx_client::Context>, Option<String>) {
-    let mut inbox = erpx_client::HttpInbox::new(
-        base.to_owned(),
-        slug.to_owned(),
-        headers.to_vec(),
-        erpx_ui::live_transport(),
-    )
-    .with_requested_company(company_selector());
-    let _ = inbox.bootstrap();
-    let user_id = inbox
-        .work_context()
-        .and_then(|work| work.user_id().map(str::to_owned));
-    (inbox.context().cloned().or(fallback), user_id)
+    context: &erpx_client::Context,
+    user: Option<&str>,
+) -> String {
+    fn push(out: &mut String, value: &str) {
+        out.push_str(&value.len().to_string());
+        out.push(':');
+        out.push_str(value);
+        out.push(';');
+    }
+    fn push_opt(out: &mut String, value: Option<&str>) {
+        match value {
+            Some(value) => push(out, value),
+            None => out.push_str("-;"),
+        }
+    }
+    fn push_digest(out: &mut String, value: &str) {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in value.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        out.push_str(&format!("{hash:016x};"));
+    }
+    let mut out = format!("{}\u{1f}", detail_stamp(context, user));
+    push(&mut out, base);
+    push(&mut out, slug);
+    out.push_str(&headers.len().to_string());
+    out.push(':');
+    let mut stamped: Vec<String> = headers
+        .iter()
+        .map(|(name, value)| {
+            let mut line = String::new();
+            push(&mut line, name);
+            push_digest(&mut line, value);
+            line
+        })
+        .collect();
+    stamped.sort();
+    for line in &stamped {
+        push(&mut out, line);
+    }
+    out.push(';');
+    push(&mut out, context.company());
+    push(&mut out, context.assignment());
+    push(&mut out, &context.revision().to_string());
+    push(&mut out, &context.assignment_version().to_string());
+    push_opt(&mut out, context.branch());
+    push_opt(&mut out, context.department());
+    push_opt(&mut out, context.module());
+    push_opt(&mut out, context.destination());
+    match context.proof() {
+        Some(proof) => push_digest(&mut out, proof),
+        None => out.push_str("-;"),
+    }
+    out
 }
 
 fn synthesized_route(slug: &str) -> Option<String> {
@@ -270,8 +591,17 @@ fn JobsView(port: Port, slug: String) -> Element {
 }
 
 #[component]
-fn JobView(port: Port, slug: String, id: String) -> Element {
-    JobRecord(port.0, slug, id)
+fn JobView(port: Port, slug: String, id: String, section: &'static str) -> Element {
+    let Some(section) = job_record_section_or_default(Some(section)) else {
+        return rsx! {
+            div { class: "svc-root",
+                section { class: "svc-card", aria_label: "Job record",
+                    p { class: "svc-muted", "Job not found" }
+                }
+            }
+        };
+    };
+    JobRecordSection(port.0, slug, id, section.to_owned())
 }
 
 #[component]
@@ -350,11 +680,19 @@ fn InboxView(port: Port, slug: String) -> Element {
 }
 
 #[component]
+fn SettingsView(port: Port, slug: String) -> Element {
+    ServiceSettingsScreen(port.0, slug)
+}
+
+#[component]
 pub fn ServiceStandalone() -> Element {
+    let route_tick = crate::select::use_route_tick();
     let stand = crate::select::stand("SERVICE");
     let fallback = crate::select::context("SERVICE");
-    let held = use_signal(|| live_context(&stand.base, &stand.slug, &stand.headers, fallback));
-    let (held_context, held_user) = held.read().clone();
+    let (held_context, held_user, denied) = crate::select::use_bound_context(&stand);
+    let held_context = crate::select::resolve_context(held_context, fallback, denied)
+        .ok()
+        .flatten();
     let Gate::Open(context) = gate(held_context) else {
         return rsx! {
             div { class: "svc-root",
@@ -365,29 +703,38 @@ pub fn ServiceStandalone() -> Element {
             }
         };
     };
-    let mut http = HttpServicePort::new(
-        stand.base,
-        stand.slug.clone(),
-        stand.headers,
-        erpx_ui::live_transport(),
-    )
-    .with_context(context);
-    if let Some(user_id) = held_user {
-        http = http.with_context_user(user_id);
+    let stamp = detail_stamp(&context, held_user.as_deref());
+    let key = port_key(&stand.base, &stand.slug, &stand.headers, &context, held_user.as_deref());
+    let mut port_memo = use_signal({
+        let key = key.clone();
+        move || (key, None::<Arc<dyn ServicePort>>)
+    });
+    let current = port_memo.read().clone();
+    if current.0 != key || current.1.is_none() {
+        let mut http = HttpServicePort::new(
+            stand.base.clone(),
+            stand.slug.clone(),
+            stand.headers.clone(),
+            erpx_ui::live_transport(),
+        )
+        .with_context(context);
+        if let Some(user_id) = held_user.clone() {
+            http = http.with_context_user(user_id);
+        }
+        let built: Arc<dyn ServicePort> = Arc::new(http);
+        port_memo.set((key.clone(), Some(built)));
     }
-    let port: Arc<dyn ServicePort> = Arc::new(http);
+    let port = port_memo.read().clone().1.expect("memoized service port");
     let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
-    let linked_screen = match &entry {
-        Entry::Link(Link::Job(_)) => Screen::Job,
-        Entry::Link(Link::Exception(_)) => Screen::Exception,
-        Entry::Link(Link::Support(_)) => Screen::Support,
-        Entry::Link(Link::InitialCount(_)) => Screen::InitialCount,
-        Entry::Nav | Entry::Unavailable => Screen::Home,
-    };
+    let linked_screen = screen_for(&entry);
     let linked_job = match &entry {
-        Entry::Link(Link::Job(id)) => Some(id.clone()),
+        Entry::Link(Link::Job(id, _)) => Some(id.clone()),
         _ => None,
+    };
+    let linked_job_section = match &entry {
+        Entry::Link(Link::Job(_, section)) => *section,
+        _ => job_record_section_or_default(None).expect("overview job section default"),
     };
     let linked_exc = match &entry {
         Entry::Link(Link::Exception(id)) => Some(id.clone()),
@@ -404,15 +751,49 @@ pub fn ServiceStandalone() -> Element {
     let mut screen = use_signal(|| linked_screen);
     let mut job_text = use_signal(|| linked_job.clone().unwrap_or_default());
     let mut job_id = use_signal(|| linked_job.clone());
+    let mut job_section = use_signal(|| linked_job_section);
     let mut exc_text = use_signal(|| linked_exc.clone().unwrap_or_default());
     let mut exc_id = use_signal(|| linked_exc.clone());
     let mut sup_text = use_signal(|| linked_sup.clone().unwrap_or_default());
     let mut sup_id = use_signal(|| linked_sup.clone());
     let mut init_text = use_signal(|| linked_init.clone().unwrap_or_default());
     let mut init_id = use_signal(|| linked_init.clone());
+    let mut seen_entry = use_signal(|| entry.clone());
+    let _seen_route = route_tick;
+    let effect_entry = entry.clone();
+    use_effect(move || {
+        let prev = seen_entry.read().clone();
+        if prev != effect_entry {
+            seen_entry.set(effect_entry.clone());
+            if let Some((target, link)) = follow(&prev, &effect_entry) {
+                screen.set(target);
+                match link {
+                    Some(Link::Job(id, section)) => {
+                        job_text.set(id.clone());
+                        job_id.set(Some(id));
+                        job_section.set(section);
+                    }
+                    Some(Link::Exception(id)) => {
+                        exc_text.set(id.clone());
+                        exc_id.set(Some(id));
+                    }
+                    Some(Link::Support(id)) => {
+                        sup_text.set(id.clone());
+                        sup_id.set(Some(id));
+                    }
+                    Some(Link::InitialCount(id)) => {
+                        init_text.set(id.clone());
+                        init_id.set(Some(id));
+                    }
+                    None => {}
+                }
+            }
+        }
+    });
     let active = *screen.read();
     let job_value = job_text.read().clone();
     let open_job = job_id.read().clone();
+    let open_job_section = *job_section.read();
     let exc_value = exc_text.read().clone();
     let open_exc = exc_id.read().clone();
     let sup_value = sup_text.read().clone();
@@ -432,12 +813,12 @@ pub fn ServiceStandalone() -> Element {
     }
     let body = match active {
         Screen::Home => rsx! {
-            div { key: "{Screen::Home.key()}",
+            div { key: "{Screen::Home.key()}-{stamp}",
                 HomeView { port: view.clone(), slug: slug.clone() }
             }
         },
         Screen::Jobs => rsx! {
-            div { key: "{Screen::Jobs.key()}",
+            div { key: "{Screen::Jobs.key()}-{stamp}",
                 JobsView { port: view.clone(), slug: slug.clone() }
             }
         },
@@ -458,6 +839,10 @@ pub fn ServiceStandalone() -> Element {
                                     if event.key() == Key::Named(NamedKey::Enter) {
                                         if let Some(query) = clean_id(&job_text.read()) {
                                             job_id.set(Some(query));
+                                            job_section.set(
+                                                job_record_section_or_default(None)
+                                                    .expect("overview job section default"),
+                                            );
                                         }
                                     }
                                 },
@@ -470,6 +855,10 @@ pub fn ServiceStandalone() -> Element {
                             onclick: move |_| {
                                 if let Some(query) = clean_id(&job_text.read()) {
                                     job_id.set(Some(query));
+                                    job_section.set(
+                                        job_record_section_or_default(None)
+                                            .expect("overview job section default"),
+                                    );
                                 }
                             },
                             "Open job"
@@ -478,13 +867,13 @@ pub fn ServiceStandalone() -> Element {
                 }
             }
             if let Some(id) = &open_job {
-                div { key: "svc-job-{id}",
-                    JobView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                div { key: "svc-job-{id}-{stamp}",
+                    JobView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_job_section }
                 }
             }
         },
         Screen::Exceptions => rsx! {
-            div { key: "{Screen::Exceptions.key()}",
+            div { key: "{Screen::Exceptions.key()}-{stamp}",
                 ExceptionsView { port: view.clone(), slug: slug.clone() }
             }
         },
@@ -525,7 +914,7 @@ pub fn ServiceStandalone() -> Element {
                 }
             }
             if let Some(id) = &open_exc {
-                div { key: "svc-exception-{id}",
+                div { key: "svc-exception-{id}-{stamp}",
                     ExceptionView { port: view.clone(), slug: slug.clone(), id: id.clone() }
                 }
             }
@@ -567,58 +956,58 @@ pub fn ServiceStandalone() -> Element {
                 }
             }
             if let Some(id) = &open_sup {
-                div { key: "svc-support-{id}",
+                div { key: "svc-support-{id}-{stamp}",
                     SupportView { port: view.clone(), slug: slug.clone(), id: id.clone() }
                 }
             }
         },
         Screen::Collaboration => rsx! {
-            div { key: "{Screen::Collaboration.key()}",
+            div { key: "{Screen::Collaboration.key()}-{stamp}",
                 CollaborationView { port: view.clone(), slug: slug.clone() }
             }
         },
         Screen::Evidence => rsx! {
-            div { key: "{Screen::Evidence.key()}",
+            div { key: "{Screen::Evidence.key()}-{stamp}",
                 EvidenceView { port: view.clone(), slug: slug.clone() }
             }
         },
         Screen::Reports => rsx! {
-            div { key: "{Screen::Reports.key()}",
+            div { key: "{Screen::Reports.key()}-{stamp}",
                 ReportsView { port: view.clone(), slug: slug.clone() }
             }
         },
         Screen::PartsPrerequisites => rsx! {
-            div { key: "{Screen::PartsPrerequisites.key()}",
+            div { key: "{Screen::PartsPrerequisites.key()}-{stamp}",
                 PartsPrerequisitesView { port: view.clone(), slug: slug.clone() }
             }
         },
         Screen::Customers => rsx! {
-            div { key: "{Screen::Customers.key()}",
+            div { key: "{Screen::Customers.key()}-{stamp}",
                 CustomersView { port: view.clone(), slug: slug.clone() }
             }
         },
         Screen::Request => rsx! {
-            div { key: "{Screen::Request.key()}",
+            div { key: "{Screen::Request.key()}-{stamp}",
                 RequestView { port: view.clone(), slug: slug.clone() }
             }
         },
         Screen::Order => rsx! {
-            div { key: "{Screen::Order.key()}",
+            div { key: "{Screen::Order.key()}-{stamp}",
                 OrderView { port: view.clone(), slug: slug.clone() }
             }
         },
         Screen::Agreements => rsx! {
-            div { key: "{Screen::Agreements.key()}",
+            div { key: "{Screen::Agreements.key()}-{stamp}",
                 AgreementsView { port: view.clone(), slug: slug.clone() }
             }
         },
         Screen::PartsSetup => rsx! {
-            div { key: "{Screen::PartsSetup.key()}",
+            div { key: "{Screen::PartsSetup.key()}-{stamp}",
                 PartsSetupView { port: view.clone(), slug: slug.clone() }
             }
         },
         Screen::InitialCounts => rsx! {
-            div { key: "{Screen::InitialCounts.key()}",
+            div { key: "{Screen::InitialCounts.key()}-{stamp}",
                 InitialCountsView { port: view.clone(), slug: slug.clone() }
             }
         },
@@ -659,14 +1048,19 @@ pub fn ServiceStandalone() -> Element {
                 }
             }
             if let Some(id) = &open_init {
-                div { key: "svc-initial-count-{id}",
+                div { key: "svc-initial-count-{id}-{stamp}",
                     InitialCountView { port: view.clone(), slug: slug.clone(), id: id.clone() }
                 }
             }
         },
         Screen::Inbox => rsx! {
-            div { key: "{Screen::Inbox.key()}",
+            div { key: "{Screen::Inbox.key()}-{stamp}",
                 InboxView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Settings => rsx! {
+            div { key: "{Screen::Settings.key()}-{stamp}",
+                SettingsView { port: view.clone(), slug: slug.clone() }
             }
         },
     };
@@ -689,12 +1083,15 @@ pub fn ServiceStandalone() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Gate, Link, Screen, clean_id, entry_for, gate, id_ok};
+    use super::{
+        Entry, Gate, Link, Screen, clean_id, detail_stamp, entry_for, follow, gate, id_ok,
+        job_section_for, port_key, screen_for, section_ok,
+    };
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 18);
+        assert_eq!(all.len(), 19);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -730,7 +1127,7 @@ mod tests {
         assert_eq!(entry_for("acme", None), Entry::Nav);
         assert_eq!(
             entry_for("acme", Some("/service/acme/job/job-1".to_owned())),
-            Entry::Link(Link::Job("job-1".to_owned()))
+            Entry::Link(Link::Job("job-1".to_owned(), "overview"))
         );
         assert_eq!(
             entry_for("acme", Some("/service/acme/exception/exc-1".to_owned())),
@@ -752,7 +1149,7 @@ mod tests {
                 "acme",
                 Some("/service/acme/job/job-1?tab=visits".to_owned())
             ),
-            Entry::Link(Link::Job("job-1".to_owned()))
+            Entry::Link(Link::Job("job-1".to_owned(), "overview"))
         );
         assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
         assert_eq!(
@@ -817,6 +1214,323 @@ mod tests {
     }
 
     #[test]
+    fn second_window_route_opens_its_record_screen_in_the_matching_workspace() {
+        for (route, screen) in [
+            ("/service/acme/job/job-1", Screen::Job),
+            ("/service/acme/exception/exc-1", Screen::Exception),
+            ("/service/acme/support/ticket-1", Screen::Support),
+            (
+                "/service/acme/initial-count/count-1",
+                Screen::InitialCount,
+            ),
+        ] {
+            assert_eq!(
+                screen_for(&entry_for("acme", Some(route.to_owned()))),
+                screen
+            );
+        }
+        assert_eq!(screen_for(&entry_for("acme", None)), Screen::Home);
+        let foreign = entry_for("acme", Some("/service/other/exception/exc-1".to_owned()));
+        assert_eq!(foreign, Entry::Unavailable);
+        assert_eq!(screen_for(&foreign), Screen::Home);
+    }
+
+    #[test]
+    fn same_window_navigation_follows_the_new_entry_and_keeps_manual_picks() {
+        let first = entry_for("acme", Some("/service/acme/job/job-1".to_owned()));
+        let second = entry_for("acme", Some("/service/acme/exception/exc-1".to_owned()));
+        assert_eq!(
+            follow(&first, &second),
+            Some((Screen::Exception, Some(Link::Exception("exc-1".to_owned()))))
+        );
+        let next_job = entry_for("acme", Some("/service/acme/job/job-2".to_owned()));
+        assert_eq!(
+            follow(&first, &next_job),
+            Some((Screen::Job, Some(Link::Job("job-2".to_owned(), "overview"))))
+        );
+        let next_support = entry_for("acme", Some("/service/acme/support/ticket-1".to_owned()));
+        assert_eq!(
+            follow(&first, &next_support),
+            Some((Screen::Support, Some(Link::Support("ticket-1".to_owned()))))
+        );
+        let next_count =
+            entry_for("acme", Some("/service/acme/initial-count/count-1".to_owned()));
+        assert_eq!(
+            follow(&first, &next_count),
+            Some((
+                Screen::InitialCount,
+                Some(Link::InitialCount("count-1".to_owned()))
+            ))
+        );
+        let root = entry_for("acme", Some("/service/acme".to_owned()));
+        assert_eq!(follow(&second, &root), Some((Screen::Home, None)));
+        assert_eq!(follow(&first, &first), None);
+        assert_eq!(follow(&Entry::Nav, &Entry::Nav), None);
+        let foreign = entry_for("acme", Some("/service/other/job/job-1".to_owned()));
+        assert_eq!(foreign, Entry::Unavailable);
+        assert_eq!(follow(&first, &foreign), None);
+        assert_eq!(
+            follow(&foreign, &first),
+            Some((Screen::Job, Some(Link::Job("job-1".to_owned(), "overview"))))
+        );
+    }
+
+    #[test]
+    fn field_service_card_link_opens_its_job_record_and_fails_closed() {
+        let bare = entry_for("acme", Some("/field-service/job-1".to_owned()));
+        assert_eq!(bare, Entry::Link(Link::Job("job-1".to_owned(), "overview")));
+        assert_eq!(screen_for(&bare), Screen::Job);
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/service/acme/field-service/job-1".to_owned())
+            ),
+            bare
+        );
+        assert_eq!(
+            entry_for("acme", Some("/field-service/job-1?tab=visits".to_owned())),
+            bare
+        );
+        assert_eq!(follow(&Entry::Nav, &bare), Some((Screen::Job, Some(Link::Job("job-1".to_owned(), "overview")))));
+        assert_eq!(
+            follow(&bare, &entry_for("acme", Some("/service/acme".to_owned()))),
+            Some((Screen::Home, None))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/service/other/field-service/job-1".to_owned())),
+            Entry::Unavailable
+        );
+        for malformed in [
+            "/field-service/",
+            "/field-service/job/1",
+            "/field-service/has space",
+            "/field-service/.",
+            "/field-service/..",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(malformed.to_owned())),
+                Entry::Unavailable
+            );
+        }
+        assert_eq!(
+            entry_for("acme", Some(format!("/field-service/{}", "x".repeat(257)))),
+            Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn field_service_record_section_defaults_to_overview_and_rejects_invalid() {
+        let job = Entry::Link(Link::Job("job-1".to_owned(), "overview"));
+        assert!(section_ok("overview"));
+        assert!(!section_ok(""));
+        assert!(!section_ok("bogus"));
+        assert!(!section_ok(".."));
+        for route in [
+            "/field-service/job-1",
+            "/field-service/job-1/overview",
+            "/service/acme/field-service/job-1",
+            "/service/acme/field-service/job-1/overview",
+            "/service/acme/job/job-1/overview",
+            "/field-service/job-1/overview?tab=visits",
+            "/service/acme/field-service/job-1?recordSection=overview",
+        ] {
+            assert_eq!(entry_for("acme", Some(route.to_owned())), job, "{route}");
+        }
+        assert_eq!(
+            screen_for(&entry_for(
+                "acme",
+                Some("/field-service/job-1/overview".to_owned())
+            )),
+            Screen::Job
+        );
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &entry_for(
+                    "acme",
+                    Some("/service/acme/field-service/job-1/overview".to_owned())
+                )
+            ),
+            Some((Screen::Job, Some(Link::Job("job-1".to_owned(), "overview"))))
+        );
+        assert_eq!(
+            follow(
+                &job,
+                &entry_for("acme", Some("/field-service/job-2/overview".to_owned()))
+            ),
+            Some((Screen::Job, Some(Link::Job("job-2".to_owned(), "overview"))))
+        );
+        for route in [
+            "/field-service/job-1/bogus",
+            "/field-service/job-1/history",
+            "/field-service/job-1/Overview",
+            "/field-service/job-1/over%76iew",
+            "/field-service/job-1/",
+            "/field-service/job-1/overview/extra",
+            "/service/acme/field-service/job-1/bogus",
+            "/service/acme/job/job-1/bogus",
+            "/service/acme/exception/exc-1/overview",
+            "/service/acme/support/ticket-1/overview",
+            "/service/acme/initial-count/count-1/overview",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(route.to_owned())),
+                Entry::Unavailable,
+                "{route}"
+            );
+        }
+        for route in [
+            "/field-service/job-1/..",
+            "/field-service/job-1/.",
+            "/field-service/job-1/%2E%2E",
+            "/field-service/job-1/%2e%2e",
+            "/field-service/%2E%2E/overview",
+            "/service/acme/field-service/job-1/..",
+            "/service/acme/field-service/job-1/%2E%2E",
+            "/service/acme/field-service/../overview",
+            "/service/acme/field-service/job-1/overview/..",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(route.to_owned())),
+                Entry::Unavailable,
+                "{route}"
+            );
+        }
+        for route in [
+            "/service/other/field-service/job-1/overview",
+            "/service/other/job/job-1/overview",
+            "/service/other/field-service/job-1",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(route.to_owned())),
+                Entry::Unavailable,
+                "{route}"
+            );
+        }
+        for route in [
+            "/field-service/job-1?recordSection=bogus",
+            "/field-service/job-1/overview?recordSection=bogus",
+            "/field-service/job-1/overview?section=history",
+            "/service/acme/field-service/job-1?recordSection=bogus",
+            "/service/acme/job/job-1?section=bogus",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(route.to_owned())),
+                Entry::Unavailable,
+                "{route}"
+            );
+        }
+    }
+
+    #[test]
+    fn job_section_query_rejects_encoded_conflicts_and_repeated_keys() {
+        let job = Entry::Link(Link::Job("job-1".to_owned(), "overview"));
+        for route in [
+            "/service/acme/job/job-1?recordSection=overview",
+            "/service/acme/job/job-1?record%53ection=over%76iew",
+            "/service/acme/field-service/job-1?section=overview&tab=visits",
+            "/field-service/job-1?record%53ection=overview",
+            "/field-service/job-1/overview?recordSection=overview",
+        ] {
+            assert_eq!(entry_for("acme", Some(route.to_owned())), job, "{route}");
+        }
+        for route in [
+            "/service/acme/job/job-1?recordSection=overview&recordSection=overview",
+            "/service/acme/job/job-1?recordSection=overview&section=overview",
+            "/service/acme/job/job-1?section=overview&record%53ection=overview",
+            "/service/acme/job/job-1?record%53ection=bogus",
+            "/service/acme/job/job-1?recordSection=over%2",
+            "/service/acme/job/job-1?recordSection=%zz",
+            "/service/acme/job/job-1?recordSection=%ff",
+            "/field-service/job-1?recordSection=overview&section=history",
+            "/field-service/job-1?record%53ection=overview&recordSection=overview",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(route.to_owned())),
+                Entry::Unavailable,
+                "{route}"
+            );
+        }
+    }
+
+    #[test]
+    fn job_route_threads_overview_section_to_job_view_and_rejects_invalid() {
+        let job = Entry::Link(Link::Job("job-1".to_owned(), "overview"));
+        for route in [
+            "/field-service/job-1",
+            "/field-service/job-1/overview",
+            "/service/acme/job/job-1",
+            "/service/acme/job/job-1/overview",
+            "/service/acme/field-service/job-1/overview?recordSection=overview",
+            "/service/acme/job/job-1?section=overview",
+        ] {
+            assert_eq!(entry_for("acme", Some(route.to_owned())), job, "{route}");
+            assert_eq!(screen_for(&job), Screen::Job);
+        }
+        assert_eq!(
+            job_section_for(None, "/service/acme/job/job-1"),
+            Some("overview")
+        );
+        assert_eq!(
+            job_section_for(
+                Some("overview"),
+                "/service/acme/job/job-1?recordSection=overview"
+            ),
+            Some("overview")
+        );
+        assert_eq!(job_section_for(Some("bogus"), "/service/acme/job/job-1"), None);
+        assert_eq!(
+            job_section_for(None, "/service/acme/job/job-1?recordSection=bogus"),
+            None
+        );
+        assert_eq!(
+            job_section_for(
+                None,
+                "/service/acme/job/job-1?recordSection=overview&section=overview"
+            ),
+            None
+        );
+        for route in [
+            "/field-service/job-1/bogus",
+            "/service/acme/job/job-1/history",
+            "/service/acme/job/job-1?recordSection=bogus",
+            "/service/acme/job/job-1?recordSection=overview&recordSection=overview",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(route.to_owned())),
+                Entry::Unavailable,
+                "{route}"
+            );
+        }
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &entry_for(
+                    "acme",
+                    Some("/service/acme/job/job-1/overview".to_owned())
+                )
+            ),
+            Some((Screen::Job, Some(Link::Job("job-1".to_owned(), "overview"))))
+        );
+        let source = include_str!("service.rs");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let production = &source[..tests_at];
+        assert!(
+            production.contains("JobRecordSection(port.0, slug, id, section.to_owned())")
+        );
+        assert!(production.contains("job_record_section_or_default(Some(section))"));
+        assert!(production.contains("job_record_section_supported(section)"));
+        assert!(!production.contains("JobRecord(port.0, slug, id)"));
+        let start = source.find("pub fn ServiceStandalone").expect("mount");
+        let mount = &source[start..tests_at];
+        assert!(mount.contains("job_section.set(section)"));
+        assert!(mount.contains("section: open_job_section"));
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let view_at = mount.find("JobView").expect("job view");
+        assert!(gate_at < view_at);
+    }
+
+    #[test]
     fn gate_requires_a_live_context_and_open_carries_the_four_stamps() {
         assert_eq!(gate(None), Gate::SignInRequired);
         let context =
@@ -831,19 +1545,961 @@ mod tests {
     }
 
     #[test]
+    fn detail_stamp_changes_with_role_or_user_and_is_stable_otherwise() {
+        let base = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            4,
+            2,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context");
+        let stamp = detail_stamp(&base, Some("u-1"));
+        assert_eq!(stamp, detail_stamp(&base, Some("u-1")));
+        for changed in [
+            erpx_client::Context::new(
+                "co-other",
+                "as-7",
+                4,
+                2,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-9",
+                4,
+                2,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                5,
+                2,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                4,
+                3,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                4,
+                2,
+                Some("east".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                4,
+                2,
+                Some("main".to_owned()),
+                Some("sales".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, Some("ops".to_owned()))
+                .expect("context"),
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, Some("main".to_owned()), None)
+                .expect("context"),
+        ] {
+            assert_ne!(stamp, detail_stamp(&changed, Some("u-1")));
+        }
+        assert_ne!(stamp, detail_stamp(&base, Some("u-2")));
+        assert_ne!(stamp, detail_stamp(&base, None));
+    }
+
+    #[test]
+    fn revoked_bootstrap_or_role_change_closes_gate_before_detail() {
+        let prior = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            4,
+            2,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context");
+        let revoked =
+            crate::select::resolve_context(Some(prior.clone()), Some(prior.clone()), true)
+                .ok()
+                .flatten();
+        assert_eq!(gate(revoked), Gate::SignInRequired);
+        let revoked_fallback_only =
+            crate::select::resolve_context(None, Some(prior.clone()), true)
+                .ok()
+                .flatten();
+        assert_eq!(gate(revoked_fallback_only), Gate::SignInRequired);
+        for contested in [
+            erpx_client::Context::new(
+                "co-other",
+                "as-7",
+                4,
+                2,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-9",
+                4,
+                2,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                5,
+                2,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                4,
+                3,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                4,
+                2,
+                Some("east".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                4,
+                2,
+                Some("main".to_owned()),
+                Some("sales".to_owned()),
+            )
+            .expect("context"),
+        ] {
+            let mismatched =
+                crate::select::resolve_context(Some(prior.clone()), Some(contested), false)
+                    .ok()
+                    .flatten();
+            assert_eq!(gate(mismatched), Gate::SignInRequired);
+        }
+        let agreed =
+            crate::select::resolve_context(Some(prior.clone()), Some(prior.clone()), false)
+                .ok()
+                .flatten();
+        assert!(matches!(gate(agreed), Gate::Open(_)));
+    }
+
+    #[test]
+    fn contested_module_destination_or_proof_closes_gate_before_detail() {
+        let prior = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            4,
+            2,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context")
+        .with_module("service")
+        .with_destination("service")
+        .with_proof("proof-1");
+        for changed in [
+            prior.clone().with_module("other"),
+            prior.clone().with_destination("other"),
+            prior.clone().with_proof("proof-2"),
+        ] {
+            let contested =
+                crate::select::resolve_context(Some(prior.clone()), Some(changed), false)
+                    .ok()
+                    .flatten();
+            assert_eq!(gate(contested), Gate::SignInRequired);
+        }
+        let agreed =
+            crate::select::resolve_context(Some(prior.clone()), Some(prior), false)
+                .ok()
+                .flatten();
+        assert!(matches!(gate(agreed), Gate::Open(_)));
+    }
+
+    #[test]
+    fn service_port_arc_stable_across_lookup_rerenders() {
+        let base_context = |branch: Option<&str>, department: Option<&str>| {
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                4,
+                2,
+                branch.map(str::to_owned),
+                department.map(str::to_owned),
+            )
+            .expect("context")
+        };
+        let headers = vec![("host".to_owned(), "acme.example".to_owned())];
+        let context = base_context(Some("main"), Some("ops"));
+        let first = port_key(
+            "http://127.0.0.1:3100",
+            "acme",
+            &headers,
+            &context,
+            Some("u-1"),
+        );
+        assert_eq!(
+            first,
+            port_key(
+                "http://127.0.0.1:3100",
+                "acme",
+                &headers,
+                &context,
+                Some("u-1"),
+            )
+        );
+        assert!(first.starts_with(&detail_stamp(&context, Some("u-1"))));
+        assert_ne!(
+            first,
+            port_key(
+                "http://127.0.0.1:3101",
+                "acme",
+                &headers,
+                &context,
+                Some("u-1"),
+            )
+        );
+        assert_ne!(
+            first,
+            port_key("http://127.0.0.1:3100", "north", &headers, &context, Some("u-1"))
+        );
+        let other_headers = vec![("host".to_owned(), "north.example".to_owned())];
+        assert_ne!(
+            first,
+            port_key(
+                "http://127.0.0.1:3100",
+                "acme",
+                &other_headers,
+                &context,
+                Some("u-1"),
+            )
+        );
+        assert_ne!(
+            first,
+            port_key(
+                "http://127.0.0.1:3100",
+                "acme",
+                &headers,
+                &context,
+                Some("u-2"),
+            )
+        );
+        assert_ne!(
+            first,
+            port_key("http://127.0.0.1:3100", "acme", &headers, &context, None)
+        );
+        assert!(!first.contains("acme.example"));
+        let secret_headers = vec![
+            ("cookie".to_owned(), "session=secret-value".to_owned()),
+            ("host".to_owned(), "acme.example".to_owned()),
+        ];
+        let secret_key = port_key(
+            "http://127.0.0.1:3100",
+            "acme",
+            &secret_headers,
+            &context,
+            Some("u-1"),
+        );
+        assert!(!secret_key.contains("secret-value"));
+        assert!(!secret_key.contains("session=secret-value"));
+        let mut reordered = secret_headers.clone();
+        reordered.reverse();
+        assert_eq!(
+            secret_key,
+            port_key(
+                "http://127.0.0.1:3100",
+                "acme",
+                &reordered,
+                &context,
+                Some("u-1"),
+            )
+        );
+        let rotated_headers = vec![
+            ("cookie".to_owned(), "session=rotated-value".to_owned()),
+            ("host".to_owned(), "acme.example".to_owned()),
+        ];
+        assert_ne!(
+            secret_key,
+            port_key(
+                "http://127.0.0.1:3100",
+                "acme",
+                &rotated_headers,
+                &context,
+                Some("u-1"),
+            )
+        );
+        let proof_key = port_key(
+            "http://127.0.0.1:3100",
+            "acme",
+            &headers,
+            &context.clone().with_proof("proof-secret"),
+            Some("u-1"),
+        );
+        assert!(!proof_key.contains("proof-secret"));
+        assert_ne!(first, proof_key);
+        let collide_a = erpx_client::Context::new(
+            "co-acme-x",
+            "as-7",
+            4,
+            2,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context");
+        let collide_b = erpx_client::Context::new(
+            "co-acme",
+            "x-as-7",
+            4,
+            2,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context");
+        assert_eq!(
+            detail_stamp(&collide_a, Some("u-1")),
+            detail_stamp(&collide_b, Some("u-1"))
+        );
+        assert_ne!(
+            port_key(
+                "http://127.0.0.1:3100",
+                "acme",
+                &headers,
+                &collide_a,
+                Some("u-1"),
+            ),
+            port_key(
+                "http://127.0.0.1:3100",
+                "acme",
+                &headers,
+                &collide_b,
+                Some("u-1"),
+            )
+        );
+        for changed in [
+            erpx_client::Context::new(
+                "co-other",
+                "as-7",
+                4,
+                2,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-9",
+                4,
+                2,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                5,
+                2,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                4,
+                3,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            base_context(Some("east"), Some("ops")),
+            base_context(None, Some("ops")),
+            base_context(Some("main"), Some("sales")),
+            base_context(Some("main"), None),
+            context.clone().with_module("service"),
+            context.clone().with_destination("service"),
+            context.clone().with_proof("proof-1"),
+        ] {
+            assert_ne!(
+                first,
+                port_key(
+                    "http://127.0.0.1:3100",
+                    "acme",
+                    &headers,
+                    &changed,
+                    Some("u-1"),
+                )
+            );
+        }
+        let source = include_str!("service.rs");
+        let start = source.find("pub fn ServiceStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains(
+            "port_key(&stand.base, &stand.slug, &stand.headers, &context, held_user.as_deref())"
+        ));
+        assert_eq!(mount.matches("HttpServicePort::new").count(), 1);
+        assert_eq!(mount.matches("Arc::new(http)").count(), 1);
+        let key_at = mount.find("let key = port_key").expect("port key");
+        let memo_at = mount.find("port_memo").expect("memo");
+        let port_at = mount.find("HttpServicePort::new").expect("port");
+        let view = mount.find("HomeView").expect("view");
+        assert!(key_at < memo_at && memo_at < port_at && port_at < view);
+        assert!(mount.contains("current.0 != key || current.1.is_none()"));
+    }
+
+    #[test]
     fn standalone_mount_bootstraps_and_gates_before_any_service_fetch() {
         let source = include_str!("service.rs");
         let start = source.find("pub fn ServiceStandalone").expect("mount");
         let rest = &source[start..];
         let end = rest.find("#[cfg(test)]").expect("tests");
         let mount = &rest[..end];
-        let boot = mount.find("live_context").expect("bootstrap");
+        let boot = mount
+            .find("crate::select::use_bound_context(&stand)")
+            .expect("bootstrap");
         let gate_at = mount.find("Gate::Open").expect("gate");
         let port = mount.find("HttpServicePort::new").expect("port");
         let view = mount.find("HomeView").expect("view");
+        let resolved = mount.find("resolve_context").expect("resolved context");
+        assert!(mount.contains(
+            "let (held_context, held_user, denied) = crate::select::use_bound_context(&stand);"
+        ));
+        assert_eq!(
+            mount.matches("crate::select::use_bound_context(&stand)").count(),
+            1
+        );
+        assert!(
+            !mount.contains(".or(fallback)"),
+            "denied or contested context must not fall back insecurely"
+        );
+        assert!(mount.contains("resolve_context(held_context, fallback, denied)"));
+        let fallback_at = mount
+            .find("crate::select::context(\"SERVICE\")")
+            .expect("fallback");
+        assert!(fallback_at < boot && boot < resolved && resolved < gate_at);
         assert!(boot < gate_at && gate_at < port && port < view);
+        assert!(
+            !mount.contains("crate::select::live_context"),
+            "mount-only live snapshot must not return"
+        );
+        assert!(!source.contains(concat!("fn live_", "context(")));
+        assert!(!source.contains(concat!("fn company_", "selector()")));
+        assert!(mount.contains("detail_stamp(&context, held_user.as_deref())"));
+        assert!(mount.contains("svc-job-{id}-{stamp}"));
+        assert!(mount.contains("svc-exception-{id}-{stamp}"));
+        assert!(mount.contains("svc-support-{id}-{stamp}"));
+        assert!(mount.contains("svc-initial-count-{id}-{stamp}"));
+        assert!(mount.contains("key: \"{Screen::Home.key()}-{stamp}\""));
+        assert!(mount.contains("key: \"{Screen::Order.key()}-{stamp}\""));
+        assert!(mount.contains("key: \"{Screen::Inbox.key()}-{stamp}\""));
+        assert!(!mount.contains("key: \"{Screen::Home.key()}\","));
         assert!(mount.contains(".with_context(context)"));
         assert!(mount.contains(".with_context_user(user_id)"));
         assert!(mount.contains("Sign in required"));
+    }
+
+    #[test]
+    fn shared_route_tick_hook_replaces_local_popstate_watch_before_gate() {
+        let source = include_str!("service.rs");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let production = &source[..tests_at];
+        assert!(!production.contains("watch_popstate"));
+        assert!(!production.contains("add_event_listener_with_callback"));
+        let start = source.find("pub fn ServiceStandalone").expect("mount");
+        let mount = &source[start..tests_at];
+        let hook_at = mount
+            .find("crate::select::use_route_tick()")
+            .expect("shared route tick hook");
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let entry_at = mount
+            .find("entry_for(&stand.slug, raw_route(&stand.slug))")
+            .expect("entry");
+        assert!(hook_at < gate_at && gate_at < entry_at);
+        assert_eq!(mount.matches("crate::select::use_route_tick()").count(), 1);
+        assert!(mount.contains("let _seen_route = route_tick;"));
+        assert!(!mount.contains("route_tick.read()"));
+        let first = entry_for("acme", Some("/service/acme/job/job-1".to_owned()));
+        assert_eq!(follow(&first, &first), None);
+        let foreign = entry_for("acme", Some("/service/other/job/job-1".to_owned()));
+        assert_eq!(follow(&first, &foreign), None);
+        let moved = entry_for("acme", Some("/service/acme/job/job-2".to_owned()));
+        assert_eq!(
+            follow(&first, &moved),
+            Some((Screen::Job, Some(Link::Job("job-2".to_owned(), "overview"))))
+        );
+    }
+
+    #[test]
+    fn encoded_id_segment_decodes_once_and_round_trips_through_navigation() {
+        let job = entry_for(
+            "acme",
+            Some("/service/acme/job/job%3A2026.01_1".to_owned()),
+        );
+        assert_eq!(job, Entry::Link(Link::Job("job:2026.01_1".to_owned(), "overview")));
+        assert_eq!(screen_for(&job), Screen::Job);
+        assert_eq!(
+            follow(&Entry::Nav, &job),
+            Some((Screen::Job, Some(Link::Job("job:2026.01_1".to_owned(), "overview"))))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/service/acme/exception/%E0%B9%84%E0%B8%9F%E0%B8%A5%E0%B9%8C-1".to_owned())
+            ),
+            Entry::Link(Link::Exception("ไฟล์-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/service/acme/support/ticket%3a1".to_owned())),
+            Entry::Link(Link::Support("ticket:1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/field-service/count%3A1".to_owned())),
+            Entry::Link(Link::Job("count:1".to_owned(), "overview"))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/service/acme/job/%252F".to_owned())),
+            Entry::Link(Link::Job("%2F".to_owned(), "overview"))
+        );
+        let next = entry_for(
+            "acme",
+            Some("/service/acme/initial-count/count%3A2".to_owned()),
+        );
+        assert_eq!(
+            follow(&job, &next),
+            Some((
+                Screen::InitialCount,
+                Some(Link::InitialCount("count:2".to_owned()))
+            ))
+        );
+        for route in [
+            "/service/acme/job/%",
+            "/service/acme/job/%2",
+            "/service/acme/job/%zz",
+            "/service/acme/job/job%2",
+            "/service/acme/job/%C3",
+            "/service/acme/job/%C0%AF",
+            "/service/acme/job/%ED%A0%80",
+            "/service/acme/job/%2E",
+            "/service/acme/job/%2E%2E",
+            "/service/acme/job/%2e%2e",
+            "/service/acme/job/job%2F1",
+            "/service/acme/job/job%5C1",
+            "/service/acme/job/%20job-1",
+            "/service/acme/job/job%20",
+            "/service/acme/job/job%0A1",
+            "/service/other/job/job%3A1",
+            "/service/%61cme/job/job-1",
+            "/service/acme/%6Aob/job-1",
+            "/field-service/%zz",
+            "/field-service/%2E%2E",
+            "/field-service/job%2F1",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(route.to_owned())),
+                Entry::Unavailable,
+                "{route}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/service/acme/job/{}", "%78".repeat(257)))
+            ),
+            Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn holding_field_service_landing_opens_scoped_jobs_and_denies_other_holding() {
+        let landing = Entry::List(Screen::Jobs);
+        let job = Entry::Link(Link::Job("job-1".to_owned(), "overview"));
+        for route in [
+            "/holdings/acme/services/field-service",
+            "/holdings/acme/services/field-service?tab=visits",
+            "/service/acme/field-service",
+            "/service/acme/field-service?tab=visits",
+        ] {
+            assert_eq!(entry_for("acme", Some(route.to_owned())), landing, "{route}");
+            assert_eq!(screen_for(&landing), Screen::Jobs, "{route}");
+        }
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/services".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(follow(&Entry::Nav, &landing), Some((Screen::Jobs, None)));
+        assert_eq!(follow(&job, &landing), Some((Screen::Jobs, None)));
+        assert_eq!(follow(&landing, &landing), None);
+        assert_eq!(follow(&landing, &job), Some((Screen::Job, Some(Link::Job("job-1".to_owned(), "overview")))));
+        for route in [
+            "/field-service/job-1",
+            "/service/acme/field-service/job-1",
+            "/service/acme/job/job-1",
+            "/holdings/acme/services/field-service/job-1",
+            "/holdings/acme/services/field-service/job-1/overview",
+            "/holdings/acme/services/field-service/job-1?recordSection=overview",
+        ] {
+            assert_eq!(entry_for("acme", Some(route.to_owned())), job, "{route}");
+        }
+        for route in [
+            "/holdings/other/services/field-service",
+            "/holdings/other/services",
+            "/holdings/other/services/field-service/job-1",
+            "/holdings/other/services/field-service/job-1/overview",
+            "/service/other/field-service",
+            "/service/other/field-service/job-1",
+            "/holdings/ACME/services/field-service",
+            "/holdings/%61cme/services/field-service",
+            "/holdings//services/field-service",
+            "/holdings/acme/services/field-service/",
+            "/holdings/acme/services/field-service/job-1/bogus",
+            "/holdings/acme/services/field-service/job-1/",
+            "/holdings/acme/services/field-service/job-1/overview/extra",
+            "/holdings/acme/services/field-service/has space",
+            "/holdings/acme/services/field-service/%2E%2E",
+            "/holdings/acme/services/field-service/job%2F1",
+            "/holdings/acme/services/field-service?recordSection=bogus",
+            "/holdings/acme/services/field-service?recordSection=overview&section=overview",
+            "/service/acme/field-service?recordSection=bogus",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(route.to_owned())),
+                Entry::Unavailable,
+                "{route}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/holdings/acme/services/field-service/{}", "x".repeat(257)))
+            ),
+            Entry::Unavailable
+        );
+        let denied = entry_for(
+            "acme",
+            Some("/holdings/other/services/field-service".to_owned()),
+        );
+        assert_eq!(denied, Entry::Unavailable);
+        assert_eq!(screen_for(&denied), Screen::Home);
+        for prev in [Entry::Nav, landing.clone(), job.clone(), Entry::Unavailable] {
+            assert_eq!(follow(&prev, &Entry::Unavailable), None);
+        }
+        assert_eq!(
+            follow(&Entry::Unavailable, &landing),
+            Some((Screen::Jobs, None))
+        );
+    }
+
+    #[test]
+    fn field_service_settings_route_opens_owner_view_and_fails_closed() {
+        let settings = Entry::List(Screen::Settings);
+        let job = Entry::Link(Link::Job("job-1".to_owned(), "overview"));
+        for route in [
+            "/field-service/settings",
+            "/field-service/settings?tab=visits",
+            "/field-service/settings?recordSection=overview",
+            "/service/acme/field-service/settings",
+            "/service/acme/field-service/settings?tab=visits",
+            "/service/acme/field-service/settings?recordSection=overview",
+            "/holdings/acme/services/field-service/settings",
+            "/holdings/acme/services/field-service/settings?recordSection=overview",
+            "/holdings/acme/@record/services/field-service/settings",
+            "/holdings/acme/@record/services/field-service/settings?tab=visits",
+        ] {
+            assert_eq!(entry_for("acme", Some(route.to_owned())), settings, "{route}");
+            assert_eq!(screen_for(&settings), Screen::Settings, "{route}");
+        }
+        assert_eq!(
+            follow(&Entry::Nav, &settings),
+            Some((Screen::Settings, None))
+        );
+        assert_eq!(
+            follow(&job, &settings),
+            Some((Screen::Settings, None))
+        );
+        assert_eq!(follow(&settings, &settings), None);
+        assert_eq!(
+            follow(&settings, &job),
+            Some((Screen::Job, Some(Link::Job("job-1".to_owned(), "overview"))))
+        );
+        assert_eq!(follow(&job, &Entry::Unavailable), None);
+        for route in [
+            "/field-service/settings/",
+            "/field-service/settings/overview",
+            "/field-service/settings/initial-stock",
+            "/field-service/settings/initial-stock/count-1",
+            "/field-service/settings?recordSection=bogus",
+            "/field-service/settings?recordSection=overview&section=overview",
+            "/service/other/field-service/settings",
+            "/service/acme/field-service/settings/",
+            "/service/acme/field-service/settings/overview",
+            "/service/acme/field-service/settings/initial-stock",
+            "/service/acme/field-service/settings?recordSection=bogus",
+            "/service/acme/field-service/settings/extra/segment",
+            "/holdings/other/services/field-service/settings",
+            "/holdings/ACME/services/field-service/settings",
+            "/holdings/acme/services/field-service/settings/",
+            "/holdings/acme/services/field-service/settings/overview",
+            "/holdings/acme/services/field-service/settings/initial-stock",
+            "/holdings/acme/services/field-service/settings?recordSection=bogus",
+            "/holdings/other/@record/services/field-service/settings",
+            "/holdings/acme/@record/services/field-service/settings/",
+            "/holdings/acme/@record/services/field-service/settings/initial-stock",
+            "/holdings/acme/@record/services/field-service/settings?recordSection=bogus",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(route.to_owned())),
+                Entry::Unavailable,
+                "{route}"
+            );
+        }
+        for route in [
+            "/field-service/job-1",
+            "/service/acme/field-service/job-1",
+            "/service/acme/job/job-1",
+            "/service/acme/job/settings",
+            "/holdings/acme/services/field-service/job-1",
+            "/holdings/acme/services/field-service/job-1/overview",
+        ] {
+            let expected = if route == "/service/acme/job/settings" {
+                Entry::Link(Link::Job("settings".to_owned(), "overview"))
+            } else {
+                job.clone()
+            };
+            assert_eq!(entry_for("acme", Some(route.to_owned())), expected, "{route}");
+        }
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/services".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/@record/services".to_owned())),
+            Entry::Nav
+        );
+        let source = include_str!("service.rs");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let production = &source[..tests_at];
+        assert!(production.contains("use erpx_service_product_ui::screens::ServiceSettingsScreen;"));
+        assert!(production.contains("ServiceSettingsScreen(port.0, slug)"));
+        let start = source.find("pub fn ServiceStandalone").expect("mount");
+        let mount = &source[start..tests_at];
+        assert!(mount.contains("SettingsView { port: view.clone(), slug: slug.clone() }"));
+        assert!(mount.contains("key: \"{Screen::Settings.key()}-{stamp}\""));
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let view_at = mount.find("SettingsView").expect("settings view");
+        assert!(gate_at < view_at);
+    }
+
+    #[test]
+    fn field_service_settings_parts_route_opens_parts_setup_and_fails_closed() {
+        let parts = Entry::List(Screen::PartsSetup);
+        let settings = Entry::List(Screen::Settings);
+        let job = Entry::Link(Link::Job("job-1".to_owned(), "overview"));
+        for route in [
+            "/field-service/settings/parts",
+            "/field-service/settings/parts?tab=visits",
+            "/field-service/settings/parts?recordSection=overview",
+            "/service/acme/field-service/settings/parts",
+            "/service/acme/field-service/settings/parts?tab=visits",
+            "/service/acme/field-service/settings/parts?recordSection=overview",
+            "/holdings/acme/services/field-service/settings/parts",
+            "/holdings/acme/services/field-service/settings/parts?recordSection=overview",
+            "/holdings/acme/@record/services/field-service/settings/parts",
+            "/holdings/acme/@record/services/field-service/settings/parts?tab=visits",
+            "/holdings/acme/services/field-service/settings/parts?section=overview",
+            "/holdings/acme/services/field-service/settings/parts#details",
+            "/service/acme/field-service/settings/parts?section=overview",
+        ] {
+            assert_eq!(entry_for("acme", Some(route.to_owned())), parts, "{route}");
+            assert_eq!(screen_for(&parts), Screen::PartsSetup, "{route}");
+        }
+        assert_eq!(
+            follow(&Entry::Nav, &parts),
+            Some((Screen::PartsSetup, None))
+        );
+        assert_eq!(follow(&job, &parts), Some((Screen::PartsSetup, None)));
+        assert_eq!(follow(&parts, &parts), None);
+        assert_eq!(
+            follow(&parts, &settings),
+            Some((Screen::Settings, None))
+        );
+        assert_eq!(
+            follow(&parts, &job),
+            Some((Screen::Job, Some(Link::Job("job-1".to_owned(), "overview"))))
+        );
+        assert_eq!(follow(&parts, &Entry::Unavailable), None);
+        for route in [
+            "/field-service/settings/parts/",
+            "/field-service/settings/parts/extra",
+            "/field-service/settings/Parts",
+            "/field-service/settings/%70arts",
+            "/field-service/settings/parts?recordSection=bogus",
+            "/field-service/settings/parts?recordSection=overview&section=overview",
+            "/service/other/field-service/settings/parts",
+            "/service/acme/field-service/settings/parts/extra",
+            "/service/acme/field-service/settings/parts/",
+            "/service/acme/field-service/settings/Parts",
+            "/holdings/other/services/field-service/settings/parts",
+            "/holdings/ACME/services/field-service/settings/parts",
+            "/holdings/%61cme/services/field-service/settings/parts",
+            "/holdings/acme/services/field-service/settings/parts/",
+            "/holdings/acme/services/field-service/settings/parts/extra",
+            "/holdings/acme/services/field-service/settings/%70arts",
+            "/holdings/acme/services/field-service/settings/Parts",
+            "/holdings/acme/services/field-service/settings/..",
+            "/holdings/acme/services/field-service/settings/parts?recordSection=bogus",
+            "/holdings/other/@record/services/field-service/settings/parts",
+            "/holdings/acme/@record/services/field-service/settings/parts/extra",
+            "/holdings/acme/@record/services/field-service/settings/%70arts",
+            "/holdings/acme/@record/services/field-service/settings/parts?recordSection=bogus",
+            "/holdings/acme/@record/services/field-service/settings/parts/",
+            "/holdings/acme/@record/services/field-service/settings/Parts",
+            "/holdings/acme/@record/services/field-service/settings/parts?recordSection=overview&section=overview",
+            "/holdings//services/field-service/settings/parts",
+            "/holdings/acme/services/field-service/settings//parts",
+            "/holdings/acme/services/field-service/settings/%2E%2E",
+            "/holdings/acme/services/field-service/settings/parts?recordSection=overview&recordSection=overview",
+            "/holdings/acme/services/field-service/settings/parts?record%53ection=bogus",
+            "/holdings/acme/services/field-service/settings/parts?recordSection=%zz",
+            "/service/acme/field-service/settings/parts?recordSection=bogus",
+            "/service/acme/field-service/settings/parts?recordSection=overview&section=overview",
+            "/service/acme/field-service/settings/%70arts",
+            "/service/acme/field-service/settings/Parts",
+            "/field-service/settings/parts?record%53ection=bogus",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(route.to_owned())),
+                Entry::Unavailable,
+                "{route}"
+            );
+        }
+        let source = include_str!("service.rs");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let production = &source[..tests_at];
+        assert!(production.contains("PartsSetupScreen(port.0, slug)"));
+        let start = source.find("pub fn ServiceStandalone").expect("mount");
+        let mount = &source[start..tests_at];
+        assert!(mount.contains("PartsSetupView { port: view.clone(), slug: slug.clone() }"));
+        assert!(mount.contains("key: \"{Screen::PartsSetup.key()}-{stamp}\""));
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let view_at = mount.find("PartsSetupView").expect("parts view");
+        assert!(gate_at < view_at);
+    }
+
+    #[test]
+    fn holding_record_field_service_job_link_opens_and_fails_closed() {
+        let job = Entry::Link(Link::Job("job-1".to_owned(), "overview"));
+        for route in [
+            "/holdings/acme/@record/services/field-service/job-1",
+            "/holdings/acme/@record/services/field-service/job-1/overview",
+            "/holdings/acme/@record/services/field-service/job-1?recordSection=overview",
+            "/holdings/acme/@record/services/field-service/job-1/overview?recordSection=overview",
+            "/holdings/acme/@record/services/field-service/job-1?tab=visits",
+            "/holdings/acme/@record/services/field-service/job%2D1/overview",
+        ] {
+            assert_eq!(entry_for("acme", Some(route.to_owned())), job, "{route}");
+            assert_eq!(screen_for(&job), Screen::Job, "{route}");
+        }
+        assert_eq!(
+            follow(&Entry::Nav, &job),
+            Some((Screen::Job, Some(Link::Job("job-1".to_owned(), "overview"))))
+        );
+        assert_eq!(
+            follow(
+                &job,
+                &entry_for(
+                    "acme",
+                    Some("/holdings/acme/@record/services/field-service/job-2/overview".to_owned())
+                )
+            ),
+            Some((Screen::Job, Some(Link::Job("job-2".to_owned(), "overview"))))
+        );
+        assert_eq!(follow(&job, &Entry::Unavailable), None);
+        for route in [
+            "/holdings/other/@record/services/field-service/job-1",
+            "/holdings/other/@record/services/field-service/job-1/overview",
+            "/holdings/ACME/@record/services/field-service/job-1/overview",
+            "/holdings/%61cme/@record/services/field-service/job-1/overview",
+            "/holdings//services/field-service/job-1/overview",
+            "/holdings/acme/@record/services/field-service/",
+            "/holdings/acme/@record/services/field-service//overview",
+            "/holdings/acme/@record/services/field-service/job-1/",
+            "/holdings/acme/@record/services/field-service/job-1/bogus",
+            "/holdings/acme/@record/services/field-service/job-1/history",
+            "/holdings/acme/@record/services/field-service/job-1/Overview",
+            "/holdings/acme/@record/services/field-service/job-1/over%76iew",
+            "/holdings/acme/@record/services/field-service/job-1/overview/extra",
+            "/holdings/acme/@record/services/field-service/has space",
+            "/holdings/acme/@record/services/field-service/.",
+            "/holdings/acme/@record/services/field-service/..",
+            "/holdings/acme/@record/services/field-service/%2E%2E/overview",
+            "/holdings/acme/@record/services/field-service/job%2F1/overview",
+            "/holdings/acme/@record/services/field-service/job-1?recordSection=bogus",
+            "/holdings/acme/@record/services/field-service/job-1/overview?recordSection=bogus",
+            "/holdings/acme/@record/services/field-service/job-1?recordSection=overview&section=overview",
+            "/holdings/acme/@record/services/field-service/job-1/overview?section=history",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(route.to_owned())),
+                Entry::Unavailable,
+                "{route}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/holdings/acme/@record/services/field-service/{}/overview",
+                    "x".repeat(257)
+                ))
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/@record/services".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/@record/services/field-service/settings".to_owned())
+            ),
+            Entry::List(Screen::Settings)
+        );
+        let source = include_str!("service.rs");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let production = &source[..tests_at];
+        assert!(production.contains("JobRecordSection(port.0, slug, id, section.to_owned())"));
+        assert!(production.contains("job_record_section_supported(section)"));
     }
 }

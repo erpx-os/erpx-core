@@ -38,6 +38,7 @@ erpx-apps-product-ui = { path = "../../products/apps/ui-dioxus" }
 erpx-agent-product-ui = { path = "../../products/agent/ui-dioxus" }
 erpx-admin-product-ui = { path = "../../products/admin/ui-dioxus" }
 erpx-forms-product-ui = { path = "../../products/forms/ui" }
+erpx-booking-product-ui = { path = "../../products/booking/ui" }
 erpx-ui = { path = "../../platform/ui" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

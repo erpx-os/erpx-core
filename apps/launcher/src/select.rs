@@ -22,6 +22,7 @@ pub enum Product {
     Agent,
     Admin,
     Forms,
+    Booking,
 }
 
 impl Product {
@@ -49,6 +50,7 @@ impl Product {
             Product::Agent => "agent",
             Product::Admin => "admin",
             Product::Forms => "forms",
+            Product::Booking => "booking",
         }
     }
 
@@ -76,6 +78,7 @@ impl Product {
             Product::Agent => "AGENT",
             Product::Admin => "ADMIN",
             Product::Forms => "FORMS",
+            Product::Booking => "BOOKING",
         }
     }
 
@@ -103,6 +106,7 @@ impl Product {
             "agent" => Some(Product::Agent),
             "admin" => Some(Product::Admin),
             "forms" => Some(Product::Forms),
+            "booking" => Some(Product::Booking),
             _ => None,
         }
     }
@@ -151,32 +155,11 @@ pub fn selection() -> Selection {
         else {
             return Selection::None;
         };
-        if !search_has_product(&search) {
-            let path = web_sys::window()
-                .and_then(|window| window.location().pathname().ok());
-            if path
-                .as_deref()
-                .is_some_and(crate::customer::ticket_entry_path)
-            {
-                return Selection::Product(Product::Customer);
-            }
-            if path.as_deref().is_some_and(crate::support::entry_path) {
-                return Selection::Product(Product::Support);
-            }
-            if launcher_open_from_search(&search)
-                || path.as_deref().is_some_and(applications_entry_path)
-            {
-                return Selection::Product(Product::Apps);
-            }
-            return Selection::None;
-        }
-        resolve(
-            match product_from_search(&search) {
-                Some(product) => Ok(Some(product)),
-                None => Err("?product="),
-            },
-            Ok(None),
-        )
+        let path = web_sys::window().and_then(|window| window.location().pathname().ok());
+        let host = web_sys::window()
+            .and_then(|window| window.location().hostname().ok())
+            .filter(|host| !host.is_empty());
+        selection_from_search_path(&search, path.as_deref(), host.as_deref())
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -249,7 +232,7 @@ fn search_has_product(search: &str) -> bool {
 pub fn product_from_search(search: &str) -> Option<Product> {
     for pair in search.trim_start_matches('?').split('&') {
         if let Some(value) = pair.strip_prefix("product=") {
-            return Product::from_slug(&decode_part(value));
+            return decode_part(value).and_then(|value| Product::from_slug(&value));
         }
     }
     None
@@ -259,7 +242,7 @@ pub fn product_from_search(search: &str) -> Option<Product> {
 pub fn launcher_open_from_search(search: &str) -> bool {
     for pair in search.trim_start_matches('?').split('&') {
         if let Some(value) = pair.strip_prefix("launcher=") {
-            return decode_part(value) == "open";
+            return decode_part(value).as_deref() == Some("open");
         }
     }
     false
@@ -268,6 +251,89 @@ pub fn launcher_open_from_search(search: &str) -> bool {
 #[cfg(any(target_arch = "wasm32", test))]
 pub fn applications_entry_path(path: &str) -> bool {
     path == "/applications"
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn booking_stripped_path(path: &str) -> &str {
+    for base in ["/dom", "/blitz"] {
+        if let Some(rest) = path.strip_prefix(base) {
+            if rest.is_empty() {
+                return "/";
+            }
+            if rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#') {
+                return rest;
+            }
+        }
+    }
+    path
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn booking_host_ok(host: Option<&str>) -> bool {
+    host.is_none_or(|host| slug_for_host(host).is_some())
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn booking_directory_path(path: &str) -> bool {
+    booking_stripped_path(path) == "/product-entry"
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn selection_from_search_path(search: &str, path: Option<&str>, host: Option<&str>) -> Selection {
+    if path.is_some_and(booking_entry_path) {
+        return match booking_host_ok(host) {
+            true => Selection::Product(Product::Booking),
+            false => Selection::None,
+        };
+    }
+    let shared_entry = path.is_some_and(|path| {
+        matches!(booking_stripped_path(path), "/" | "/product-entry")
+    });
+    if shared_entry && host.is_some_and(|host| slug_for_host(host).is_none()) {
+        return Selection::None;
+    }
+    if !search_has_product(search) {
+        if path.is_some_and(crate::customer::ticket_entry_path) {
+            return Selection::Product(Product::Customer);
+        }
+        if path.is_some_and(crate::support::entry_path) {
+            return Selection::Product(Product::Support);
+        }
+        if path.is_some_and(booking_directory_path)
+            && host.is_some_and(|host| slug_for_host(host).is_some())
+        {
+            return Selection::Product(Product::Booking);
+        }
+        if launcher_open_from_search(search)
+            || path.is_some_and(applications_entry_path)
+        {
+            return Selection::Product(Product::Apps);
+        }
+        return Selection::None;
+    }
+    resolve(
+        match product_from_search(search) {
+            Some(product) => Ok(Some(product)),
+            None => Err("?product="),
+        },
+        Ok(None),
+    )
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn booking_entry_path(path: &str) -> bool {
+    fn slug_ok(slug: &str) -> bool {
+        slug != "." && slug != ".." && erpx_client::wire::booking::valid_token(slug)
+    }
+    match booking_stripped_path(path).split('/').collect::<Vec<_>>().as_slice() {
+        ["", "book", holding] => slug_ok(holding),
+        ["", "book", holding, tail] => {
+            slug_ok(holding)
+                && (*tail == "manage"
+                    || erpx_client::wire::booking::valid_property_id(tail))
+        }
+        _ => false,
+    }
 }
 
 pub fn launcher_open() -> bool {
@@ -315,7 +381,7 @@ pub fn catalog_from_search(search: &str) -> (Option<String>, Option<String>, Opt
             }
             let prefix = format!("{name}=");
             if let Some(value) = pair.strip_prefix(&prefix) {
-                return Some(decode_part(value));
+                return decode_part(value);
             }
         }
         None
@@ -436,9 +502,19 @@ fn token_count(params: &str) -> usize {
         .filter(|pair| !pair.is_empty())
         .filter(|pair| {
             let key = pair.split("=").next().unwrap_or(pair);
-            decode_part(key).eq_ignore_ascii_case("token")
+            decode_part(key).is_some_and(|key| key.eq_ignore_ascii_case("token"))
         })
         .count()
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn token_value_invalid(params: &str) -> bool {
+    params.split("&").filter(|pair| !pair.is_empty()).any(|pair| {
+        let (key, value) = pair.split_once("=").unwrap_or((pair, ""));
+        decode_part(key).is_some_and(|key| key.eq_ignore_ascii_case("token"))
+            && !value.is_empty()
+            && decode_part(value).is_none()
+    })
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -450,14 +526,16 @@ pub fn reset_link_from(search: &str, hash: &str) -> (Option<String>, bool) {
         None => (main, None),
     };
     let mut count = token_count(query);
+    let mut invalid = token_value_invalid(query);
     if let Some(fragment) = fragment {
         let params = match fragment.split_once("?") {
             Some((_, params)) => params,
             None => fragment.strip_prefix("/").unwrap_or(fragment),
         };
         count += token_count(params);
+        invalid = invalid || token_value_invalid(params);
     }
-    if count > 1 {
+    if count > 1 || invalid {
         return (None, true);
     }
     erpx_ui::token_from_search(&combined)
@@ -586,17 +664,14 @@ pub fn clear_company_selector() {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn clear_company_selector() {}
 
-#[cfg(any(target_arch = "wasm32", test))]
-fn decode_part(value: &str) -> String {
+fn decode_part(value: &str) -> Option<String> {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index] == b'%'
-            && index + 2 < bytes.len()
-            && let (Some(high), Some(low)) =
-                (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
-        {
+        if bytes[index] == b'%' {
+            let high = bytes.get(index + 1).copied().and_then(hex_value)?;
+            let low = bytes.get(index + 2).copied().and_then(hex_value)?;
             out.push(high * 16 + low);
             index += 3;
         } else {
@@ -604,10 +679,9 @@ fn decode_part(value: &str) -> String {
             index += 1;
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).ok()
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
 fn hex_value(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
@@ -615,6 +689,39 @@ fn hex_value(byte: u8) -> Option<u8> {
         b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
     }
+}
+
+#[allow(dead_code)]
+pub fn record_section_from_raw(raw: &str, allowed: &[&str]) -> Result<Option<String>, ()> {
+    let bare = raw.split('#').next().unwrap_or_default();
+    let Some(query) = bare.split_once('?').map(|(_, query)| query) else {
+        return Ok(None);
+    };
+    let mut section = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = decode_part(key).ok_or(())?;
+        if key != "recordSection" && key != "section" {
+            continue;
+        }
+        if section.is_some() {
+            return Err(());
+        }
+        let value = decode_part(value).ok_or(())?;
+        if !allowed.contains(&value.as_str()) {
+            return Err(());
+        }
+        section = Some(value);
+    }
+    Ok(section)
+}
+
+#[allow(dead_code)]
+pub fn record_section_query_ok(raw: &str, allowed: &[&str]) -> bool {
+    record_section_from_raw(raw, allowed).is_ok()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -975,6 +1082,299 @@ pub fn context(prefix: &str) -> Option<erpx_client::Context> {
     context_checked(prefix).ok().flatten()
 }
 
+pub fn resolve_context(
+    live: Option<erpx_client::Context>,
+    fallback: Option<erpx_client::Context>,
+    denied: bool,
+) -> Result<Option<erpx_client::Context>, ()> {
+    if denied {
+        return Err(());
+    }
+    let (Some(live), Some(fallback)) = (&live, &fallback) else {
+        return Ok(live.or(fallback));
+    };
+    if live.company() != fallback.company()
+        || live.assignment() != fallback.assignment()
+        || live.revision() != fallback.revision()
+        || matches!((live.branch(), fallback.branch()), (Some(a), Some(b)) if a != b)
+        || matches!(
+            (live.department(), fallback.department()),
+            (Some(a), Some(b)) if a != b
+        )
+        || matches!((live.module(), fallback.module()), (Some(a), Some(b)) if a != b)
+        || matches!(
+            (live.destination(), fallback.destination()),
+            (Some(a), Some(b)) if a != b
+        )
+        || matches!((live.proof(), fallback.proof()), (Some(a), Some(b)) if a != b)
+    {
+        return Err(());
+    }
+    let branch = live.branch().or(fallback.branch());
+    let department = live.department().or(fallback.department());
+    let filled = (live.branch().is_none() && fallback.branch().is_some())
+        || (live.department().is_none() && fallback.department().is_some())
+        || (live.module().is_none() && fallback.module().is_some())
+        || (live.destination().is_none() && fallback.destination().is_some())
+        || (live.proof().is_none() && fallback.proof().is_some());
+    if live.assignment_version() != fallback.assignment_version() && !filled {
+        return Err(());
+    }
+    if !filled {
+        return Ok(Some(live.clone()));
+    }
+    let Some(merged) = erpx_client::Context::new(
+        live.company().to_owned(),
+        live.assignment().to_owned(),
+        live.revision(),
+        live.assignment_version(),
+        branch.map(str::to_owned),
+        department.map(str::to_owned),
+    ) else {
+        return Err(());
+    };
+    let merged = match live.module().or(fallback.module()) {
+        Some(module) => merged.with_module(module.to_owned()),
+        None => merged,
+    };
+    let merged = match live.destination().or(fallback.destination()) {
+        Some(destination) => merged.with_destination(destination.to_owned()),
+        None => merged,
+    };
+    let merged = match live.proof().or(fallback.proof()) {
+        Some(proof) => merged.with_proof(proof.to_owned()),
+        None => merged,
+    };
+    Ok(Some(merged))
+}
+
+fn probe_incompatible(probe: &erpx_client::ClientProbe) -> bool {
+    !probe.compatible
+        && (probe.reason.contains("outside supported range")
+            || probe.reason.contains("does not overlap"))
+}
+
+pub fn bootstrap_denied<T: erpx_client::Transport>(
+    inbox: &mut erpx_client::HttpInbox<T>,
+) -> bool {
+    let result = inbox.bootstrap();
+    bootstrap_result_denied(
+        &result,
+        inbox.probe(),
+        inbox.context_conflict(),
+        inbox.session_expired(),
+    )
+}
+
+pub fn bootstrap_result_denied(
+    result: &Result<Option<erpx_client::WorkContext>, erpx_client::HttpError>,
+    probe: Option<&erpx_client::ClientProbe>,
+    conflict: bool,
+    expired: bool,
+) -> bool {
+    if conflict || expired {
+        return true;
+    }
+    if probe.is_some_and(probe_incompatible) {
+        return true;
+    }
+    match result {
+        Ok(Some(work)) => !work.valid(),
+        Ok(None) => probe.is_some_and(|probe| {
+            probe.reason.ends_with("http 401") || probe.reason.ends_with("http 403")
+        }),
+        Err(error) if error.is_session_expired() || error.is_context_conflict() => true,
+        Err(erpx_client::HttpError::Status { status, code, .. }) => {
+            *status == 401
+                || *status == 403
+                || matches!(
+                    code.as_str(),
+                    "SESSION_REVOKED"
+                        | "SESSION_EXPIRED"
+                        | "UNAUTHENTICATED"
+                        | "INVALID_SESSION_PROOF"
+                        | "INVALID_SAVED_ACCOUNT_PROOF"
+                        | "AMBIGUOUS_REQUEST_AUTHORITY"
+                )
+        }
+        Err(erpx_client::HttpError::Invalid(_)) => true,
+        Err(_) => false,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Gate {
+    Open(erpx_client::Context),
+    SignInRequired,
+}
+
+pub(crate) fn gate(context: Option<erpx_client::Context>) -> Gate {
+    match context {
+        Some(context) => Gate::Open(context),
+        None => Gate::SignInRequired,
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn company_selector() -> Option<String> {
+    stored_company_selector()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn company_selector() -> Option<String> {
+    None
+}
+
+fn slug_unsupported(slug: &str) -> bool {
+    slug.is_empty()
+}
+
+pub(crate) fn live_window_context(
+    base: &str,
+    slug: &str,
+    headers: &[(String, String)],
+) -> (
+    Option<erpx_client::Context>,
+    Option<erpx_client::WorkContext>,
+    bool,
+) {
+    let mut inbox = erpx_client::HttpInbox::new(
+        base.to_owned(),
+        slug.to_owned(),
+        headers.to_vec(),
+        erpx_ui::live_transport(),
+    )
+    .with_requested_company(company_selector());
+    let denied = if slug_unsupported(slug) {
+        true
+    } else {
+        bootstrap_denied(&mut inbox)
+    };
+    let work = if denied {
+        None
+    } else {
+        inbox
+            .work_context()
+            .cloned()
+            .filter(|work| work.valid())
+    };
+    (inbox.context().cloned(), work, denied)
+}
+
+pub(crate) fn live_context(
+    base: &str,
+    slug: &str,
+    headers: &[(String, String)],
+) -> (Option<erpx_client::Context>, Option<String>, bool) {
+    let (context, work, denied) = live_window_context(base, slug, headers);
+    let user_id = work.and_then(|work| work.user_id().map(str::to_owned));
+    (context, user_id, denied)
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct BoundKey {
+    base: String,
+    slug: String,
+    headers: Vec<(String, String)>,
+    company: Option<String>,
+}
+
+fn bound_key(stand: &Stand) -> BoundKey {
+    BoundKey {
+        base: stand.base.clone(),
+        slug: stand.slug.clone(),
+        headers: stand.headers.clone(),
+        company: company_selector(),
+    }
+}
+
+fn bound_value(
+    cached: &BoundKey,
+    current: &BoundKey,
+    value: &(Option<erpx_client::Context>, Option<String>, bool),
+) -> (Option<erpx_client::Context>, Option<String>, bool) {
+    if cached.base != current.base
+        || cached.slug != current.slug
+        || cached.headers != current.headers
+        || cached.company != current.company
+        || value.2
+    {
+        return (None, None, true);
+    }
+    value.clone()
+}
+
+pub(crate) fn use_bound_context(stand: &Stand) -> (Option<erpx_client::Context>, Option<String>, bool) {
+    use dioxus::prelude::{ReadableExt, use_signal};
+    let current = bound_key(stand);
+    let initial = current.clone();
+    let held = use_signal(move || {
+        let value = live_context(&initial.base, &initial.slug, &initial.headers);
+        (initial.clone(), value)
+    });
+    let cached = held.read();
+    bound_value(&cached.0, &current, &cached.1)
+}
+
+#[cfg(target_arch = "wasm32")]
+struct RouteGuard {
+    callback:
+        Option<web_sys::wasm_bindgen::closure::Closure<dyn FnMut(web_sys::wasm_bindgen::JsValue)>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl RouteGuard {
+    fn listen(tick: dioxus::prelude::Signal<u64>) -> Self {
+        use dioxus::prelude::{ReadableExt, WritableExt};
+        use web_sys::wasm_bindgen::JsCast;
+        let Some(window) = web_sys::window() else {
+            return Self { callback: None };
+        };
+        let callback = web_sys::wasm_bindgen::closure::Closure::wrap(Box::new(
+            move |_event: web_sys::wasm_bindgen::JsValue| {
+                let next = tick.read().wrapping_add(1);
+                tick.set(next);
+            },
+        ) as Box<dyn FnMut(web_sys::wasm_bindgen::JsValue)>);
+        if window
+            .add_event_listener_with_callback("popstate", callback.as_ref().unchecked_ref())
+            .is_err()
+        {
+            return Self { callback: None };
+        }
+        Self {
+            callback: Some(callback),
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for RouteGuard {
+    fn drop(&mut self) {
+        use web_sys::wasm_bindgen::JsCast;
+        if let (Some(callback), Some(window)) = (&self.callback, web_sys::window()) {
+            let _ = window.remove_event_listener_with_callback(
+                "popstate",
+                callback.as_ref().unchecked_ref(),
+            );
+        }
+    }
+}
+
+pub(crate) fn use_route_tick() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use dioxus::prelude::{ReadableExt, use_signal};
+        let tick = use_signal(|| 0u64);
+        let _guard = use_signal(|| RouteGuard::listen(tick));
+        *tick.read()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        0
+    }
+}
+
 #[cfg(any(not(target_arch = "wasm32"), test))]
 fn build_context(
     prefix: &str,
@@ -1029,15 +1429,602 @@ fn build_context(
 #[cfg(test)]
 mod tests {
     use super::{
-        ContextProblem, Product, RecoveryRoute, Selection, account_origin_from,
-        applications_entry_path, arg_product, build_context, catalog_from_search, header_value,
-        identity, invalid_reason, label_slug, launcher_open_from_args,
-        launcher_open_from_search,
-        normalize_slug, product_from_saved, product_from_search, product_from_setting,
-        recovery_route_from_args, recovery_route_from_path, reset_link_from, reset_token_from,
-        resolve, selector_slot, slug_for_host, valid_company_selector, valid_host, valid_slug,
-        visible_ascii,
+        BoundKey, ContextProblem, Gate, Product, RecoveryRoute, Selection, Stand,
+        account_origin_from, applications_entry_path, arg_product, booking_directory_path,
+        booking_entry_path,
+        bootstrap_result_denied, bound_key, bound_value, build_context, catalog_from_search,
+        gate, header_value,
+        identity, invalid_reason, label_slug, launcher_open_from_args, launcher_open_from_search,
+        normalize_slug, probe_incompatible, product_from_saved, product_from_search,
+        product_from_setting, record_section_from_raw, record_section_query_ok,
+        recovery_route_from_args, recovery_route_from_path, reset_link_from,
+        reset_token_from, resolve, resolve_context, selection_from_search_path, selector_slot,
+        slug_for_host,
+        slug_unsupported, valid_company_selector, valid_host,
+        valid_slug, visible_ascii,
     };
+
+    #[test]
+    fn route_tick_stays_zero_without_browser_history() {
+        #[cfg(not(target_arch = "wasm32"))]
+        assert_eq!(super::use_route_tick(), 0);
+    }
+
+    #[test]
+    fn resolve_context_rejects_contested_stamps_and_keeps_agreeing_ones() {
+        let live = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            4,
+            2,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+            .expect("context");
+        let agreeing = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            4,
+            2,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context");
+        assert_eq!(resolve_context(None, None, false), Ok(None));
+        assert_eq!(
+            resolve_context(Some(live.clone()), None, false),
+            Ok(Some(live.clone()))
+        );
+        assert_eq!(
+            resolve_context(None, Some(live.clone()), false),
+            Ok(Some(live.clone()))
+        );
+        assert_eq!(
+            resolve_context(Some(agreeing), Some(live.clone()), false),
+            Ok(Some(live.clone()))
+        );
+        for contested in [
+            erpx_client::Context::new(
+                "co-other",
+                "as-7",
+                4,
+                2,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-9",
+                4,
+                2,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                5,
+                2,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                4,
+                3,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                4,
+                2,
+                Some("east".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                4,
+                2,
+                Some("main".to_owned()),
+                Some("sales".to_owned()),
+            )
+            .expect("context"),
+        ] {
+            assert_eq!(
+                resolve_context(Some(contested.clone()), Some(live.clone()), false),
+                Err(())
+            );
+            assert_eq!(
+                resolve_context(Some(live.clone()), Some(contested), false),
+                Err(())
+            );
+        }
+        let sparse =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context");
+        assert_eq!(
+            resolve_context(Some(sparse.clone()), Some(live.clone()), false),
+            Ok(Some(live.clone()))
+        );
+        assert_eq!(
+            resolve_context(Some(live.clone()), Some(sparse), false),
+            Ok(Some(live))
+        );
+    }
+
+    #[test]
+    fn selected_role_branch_and_department_survive_a_version_change() {
+        let selected = erpx_client::Context::new(
+            String::from("co-acme"),
+            String::from("as-7"),
+            4,
+            2,
+            Some(String::from("main")),
+            Some(String::from("ops")),
+        )
+        .expect("context");
+        let live = erpx_client::Context::new(
+            String::from("co-acme"),
+            String::from("as-7"),
+            4,
+            3,
+            None,
+            None,
+        )
+        .expect("context");
+        let resolved = resolve_context(Some(live), Some(selected.clone()), false)
+            .expect("carried context")
+            .expect("carried context");
+        assert_eq!(resolved.company(), "co-acme");
+        assert_eq!(resolved.assignment(), "as-7");
+        assert_eq!(resolved.revision(), 4);
+        assert_eq!(resolved.assignment_version(), 3);
+        assert_eq!(resolved.branch(), Some("main"));
+        assert_eq!(resolved.department(), Some("ops"));
+        assert_eq!(
+            resolved,
+            erpx_client::Context::new(
+                String::from("co-acme"),
+                String::from("as-7"),
+                4,
+                3,
+                Some(String::from("main")),
+                Some(String::from("ops")),
+            )
+            .expect("context")
+        );
+        for stale in [
+            erpx_client::Context::new(
+                String::from("co-other"),
+                String::from("as-7"),
+                4,
+                2,
+                Some(String::from("main")),
+                Some(String::from("ops")),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                String::from("co-acme"),
+                String::from("as-9"),
+                4,
+                2,
+                Some(String::from("main")),
+                Some(String::from("ops")),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                String::from("co-acme"),
+                String::from("as-7"),
+                5,
+                2,
+                Some(String::from("main")),
+                Some(String::from("ops")),
+            )
+            .expect("context"),
+        ] {
+            let live = erpx_client::Context::new(
+                String::from("co-acme"),
+                String::from("as-7"),
+                4,
+                3,
+                None,
+                None,
+            )
+            .expect("context");
+            assert_eq!(
+                resolve_context(Some(live), Some(stale), false),
+                Err(())
+            );
+        }
+        for stale in [
+            selected.clone(),
+            erpx_client::Context::new(
+                String::from("co-acme"),
+                String::from("as-7"),
+                4,
+                2,
+                Some(String::from("east")),
+                Some(String::from("ops")),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                String::from("co-acme"),
+                String::from("as-7"),
+                4,
+                2,
+                Some(String::from("main")),
+                Some(String::from("sales")),
+            )
+            .expect("context"),
+        ] {
+            let full_live = erpx_client::Context::new(
+                String::from("co-acme"),
+                String::from("as-7"),
+                4,
+                3,
+                Some(String::from("main")),
+                Some(String::from("ops")),
+            )
+            .expect("context");
+            assert_eq!(
+                resolve_context(Some(full_live), Some(stale), false),
+                Err(())
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_context_never_falls_back_when_the_live_session_is_denied() {
+        let live = erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context");
+        assert_eq!(
+            resolve_context(Some(live.clone()), Some(live.clone()), true),
+            Err(())
+        );
+        assert_eq!(resolve_context(Some(live.clone()), None, true), Err(()));
+        assert_eq!(resolve_context(None, Some(live), true), Err(()));
+        assert_eq!(resolve_context(None, None, true), Err(()));
+    }
+
+    #[test]
+    fn bootstrap_denies_forbidden_revoked_and_invalid_authority() {
+        use erpx_client::{ClientProbe, HttpError, WorkContext};
+        let status = |status: u16, code: &str| {
+            Err(HttpError::Status {
+                status,
+                code: code.to_owned(),
+                message: "denied".to_owned(),
+            })
+        };
+        for denied in [
+            Err(HttpError::SessionExpired {
+                status: 401,
+                code: "SESSION_EXPIRED".to_owned(),
+                message: "expired".to_owned(),
+            }),
+            Err(HttpError::SessionExpired {
+                status: 403,
+                code: "SESSION_EXPIRED".to_owned(),
+                message: "expired".to_owned(),
+            }),
+            status(401, "UNAUTHENTICATED"),
+            status(403, "HTTP_ERROR"),
+            status(403, "FORBIDDEN"),
+            status(403, "ORIGIN_FORBIDDEN"),
+            status(409, "SESSION_REVOKED"),
+            status(403, "SESSION_REVOKED"),
+            status(400, "INVALID_SESSION_PROOF"),
+            status(400, "INVALID_SAVED_ACCOUNT_PROOF"),
+            status(400, "AMBIGUOUS_REQUEST_AUTHORITY"),
+            status(409, "WORK_CONTEXT_CHANGED"),
+            status(409, "COMPANY_REQUIRED"),
+            status(409, "COMPANY_CONTEXT_REQUIRED"),
+            Err(HttpError::Invalid("holding slug is required".to_owned())),
+            Ok(Some(WorkContext::new(false, Vec::new(), Vec::new(), None, None, None, None))),
+        ] {
+            assert!(
+                bootstrap_result_denied(&denied, None, false, false),
+                "{denied:?}"
+            );
+        }
+        assert!(bootstrap_result_denied(
+            &Ok(Some(WorkContext::new(
+                true,
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                None,
+                None
+            ))),
+            None,
+            true,
+            false
+        ));
+        assert!(bootstrap_result_denied(
+            &Ok(Some(WorkContext::new(
+                true,
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                None,
+                None
+            ))),
+            None,
+            false,
+            true
+        ));
+        let probe = |reason: &str| ClientProbe {
+            compatible: false,
+            writes_allowed: false,
+            reason: reason.to_owned(),
+        };
+        assert!(bootstrap_result_denied(
+            &Ok(None),
+            Some(&probe("server unavailable: http 403")),
+            false,
+            false
+        ));
+        assert!(bootstrap_result_denied(
+            &Ok(None),
+            Some(&probe("server unavailable: http 401")),
+            false,
+            false
+        ));
+        let fallback =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context");
+        let bare_403 = status(403, "HTTP_ERROR");
+        let denied = bootstrap_result_denied(&bare_403, None, false, false);
+        assert_eq!(
+            resolve_context(None, Some(fallback.clone()), denied),
+            Err(())
+        );
+        assert_eq!(
+            resolve_context(Some(fallback.clone()), Some(fallback), denied),
+            Err(())
+        );
+    }
+
+    #[test]
+    fn bootstrap_preserves_explicit_offline_and_transient_fallback() {
+        use erpx_client::{ClientProbe, HttpError, WorkContext};
+        let allowed: Vec<Result<Option<WorkContext>, HttpError>> = vec![
+            Err(HttpError::Transport("connection refused".to_owned())),
+            Err(HttpError::Malformed("missing data envelope".to_owned())),
+            Err(HttpError::Blocked("writes blocked".to_owned())),
+            Err(HttpError::Status {
+                status: 500,
+                code: "INTERNAL_ERROR".to_owned(),
+                message: "failed".to_owned(),
+            }),
+            Err(HttpError::Status {
+                status: 503,
+                code: "UNAVAILABLE".to_owned(),
+                message: "failed".to_owned(),
+            }),
+            Err(HttpError::Status {
+                status: 404,
+                code: "NOT_FOUND".to_owned(),
+                message: "missing".to_owned(),
+            }),
+            Err(HttpError::Status {
+                status: 409,
+                code: "REVISION_CONFLICT".to_owned(),
+                message: "stale".to_owned(),
+            }),
+            Ok(Some(WorkContext::new(
+                true,
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                None,
+                None,
+            ))),
+            Ok(None),
+        ];
+        for allowed in &allowed {
+            assert!(
+                !bootstrap_result_denied(allowed, None, false, false),
+                "{allowed:?}"
+            );
+        }
+        let probe = |reason: &str| ClientProbe {
+            compatible: false,
+            writes_allowed: false,
+            reason: reason.to_owned(),
+        };
+        for reason in [
+            "server unavailable: connection refused",
+            "server unavailable: http 503",
+            "server unavailable: http 500",
+            "version unverified: missing client object",
+        ] {
+            assert!(
+                !bootstrap_result_denied(&Ok(None), Some(&probe(reason)), false, false),
+                "{reason}"
+            );
+        }
+        let fallback =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context");
+        let offline = Err(HttpError::Transport("connection refused".to_owned()));
+        let denied = bootstrap_result_denied(&offline, None, false, false);
+        assert_eq!(
+            resolve_context(None, Some(fallback.clone()), denied),
+            Ok(Some(fallback))
+        );
+    }
+
+    struct BootMock {
+        health: Result<u16, String>,
+        body: String,
+    }
+
+    impl erpx_client::Transport for BootMock {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<erpx_client::TransportResponse, String> {
+            match &self.health {
+                Ok(status) => Ok(erpx_client::TransportResponse {
+                    status: *status,
+                    body: self.body.clone(),
+                }),
+                Err(message) => Err(message.clone()),
+            }
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            Err("post is not used here".to_owned())
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            Err("patch is not used here".to_owned())
+        }
+    }
+
+    #[test]
+    fn bootstrap_denied_helper_denies_a_forbidden_health_probe() {
+        let mut inbox = erpx_client::HttpInbox::new(
+            "http://127.0.0.1:3100",
+            "acme",
+            Vec::new(),
+            BootMock {
+                health: Ok(403),
+                body: String::new(),
+            },
+        );
+        assert!(super::bootstrap_denied(&mut inbox));
+    }
+
+    #[test]
+    fn bootstrap_denied_helper_preserves_an_offline_transport_failure() {
+        let mut inbox = erpx_client::HttpInbox::new(
+            "http://127.0.0.1:3100",
+            "acme",
+            Vec::new(),
+            BootMock {
+                health: Err("connection refused".to_owned()),
+                body: String::new(),
+            },
+        );
+        assert!(!super::bootstrap_denied(&mut inbox));
+    }
+
+    #[test]
+    fn bootstrap_denied_helper_denies_an_incompatible_server_schema() {
+        let mut inbox = erpx_client::HttpInbox::new(
+            "http://127.0.0.1:3100",
+            "acme",
+            Vec::new(),
+            BootMock {
+                health: Ok(200),
+                body: r#"{"client":{"apiMin":1,"apiMax":1,"schemaVersion":9,"schemaMin":1,"schemaMax":1,"writesAllowed":true}}"#
+                    .to_owned(),
+            },
+        );
+        let denied = super::bootstrap_denied(&mut inbox);
+        assert!(denied);
+        let fallback =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context");
+        assert_eq!(resolve_context(None, Some(fallback), denied), Err(()));
+    }
+
+    #[test]
+    fn bootstrap_denies_incompatible_probes_without_cross_installation_fallback() {
+        use erpx_client::{ClientProbe, HttpError, WorkContext};
+        let fallback =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context");
+        let valid_work = WorkContext::new(true, Vec::new(), Vec::new(), None, None, None, None);
+        for reason in [
+            "server schema 9 outside supported range 1..1",
+            "client api 1..1 does not overlap server api 2..2",
+        ] {
+            let probe = ClientProbe {
+                compatible: false,
+                writes_allowed: false,
+                reason: reason.to_owned(),
+            };
+            assert!(probe_incompatible(&probe), "{reason}");
+            let results: Vec<Result<Option<WorkContext>, HttpError>> = vec![
+                Ok(None),
+                Ok(Some(valid_work.clone())),
+                Err(HttpError::Transport("connection refused".to_owned())),
+            ];
+            for result in &results {
+                let denied = bootstrap_result_denied(result, Some(&probe), false, false);
+                assert!(denied, "{reason} {result:?}");
+                assert_eq!(
+                    resolve_context(None, Some(fallback.clone()), denied),
+                    Err(())
+                );
+                assert_eq!(
+                    gate(
+                        resolve_context(None, Some(fallback.clone()), denied)
+                            .ok()
+                            .flatten()
+                    ),
+                    Gate::SignInRequired
+                );
+            }
+        }
+        for reason in [
+            "server unavailable: connection refused",
+            "server unavailable: http 503",
+            "version unverified: missing client object",
+            "server api downgrade: negotiated 0 inside server 0..1, writes disabled",
+            "server reports writes are not allowed",
+        ] {
+            let probe = ClientProbe {
+                compatible: false,
+                writes_allowed: false,
+                reason: reason.to_owned(),
+            };
+            assert!(!probe_incompatible(&probe), "{reason}");
+            assert!(
+                !bootstrap_result_denied(&Ok(None), Some(&probe), false, false),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_slug_denies_the_binding_before_bootstrap() {
+        assert!(slug_unsupported(""));
+        assert!(!slug_unsupported("local"));
+        assert!(!slug_unsupported("acme"));
+        let source = include_str!("select.rs");
+        let start = source
+            .find("pub(crate) fn live_window_context")
+            .expect("live_window_context");
+        let rest = &source[start..];
+        let end = rest.find("fn build_context").expect("build_context");
+        let body = &rest[..end];
+        let guard_at = body.find("slug_unsupported(slug)").expect("slug guard");
+        let boot_at = body
+            .find("bootstrap_denied(&mut inbox)")
+            .expect("bootstrap");
+        assert!(guard_at < boot_at);
+    }
 
     #[test]
     fn launcher_open_search_needs_the_open_value() {
@@ -1056,6 +2043,124 @@ mod tests {
         assert!(!applications_entry_path("/applications/"));
         assert!(!applications_entry_path("/"));
         assert!(!applications_entry_path("/applications/extra"));
+    }
+
+    #[test]
+    fn booking_entry_path_accepts_only_recognized_book_links() {
+        for path in [
+            "/book/acme",
+            "/book/acme/hotel-1",
+            "/book/acme/manage",
+            "/book/acme/Manage",
+            "/dom/book/acme",
+            "/dom/book/acme/hotel-1",
+            "/blitz/book/acme/manage",
+        ] {
+            assert!(booking_entry_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn booking_entry_path_rejects_unrecognized_book_links() {
+        for path in [
+            "",
+            "/",
+            "/product-entry",
+            "/book",
+            "/book/",
+            "/book/acme/",
+            "/book/acme/hotel-1/extra",
+            "/book/./hotel-1",
+            "/book/../hotel-1",
+            "/book/acme/has space",
+            "/book/acme/has\ttab",
+            "/other/acme/hotel-1",
+            "/Book/acme/hotel-1",
+            "book/acme/hotel-1",
+            "/dom/book",
+            "/dombook/acme",
+        ] {
+            assert!(!booking_entry_path(path), "{path}");
+        }
+        let long_property = format!("/book/acme/{}", "x".repeat(129));
+        assert!(!booking_entry_path(&long_property));
+        let long_holding = format!("/book/{}", "x".repeat(201));
+        assert!(!booking_entry_path(&long_holding));
+    }
+
+    #[test]
+    fn booking_directory_path_accepts_only_the_product_entry_route() {
+        for path in [
+            "/product-entry",
+            "/dom/product-entry",
+            "/blitz/product-entry",
+        ] {
+            assert!(booking_directory_path(path), "{path}");
+            assert!(!booking_entry_path(path), "{path}");
+        }
+        for path in ["", "/", "/dom", "/dom/", "/book/acme", "/product-entry/"] {
+            assert!(!booking_directory_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn booking_deep_link_pins_booking_over_an_unauthorized_product_param() {
+        for search in ["?product=finance", "?product=bogus", "?product="] {
+            assert_eq!(
+                selection_from_search_path(search, Some("/book/acme/hotel-1"), Some("acme.jesadakorn.com")),
+                Selection::Product(Product::Booking),
+                "{search}"
+            );
+            assert_eq!(
+                selection_from_search_path(search, Some("/book/acme/manage"), Some("acme.jesadakorn.com")),
+                Selection::Product(Product::Booking),
+                "{search}"
+            );
+        }
+        assert_eq!(
+            selection_from_search_path("?product=finance", Some("/book/acme"), Some("evil.example")),
+            Selection::None
+        );
+        assert_eq!(
+            selection_from_search_path("", Some("/book/acme"), Some("evil.example")),
+            Selection::None
+        );
+    }
+
+    #[test]
+    fn booking_directory_entry_is_host_gated_and_generic_root_stays_workspace() {
+        assert_eq!(
+            selection_from_search_path("", Some("/product-entry"), Some("acme.jesadakorn.com")),
+            Selection::Product(Product::Booking)
+        );
+        assert_eq!(
+            selection_from_search_path("", Some("/dom/product-entry"), Some("northstar.jesadakorn.com")),
+            Selection::Product(Product::Booking)
+        );
+        assert_eq!(
+            selection_from_search_path("", Some("/product-entry"), Some("evil.example")),
+            Selection::None
+        );
+        assert_eq!(
+            selection_from_search_path("", Some("/product-entry"), None),
+            Selection::None
+        );
+        assert_eq!(
+            selection_from_search_path("", Some("/"), Some("acme.jesadakorn.com")),
+            Selection::None
+        );
+        assert_eq!(
+            selection_from_search_path("?product=finance", Some("/product-entry"), Some("acme.jesadakorn.com")),
+            Selection::Product(Product::Finance)
+        );
+        assert_eq!(
+            selection_from_search_path("?product=finance", Some("/product-entry"), Some("evil.example")),
+            Selection::None
+        );
+        assert_eq!(
+            selection_from_search_path("?product=finance", Some("/"), Some("evil.example")),
+            Selection::None
+        );
     }
 
     #[test]
@@ -1109,6 +2214,107 @@ mod tests {
         );
         assert_eq!(product_from_search("?product=%70os"), Some(Product::Pos));
         assert_eq!(product_from_search("?product=%zz"), None);
+    }
+
+    #[test]
+    fn percent_decoding_rejects_truncated_partial_and_alias_encodings() {
+        for search in [
+            "?product=%2",
+            "?product=%",
+            "?product=finance%2",
+            "?product=%70os%2",
+            "?product=%C3",
+            "?product=%E2%82",
+            "?product=%C0%AF",
+            "?product=%ED%A0%80",
+            "?product=%zz",
+        ] {
+            assert_eq!(product_from_search(search), None, "{search:?}");
+        }
+        assert_eq!(product_from_search("?product=%70os"), Some(Product::Pos));
+        assert!(!launcher_open_from_search("?launcher=%2"));
+        assert!(!launcher_open_from_search("?launcher=%C3"));
+        assert!(launcher_open_from_search("?launcher=%6Fpen"));
+        for search in [
+            "?catalog_manifest=%2",
+            "?catalog_manifest=%C3",
+            "?catalog_manifest=%E2%82",
+            "?catalog_manifest=%C0%AF",
+        ] {
+            assert_eq!(catalog_from_search(search), (None, None, None), "{search:?}");
+        }
+        assert_eq!(
+            catalog_from_search("?catalog_manifest=%7B%7D"),
+            (None, Some("{}".to_owned()), None)
+        );
+        assert_eq!(reset_link_from("?token=%2", ""), (None, true));
+        assert_eq!(reset_link_from("?token=%C3", ""), (None, true));
+        assert_eq!(
+            reset_link_from("?token=abc", ""),
+            (Some("abc".to_owned()), false)
+        );
+    }
+
+    #[test]
+    fn live_launch_stamped_context_round_trips_with_selected_context() {
+        let live = erpx_client::Context::new("co-acme", "0000users", 4, 3, None, None)
+            .expect("context")
+            .with_module("pos")
+            .with_destination("pos")
+            .with_proof("proof-1");
+        let selected = erpx_client::Context::new(
+            "co-acme",
+            "0000users",
+            4,
+            2,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context");
+        let resolved = resolve_context(Some(live.clone()), Some(selected.clone()), false)
+            .expect("resolved")
+            .expect("resolved");
+        assert_eq!(resolved.assignment_version(), 3);
+        assert_eq!(resolved.branch(), Some("main"));
+        assert_eq!(resolved.department(), Some("ops"));
+        assert_eq!(resolved.module(), Some("pos"));
+        assert_eq!(resolved.destination(), Some("pos"));
+        assert_eq!(resolved.proof(), Some("proof-1"));
+        assert_eq!(
+            resolved,
+            erpx_client::Context::new(
+                "co-acme",
+                "0000users",
+                4,
+                3,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context")
+            .with_module("pos")
+            .with_destination("pos")
+            .with_proof("proof-1")
+        );
+        let bare_live =
+            erpx_client::Context::new("co-acme", "0000users", 4, 3, None, None).expect("context");
+        let stamped_selected = selected
+            .clone()
+            .with_module("pos")
+            .with_destination("pos")
+            .with_proof("proof-1");
+        let filled = resolve_context(Some(bare_live), Some(stamped_selected), false)
+            .expect("resolved")
+            .expect("resolved");
+        assert_eq!(filled.branch(), Some("main"));
+        assert_eq!(filled.department(), Some("ops"));
+        assert_eq!(filled.module(), Some("pos"));
+        assert_eq!(filled.destination(), Some("pos"));
+        assert_eq!(filled.proof(), Some("proof-1"));
+        let contested = selected.with_module("crm");
+        assert_eq!(
+            resolve_context(Some(live), Some(contested), false),
+            Err(())
+        );
     }
 
     #[test]
@@ -1482,11 +2688,11 @@ mod tests {
             identity(company, user, revision, version),
             Some(("acme-co".to_owned(), "local-dev".to_owned(), 0, 1))
         );
-        let (company, user, revision, version) = full();
+        let (_company, user, revision, version) = full();
         assert_eq!(identity(None, user, revision, version), None);
-        let (company, user, revision, version) = full();
+        let (company, _user, revision, version) = full();
         assert_eq!(identity(company, None, revision, version), None);
-        let (company, user, revision, version) = full();
+        let (company, user, _revision, version) = full();
         assert_eq!(identity(company, user, None, version), None);
         let (company, user, revision, _) = full();
         assert_eq!(identity(company, user, revision, None), None);
@@ -1800,8 +3006,244 @@ mod tests {
             "agent",
             "admin",
             "forms",
+            "booking",
         ] {
             assert_eq!(Product::from_slug(slug).map(|p| p.slug()), Some(slug));
+        }
+    }
+
+    #[test]
+    fn booking_selection_matches_other_products() {
+        assert_eq!(Product::Booking.slug(), "booking");
+        assert_eq!(Product::Booking.prefix(), "BOOKING");
+        assert_eq!(Product::from_slug("booking"), Some(Product::Booking));
+        assert_eq!(
+            product_from_search("?product=booking"),
+            Some(Product::Booking)
+        );
+        assert_eq!(product_from_search("?product=Booking"), None);
+        assert_eq!(product_from_setting("booking"), Some(Product::Booking));
+        assert_eq!(product_from_setting("Booking"), None);
+        assert_eq!(product_from_saved("booking\n"), Some(Product::Booking));
+        assert_eq!(product_from_saved("booking\r\n"), Some(Product::Booking));
+        assert_eq!(product_from_saved("Booking\n"), None);
+        assert_eq!(
+            arg_product(&["--product=booking".to_owned()]),
+            Some(Some("booking".to_owned()))
+        );
+        assert_eq!(
+            resolve(Ok(Some(Product::Booking)), Ok(Some(Product::Finance))),
+            Selection::Product(Product::Booking)
+        );
+        assert_eq!(
+            build_context(
+                Product::Booking.prefix(),
+                none(),
+                none(),
+                none(),
+                none(),
+                none(),
+                none()
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            build_context(
+                Product::Booking.prefix(),
+                some("acme-co"),
+                none(),
+                none(),
+                none(),
+                none(),
+                none()
+            ),
+            Err(ContextProblem {
+                variable: "ERPX_BOOKING_USER".to_owned(),
+                missing: true,
+            })
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn company_selector_is_none_off_wasm() {
+        assert_eq!(super::company_selector(), None);
+    }
+
+    #[test]
+    fn live_context_wires_company_selector_and_denied_bootstrap() {
+        let _: fn(&str, &str, &[(String, String)]) -> (
+            Option<erpx_client::Context>,
+            Option<erpx_client::WorkContext>,
+            bool,
+        ) = super::live_window_context;
+        let _: fn(&str, &str, &[(String, String)]) -> (
+            Option<erpx_client::Context>,
+            Option<String>,
+            bool,
+        ) = super::live_context;
+        let source = include_str!("select.rs");
+        let start = source
+            .find("pub(crate) fn live_window_context")
+            .expect("live_window_context");
+        let rest = &source[start..];
+        let end = rest.find("fn build_context").expect("build_context");
+        let body = &rest[..end];
+        assert!(body.contains(".with_requested_company(company_selector())"));
+        assert!(body.contains("bootstrap_denied(&mut inbox)"));
+        assert_eq!(body.matches("HttpInbox::new").count(), 1);
+        assert_eq!(body.matches("bootstrap_denied(&mut inbox)").count(), 1);
+        assert!(body.contains("if denied"));
+        assert!(body.contains("work.valid()"));
+        assert!(body.contains("live_window_context(base, slug, headers)"));
+        assert!(body.contains("work.user_id()"));
+        let boot_at = body.find("bootstrap_denied(&mut inbox)").expect("bootstrap");
+        let valid_at = body.find("work.valid()").expect("valid work");
+        let user_at = body.find("work.user_id()").expect("user");
+        assert!(boot_at < valid_at && valid_at < user_at);
+        assert!(source.contains("pub(crate) fn company_selector() -> Option<String>"));
+        assert!(source.contains("stored_company_selector()"));
+    }
+
+    #[test]
+    fn gate_none_requires_sign_in_and_some_opens_with_context_stamps() {
+        assert_eq!(gate(None), Gate::SignInRequired);
+        let context =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context");
+        let Gate::Open(open) = gate(Some(context)) else {
+            panic!("held context must open the gate");
+        };
+        assert_eq!(open.company(), "co-acme");
+        assert_eq!(open.assignment(), "as-7");
+        assert_eq!(open.revision(), 4);
+        assert_eq!(open.assignment_version(), 2);
+    }
+
+    #[test]
+    fn bound_value_reuses_only_the_exact_identity() {
+        let context =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context");
+        let cached = BoundKey {
+            base: "https://stand.example".to_owned(),
+            slug: "acme".to_owned(),
+            headers: vec![("host".to_owned(), "acme.example".to_owned())],
+            company: Some("co-acme".to_owned()),
+        };
+        let value = (Some(context.clone()), Some("user-1".to_owned()), false);
+        assert_eq!(bound_value(&cached, &cached.clone(), &value), value);
+        for changed in [
+            BoundKey {
+                base: "https://other.example".to_owned(),
+                ..cached.clone()
+            },
+            BoundKey {
+                slug: "other".to_owned(),
+                ..cached.clone()
+            },
+            BoundKey {
+                headers: vec![("host".to_owned(), "other.example".to_owned())],
+                ..cached.clone()
+            },
+            BoundKey {
+                company: None,
+                ..cached.clone()
+            },
+            BoundKey {
+                company: Some("co-other".to_owned()),
+                ..cached.clone()
+            },
+        ] {
+            assert_eq!(
+                bound_value(&cached, &changed, &value),
+                (None, None, true)
+            );
+        }
+        let denied = (Some(context), Some("user-1".to_owned()), true);
+        assert_eq!(bound_value(&cached, &cached, &denied), (None, None, true));
+    }
+
+    #[test]
+    fn bound_context_bootstraps_once_for_unchanged_input() {
+        let stand = Stand {
+            slug: "acme".to_owned(),
+            base: "https://stand.example".to_owned(),
+            headers: vec![("host".to_owned(), "acme.example".to_owned())],
+        };
+        let key = bound_key(&stand);
+        assert_eq!(key.base, stand.base);
+        assert_eq!(key.slug, stand.slug);
+        assert_eq!(key.headers, stand.headers);
+        #[cfg(not(target_arch = "wasm32"))]
+        assert_eq!(key.company, None);
+        let source = include_str!("select.rs");
+        let start = source
+            .find("pub(crate) fn use_bound_context")
+            .expect("use_bound_context");
+        let rest = &source[start..];
+        let end = rest.find("struct RouteGuard").expect("RouteGuard");
+        let body = &rest[..end];
+        assert_eq!(body.matches("live_context(").count(), 1);
+        assert_eq!(body.matches("use_signal(").count(), 1);
+        assert!(!body.contains("HttpInbox::new"));
+        assert!(!body.contains(".set("));
+    }
+
+    #[test]
+    fn record_section_from_raw_accepts_single_decoded_allowed_value() {
+        let allowed = &["overview"];
+        assert_eq!(record_section_from_raw("/x/y", allowed), Ok(None));
+        assert_eq!(record_section_from_raw("/x/y?a=1", allowed), Ok(None));
+        assert_eq!(
+            record_section_from_raw("/x/y?recordSection=overview", allowed),
+            Ok(Some("overview".to_owned()))
+        );
+        assert_eq!(
+            record_section_from_raw("/x/y?section=overview&tab=activity", allowed),
+            Ok(Some("overview".to_owned()))
+        );
+        assert_eq!(
+            record_section_from_raw("/x/y?record%53ection=over%76iew", allowed),
+            Ok(Some("overview".to_owned()))
+        );
+        assert_eq!(
+            record_section_from_raw(
+                "/x/y?%73ection=overview#recordSection=history",
+                allowed
+            ),
+            Ok(Some("overview".to_owned()))
+        );
+        assert_eq!(
+            record_section_from_raw(
+                "/x/y?recordSection=history",
+                &["overview", "history"]
+            ),
+            Ok(Some("history".to_owned()))
+        );
+        assert!(record_section_query_ok("/x/y?recordSection=overview", allowed));
+        assert!(record_section_query_ok("/x/y", allowed));
+    }
+
+    #[test]
+    fn record_section_from_raw_rejects_conflicts_and_malformed_encoding() {
+        let allowed = &["overview"];
+        for raw in [
+            "/x/y?recordSection=overview&recordSection=overview",
+            "/x/y?recordSection=overview&recordSection=history",
+            "/x/y?recordSection=overview&section=overview",
+            "/x/y?section=overview&record%53ection=overview",
+            "/x/y?recordSection=history",
+            "/x/y?recordSection=Overview",
+            "/x/y?recordSection=",
+            "/x/y?recordSection",
+            "/x/y?recordSection=%zz",
+            "/x/y?recordSection=over%2",
+            "/x/y?recordSection=%ff",
+            "/x/y?record%zzSection=overview",
+            "/x/y?recordSection=over+view",
+            "/x/y?recordSection=overview&recordSection=%zz",
+        ] {
+            assert_eq!(record_section_from_raw(raw, allowed), Err(()), "{raw}");
+            assert!(!record_section_query_ok(raw, allowed), "{raw}");
         }
     }
 }

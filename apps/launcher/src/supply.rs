@@ -1,20 +1,23 @@
 use std::sync::Arc;
 
 use dioxus::prelude::*;
-use erpx_supply_product_ui::screens::error_line;
+use erpx_supply_product_ui::screens::{InventoryQualityHome, error_line, transit_pending_losses};
 use erpx_supply_product_ui::{
-    BillDecisionJourney, BillDetail, BillList, BillRecord, HttpSupplyPort, InventoryLotRecord,
-    LandedCostList, LandedCostRecord, MovementRecord, PostingSetupPage, ProductList,
-    ProductRecord, PurchaseOrderList, PurchaseOrderRecord, QualityHoldList, QualityHoldRecord,
-    ReorderPolicyList, ReorderPolicyRecord, RfqActJourney, RfqCreateJourney, RfqDetail, RfqList,
-    RfqRecord, StockCountDetail, StockCountJourney, StockCountList, StockCountRecord,
-    StockCountReviseJourney, StockCountSaveJourney, StockCountTransitionJourney,
+    BillCaptureJourney, BillDecisionJourney, BillDetail, BillList, BillRecord, HttpSupplyPort,
+    InventoryLotRecord, LandedCostList, LandedCostRecord, MovementRecord, PostingSetupPage,
+    ProductList, ProductRecord, PurchaseOrderList, PurchaseOrderRecord, QualityHoldList,
+    QualityHoldRecord, ReorderPolicyList, ReorderPolicyRecord, RfqActJourney, RfqCreateJourney,
+    RfqDetail, RfqList, RfqRecord, StockCountDetail, StockCountJourney, StockCountList,
+    StockCountRecord, StockCountReviseJourney, StockCountSaveJourney, StockCountTransitionJourney,
     StockMovementJourney, StockPositionRecord, StockRegisterList, SupplierList,
     SupplierPromiseJourney, SupplierRecord, SupplyHome, SupplyPort, Transfer,
     TransferCreateJourney, TransferJourney, TransferList, TransferRecord,
-    TransferTransitionJourney, TransitJourney, TransitList, TransitRecord, WarehouseList,
-    WarehouseRecord,
+    TransferTransitionJourney, TransitCancelJourney, TransitDetail, TransitDispatchJourney,
+    TransitEvent, TransitJourney, TransitList, TransitLossDecideJourney, TransitReceiveJourney,
+    TransitRecord, WarehouseList, WarehouseRecord,
 };
+
+use crate::select::{Gate, gate, record_section_query_ok};
 
 #[derive(Clone)]
 struct Port(Arc<dyn SupplyPort>);
@@ -33,42 +36,19 @@ fn stamp(context: erpx_client::Context) -> erpx_client::Context {
     }
 }
 
-fn resolve_context(
-    live: Option<erpx_client::Context>,
-    fallback: Option<erpx_client::Context>,
-) -> Result<Option<erpx_client::Context>, ()> {
-    if let (Some(live), Some(fallback)) = (&live, &fallback) {
-        let contested = live.company() != fallback.company()
-            || live.assignment() != fallback.assignment()
-            || live.revision() != fallback.revision()
-            || live.assignment_version() != fallback.assignment_version();
-        if contested {
-            return Err(());
-        }
-    }
-    Ok(live.or(fallback))
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Gate {
-    Open(erpx_client::Context),
-    SignInRequired,
-}
-
-fn gate(context: Option<erpx_client::Context>) -> Gate {
-    match context {
-        Some(context) => Gate::Open(context),
-        None => Gate::SignInRequired,
-    }
-}
-
 fn bootstrapped_supply_port<I: erpx_client::Transport, F: erpx_client::Transport>(
     mut inbox: erpx_client::HttpInbox<I>,
     supply: HttpSupplyPort<F>,
     fallback: Option<erpx_client::Context>,
 ) -> Option<HttpSupplyPort<F>> {
-    let _ = inbox.bootstrap();
-    match resolve_context(inbox.context().cloned(), fallback) {
+    let denied = crate::select::bootstrap_denied(&mut inbox);
+    let live = inbox.context().cloned();
+    let stranded = inbox.work_context().is_some() && live.is_none();
+    let branch_mismatch = match (inbox.work_context(), live.as_ref()) {
+        (Some(work), Some(context)) => work.branch_slug() != context.branch(),
+        _ => false,
+    };
+    match crate::select::resolve_context(live, fallback, denied || stranded || branch_mismatch) {
         Ok(context) => match gate(context) {
             Gate::Open(context) => Some(supply.with_context(stamp(context))),
             Gate::SignInRequired => None,
@@ -77,11 +57,60 @@ fn bootstrapped_supply_port<I: erpx_client::Transport, F: erpx_client::Transport
     }
 }
 
-fn standalone_supply_port(stand: &crate::select::Stand) -> Option<Arc<dyn SupplyPort>> {
-    #[cfg(target_arch = "wasm32")]
-    let selector = crate::select::stored_company_selector();
-    #[cfg(not(target_arch = "wasm32"))]
-    let selector: Option<String> = None;
+fn session_stamp(headers: &[(String, String)]) -> String {
+    let mut out = format!("{}:", headers.len());
+    for (name, value) in headers {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in name.bytes().chain(value.bytes()) {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        out.push_str(&format!("{}:{name}:{}:{hash:x};", value.len(), name.len()));
+    }
+    out
+}
+
+fn port_key(
+    base: &str,
+    slug: &str,
+    headers: &[(String, String)],
+    context: &erpx_client::Context,
+    user: Option<&str>,
+) -> String {
+    fn push(out: &mut String, value: &str) {
+        out.push_str(&value.len().to_string());
+        out.push(':');
+        out.push_str(value);
+        out.push(';');
+    }
+    fn push_opt(out: &mut String, value: Option<&str>) {
+        match value {
+            Some(value) => push(out, value),
+            None => out.push_str("-;"),
+        }
+    }
+    let mut out = String::new();
+    push(&mut out, base);
+    push(&mut out, slug);
+    out.push_str(&session_stamp(headers));
+    push(&mut out, context.company());
+    push(&mut out, context.assignment());
+    push(&mut out, &context.revision().to_string());
+    push(&mut out, &context.assignment_version().to_string());
+    push_opt(&mut out, context.branch());
+    push_opt(&mut out, context.department());
+    push_opt(&mut out, context.module());
+    push_opt(&mut out, context.destination());
+    push_opt(&mut out, context.proof());
+    push_opt(&mut out, user);
+    out
+}
+
+fn standalone_supply_port(
+    stand: &crate::select::Stand,
+    selector: Option<String>,
+    fallback: Option<erpx_client::Context>,
+) -> Option<Arc<dyn SupplyPort>> {
     let inbox = erpx_client::HttpInbox::new(
         stand.base.clone(),
         stand.slug.clone(),
@@ -95,13 +124,14 @@ fn standalone_supply_port(stand: &crate::select::Stand) -> Option<Arc<dyn Supply
         stand.headers.clone(),
         erpx_ui::live_transport(),
     );
-    let port = bootstrapped_supply_port(inbox, supply, crate::select::context("SUPPLY"))?;
+    let port = bootstrapped_supply_port(inbox, supply, fallback)?;
     Some(Arc::new(port))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Screen {
     Home,
+    InventoryQualityHome,
     Stock,
     Rfqs,
     NewRfq,
@@ -109,6 +139,7 @@ enum Screen {
     RfqAct,
     Bills,
     Bill,
+    BillCapture,
     BillDecision,
     Transfers,
     TransferJourney,
@@ -125,6 +156,10 @@ enum Screen {
     Transits,
     TransitJourney,
     Transit,
+    TransitDispatch,
+    TransitCancel,
+    TransitReceive,
+    TransitLoss,
     Quality,
     Lot,
     LandedCosts,
@@ -147,9 +182,10 @@ enum Screen {
 }
 
 impl Screen {
-    fn all() -> [Screen; 43] {
+    fn all() -> [Screen; 49] {
         [
             Screen::Home,
+            Screen::InventoryQualityHome,
             Screen::Stock,
             Screen::Rfqs,
             Screen::NewRfq,
@@ -157,6 +193,7 @@ impl Screen {
             Screen::RfqAct,
             Screen::Bills,
             Screen::Bill,
+            Screen::BillCapture,
             Screen::BillDecision,
             Screen::Transfers,
             Screen::TransferJourney,
@@ -173,6 +210,10 @@ impl Screen {
             Screen::Transits,
             Screen::TransitJourney,
             Screen::Transit,
+            Screen::TransitDispatch,
+            Screen::TransitCancel,
+            Screen::TransitReceive,
+            Screen::TransitLoss,
             Screen::Quality,
             Screen::Lot,
             Screen::LandedCosts,
@@ -198,6 +239,7 @@ impl Screen {
     fn key(self) -> &'static str {
         match self {
             Screen::Home => "sup-home",
+            Screen::InventoryQualityHome => "sup-inventory-quality-home",
             Screen::Stock => "sup-stock",
             Screen::Rfqs => "sup-rfqs",
             Screen::NewRfq => "sup-rfq-new",
@@ -205,6 +247,7 @@ impl Screen {
             Screen::RfqAct => "sup-rfq-act",
             Screen::Bills => "sup-bills",
             Screen::Bill => "sup-bill",
+            Screen::BillCapture => "sup-bill-capture",
             Screen::BillDecision => "sup-bill-decision",
             Screen::Transfers => "sup-transfers",
             Screen::TransferJourney => "sup-transfer-journey",
@@ -221,6 +264,10 @@ impl Screen {
             Screen::Transits => "sup-transits",
             Screen::TransitJourney => "sup-transit-journey",
             Screen::Transit => "sup-transit",
+            Screen::TransitDispatch => "sup-transit-dispatch",
+            Screen::TransitCancel => "sup-transit-cancel",
+            Screen::TransitReceive => "sup-transit-receive",
+            Screen::TransitLoss => "sup-transit-loss",
             Screen::Quality => "sup-quality",
             Screen::Lot => "sup-lot",
             Screen::LandedCosts => "sup-landed-costs",
@@ -246,6 +293,7 @@ impl Screen {
     fn label(self) -> &'static str {
         match self {
             Screen::Home => "Home",
+            Screen::InventoryQualityHome => "Inventory & quality",
             Screen::Stock => "Stock movements",
             Screen::Rfqs => "RFQs",
             Screen::NewRfq => "New RFQ",
@@ -253,6 +301,7 @@ impl Screen {
             Screen::RfqAct => "RFQ act",
             Screen::Bills => "Supplier bills",
             Screen::Bill => "Bill record",
+            Screen::BillCapture => "Capture bill",
             Screen::BillDecision => "Bill decision",
             Screen::Transfers => "Transfers",
             Screen::TransferJourney => "Transfer journey",
@@ -269,6 +318,10 @@ impl Screen {
             Screen::Transits => "Goods in transit",
             Screen::TransitJourney => "Transit journey",
             Screen::Transit => "Transit record",
+            Screen::TransitDispatch => "Transit dispatch",
+            Screen::TransitCancel => "Transit cancel",
+            Screen::TransitReceive => "Transit receive",
+            Screen::TransitLoss => "Transit loss decision",
             Screen::Quality => "Quality holds",
             Screen::Lot => "Inventory lot",
             Screen::LandedCosts => "Landed costs",
@@ -310,17 +363,27 @@ fn clean_id(text: &str) -> Option<String> {
     id_ok(text).then(|| text.to_owned())
 }
 
+fn count_section_ok(section: &str) -> bool {
+    section == "overview"
+}
+
+fn count_query_ok(raw: &str) -> bool {
+    record_section_query_ok(raw, &["overview"])
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Link {
     Rfq(String),
     Bill(String),
     Transfer(String),
     Count(String),
+    LandedCost(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Entry {
     Nav,
+    InventoryQualityHome,
     Link(Link),
     Unavailable,
 }
@@ -330,6 +393,21 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         return Entry::Nav;
     };
     let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if path.starts_with("/holdings/") {
+        let parts: Vec<&str> = path.split('/').collect();
+        let at = if parts.get(3) == Some(&"@record") { 4 } else { 3 };
+        if parts.len() > at + 1
+            && parts.get(at) == Some(&"inventory-quality")
+            && parts.get(at + 1) == Some(&"counts")
+        {
+            return entry_for_holding_count(path, slug, &raw);
+        }
+        let home = entry_for_holding_inventory_quality_home(path, slug);
+        if home != Entry::Nav {
+            return home;
+        }
+        return entry_for_holding_landed_cost(path, slug);
+    }
     if !path.starts_with("/supply/") {
         return Entry::Nav;
     }
@@ -337,19 +415,130 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     if parts.len() == 3 && parts[1] == "supply" && parts[2] == slug {
         return Entry::Nav;
     }
-    if parts.len() != 5 || parts[0] != "" || parts[1] != "supply" || parts[2] != slug {
+    if (parts.len() != 5 && parts.len() != 6)
+        || parts[0] != ""
+        || parts[1] != "supply"
+        || parts[2] != slug
+    {
         return Entry::Unavailable;
     }
     let id = parts[4];
     if id.trim() != id || !id_ok(id) {
         return Entry::Unavailable;
     }
+    if parts[3] == "count" {
+        if slug.is_empty()
+            || (parts.len() == 6 && !count_section_ok(parts[5]))
+            || !count_query_ok(&raw)
+        {
+            return Entry::Unavailable;
+        }
+        return Entry::Link(Link::Count(id.to_owned()));
+    }
+    if parts.len() != 5 {
+        return Entry::Unavailable;
+    }
     match parts[3] {
         "rfq" => Entry::Link(Link::Rfq(id.to_owned())),
         "bill" => Entry::Link(Link::Bill(id.to_owned())),
         "transfer" => Entry::Link(Link::Transfer(id.to_owned())),
-        "count" => Entry::Link(Link::Count(id.to_owned())),
+        "landed-cost" | "landed-costs" => Entry::Link(Link::LandedCost(id.to_owned())),
         _ => Entry::Unavailable,
+    }
+}
+
+fn entry_for_holding_landed_cost(path: &str, slug: &str) -> Entry {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 5 || parts[3] != "purchasing" || parts[4] != "landed-costs" {
+        return Entry::Nav;
+    }
+    if parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    if parts.len() == 5 {
+        return Entry::Nav;
+    }
+    if parts.len() > 7 {
+        return Entry::Unavailable;
+    }
+    let id = parts[5];
+    if id.trim() != id || !id_ok(id) {
+        return Entry::Unavailable;
+    }
+    if parts.len() == 7 && parts[6] != "overview" {
+        return Entry::Unavailable;
+    }
+    Entry::Link(Link::LandedCost(id.to_owned()))
+}
+
+fn entry_for_holding_inventory_quality_home(path: &str, slug: &str) -> Entry {
+    let parts: Vec<&str> = path.split('/').collect();
+    let at = if parts.get(3) == Some(&"@record") { 4 } else { 3 };
+    if parts.get(at) != Some(&"inventory-quality") {
+        return Entry::Nav;
+    }
+    if parts.len() == at + 1 {
+        if slug.is_empty() || parts.get(2) != Some(&slug) {
+            return Entry::Unavailable;
+        }
+        return Entry::InventoryQualityHome;
+    }
+    if parts.get(at + 1) == Some(&"") {
+        return Entry::Unavailable;
+    }
+    Entry::Nav
+}
+
+fn entry_for_holding_count(path: &str, slug: &str, raw: &str) -> Entry {
+    let parts: Vec<&str> = path.split('/').collect();
+    let at = if parts.get(3) == Some(&"@record") { 4 } else { 3 };
+    if parts.len() < at + 2
+        || parts.get(at) != Some(&"inventory-quality")
+        || parts.get(at + 1) != Some(&"counts")
+    {
+        return Entry::Nav;
+    }
+    if slug.is_empty() || parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    let id_at = at + 2;
+    if parts.len() == id_at {
+        return Entry::Nav;
+    }
+    if parts.len() > id_at + 2 {
+        return Entry::Unavailable;
+    }
+    let id = parts[id_at];
+    if id.trim() != id || !id_ok(id) {
+        return Entry::Unavailable;
+    }
+    if parts.len() == id_at + 2 && !count_section_ok(parts[id_at + 1]) {
+        return Entry::Unavailable;
+    }
+    if !count_query_ok(raw) {
+        return Entry::Unavailable;
+    }
+    Entry::Link(Link::Count(id.to_owned()))
+}
+
+fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
+    if prev == next {
+        return None;
+    }
+    match next {
+        Entry::Nav => Some((Screen::Home, None)),
+        Entry::InventoryQualityHome => Some((Screen::InventoryQualityHome, None)),
+        Entry::Unavailable => None,
+        Entry::Link(link) => Some((
+            match link {
+                Link::Rfq(_) => Screen::Rfq,
+                Link::Bill(_) => Screen::Bill,
+                Link::Transfer(_) => Screen::Transfer,
+                Link::Count(_) => Screen::Count,
+                Link::LandedCost(_) => Screen::LandedCost,
+            },
+            Some(link.clone()),
+        )),
     }
 }
 
@@ -378,7 +567,8 @@ fn synthesized_route(slug: &str) -> Option<String> {
     if slug.is_empty() {
         return None;
     }
-    if let Some(id) = crate::select::setting("ERPX_SUPPLY_RFQ_ID").and_then(|value| clean_id(&value))
+    if let Some(id) =
+        crate::select::setting("ERPX_SUPPLY_RFQ_ID").and_then(|value| clean_id(&value))
     {
         return Some(format!("/supply/{slug}/rfq/{id}"));
     }
@@ -387,10 +577,15 @@ fn synthesized_route(slug: &str) -> Option<String> {
     {
         return Some(format!("/supply/{slug}/bill/{id}"));
     }
-    if let Some(id) = crate::select::setting("ERPX_SUPPLY_TRANSFER_ID")
-        .and_then(|value| clean_id(&value))
+    if let Some(id) =
+        crate::select::setting("ERPX_SUPPLY_TRANSFER_ID").and_then(|value| clean_id(&value))
     {
         return Some(format!("/supply/{slug}/transfer/{id}"));
+    }
+    if let Some(id) = crate::select::setting("ERPX_SUPPLY_LANDED_COST_ID")
+        .and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/supply/{slug}/landed-cost/{id}"));
     }
     crate::select::setting("ERPX_SUPPLY_COUNT_ID")
         .and_then(|value| clean_id(&value))
@@ -445,6 +640,11 @@ fn HomeView(port: Port, slug: String) -> Element {
 }
 
 #[component]
+fn InventoryQualityHomeView(port: Port, slug: String) -> Element {
+    InventoryQualityHome(port.0, slug)
+}
+
+#[component]
 fn StockView(port: Port) -> Element {
     StockMovementJourney(port.0)
 }
@@ -472,6 +672,11 @@ fn BillsView(port: Port, slug: String) -> Element {
 #[component]
 fn BillView(port: Port, slug: String, id: String) -> Element {
     BillRecord(port.0, slug, id)
+}
+
+#[component]
+fn BillCaptureView(port: Port, on_captured: Callback<String>) -> Element {
+    BillCaptureJourney(port.0, on_captured)
 }
 
 #[component]
@@ -635,20 +840,12 @@ fn StockPositionView(
 }
 
 #[component]
-fn RfqActJourneyView(
-    port: Port,
-    detail: RfqDetail,
-    on_done: Callback<String>,
-) -> Element {
+fn RfqActJourneyView(port: Port, detail: RfqDetail, on_done: Callback<String>) -> Element {
     RfqActJourney(port.0, detail, on_done)
 }
 
 #[component]
-fn BillDecisionJourneyView(
-    port: Port,
-    detail: BillDetail,
-    on_done: Callback<String>,
-) -> Element {
+fn BillDecisionJourneyView(port: Port, detail: BillDetail, on_done: Callback<String>) -> Element {
     BillDecisionJourney(port.0, detail, on_done)
 }
 
@@ -677,6 +874,31 @@ fn StockCountTransitionJourneyView(
     on_done: Callback<String>,
 ) -> Element {
     StockCountTransitionJourney(port.0, detail, on_done)
+}
+
+#[component]
+fn TransitDispatchJourneyView(port: Port, detail: TransitDetail, on_done: Callback<String>) -> Element {
+    TransitDispatchJourney(port.0, detail, on_done)
+}
+
+#[component]
+fn TransitCancelJourneyView(port: Port, detail: TransitDetail, on_done: Callback<String>) -> Element {
+    TransitCancelJourney(port.0, detail, on_done)
+}
+
+#[component]
+fn TransitReceiveJourneyView(port: Port, detail: TransitDetail, on_done: Callback<String>) -> Element {
+    TransitReceiveJourney(port.0, detail, on_done)
+}
+
+#[component]
+fn TransitLossJourneyView(
+    port: Port,
+    detail: TransitDetail,
+    event: TransitEvent,
+    on_done: Callback<String>,
+) -> Element {
+    TransitLossDecideJourney(port.0, detail, event, on_done)
 }
 
 #[component]
@@ -835,10 +1057,151 @@ fn CountTransitionView(port: Port, id: String, on_done: Callback<String>) -> Ele
 }
 
 #[component]
+fn TransitDispatchView(port: Port, id: String, on_done: Callback<String>) -> Element {
+    let first = port.0.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_transit_detail(&want).await }
+    });
+    let got = record.read();
+    let done_id = id.clone();
+    let on_done = on_done;
+    let acted = Callback::new(move |_: String| on_done.call(done_id.clone()));
+    rsx! {
+        div { class: "sup-root",
+            section { class: "sup-card", aria_label: "Transit dispatch",
+                match (*got).as_ref() {
+                    None => rsx! { p { class: "sup-muted", "Loading…" } },
+                    Some(Err(error)) => rsx! {
+                        p { class: "sup-error", role: "alert", "{error_line(error)}" }
+                    },
+                    Some(Ok(Some(detail))) => rsx! {
+                        TransitDispatchJourneyView { port: port.clone(), detail: detail.clone(), on_done: acted }
+                    },
+                    Some(Ok(None)) => rsx! { p { class: "sup-muted", "Transport record not found" } },
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn TransitCancelView(port: Port, id: String, on_done: Callback<String>) -> Element {
+    let first = port.0.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_transit_detail(&want).await }
+    });
+    let got = record.read();
+    let done_id = id.clone();
+    let on_done = on_done;
+    let acted = Callback::new(move |_: String| on_done.call(done_id.clone()));
+    rsx! {
+        div { class: "sup-root",
+            section { class: "sup-card", aria_label: "Transit cancel",
+                match (*got).as_ref() {
+                    None => rsx! { p { class: "sup-muted", "Loading…" } },
+                    Some(Err(error)) => rsx! {
+                        p { class: "sup-error", role: "alert", "{error_line(error)}" }
+                    },
+                    Some(Ok(Some(detail))) => rsx! {
+                        TransitCancelJourneyView { port: port.clone(), detail: detail.clone(), on_done: acted }
+                    },
+                    Some(Ok(None)) => rsx! { p { class: "sup-muted", "Transport record not found" } },
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn TransitReceiveView(port: Port, id: String, on_done: Callback<String>) -> Element {
+    let first = port.0.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_transit_detail(&want).await }
+    });
+    let got = record.read();
+    let done_id = id.clone();
+    let on_done = on_done;
+    let acted = Callback::new(move |_: String| on_done.call(done_id.clone()));
+    rsx! {
+        div { class: "sup-root",
+            section { class: "sup-card", aria_label: "Transit receive",
+                match (*got).as_ref() {
+                    None => rsx! { p { class: "sup-muted", "Loading…" } },
+                    Some(Err(error)) => rsx! {
+                        p { class: "sup-error", role: "alert", "{error_line(error)}" }
+                    },
+                    Some(Ok(Some(detail))) => rsx! {
+                        TransitReceiveJourneyView { port: port.clone(), detail: detail.clone(), on_done: acted }
+                    },
+                    Some(Ok(None)) => rsx! { p { class: "sup-muted", "Transport record not found" } },
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn TransitLossView(port: Port, id: String, on_done: Callback<String>) -> Element {
+    let first = port.0.clone();
+    let want = id.clone();
+    let record = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { p.get_transit_detail(&want).await }
+    });
+    let got = record.read();
+    let loss_event = match (*got).as_ref() {
+        Some(Ok(Some(detail))) => transit_pending_losses(detail).into_iter().next(),
+        _ => None,
+    };
+    let done_id = id.clone();
+    let on_done = on_done;
+    let acted = Callback::new(move |_: String| on_done.call(done_id.clone()));
+    rsx! {
+        div { class: "sup-root",
+            section { class: "sup-card", aria_label: "Transit loss decision",
+                match (*got).as_ref() {
+                    None => rsx! { p { class: "sup-muted", "Loading…" } },
+                    Some(Err(error)) => rsx! {
+                        p { class: "sup-error", role: "alert", "{error_line(error)}" }
+                    },
+                    Some(Ok(Some(detail))) => rsx! {
+                        if let Some(event) = &loss_event {
+                            TransitLossJourneyView { port: port.clone(), detail: detail.clone(), event: event.clone(), on_done: acted }
+                        } else {
+                            p { class: "sup-muted", "No pending loss to decide for this transport." }
+                        }
+                    },
+                    Some(Ok(None)) => rsx! { p { class: "sup-muted", "Transport record not found" } },
+                }
+            }
+        }
+    }
+}
+
+#[component]
 pub fn SupplyStandalone() -> Element {
+    let route_tick = crate::select::use_route_tick();
     let stand = crate::select::stand("SUPPLY");
-    let port = use_signal(|| standalone_supply_port(&stand));
-    let Some(port_arc) = port.read().clone() else {
+    #[cfg(target_arch = "wasm32")]
+    let selector = crate::select::stored_company_selector();
+    #[cfg(not(target_arch = "wasm32"))]
+    let selector: Option<String> = None;
+    let fallback = crate::select::context("SUPPLY");
+    let (held_context, held_user, denied) = crate::select::use_bound_context(&stand);
+    let effective = crate::select::resolve_context(held_context, fallback, denied)
+        .ok()
+        .flatten();
+    let Gate::Open(context) = gate(effective) else {
         return rsx! {
             div { class: "sup-root",
                 section { class: "sup-card", aria_label: "Supply sign in required",
@@ -848,6 +1211,36 @@ pub fn SupplyStandalone() -> Element {
             }
         };
     };
+    let key = port_key(
+        &stand.base,
+        &stand.slug,
+        &stand.headers,
+        &context,
+        held_user.as_deref(),
+    );
+    let mut port_memo = use_signal({
+        let key = key.clone();
+        move || (key, None::<Arc<dyn SupplyPort>>)
+    });
+    let current = port_memo.read().clone();
+    if current.0 != key || current.1.is_none() {
+        let Some(built) = standalone_supply_port(&stand, selector, Some(context.clone())) else {
+            return rsx! {
+                div { class: "sup-root",
+                    section { class: "sup-card", aria_label: "Supply sign in required",
+                        h2 { class: "sup-h2", "Sign in required" }
+                        p { class: "sup-muted", "Sign in and choose a company workspace to open Supply." }
+                    }
+                }
+            };
+        };
+        port_memo.set((key.clone(), Some(built)));
+    }
+    let port_arc = port_memo
+        .read()
+        .clone()
+        .1
+        .expect("memoized supply port");
     let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
     let linked_screen = match &entry {
@@ -855,6 +1248,8 @@ pub fn SupplyStandalone() -> Element {
         Entry::Link(Link::Bill(_)) => Screen::Bill,
         Entry::Link(Link::Transfer(_)) => Screen::Transfer,
         Entry::Link(Link::Count(_)) => Screen::Count,
+        Entry::Link(Link::LandedCost(_)) => Screen::LandedCost,
+        Entry::InventoryQualityHome => Screen::InventoryQualityHome,
         Entry::Nav | Entry::Unavailable => Screen::Home,
     };
     let linked_rfq = match &entry {
@@ -871,6 +1266,10 @@ pub fn SupplyStandalone() -> Element {
     };
     let linked_count = match &entry {
         Entry::Link(Link::Count(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_landed_cost = match &entry {
+        Entry::Link(Link::LandedCost(id)) => Some(id.clone()),
         _ => None,
     };
     let mut screen = use_signal(|| linked_screen);
@@ -892,12 +1291,20 @@ pub fn SupplyStandalone() -> Element {
     let count_revise_id = use_signal(|| None::<String>);
     let count_transition_text = use_signal(String::new);
     let count_transition_id = use_signal(|| None::<String>);
-    let transit_text = use_signal(String::new);
-    let transit_id = use_signal(|| None::<String>);
+    let mut transit_text = use_signal(String::new);
+    let mut transit_id = use_signal(|| None::<String>);
+    let transit_dispatch_text = use_signal(String::new);
+    let transit_dispatch_id = use_signal(|| None::<String>);
+    let transit_cancel_text = use_signal(String::new);
+    let transit_cancel_id = use_signal(|| None::<String>);
+    let transit_receive_text = use_signal(String::new);
+    let transit_receive_id = use_signal(|| None::<String>);
+    let transit_loss_text = use_signal(String::new);
+    let transit_loss_id = use_signal(|| None::<String>);
     let lot_text = use_signal(String::new);
     let lot_id = use_signal(|| None::<String>);
-    let landed_cost_text = use_signal(String::new);
-    let landed_cost_id = use_signal(|| None::<String>);
+    let mut landed_cost_text = use_signal(|| linked_landed_cost.clone().unwrap_or_default());
+    let mut landed_cost_id = use_signal(|| linked_landed_cost.clone());
     let movement_text = use_signal(String::new);
     let movement_id = use_signal(|| None::<String>);
     let product_text = use_signal(String::new);
@@ -916,6 +1323,41 @@ pub fn SupplyStandalone() -> Element {
     let stock_position_warehouse_id = use_signal(|| None::<String>);
     let stock_position_product_text = use_signal(String::new);
     let stock_position_product_id = use_signal(|| None::<String>);
+    let mut seen_entry = use_signal(|| entry.clone());
+    let _seen_route = route_tick;
+    let effect_entry = entry.clone();
+    use_effect(move || {
+        let prev = seen_entry.read().clone();
+        if prev != effect_entry {
+            seen_entry.set(effect_entry.clone());
+            if let Some((target, link)) = follow(&prev, &effect_entry) {
+                screen.set(target);
+                match link {
+                    Some(Link::Rfq(id)) => {
+                        rfq_text.set(id.clone());
+                        rfq_id.set(Some(id));
+                    }
+                    Some(Link::Bill(id)) => {
+                        bill_text.set(id.clone());
+                        bill_id.set(Some(id));
+                    }
+                    Some(Link::Transfer(id)) => {
+                        transfer_text.set(id.clone());
+                        transfer_id.set(Some(id));
+                    }
+                    Some(Link::Count(id)) => {
+                        count_text.set(id.clone());
+                        count_id.set(Some(id));
+                    }
+                    Some(Link::LandedCost(id)) => {
+                        landed_cost_text.set(id.clone());
+                        landed_cost_id.set(Some(id));
+                    }
+                    None => {}
+                }
+            }
+        }
+    });
     let active = *screen.read();
     let open_rfq = rfq_id.read().clone();
     let open_rfq_act = rfq_act_id.read().clone();
@@ -927,6 +1369,10 @@ pub fn SupplyStandalone() -> Element {
     let open_count_revise = count_revise_id.read().clone();
     let open_count_transition = count_transition_id.read().clone();
     let open_transit = transit_id.read().clone();
+    let open_transit_dispatch = transit_dispatch_id.read().clone();
+    let open_transit_cancel = transit_cancel_id.read().clone();
+    let open_transit_receive = transit_receive_id.read().clone();
+    let open_transit_loss = transit_loss_id.read().clone();
     let open_lot = lot_id.read().clone();
     let open_landed_cost = landed_cost_id.read().clone();
     let open_movement = movement_id.read().clone();
@@ -948,6 +1394,11 @@ pub fn SupplyStandalone() -> Element {
         rfq_text.set(id.clone());
         rfq_id.set(Some(id));
         screen.set(Screen::Rfq);
+    });
+    let bill_captured = Callback::new(move |id: String| {
+        bill_text.set(id.clone());
+        bill_id.set(clean_id(&id));
+        screen.set(Screen::Bill);
     });
     let bill_decided = Callback::new(move |id: String| {
         bill_text.set(id.clone());
@@ -979,6 +1430,11 @@ pub fn SupplyStandalone() -> Element {
         count_id.set(Some(id));
         screen.set(Screen::Count);
     });
+    let transit_done = Callback::new(move |id: String| {
+        transit_text.set(id.clone());
+        transit_id.set(clean_id(&id));
+        screen.set(Screen::Transit);
+    });
     if entry == Entry::Unavailable {
         return rsx! {
             div { class: "sup-root",
@@ -993,6 +1449,11 @@ pub fn SupplyStandalone() -> Element {
         Screen::Home => rsx! {
             div { key: "{Screen::Home.key()}",
                 HomeView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::InventoryQualityHome => rsx! {
+            div { key: "{Screen::InventoryQualityHome.key()}",
+                InventoryQualityHomeView { port: view.clone(), slug: slug.clone() }
             }
         },
         Screen::Stock => rsx! {
@@ -1037,6 +1498,11 @@ pub fn SupplyStandalone() -> Element {
                 div { key: "sup-bill-{id}",
                     BillView { port: view.clone(), slug: slug.clone(), id: id.clone() }
                 }
+            }
+        },
+        Screen::BillCapture => rsx! {
+            div { key: "{Screen::BillCapture.key()}",
+                BillCaptureView { port: view.clone(), on_captured: bill_captured }
             }
         },
         Screen::BillDecision => rsx! {
@@ -1137,6 +1603,38 @@ pub fn SupplyStandalone() -> Element {
             if let Some(id) = &open_transit {
                 div { key: "sup-transit-{id}",
                     TransitView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::TransitDispatch => rsx! {
+            { lookup("Goods in transit", "Open transit", transit_dispatch_text, transit_dispatch_id) }
+            if let Some(id) = &open_transit_dispatch {
+                div { key: "sup-transit-dispatch-{id}",
+                    TransitDispatchView { port: view.clone(), id: id.clone(), on_done: transit_done.clone() }
+                }
+            }
+        },
+        Screen::TransitCancel => rsx! {
+            { lookup("Goods in transit", "Open transit", transit_cancel_text, transit_cancel_id) }
+            if let Some(id) = &open_transit_cancel {
+                div { key: "sup-transit-cancel-{id}",
+                    TransitCancelView { port: view.clone(), id: id.clone(), on_done: transit_done.clone() }
+                }
+            }
+        },
+        Screen::TransitReceive => rsx! {
+            { lookup("Goods in transit", "Open transit", transit_receive_text, transit_receive_id) }
+            if let Some(id) = &open_transit_receive {
+                div { key: "sup-transit-receive-{id}",
+                    TransitReceiveView { port: view.clone(), id: id.clone(), on_done: transit_done.clone() }
+                }
+            }
+        },
+        Screen::TransitLoss => rsx! {
+            { lookup("Goods in transit", "Open transit", transit_loss_text, transit_loss_id) }
+            if let Some(id) = &open_transit_loss {
+                div { key: "sup-transit-loss-{id}",
+                    TransitLossView { port: view.clone(), id: id.clone(), on_done: transit_done }
                 }
             }
         },
@@ -1287,9 +1785,10 @@ pub fn SupplyStandalone() -> Element {
 #[cfg(test)]
 mod screen_tests {
     use super::{
-        Entry, Gate, Link, Screen, bootstrapped_supply_port, clean_id, entry_for, gate, id_ok,
-        resolve_context, stamp, synthesized_route,
+        Entry, Gate, Link, Screen, bootstrapped_supply_port, clean_id, count_query_ok,
+        count_section_ok, entry_for, follow, gate, id_ok, port_key, stamp, synthesized_route,
     };
+    use crate::select::resolve_context;
 
     struct Nop;
 
@@ -1343,13 +1842,12 @@ mod screen_tests {
             headers: &[(String, String)],
         ) -> Result<erpx_client::TransportResponse, String> {
             if url.ends_with("/api/health") {
-                return ok_response(r#"{"status":"ok","client":{"apiMin":1,"apiMax":1,"schemaVersion":1,"schemaMin":1,"schemaMax":1,"writesAllowed":true},"attachments":{}}"#);
+                return ok_response(
+                    r#"{"status":"ok","client":{"apiMin":1,"apiMax":1,"schemaVersion":1,"schemaMin":1,"schemaMax":1,"writesAllowed":true},"attachments":{}}"#,
+                );
             }
             self.calls.lock().expect("calls").push(format!("GET {url}"));
-            self.headers
-                .lock()
-                .expect("headers")
-                .push(headers.to_vec());
+            self.headers.lock().expect("headers").push(headers.to_vec());
             self.get
                 .lock()
                 .expect("queue")
@@ -1419,7 +1917,7 @@ mod screen_tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 43);
+        assert_eq!(all.len(), 49);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -1469,15 +1967,41 @@ mod screen_tests {
             entry_for("acme", Some("/supply/acme/rfq/rfq-1?tab=lines".to_owned())),
             Entry::Link(Link::Rfq("rfq-1".to_owned()))
         );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/purchasing/landed-costs/lc-1".to_owned())
+            ),
+            Entry::Link(Link::LandedCost("lc-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/purchasing/landed-costs/lc-1/overview".to_owned())
+            ),
+            Entry::Link(Link::LandedCost("lc-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/supply/acme/landed-cost/lc-1".to_owned())),
+            Entry::Link(Link::LandedCost("lc-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/purchasing/landed-costs".to_owned())
+            ),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/purchasing/orders/po-1".to_owned())),
+            Entry::Nav
+        );
         assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
         assert_eq!(
             entry_for("acme", Some("/supply/acme".to_owned())),
             Entry::Nav
         );
-        assert_eq!(
-            entry_for("acme", Some("/nowhere".to_owned())),
-            Entry::Nav
-        );
+        assert_eq!(entry_for("acme", Some("/nowhere".to_owned())), Entry::Nav);
         assert_eq!(synthesized_route(""), None);
     }
 
@@ -1514,6 +2038,429 @@ mod screen_tests {
             ),
             Entry::Unavailable
         );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/other/purchasing/landed-costs/lc-1".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/purchasing/landed-costs/lc 1".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/purchasing/landed-costs/lc-1/bogus".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/purchasing/landed-costs/lc-1/overview/extra".to_owned())
+            ),
+            Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn landed_cost_deep_link_follows_to_record_and_back_home() {
+        let legacy = entry_for(
+            "acme",
+            Some("/holdings/acme/purchasing/landed-costs/lc-1".to_owned()),
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &legacy),
+            Some((Screen::LandedCost, Some(Link::LandedCost("lc-1".to_owned()))))
+        );
+        assert_eq!(
+            follow(&legacy, &entry_for("acme", Some("/supply/acme".to_owned()))),
+            Some((Screen::Home, None))
+        );
+        let foreign = entry_for(
+            "acme",
+            Some("/holdings/other/purchasing/landed-costs/lc-1".to_owned()),
+        );
+        assert_eq!(follow(&legacy, &foreign), None);
+        let moved = entry_for(
+            "acme",
+            Some("/supply/acme/landed-cost/lc-2".to_owned()),
+        );
+        assert_eq!(
+            follow(&legacy, &moved),
+            Some((Screen::LandedCost, Some(Link::LandedCost("lc-2".to_owned()))))
+        );
+    }
+
+    #[test]
+    fn holding_count_deep_link_opens_record_and_fails_closed() {
+        let detail = entry_for(
+            "acme",
+            Some("/holdings/acme/inventory-quality/counts/count-1".to_owned()),
+        );
+        assert_eq!(detail, Entry::Link(Link::Count("count-1".to_owned())));
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/inventory-quality/counts/count-1/overview".to_owned())
+            ),
+            Entry::Link(Link::Count("count-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/inventory-quality/counts".to_owned())
+            ),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/inventory-quality/warehouses".to_owned())
+            ),
+            Entry::Nav
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &detail),
+            Some((Screen::Count, Some(Link::Count("count-1".to_owned()))))
+        );
+        assert_eq!(
+            follow(&detail, &entry_for("acme", Some("/supply/acme".to_owned()))),
+            Some((Screen::Home, None))
+        );
+        let foreign = entry_for(
+            "acme",
+            Some("/holdings/other/inventory-quality/counts/count-1".to_owned()),
+        );
+        assert_eq!(foreign, Entry::Unavailable);
+        assert_eq!(follow(&detail, &foreign), None);
+        for path in [
+            "/holdings/acme/inventory-quality/counts/count 1",
+            "/holdings/acme/inventory-quality/counts/count-1/bogus",
+            "/holdings/acme/inventory-quality/counts/count-1/overview/extra",
+            "/holdings/acme/inventory-quality/counts/count-1/Overview",
+            "/holdings/acme/inventory-quality/counts/count-1/ overview",
+            "/holdings/acme/inventory-quality/counts/count-1/%6fverview",
+            "/holdings/acme/inventory-quality/counts/count-1/overview ",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(path.to_owned())),
+                Entry::Unavailable,
+                "{path}"
+            );
+        }
+        assert!(count_section_ok("overview"));
+        assert!(!count_section_ok(""));
+        assert!(!count_section_ok("history"));
+        assert!(!count_section_ok("Overview"));
+        assert!(!count_section_ok(" overview"));
+        assert!(count_query_ok("/supply/acme/count/count-1"));
+        assert!(count_query_ok(
+            "/supply/acme/count/count-1?recordSection=overview"
+        ));
+        assert!(count_query_ok("/supply/acme/count/count-1?section=overview#top"));
+        assert!(count_query_ok("/supply/acme/count/count-1?tab=lines"));
+        assert!(count_query_ok(
+            "/supply/acme/count/count-1?%72ecordSection=overview"
+        ));
+        assert!(count_query_ok(
+            "/supply/acme/count/count-1?recordSection=%6fverview"
+        ));
+        assert!(!count_query_ok(
+            "/supply/acme/count/count-1?recordSection=history"
+        ));
+        assert!(!count_query_ok("/supply/acme/count/count-1?section="));
+        assert!(!count_query_ok(
+            "/supply/acme/count/count-1?%72ecordSection=history"
+        ));
+        assert!(!count_query_ok("/supply/acme/count/count-1?section=%68istory"));
+        assert!(!count_query_ok("/supply/acme/count/count-1?recordSection=%zz"));
+        assert!(!count_query_ok(
+            "/supply/acme/count/count-1?recordSection=%256fverview"
+        ));
+        for raw in [
+            "/supply/acme/count/count-1?recordSection=overview",
+            "/supply/acme/count/count-1?%72ecordSection=overview",
+            "/supply/acme/count/count-1?recordSection=%6fverview",
+            "/holdings/acme/inventory-quality/counts/count-1?recordSection=overview",
+            "/holdings/acme/inventory-quality/counts/count-1/overview?section=overview#top",
+            "/holdings/acme/inventory-quality/counts/count-1/overview?tab=lines",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::Count("count-1".to_owned())),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/supply/acme/count/count-1?recordSection=history",
+            "/supply/acme/count/count-1?section=history",
+            "/supply/acme/count/count-1?%72ecordSection=history",
+            "/supply/acme/count/count-1?section=%68istory",
+            "/supply/acme/count/count-1?section=overview&section=history",
+            "/supply/acme/count/count-1?recordSection=overview&%72ecordSection=history",
+            "/supply/acme/count/count-1?recordSection=overview&record%53ection=history",
+            "/supply/acme/count/count-1?recordSection=%zz",
+            "/supply/acme/count/count-1?recordSection=%256fverview",
+            "/holdings/acme/inventory-quality/counts/count-1?recordSection=history",
+            "/holdings/acme/inventory-quality/counts/count-1/overview?section=history",
+            "/holdings/acme/inventory-quality/counts/count-1/overview?recordSection=overview&%73ection=history",
+            "/holdings/acme/inventory-quality/counts/count-1/overview?record%53ection=%68istory",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            follow(
+                &detail,
+                &entry_for(
+                    "acme",
+                    Some(
+                        "/holdings/acme/inventory-quality/counts/count-1/overview?recordSection=overview&%72ecordSection=history"
+                            .to_owned()
+                    )
+                )
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn inventory_quality_bare_root_opens_its_home_without_defaulting_other_paths() {
+        for raw in [
+            "/holdings/acme/inventory-quality",
+            "/holdings/acme/@record/inventory-quality",
+            "/holdings/acme/inventory-quality?tab=counts",
+            "/holdings/acme/inventory-quality#top",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::InventoryQualityHome,
+                "{raw}"
+            );
+        }
+        let home = Entry::InventoryQualityHome;
+        assert_eq!(
+            follow(&Entry::Nav, &home),
+            Some((Screen::InventoryQualityHome, None))
+        );
+        assert_eq!(
+            follow(&home, &entry_for("acme", Some("/supply/acme".to_owned()))),
+            Some((Screen::Home, None))
+        );
+        let count = entry_for(
+            "acme",
+            Some("/holdings/acme/inventory-quality/counts/count-1".to_owned()),
+        );
+        assert_eq!(count, Entry::Link(Link::Count("count-1".to_owned())));
+        assert_eq!(
+            follow(&count, &home),
+            Some((Screen::InventoryQualityHome, None))
+        );
+        assert_eq!(
+            follow(&home, &count),
+            Some((Screen::Count, Some(Link::Count("count-1".to_owned()))))
+        );
+        for raw in [
+            "/holdings/acme/inventory-quality/counts",
+            "/holdings/acme/inventory-quality/warehouses",
+            "/holdings/acme/inventory-quality/stock",
+            "/holdings/acme/purchasing/landed-costs",
+            "/supply/acme",
+            "/",
+            "/nowhere",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Nav, "{raw}");
+        }
+        for raw in [
+            "/holdings/other/inventory-quality",
+            "/holdings/ACME/inventory-quality",
+            "/holdings//inventory-quality",
+            "/holdings/acme/inventory-quality/",
+            "/holdings/acme/@record/inventory-quality/",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for("", Some("/holdings//inventory-quality".to_owned())),
+            Entry::Unavailable
+        );
+        let foreign = entry_for(
+            "acme",
+            Some("/holdings/other/inventory-quality".to_owned()),
+        );
+        assert_eq!(follow(&home, &foreign), None);
+        assert_eq!(follow(&count, &foreign), None);
+        let source = include_str!("supply.rs");
+        assert!(source.contains(
+            "screens::{InventoryQualityHome, error_line, transit_pending_losses}"
+        ));
+        assert!(source.contains("InventoryQualityHome(port.0, slug)"));
+        assert!(source.contains(
+            "Entry::InventoryQualityHome => Screen::InventoryQualityHome"
+        ));
+        assert!(source.contains("InventoryQualityHomeView { port: view.clone(), slug: slug.clone() }"));
+    }
+
+    #[test]
+    fn count_query_rejects_ambiguous_repeated_section_keys() {
+        for raw in [
+            "/supply/acme/count/count-1?recordSection=overview&recordSection=overview",
+            "/supply/acme/count/count-1?section=overview&section=overview",
+            "/supply/acme/count/count-1?recordSection=overview&section=overview",
+            "/supply/acme/count/count-1?section=overview&record%53ection=overview",
+            "/supply/acme/count/count-1?recordSection=over+view",
+            "/supply/acme/count/count-1?recordSection=overview&recordSection=%6fverview",
+        ] {
+            assert!(!count_query_ok(raw), "{raw}");
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/holdings/acme/inventory-quality/counts/count-1?recordSection=overview&section=overview"
+                        .to_owned()
+                )
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/supply/acme/count/count-1?%72ecordSection=%6fverview".to_owned())
+            ),
+            Entry::Link(Link::Count("count-1".to_owned()))
+        );
+    }
+
+    #[test]
+    fn count_detail_path_section_and_record_scope_close() {
+        let linked = Entry::Link(Link::Count("count-1".to_owned()));
+        for raw in [
+            "/supply/acme/count/count-1/overview",
+            "/supply/acme/count/count-1/overview?recordSection=overview",
+            "/supply/acme/count/count-1/overview?section=overview#top",
+            "/supply/acme/count/count-1/overview?tab=lines",
+            "/supply/acme/count/count-1?recordSection=overview",
+            "/holdings/acme/@record/inventory-quality/counts/count-1",
+            "/holdings/acme/@record/inventory-quality/counts/count-1/overview",
+            "/holdings/acme/@record/inventory-quality/counts/count-1/overview?section=overview#top",
+            "/holdings/acme/@record/inventory-quality/counts/count-1?%72ecordSection=overview",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), linked, "{raw}");
+        }
+        assert_eq!(
+            follow(&Entry::Nav, &linked.clone()),
+            Some((Screen::Count, Some(Link::Count("count-1".to_owned()))))
+        );
+        assert_eq!(
+            follow(&linked, &entry_for("acme", Some("/supply/acme".to_owned()))),
+            Some((Screen::Home, None))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/@record/inventory-quality/counts".to_owned())
+            ),
+            Entry::Nav
+        );
+        for raw in [
+            "/supply/acme/count/count-1/bogus",
+            "/supply/acme/count/count-1/Overview",
+            "/supply/acme/count/count-1/ overview",
+            "/supply/acme/count/count-1/%6fverview",
+            "/supply/acme/count/count-1/overview ",
+            "/supply/acme/count/count-1/overview/extra",
+            "/supply/acme/count//overview",
+            "/supply/acme/count/count 1/overview",
+            "/supply/acme/count/count-1/overview?section=history",
+            "/supply/acme/count/count-1/overview?recordSection=overview&section=overview",
+            "/supply/acme/count/count-1/overview?%72ecordSection=%68istory",
+            "/supply/other/count/count-1/overview",
+            "/supply/ACME/count/count-1/overview",
+            "/supply/acme/rfq/rfq-1/overview",
+            "/supply/acme/landed-cost/lc-1/overview",
+            "/holdings/acme/@record/inventory-quality/counts/count-1/bogus",
+            "/holdings/acme/@record/inventory-quality/counts/count-1/Overview",
+            "/holdings/acme/@record/inventory-quality/counts/count-1/overview/extra",
+            "/holdings/acme/@record/inventory-quality/counts//overview",
+            "/holdings/acme/@record/inventory-quality/counts/count 1",
+            "/holdings/acme/@record/inventory-quality/counts/count-1?section=history",
+            "/holdings/acme/@record/inventory-quality/counts/count-1/overview?recordSection=overview&%73ection=history",
+            "/holdings/other/@record/inventory-quality/counts/count-1/overview",
+            "/holdings/ACME/@record/inventory-quality/counts/count-1",
+            "/holdings//inventory-quality/counts/count-1",
+            "/holdings//@record/inventory-quality/counts/count-1/overview",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for("", Some("/supply//count/count-1/overview".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("", Some("/supply//count/count-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "",
+                Some("/holdings//inventory-quality/counts/count-1".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/supply/acme/count/{}/overview", "x".repeat(201)))
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/holdings/acme/@record/inventory-quality/counts/{}/overview",
+                    "x".repeat(201)
+                ))
+            ),
+            Entry::Unavailable
+        );
+        let foreign = entry_for(
+            "acme",
+            Some("/holdings/other/@record/inventory-quality/counts/count-1".to_owned()),
+        );
+        assert_eq!(foreign, Entry::Unavailable);
+        assert_eq!(follow(&linked, &foreign), None);
+        let moved = entry_for(
+            "acme",
+            Some("/holdings/acme/@record/inventory-quality/counts/count-2/overview".to_owned()),
+        );
+        assert_eq!(
+            follow(&linked, &moved),
+            Some((Screen::Count, Some(Link::Count("count-2".to_owned()))))
+        );
     }
 
     #[test]
@@ -1533,6 +2480,174 @@ mod screen_tests {
     }
 
     #[test]
+    fn port_key_stable_until_scope_session_context_user_or_slug_changes() {
+        let scoped = |company: &str, assignment: &str, revision: u64, version: u64| {
+            erpx_client::Context::new(
+                company,
+                assignment,
+                revision,
+                version,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context")
+        };
+        let context = scoped("co-acme", "as-7", 42, 3);
+        let headers = vec![
+            ("cookie".to_owned(), "session-secret-a".to_owned()),
+            ("host".to_owned(), "acme.example".to_owned()),
+        ];
+        let first = port_key(
+            "http://127.0.0.1:3100",
+            "acme",
+            &headers,
+            &context,
+            Some("u-1"),
+        );
+        assert_eq!(
+            first,
+            port_key(
+                "http://127.0.0.1:3100",
+                "acme",
+                &headers,
+                &context,
+                Some("u-1"),
+            )
+        );
+        assert!(!first.contains("session-secret-a"));
+        assert_ne!(
+            first,
+            port_key(
+                "http://127.0.0.1:3101",
+                "acme",
+                &headers,
+                &context,
+                Some("u-1"),
+            )
+        );
+        assert_ne!(
+            first,
+            port_key(
+                "http://127.0.0.1:3100",
+                "north",
+                &headers,
+                &context,
+                Some("u-1"),
+            )
+        );
+        assert_ne!(
+            first,
+            port_key(
+                "http://127.0.0.1:3100",
+                "acme",
+                &headers,
+                &context,
+                Some("u-2"),
+            )
+        );
+        assert_ne!(
+            first,
+            port_key("http://127.0.0.1:3100", "acme", &headers, &context, None)
+        );
+        assert!(!first.contains("u-1x"));
+        let rotated = vec![
+            ("cookie".to_owned(), "session-secret-b".to_owned()),
+            ("host".to_owned(), "acme.example".to_owned()),
+        ];
+        let rotated_key = port_key(
+            "http://127.0.0.1:3100",
+            "acme",
+            &rotated,
+            &context,
+            Some("u-1"),
+        );
+        assert_ne!(first, rotated_key);
+        assert!(!rotated_key.contains("session-secret-b"));
+        let collide_a = scoped("co-acme-x", "as-7", 42, 3);
+        let collide_b = scoped("co-acme", "x-as-7", 42, 3);
+        assert_ne!(
+            port_key(
+                "http://127.0.0.1:3100",
+                "acme",
+                &headers,
+                &collide_a,
+                Some("u-1"),
+            ),
+            port_key(
+                "http://127.0.0.1:3100",
+                "acme",
+                &headers,
+                &collide_b,
+                Some("u-1"),
+            )
+        );
+        for changed in [
+            scoped("co-other", "as-7", 42, 3),
+            scoped("co-acme", "as-9", 42, 3),
+            scoped("co-acme", "as-7", 43, 3),
+            scoped("co-acme", "as-7", 42, 4),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                42,
+                3,
+                Some("east".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new("co-acme", "as-7", 42, 3, None, Some("ops".to_owned()))
+                .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                42,
+                3,
+                Some("main".to_owned()),
+                Some("sales".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new("co-acme", "as-7", 42, 3, Some("main".to_owned()), None)
+                .expect("context"),
+            context.clone().with_module("supply"),
+            context.clone().with_destination("supply"),
+            context.clone().with_proof("proof-1"),
+        ] {
+            assert_ne!(
+                first,
+                port_key(
+                    "http://127.0.0.1:3100",
+                    "acme",
+                    &headers,
+                    &changed,
+                    Some("u-1"),
+                )
+            );
+        }
+        let source = include_str!("supply.rs");
+        let start = source.find("pub fn SupplyStandalone").expect("mount");
+        let rest = &source[start..];
+        let mount = &rest[..rest.find("#[cfg(test)]").expect("tests")];
+        assert!(mount.contains("let key = port_key("));
+        assert!(mount.contains("&stand.headers,"));
+        assert!(mount.contains("held_user.as_deref()"));
+        assert!(mount.contains("crate::select::use_bound_context(&stand)"));
+        assert!(mount.contains("crate::select::resolve_context(held_context, fallback, denied)"));
+        assert!(mount.contains("current.0 != key || current.1.is_none()"));
+        assert_eq!(
+            mount
+                .matches("standalone_supply_port(&stand, selector, Some(context.clone()))")
+                .count(),
+            1
+        );
+        assert!(!mount.contains("use_signal(|| standalone_supply_port"));
+        assert!(!mount.contains("fallback.as_ref()"));
+        let key_at = mount.find("let key = port_key").expect("port key");
+        let memo_at = mount.find("let mut port_memo = use_signal").expect("port memo");
+        let signin_at = mount.find("Sign in required").expect("sign in view");
+        assert!(key_at < memo_at && signin_at < memo_at);
+    }
+
+    #[test]
     fn mount_views_render_read_errors_instead_of_unwrapping() {
         let source = include_str!("supply.rs");
         for view in [
@@ -1541,6 +2656,10 @@ mod screen_tests {
             "fn TransferTransitionView",
             "fn CountReviseView",
             "fn CountTransitionView",
+            "fn TransitDispatchView",
+            "fn TransitCancelView",
+            "fn TransitReceiveView",
+            "fn TransitLossView",
         ] {
             let start = source.find(view).expect("wrapper view");
             let body = &source[start..start + 1400];
@@ -1566,14 +2685,10 @@ mod screen_tests {
         };
 
         assert_eq!(inbox_calls.lock().expect("calls").len(), 1);
-        assert!(
-            inbox_calls.lock().expect("calls")[0].contains("work-roles/context")
-        );
+        assert!(inbox_calls.lock().expect("calls")[0].contains("work-roles/context"));
         assert!(supply_calls.lock().expect("calls").is_empty());
         run_blocking(erpx_supply_product_ui::SupplyPort::list_rfqs(&port)).expect("rfq page");
-        assert!(
-            supply_calls.lock().expect("calls")[0].contains("/procurement-rfqs")
-        );
+        assert!(supply_calls.lock().expect("calls")[0].contains("/procurement-rfqs"));
         let sent = supply_headers.lock().expect("headers");
         let sent_stamp = |name: &str| {
             sent[0]
@@ -1607,17 +2722,17 @@ mod screen_tests {
     #[test]
     fn resolve_context_prefers_live_and_fails_closed_when_stamps_contest() {
         let live = held_context();
-        assert_eq!(resolve_context(None, None), Ok(None));
+        assert_eq!(resolve_context(None, None, false), Ok(None));
         assert_eq!(
-            resolve_context(Some(held_context()), None),
+            resolve_context(Some(held_context()), None, false),
             Ok(Some(held_context()))
         );
         assert_eq!(
-            resolve_context(None, Some(held_context())),
+            resolve_context(None, Some(held_context()), false),
             Ok(Some(held_context()))
         );
         assert_eq!(
-            resolve_context(Some(live.clone()), Some(live)),
+            resolve_context(Some(live.clone()), Some(live), false),
             Ok(Some(held_context()))
         );
         for fallback in [
@@ -1627,11 +2742,12 @@ mod screen_tests {
             erpx_client::Context::new("co-acme", "as-7", 42, 4, None, None),
         ] {
             assert_eq!(
-                resolve_context(Some(held_context()), fallback),
+                resolve_context(Some(held_context()), fallback, false),
                 Err(()),
                 "contested fallback must fail closed"
             );
         }
+        assert_eq!(resolve_context(None, Some(held_context()), true), Err(()));
     }
 
     #[test]
@@ -1674,5 +2790,124 @@ mod screen_tests {
         assert_eq!(sent_stamp("x-erpx-context-assignment-version"), Some("3"));
         assert_eq!(sent_stamp("x-erpx-context-module"), Some("supply"));
         assert_eq!(sent_stamp("x-erpx-context-destination"), Some("supply"));
+    }
+
+    const BRANCH_CONTEXT_BODY: &str = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"supply_clerk","companyId":"co-acme","branchId":null,"modules":["supply"],"scopeKind":"branch","scopeNodeId":null,"label":"Supply","validUntil":1893456000000,"branchSlug":"bangkok","departmentSlug":null}],"selection":{"assignmentId":"as-7","assignmentVersion":3,"revision":42,"expiresAt":1893456000000},"context":{"iam":{"roleRevision":9,"identityVersion":4,"permissions":["supply.read"],"grantablePermissions":[],"principalId":"pr-1","personId":null,"personUserIds":[]},"modules":["supply"],"beta":false,"expiresAt":1893456000000,"sections":[{"id":"supply","label":"Supply","permission":"supply.read"}]}}}"#;
+
+    const UNASSIGNED_CONTEXT_BODY: &str = r#"{"data":{"holdingId":"ho-1","companyId":"co-acme","companySlug":"acme","userId":"us-1","valid":true,"branchSlug":null,"departmentSlug":null,"expiresAt":1893456000000,"options":[{"id":"as-7","version":3,"role":"supply_clerk","companyId":"co-acme","branchId":null,"modules":["supply"],"scopeKind":"branch","scopeNodeId":null,"label":"Supply","validUntil":1893456000000,"branchSlug":"bangkok","departmentSlug":null}],"selection":null,"context":null}}"#;
+
+    #[test]
+    fn bootstrapped_supply_port_denies_when_live_session_has_no_assignment() {
+        let (port, _inbox_calls, supply_calls, _supply_headers) =
+            supply_port_with(vec![ok_response(UNASSIGNED_CONTEXT_BODY)], Some(held_context()));
+        assert!(port.is_none());
+        assert!(supply_calls.lock().expect("calls").is_empty());
+    }
+
+    #[test]
+    fn bootstrapped_supply_port_stamps_live_branch_before_its_first_fetch() {
+        let (port, _inbox_calls, supply_calls, supply_headers) =
+            supply_port_with(vec![ok_response(BRANCH_CONTEXT_BODY)], None);
+        let Some(port) = port else {
+            panic!("branch-scoped live context must open the supply gate");
+        };
+        assert!(supply_calls.lock().expect("calls").is_empty());
+        run_blocking(erpx_supply_product_ui::SupplyPort::list_rfqs(&port)).expect("rfq page");
+        let sent = supply_headers.lock().expect("headers");
+        let sent_branch = sent[0]
+            .iter()
+            .find(|(seen, _)| seen == "x-erpx-workspace-branch")
+            .map(|(_, value)| value.as_str());
+        assert_eq!(sent_branch, Some("bangkok"));
+    }
+
+    #[test]
+    fn bootstrapped_supply_port_denies_when_fallback_branch_contests_live_branch() {
+        let fallback = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            42,
+            3,
+            Some("east".to_owned()),
+            None,
+        )
+        .expect("context");
+        let (port, _inbox_calls, supply_calls, _supply_headers) =
+            supply_port_with(vec![ok_response(BRANCH_CONTEXT_BODY)], Some(fallback));
+        assert!(port.is_none());
+        assert!(supply_calls.lock().expect("calls").is_empty());
+    }
+
+    #[test]
+    fn launcher_covers_every_shell_supply_screen_including_transit_writes() {
+        let source = include_str!("supply.rs");
+        for shared in [
+            "BillCaptureJourney(port.0",
+            "TransitDispatchJourney(port.0",
+            "TransitCancelJourney(port.0",
+            "TransitReceiveJourney(port.0",
+            "TransitLossDecideJourney(port.0",
+            "get_transit_detail(&want)",
+            "transit_pending_losses(detail)",
+            "Screen::BillCapture",
+            "Screen::TransitDispatch",
+            "Screen::TransitCancel",
+            "Screen::TransitReceive",
+            "Screen::TransitLoss",
+        ] {
+            assert!(source.contains(shared), "missing shared Shell route {shared}");
+        }
+        assert_eq!(Screen::all().len(), 49);
+    }
+
+    #[test]
+    fn shared_route_tick_hook_replaces_local_popstate_watch_before_gate() {
+        let source = include_str!("supply.rs");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let production = &source[..tests_at];
+        assert!(!production.contains("watch_popstate"));
+        assert!(!production.contains("add_event_listener_with_callback"));
+        let start = source.find("pub fn SupplyStandalone").expect("mount");
+        let mount = &source[start..tests_at];
+        let hook_at = mount
+            .find("crate::select::use_route_tick()")
+            .expect("shared route tick hook");
+        let gate_at = mount.find("Sign in required").expect("gate");
+        let entry_at = mount
+            .find("entry_for(&stand.slug, raw_route(&stand.slug))")
+            .expect("entry");
+        assert!(hook_at < gate_at && gate_at < entry_at);
+        assert_eq!(mount.matches("crate::select::use_route_tick()").count(), 1);
+        assert!(mount.contains("let _seen_route = route_tick;"));
+        assert!(!mount.contains("route_tick.read()"));
+        let first = entry_for("acme", Some("/supply/acme/rfq/rfq-1".to_owned()));
+        assert_eq!(follow(&first, &first), None);
+        let foreign = entry_for("acme", Some("/supply/other/rfq/rfq-1".to_owned()));
+        assert_eq!(follow(&first, &foreign), None);
+        let moved = entry_for("acme", Some("/supply/acme/rfq/rfq-2".to_owned()));
+        assert_eq!(
+            follow(&first, &moved),
+            Some((Screen::Rfq, Some(Link::Rfq("rfq-2".to_owned()))))
+        );
+        assert_eq!(
+            follow(&moved, &entry_for("acme", Some("/supply/acme".to_owned()))),
+            Some((Screen::Home, None))
+        );
+        for (path, screen, link) in [
+            ("/supply/acme/bill/bill-1", Screen::Bill, Link::Bill("bill-1".to_owned())),
+            (
+                "/supply/acme/transfer/transfer-1",
+                Screen::Transfer,
+                Link::Transfer("transfer-1".to_owned()),
+            ),
+            (
+                "/supply/acme/count/count-1",
+                Screen::Count,
+                Link::Count("count-1".to_owned()),
+            ),
+        ] {
+            let next = entry_for("acme", Some(path.to_owned()));
+            assert_eq!(follow(&Entry::Nav, &next), Some((screen, Some(link))));
+        }
     }
 }

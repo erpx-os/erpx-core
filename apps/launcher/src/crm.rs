@@ -7,6 +7,8 @@ use erpx_crm_product_ui::{
     valid_close_reference,
 };
 
+use crate::select::{Gate, gate, record_section_query_ok};
+
 #[derive(Clone)]
 struct Port(Arc<dyn CrmPort>);
 
@@ -77,7 +79,10 @@ impl Screen {
     }
 
     fn lead_lookup(self) -> bool {
-        matches!(self, Screen::Lead | Screen::Opportunity | Screen::Activities)
+        matches!(
+            self,
+            Screen::Lead | Screen::Opportunity | Screen::Activities
+        )
     }
 
     fn activity_lookup(self) -> bool {
@@ -94,9 +99,69 @@ fn clean_id(text: &str) -> Option<String> {
     id_ok(text).then(|| text.to_owned())
 }
 
+fn lead_query_ok(raw: &str) -> bool {
+    record_section_query_ok(raw, &["overview"])
+}
+
+fn activity_query_ok(raw: &str) -> bool {
+    record_section_query_ok(raw, &["overview"])
+}
+
+fn stamp(key: &mut String, value: &str) {
+    key.push_str(&value.len().to_string());
+    key.push(':');
+    key.push_str(value);
+    key.push('|');
+}
+
+fn tenant_key(context: &erpx_client::Context) -> String {
+    let mut key = String::new();
+    stamp(&mut key, context.company());
+    stamp(&mut key, context.assignment());
+    stamp(&mut key, &context.revision().to_string());
+    stamp(&mut key, &context.assignment_version().to_string());
+    stamp(&mut key, context.branch().unwrap_or_default());
+    stamp(&mut key, context.department().unwrap_or_default());
+    key
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Scope {
+    base: String,
+    slug: String,
+    headers: Vec<(String, String)>,
+    user: Option<String>,
+    context: erpx_client::Context,
+}
+
+fn port_scope(
+    base: &str,
+    slug: &str,
+    headers: &[(String, String)],
+    context: &erpx_client::Context,
+    user: Option<&str>,
+) -> Scope {
+    Scope {
+        base: base.to_owned(),
+        slug: slug.to_owned(),
+        headers: headers.to_vec(),
+        user: user.map(str::to_owned),
+        context: context.clone(),
+    }
+}
+
+fn detail_key(prefix: &str, tenant: &str, id: &str, attempt: u64) -> String {
+    format!("{prefix}-{tenant}-{id}-{attempt}")
+}
+
+fn next_attempt(attempt: u64) -> u64 {
+    attempt.wrapping_add(1)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Link {
     Lead(String),
+    Activities(String),
     Activity(String),
     Identities,
 }
@@ -120,6 +185,18 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     if parts.len() == 3 && parts[1] == "crm" && parts[2] == slug {
         return Entry::Nav;
     }
+    let activities = raw.split('#').nth(1).is_some_and(|hash| hash == "crm-activities");
+    if parts.len() == 3 && parts[1] == "crm" {
+        let id = parts[2];
+        if id.trim() != id || !id_ok(id) || !lead_query_ok(&raw) {
+            return Entry::Unavailable;
+        }
+        return Entry::Link(if activities {
+            Link::Activities(id.to_owned())
+        } else {
+            Link::Lead(id.to_owned())
+        });
+    }
     if parts.len() == 4 && parts[1] == "crm" && parts[2] == slug && parts[3] == "identities" {
         return Entry::Link(Link::Identities);
     }
@@ -131,9 +208,32 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         return Entry::Unavailable;
     }
     match parts[3] {
-        "lead" => Entry::Link(Link::Lead(id.to_owned())),
-        "activity" => Entry::Link(Link::Activity(id.to_owned())),
+        "lead" if lead_query_ok(&raw) => Entry::Link(if activities {
+            Link::Activities(id.to_owned())
+        } else {
+            Link::Lead(id.to_owned())
+        }),
+        "activity" if activity_query_ok(&raw) => Entry::Link(Link::Activity(id.to_owned())),
         _ => Entry::Unavailable,
+    }
+}
+
+fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
+    if prev == next {
+        return None;
+    }
+    match next {
+        Entry::Nav => Some((Screen::Home, None)),
+        Entry::Unavailable => None,
+        Entry::Link(link) => Some((
+            match link {
+                Link::Lead(_) => Screen::Lead,
+                Link::Activities(_) => Screen::Activities,
+                Link::Activity(_) => Screen::Activity,
+                Link::Identities => Screen::Identities,
+            },
+            Some(link.clone()),
+        )),
     }
 }
 
@@ -158,55 +258,11 @@ fn raw_route(slug: &str) -> Option<String> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Gate {
-    Open(erpx_client::Context),
-    SignInRequired,
-}
-
-fn gate(context: Option<erpx_client::Context>) -> Gate {
-    match context {
-        Some(context) => Gate::Open(context),
-        None => Gate::SignInRequired,
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn company_selector() -> Option<String> {
-    crate::select::stored_company_selector()
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn company_selector() -> Option<String> {
-    None
-}
-
-fn live_context(
-    base: &str,
-    slug: &str,
-    headers: &[(String, String)],
-    fallback: Option<erpx_client::Context>,
-) -> (Option<erpx_client::Context>, Option<String>) {
-    let mut inbox = erpx_client::HttpInbox::new(
-        base.to_owned(),
-        slug.to_owned(),
-        headers.to_vec(),
-        erpx_ui::live_transport(),
-    )
-    .with_requested_company(company_selector());
-    let _ = inbox.bootstrap();
-    let user_id = inbox
-        .work_context()
-        .and_then(|work| work.user_id().map(str::to_owned));
-    (inbox.context().cloned().or(fallback), user_id)
-}
-
 fn synthesized_route(slug: &str) -> Option<String> {
     if slug.is_empty() {
         return None;
     }
-    if let Some(id) =
-        crate::select::setting("ERPX_CRM_LEAD_ID").and_then(|value| clean_id(&value))
+    if let Some(id) = crate::select::setting("ERPX_CRM_LEAD_ID").and_then(|value| clean_id(&value))
     {
         return Some(format!("/crm/{slug}/lead/{id}"));
     }
@@ -267,11 +323,29 @@ fn ReportsView(port: Port, slug: String) -> Element {
 
 #[component]
 pub fn CrmStandalone() -> Element {
+    let route_tick = crate::select::use_route_tick();
     let stand = crate::select::stand("CRM");
     let fallback = crate::select::context("CRM");
-    let held = use_signal(|| live_context(&stand.base, &stand.slug, &stand.headers, fallback));
-    let (held_context, held_user) = held.read().clone();
-    let Gate::Open(context) = gate(held_context) else {
+    let (held_context, held_user, denied) = crate::select::use_bound_context(&stand);
+    let held_context = crate::select::resolve_context(held_context, fallback, denied)
+        .ok()
+        .flatten();
+    let opened = gate(held_context);
+    let scoped = match &opened {
+        Gate::Open(context) => Some(port_scope(
+            &stand.base,
+            &stand.slug,
+            &stand.headers,
+            context,
+            held_user.as_deref(),
+        )),
+        Gate::SignInRequired => None,
+    };
+    let mut memo = use_signal({
+        let scoped = scoped.clone();
+        move || (scoped, None::<Arc<dyn CrmPort>>)
+    });
+    let Gate::Open(context) = opened else {
         return rsx! {
             div { class: "crm-root",
                 section { class: "crm-card", aria_label: "CRM sign in required",
@@ -281,27 +355,36 @@ pub fn CrmStandalone() -> Element {
             }
         };
     };
-    let mut http = HttpCrmPort::new(
-        stand.base,
-        stand.slug.clone(),
-        stand.headers,
-        erpx_ui::live_transport(),
-    )
-    .with_context(context);
-    if let Some(user_id) = held_user {
-        http = http.with_context_user(user_id);
+    let scope = scoped.expect("open gate carries a port scope");
+    let current = memo.read().clone();
+    if current.0.as_ref() != Some(&scope) || current.1.is_none() {
+        let mut http = HttpCrmPort::new(
+            scope.base.clone(),
+            scope.slug.clone(),
+            scope.headers.clone(),
+            erpx_ui::live_transport(),
+        )
+        .with_context(scope.context.clone());
+        if let Some(user_id) = &scope.user {
+            http = http.with_context_user(user_id.clone());
+        }
+        let built: Arc<dyn CrmPort> = Arc::new(http);
+        memo.set((Some(scope.clone()), Some(built)));
     }
-    let port: Arc<dyn CrmPort> = Arc::new(http);
+    let port = memo.read().clone().1.expect("memoized crm port");
+    let mut tenant = tenant_key(&context);
+    stamp(&mut tenant, scope.user.as_deref().unwrap_or_default());
     let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
     let linked_screen = match &entry {
         Entry::Link(Link::Lead(_)) => Screen::Lead,
+        Entry::Link(Link::Activities(_)) => Screen::Activities,
         Entry::Link(Link::Activity(_)) => Screen::Activity,
         Entry::Link(Link::Identities) => Screen::Identities,
         Entry::Nav | Entry::Unavailable => Screen::Home,
     };
     let linked_lead = match &entry {
-        Entry::Link(Link::Lead(id)) => Some(id.clone()),
+        Entry::Link(Link::Lead(id)) | Entry::Link(Link::Activities(id)) => Some(id.clone()),
         _ => None,
     };
     let linked_activity = match &entry {
@@ -313,11 +396,72 @@ pub fn CrmStandalone() -> Element {
     let mut lead_id = use_signal(|| linked_lead.clone());
     let mut activity_text = use_signal(|| linked_activity.clone().unwrap_or_default());
     let mut activity_id = use_signal(|| linked_activity.clone());
+    let mut lead_attempt = use_signal(|| 0u64);
+    let mut activity_attempt = use_signal(|| 0u64);
+    let mut seen_entry = use_signal(|| entry.clone());
+    let _seen_route = route_tick;
+    let effect_entry = entry.clone();
+    use_effect(move || {
+        let prev = seen_entry.read().clone();
+        if prev != effect_entry {
+            seen_entry.set(effect_entry.clone());
+            if let Some((target, link)) = follow(&prev, &effect_entry) {
+                screen.set(target);
+                match link {
+                    Some(Link::Lead(id)) | Some(Link::Activities(id)) => {
+                        lead_text.set(id.clone());
+                        lead_id.set(Some(id));
+                        let cur = *lead_attempt.read();
+                        lead_attempt.set(next_attempt(cur));
+                    }
+                    Some(Link::Activity(id)) => {
+                        activity_text.set(id.clone());
+                        activity_id.set(Some(id));
+                        let cur = *activity_attempt.read();
+                        activity_attempt.set(next_attempt(cur));
+                    }
+                    Some(Link::Identities) | None => {}
+                }
+            }
+        }
+    });
     let active = *screen.read();
     let lead_value = lead_text.read().clone();
     let open_lead = lead_id.read().clone();
     let activity_value = activity_text.read().clone();
     let open_activity = activity_id.read().clone();
+    let lead_try = *lead_attempt.read();
+    let activity_try = *activity_attempt.read();
+    let lead_key = detail_key(
+        "crm-lead",
+        &tenant,
+        open_lead.as_deref().unwrap_or_default(),
+        lead_try,
+    );
+    let opportunity_key = detail_key(
+        "crm-opportunity",
+        &tenant,
+        open_lead.as_deref().unwrap_or_default(),
+        lead_try,
+    );
+    let activities_key = detail_key(
+        "crm-activities",
+        &tenant,
+        open_lead.as_deref().unwrap_or_default(),
+        lead_try,
+    );
+    let activity_key = detail_key(
+        "crm-activity",
+        &tenant,
+        open_activity.as_deref().unwrap_or_default(),
+        activity_try,
+    );
+    let activity_change_key = detail_key(
+        "crm-activity-change",
+        &tenant,
+        open_activity.as_deref().unwrap_or_default(),
+        activity_try,
+    );
     let view = Port(port.clone());
     if entry == Entry::Unavailable {
         return rsx! {
@@ -332,28 +476,30 @@ pub fn CrmStandalone() -> Element {
     let created = Callback::new(move |id: String| {
         lead_text.set(id.clone());
         lead_id.set(Some(id));
+        let cur = *lead_attempt.read();
+        lead_attempt.set(next_attempt(cur));
         screen.set(Screen::Lead);
     });
     let body = match active {
         Screen::Home => rsx! {
-            div { key: "{active.key()}",
+            div { key: "{active.key()}-{tenant}",
                 HomeView { port: view.clone(), slug: slug.clone() }
             }
         },
         Screen::Leads => rsx! {
-            div { key: "{active.key()}",
+            div { key: "{active.key()}-{tenant}",
                 LeadsView { port: view.clone(), slug: slug.clone() }
             }
         },
         Screen::Capture => rsx! {
-            div { key: "{active.key()}",
+            div { key: "{active.key()}-{tenant}",
                 CaptureView { port: view.clone(), slug: slug.clone(), on_created: created }
             }
         },
         Screen::Lead => {
             if let Some(id) = &open_lead {
                 rsx! {
-                    div { key: "crm-lead-{id}",
+                    div { key: "{lead_key}",
                         LeadView { port: view.clone(), slug: slug.clone(), id: id.clone() }
                     }
                 }
@@ -364,7 +510,7 @@ pub fn CrmStandalone() -> Element {
         Screen::Opportunity => {
             if let Some(id) = &open_lead {
                 rsx! {
-                    div { key: "crm-opportunity-{id}",
+                    div { key: "{opportunity_key}",
                         OpportunityView { port: view.clone(), slug: slug.clone(), lead_id: id.clone() }
                     }
                 }
@@ -375,7 +521,7 @@ pub fn CrmStandalone() -> Element {
         Screen::Activities => {
             if let Some(id) = &open_lead {
                 rsx! {
-                    div { key: "crm-activities-{id}",
+                    div { key: "{activities_key}",
                         ActivitiesView { port: view.clone(), slug: slug.clone(), lead_id: id.clone() }
                     }
                 }
@@ -386,7 +532,7 @@ pub fn CrmStandalone() -> Element {
         Screen::Activity => {
             if let Some(id) = &open_activity {
                 rsx! {
-                    div { key: "crm-activity-{id}",
+                    div { key: "{activity_key}",
                         ActivityView { port: view.clone(), slug: slug.clone(), id: id.clone() }
                     }
                 }
@@ -397,7 +543,7 @@ pub fn CrmStandalone() -> Element {
         Screen::ActivityChange => {
             if let Some(id) = &open_activity {
                 rsx! {
-                    div { key: "crm-activity-change-{id}",
+                    div { key: "{activity_change_key}",
                         ActivityChangeView { port: view.clone(), slug: slug.clone(), activity_id: id.clone() }
                     }
                 }
@@ -406,12 +552,12 @@ pub fn CrmStandalone() -> Element {
             }
         }
         Screen::Identities => rsx! {
-            div { key: "{active.key()}",
+            div { key: "{active.key()}-{tenant}",
                 IdentitiesView { port: view.clone(), slug: slug.clone() }
             }
         },
         Screen::Reports => rsx! {
-            div { key: "{active.key()}",
+            div { key: "{active.key()}-{tenant}",
                 ReportsView { port: view.clone(), slug: slug.clone() }
             }
         },
@@ -424,7 +570,26 @@ pub fn CrmStandalone() -> Element {
                     class: if tab == active { "crm-btn" } else { "crm-btn crm-btn-ghost" },
                     type: "button",
                     aria_pressed: if tab == active { "true" } else { "false" },
-                    onclick: move |_| screen.set(tab),
+                    onclick: move |_| {
+                        if tab == active {
+                            match tab {
+                                Screen::Lead | Screen::Opportunity | Screen::Activities => {
+                                    let cur = *lead_attempt.read();
+                                    lead_attempt.set(next_attempt(cur));
+                                }
+                                Screen::Activity | Screen::ActivityChange => {
+                                    let cur = *activity_attempt.read();
+                                    activity_attempt.set(next_attempt(cur));
+                                }
+                                Screen::Home
+                                | Screen::Leads
+                                | Screen::Capture
+                                | Screen::Identities
+                                | Screen::Reports => {}
+                            }
+                        }
+                        screen.set(tab);
+                    },
                     "{tab.label()}"
                 }
             }
@@ -447,6 +612,8 @@ pub fn CrmStandalone() -> Element {
                                 if event.key() == Key::Named(NamedKey::Enter) {
                                     if let Some(query) = clean_id(&lead_text.read()) {
                                         lead_id.set(Some(query));
+                                        let cur = *lead_attempt.read();
+                                        lead_attempt.set(next_attempt(cur));
                                     }
                                 }
                             },
@@ -459,6 +626,8 @@ pub fn CrmStandalone() -> Element {
                         onclick: move |_| {
                             if let Some(query) = clean_id(&lead_text.read()) {
                                 lead_id.set(Some(query));
+                                let cur = *lead_attempt.read();
+                                lead_attempt.set(next_attempt(cur));
                             }
                         },
                         "Open lead"
@@ -484,6 +653,8 @@ pub fn CrmStandalone() -> Element {
                                 if event.key() == Key::Named(NamedKey::Enter) {
                                     if let Some(query) = clean_id(&activity_text.read()) {
                                         activity_id.set(Some(query));
+                                        let cur = *activity_attempt.read();
+                                        activity_attempt.set(next_attempt(cur));
                                     }
                                 }
                             },
@@ -496,6 +667,8 @@ pub fn CrmStandalone() -> Element {
                         onclick: move |_| {
                             if let Some(query) = clean_id(&activity_text.read()) {
                                 activity_id.set(Some(query));
+                                let cur = *activity_attempt.read();
+                                activity_attempt.set(next_attempt(cur));
                             }
                         },
                         "Open activity"
@@ -509,7 +682,10 @@ pub fn CrmStandalone() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Gate, Link, Screen, clean_id, entry_for, gate, id_ok};
+    use super::{
+        Entry, Gate, Link, Screen, clean_id, detail_key, entry_for, follow, gate, id_ok,
+        next_attempt, port_scope, tenant_key,
+    };
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -552,7 +728,10 @@ mod tests {
             Entry::Link(Link::Activity("activity-1".to_owned()))
         );
         assert_eq!(
-            entry_for("acme", Some("/crm/acme/lead/lead-1?tab=opportunity".to_owned())),
+            entry_for(
+                "acme",
+                Some("/crm/acme/lead/lead-1?tab=opportunity".to_owned())
+            ),
             Entry::Link(Link::Lead("lead-1".to_owned()))
         );
         assert_eq!(
@@ -560,7 +739,10 @@ mod tests {
             Entry::Link(Link::Identities)
         );
         assert_eq!(
-            entry_for("acme", Some("/crm/acme/identities?view=prospects".to_owned())),
+            entry_for(
+                "acme",
+                Some("/crm/acme/identities?view=prospects".to_owned())
+            ),
             Entry::Link(Link::Identities)
         );
         assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
@@ -616,6 +798,228 @@ mod tests {
     }
 
     #[test]
+    fn entry_opens_legacy_product_links_and_activities_fragment() {
+        assert_eq!(
+            entry_for("acme", Some("/crm/lead-1".to_owned())),
+            Entry::Link(Link::Lead("lead-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/crm/lead-1#crm-activities".to_owned())),
+            Entry::Link(Link::Activities("lead-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/crm/lead-1?tab=activities#crm-activities".to_owned())),
+            Entry::Link(Link::Activities("lead-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/crm/acme/lead/lead-1#crm-activities".to_owned())
+            ),
+            Entry::Link(Link::Activities("lead-1".to_owned()))
+        );
+        assert_eq!(entry_for("acme", Some("/crm/acme".to_owned())), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/crm/has space".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/crm/lead-1/extra".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some(format!("/crm/{}", "x".repeat(201)))),
+            Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn lead_section_query_rejects_encoded_conflicts_and_repeats() {
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/crm/acme/lead/lead-1?recordSection=overview".to_owned())
+            ),
+            Entry::Link(Link::Lead("lead-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/crm/acme/lead/lead-1?recordSection=%6fverview".to_owned())
+            ),
+            Entry::Link(Link::Lead("lead-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/crm/lead-1?section=overview#crm-activities".to_owned())
+            ),
+            Entry::Link(Link::Activities("lead-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/crm/acme/activity/activity-1?recordSection=history".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        for raw in [
+            "/crm/acme/lead/lead-1?recordSection=history",
+            "/crm/acme/lead/lead-1?recordSection=overview&recordSection=overview",
+            "/crm/acme/lead/lead-1?section=overview&recordSection=overview",
+            "/crm/acme/lead/lead-1?section=overview&%73ection=overview",
+            "/crm/acme/lead/lead-1?recordSection=%zz",
+            "/crm/acme/lead/lead-1?recordSection=",
+            "/crm/acme/lead/lead-1?recordSection=over+view",
+            "/crm/lead-1?recordSection=history",
+            "/crm/lead-1?recordSection=overview&record%53ection=overview",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn activity_section_query_rejects_unknown_conflicts_and_repeats() {
+        for raw in [
+            "/crm/acme/activity/activity-1?recordSection=overview",
+            "/crm/acme/activity/activity-1?section=overview",
+            "/crm/acme/activity/activity-1?recordSection=%6fverview",
+            "/crm/acme/activity/activity-1?recordSection=overview#crm-activities",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::Activity("activity-1".to_owned())),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/crm/acme/activity/activity-1?recordSection=history",
+            "/crm/acme/activity/activity-1?section=history",
+            "/crm/acme/activity/activity-1?recordSection=bogus",
+            "/crm/acme/activity/activity-1?recordSection=overview&recordSection=overview",
+            "/crm/acme/activity/activity-1?section=overview&recordSection=overview",
+            "/crm/acme/activity/activity-1?section=overview&%73ection=overview",
+            "/crm/acme/activity/activity-1?recordSection=%zz",
+            "/crm/acme/activity/activity-1?recordSection=",
+            "/crm/acme/activity/activity-1?recordSection=over+view",
+            "/crm/acme/activity/activity-1?recordSection=overview&record%53ection=overview",
+            "/crm/acme/activity/activity-1/history",
+            "/crm/other/activity/activity-1?recordSection=overview",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &entry_for(
+                    "acme",
+                    Some("/crm/acme/activity/activity-2?recordSection=overview".to_owned())
+                )
+            ),
+            Some((
+                Screen::Activity,
+                Some(Link::Activity("activity-2".to_owned()))
+            ))
+        );
+        assert_eq!(
+            follow(
+                &entry_for("acme", Some("/crm/acme/activity/activity-1".to_owned())),
+                &entry_for(
+                    "acme",
+                    Some("/crm/acme/activity/activity-1?recordSection=bogus".to_owned())
+                )
+            ),
+            None
+        );
+        let source = include_str!("crm.rs");
+        let start = source.find("pub fn CrmStandalone").expect("mount");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let mount = &source[start..tests_at];
+        assert!(mount.contains("ActivityRecord(port.0, slug, id)"));
+        assert!(mount.contains("key: \"{activity_key}\""));
+        assert!(mount.contains("Entry::Link(Link::Activity(_)) => Screen::Activity"));
+    }
+
+    #[test]
+    fn same_window_navigation_follows_new_entry_and_keeps_manual_picks() {
+        let first = entry_for("acme", Some("/crm/lead-1".to_owned()));
+        let second = entry_for("acme", Some("/crm/acme/activity/activity-2".to_owned()));
+        assert_eq!(
+            follow(&first, &second),
+            Some((Screen::Activity, Some(Link::Activity("activity-2".to_owned()))))
+        );
+        let next_lead = entry_for("acme", Some("/crm/acme/lead/lead-2".to_owned()));
+        assert_eq!(
+            follow(&first, &next_lead),
+            Some((Screen::Lead, Some(Link::Lead("lead-2".to_owned()))))
+        );
+        let activities = entry_for("acme", Some("/crm/lead-3#crm-activities".to_owned()));
+        assert_eq!(
+            follow(&first, &activities),
+            Some((Screen::Activities, Some(Link::Activities("lead-3".to_owned()))))
+        );
+        let root = entry_for("acme", Some("/crm/acme".to_owned()));
+        assert_eq!(follow(&second, &root), Some((Screen::Home, None)));
+        assert_eq!(follow(&first, &first), None);
+        assert_eq!(follow(&Entry::Nav, &Entry::Nav), None);
+        let foreign = entry_for("acme", Some("/crm/other/lead/lead-1".to_owned()));
+        assert_eq!(foreign, Entry::Unavailable);
+        assert_eq!(follow(&first, &foreign), None);
+        let malformed = entry_for("acme", Some("/crm/acme/lead/has space".to_owned()));
+        assert_eq!(malformed, Entry::Unavailable);
+        assert_eq!(follow(&first, &malformed), None);
+        assert_eq!(
+            follow(&foreign, &first),
+            Some((Screen::Lead, Some(Link::Lead("lead-1".to_owned()))))
+        );
+    }
+
+    #[test]
+    fn second_window_route_opens_in_its_window_and_fails_closed_in_the_first() {
+        assert_eq!(
+            entry_for("northstar", Some("/crm/northstar/lead/lead-9".to_owned())),
+            Entry::Link(Link::Lead("lead-9".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "northstar",
+                Some("/crm/northstar/activity/activity-9".to_owned())
+            ),
+            Entry::Link(Link::Activity("activity-9".to_owned()))
+        );
+        assert_eq!(
+            entry_for("northstar", Some("/crm/northstar/identities".to_owned())),
+            Entry::Link(Link::Identities)
+        );
+        assert_eq!(
+            entry_for("acme", Some("/crm/northstar/lead/lead-9".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("northstar", Some("/crm/acme/lead/lead-9".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/crm/northstar/identities".to_owned())),
+            Entry::Unavailable
+        );
+        let acme = erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("acme");
+        let northstar =
+            erpx_client::Context::new("co-northstar", "as-7", 4, 2, None, None).expect("northstar");
+        assert_ne!(tenant_key(&acme), tenant_key(&northstar));
+        assert_eq!(gate(Some(northstar.clone())), Gate::Open(northstar));
+        assert_eq!(gate(None), Gate::SignInRequired);
+    }
+
+    #[test]
     fn gate_requires_a_live_context_and_open_carries_the_four_stamps() {
         assert_eq!(gate(None), Gate::SignInRequired);
         let context =
@@ -630,21 +1034,401 @@ mod tests {
     }
 
     #[test]
+    fn denied_or_changed_context_fails_closed_instead_of_opening() {
+        let live =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("live");
+        let fallback = live.clone();
+        assert_eq!(
+            crate::select::resolve_context(Some(live.clone()), Some(fallback.clone()), true),
+            Err(())
+        );
+        assert_eq!(
+            gate(
+                crate::select::resolve_context(
+                    Some(live.clone()),
+                    Some(fallback.clone()),
+                    true,
+                )
+                .ok()
+                .flatten()
+            ),
+            Gate::SignInRequired
+        );
+        let changed =
+            erpx_client::Context::new("co-other", "as-7", 4, 2, None, None).expect("changed");
+        assert_eq!(
+            crate::select::resolve_context(Some(changed.clone()), Some(fallback.clone()), false),
+            Err(())
+        );
+        assert_eq!(
+            gate(
+                crate::select::resolve_context(Some(changed), Some(fallback.clone()), false)
+                    .ok()
+                    .flatten()
+            ),
+            Gate::SignInRequired
+        );
+        assert_eq!(
+            gate(
+                crate::select::resolve_context(Some(live.clone()), Some(fallback), false)
+                    .ok()
+                    .flatten()
+            ),
+            Gate::Open(live)
+        );
+    }
+
+    #[test]
     fn standalone_mount_bootstraps_and_gates_before_any_crm_fetch() {
         let source = include_str!("crm.rs");
         let start = source.find("pub fn CrmStandalone").expect("mount");
         let rest = &source[start..];
         let end = rest.find("#[cfg(test)]").expect("tests");
         let mount = &rest[..end];
-        let boot = mount.find("live_context").expect("bootstrap");
+        let boot = mount
+            .find("crate::select::use_bound_context(&stand)")
+            .expect("bootstrap");
+        assert!(
+            !mount.contains("crate::select::live_context"),
+            "mount-only live snapshot must not return"
+        );
+        assert!(!source[..start].contains("fn live_context"));
+        assert!(!source[..start].contains("fn company_selector"));
+        assert!(mount.contains(
+            "let (held_context, held_user, denied) = crate::select::use_bound_context(&stand);"
+        ));
+        assert!(
+            !mount.contains(".or(fallback)"),
+            "denied or contested context must not fall back insecurely"
+        );
+        let fallback_at = mount
+            .find("crate::select::context(\"CRM\")")
+            .expect("fallback");
+        let resolve_at = mount
+            .find("crate::select::resolve_context(held_context, fallback, denied)")
+            .expect("resolve");
         let gate_at = mount.find("Gate::Open").expect("gate");
         let port = mount.find("HttpCrmPort::new").expect("port");
         let view = mount.find("HomeView").expect("view");
-        assert!(boot < gate_at && gate_at < port && port < view);
-        assert!(mount.contains(".with_context(context)"));
-        assert!(mount.contains(".with_context_user(user_id)"));
+        assert!(fallback_at < boot && boot < resolve_at);
+        assert!(boot < resolve_at && resolve_at < gate_at && gate_at < port && port < view);
+        assert!(mount.contains(".with_context(scope.context.clone())"));
+        assert!(mount.contains(".with_context_user(user_id.clone())"));
         assert!(mount.contains("Sign in required"));
         assert!(mount.contains("Entry::Link(Link::Lead(_)) => Screen::Lead"));
         assert!(mount.contains("Entry::Link(Link::Identities) => Screen::Identities"));
+    }
+
+    #[test]
+    fn tenant_key_changes_on_any_context_stamp_change() {
+        let base = erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("base");
+        let same = erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("same");
+        let company =
+            erpx_client::Context::new("co-other", "as-7", 4, 2, None, None).expect("company");
+        let assignment =
+            erpx_client::Context::new("co-acme", "as-9", 4, 2, None, None).expect("assignment");
+        let revision =
+            erpx_client::Context::new("co-acme", "as-7", 5, 2, None, None).expect("revision");
+        let version =
+            erpx_client::Context::new("co-acme", "as-7", 4, 3, None, None).expect("version");
+        let branch = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            4,
+            2,
+            Some("bangkok".to_owned()),
+            None,
+        )
+        .expect("branch");
+        let other_branch = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            4,
+            2,
+            Some("north".to_owned()),
+            None,
+        )
+        .expect("other branch");
+        let department = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            4,
+            2,
+            None,
+            Some("sales".to_owned()),
+        )
+        .expect("department");
+        let scoped = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            4,
+            2,
+            Some("bangkok".to_owned()),
+            Some("sales".to_owned()),
+        )
+        .expect("scoped");
+        let split_a =
+            erpx_client::Context::new("co-a:b", "c", 4, 2, None, None).expect("split a");
+        let split_b =
+            erpx_client::Context::new("co-a", "b:c", 4, 2, None, None).expect("split b");
+        assert_eq!(tenant_key(&base), tenant_key(&same));
+        assert_ne!(tenant_key(&base), tenant_key(&company));
+        assert_ne!(tenant_key(&base), tenant_key(&assignment));
+        assert_ne!(tenant_key(&base), tenant_key(&revision));
+        assert_ne!(tenant_key(&base), tenant_key(&version));
+        assert_ne!(tenant_key(&base), tenant_key(&branch));
+        assert_ne!(tenant_key(&branch), tenant_key(&other_branch));
+        assert_ne!(tenant_key(&base), tenant_key(&department));
+        assert_ne!(tenant_key(&branch), tenant_key(&scoped));
+        assert_ne!(tenant_key(&department), tenant_key(&scoped));
+        assert_ne!(tenant_key(&split_a), tenant_key(&split_b));
+    }
+
+    #[test]
+    fn branch_or_department_refresh_remounts_every_screen() {
+        let source = include_str!("crm.rs");
+        let start = source.find("pub fn CrmStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert_eq!(mount.matches("key: \"{active.key()}-{tenant}\"").count(), 5);
+        assert!(source.contains("context.branch().unwrap_or_default()"));
+        assert!(source.contains("context.department().unwrap_or_default()"));
+        assert!(
+            !mount.contains("key: \"{active.key()}\","),
+            "unscoped screen key must not return"
+        );
+    }
+
+    #[test]
+    fn detail_key_scopes_tenant_and_attempt_so_failed_loads_remount() {
+        let first = detail_key("crm-lead", "co-acme:as-7:4:2", "lead-1", 0);
+        assert_eq!(first, detail_key("crm-lead", "co-acme:as-7:4:2", "lead-1", 0));
+        assert_ne!(first, detail_key("crm-lead", "co-other:as-7:4:2", "lead-1", 0));
+        assert_ne!(
+            first,
+            detail_key(
+                "crm-lead",
+                "co-acme:as-7:4:2",
+                "lead-1",
+                next_attempt(0)
+            )
+        );
+        assert_ne!(first, detail_key("crm-lead", "co-acme:as-7:4:2", "lead-2", 0));
+        assert_eq!(next_attempt(0), 1);
+        assert_eq!(next_attempt(41), 42);
+    }
+
+    #[test]
+    fn lookup_actions_bump_attempt_and_detail_keys_use_tenant_scope() {
+        let source = include_str!("crm.rs");
+        let start = source.find("pub fn CrmStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains("tenant_key(&context)"));
+        assert!(mount.contains("\"crm-lead\""));
+        assert!(mount.contains("\"crm-opportunity\""));
+        assert!(mount.contains("\"crm-activities\""));
+        assert!(mount.contains("\"crm-activity\""));
+        assert!(mount.contains("\"crm-activity-change\""));
+        assert!(mount.contains("key: \"{lead_key}\""));
+        assert!(mount.contains("key: \"{opportunity_key}\""));
+        assert!(mount.contains("key: \"{activities_key}\""));
+        assert!(mount.contains("key: \"{activity_key}\""));
+        assert!(mount.contains("key: \"{activity_change_key}\""));
+        assert!(
+            !mount.contains("next_attempt(*lead_attempt.read())"),
+            "lead attempt guard must drop before set"
+        );
+        assert!(
+            !mount.contains("next_attempt(*activity_attempt.read())"),
+            "activity attempt guard must drop before set"
+        );
+        assert!(mount.contains("let cur = *lead_attempt.read();"));
+        assert!(mount.contains("let cur = *activity_attempt.read();"));
+        let bumped = next_attempt(0);
+        assert_eq!(bumped, 1);
+        assert_ne!(
+            detail_key("crm-lead", "tenant", "lead-1", 0),
+            detail_key("crm-lead", "tenant", "lead-1", bumped)
+        );
+        assert_ne!(
+            detail_key("crm-activity", "tenant", "activity-1", 0),
+            detail_key("crm-activity", "tenant", "activity-1", bumped)
+        );
+        assert_eq!(next_attempt(bumped), 2);
+        assert!(mount.contains("activity_attempt"));
+        assert!(
+            !mount.contains("key: \"crm-lead-{id}\""),
+            "unscoped lead key must not return"
+        );
+        assert!(
+            !mount.contains("key: \"crm-activity-{id}\""),
+            "unscoped activity key must not return"
+        );
+    }
+
+    #[test]
+    fn shared_route_tick_hook_replaces_local_popstate_watch_before_gate() {
+        let source = include_str!("crm.rs");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let production = &source[..tests_at];
+        assert!(!production.contains("watch_popstate"));
+        assert!(!production.contains("add_event_listener_with_callback"));
+        let start = source.find("pub fn CrmStandalone").expect("mount");
+        let mount = &source[start..tests_at];
+        let hook_at = mount
+            .find("crate::select::use_route_tick()")
+            .expect("shared route tick hook");
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let entry_at = mount.find("entry_for(&stand.slug, raw_route(&stand.slug))").expect("entry");
+        assert!(hook_at < gate_at && gate_at < entry_at);
+        assert!(mount.contains("let _seen_route = route_tick;"));
+        assert!(!mount.contains("route_tick.read()"));
+        assert!(!mount.contains("watched"));
+        let first = entry_for("acme", Some("/crm/acme/lead/lead-1".to_owned()));
+        assert_eq!(follow(&first, &first), None);
+        let foreign = entry_for("acme", Some("/crm/other/lead/lead-1".to_owned()));
+        assert_eq!(follow(&first, &foreign), None);
+        let moved = entry_for("acme", Some("/crm/acme/lead/lead-2".to_owned()));
+        assert_eq!(
+            follow(&first, &moved),
+            Some((Screen::Lead, Some(Link::Lead("lead-2".to_owned()))))
+        );
+    }
+
+    #[test]
+    fn port_scope_stable_until_actor_header_slug_or_context_changes() {
+        let ctx =
+            |company: &str, assignment: &str, revision: u64, version: u64, branch: Option<&str>, department: Option<&str>| {
+                erpx_client::Context::new(
+                    company,
+                    assignment,
+                    revision,
+                    version,
+                    branch.map(str::to_owned),
+                    department.map(str::to_owned),
+                )
+                .expect("context")
+            };
+        let context = ctx("co-acme", "as-7", 4, 2, Some("main"), Some("ops"));
+        let headers = vec![("host".to_owned(), "acme.example".to_owned())];
+        let first = port_scope(
+            "http://127.0.0.1:3100",
+            "acme",
+            &headers,
+            &context,
+            Some("u-1"),
+        );
+        assert_eq!(
+            first,
+            port_scope(
+                "http://127.0.0.1:3100",
+                "acme",
+                &headers,
+                &context,
+                Some("u-1")
+            )
+        );
+        assert_ne!(
+            first,
+            port_scope(
+                "http://127.0.0.1:3100",
+                "acme",
+                &headers,
+                &context,
+                Some("u-2")
+            )
+        );
+        assert_ne!(
+            first,
+            port_scope("http://127.0.0.1:3100", "acme", &headers, &context, None)
+        );
+        assert_ne!(
+            first,
+            port_scope(
+                "https://api.example.test",
+                "acme",
+                &headers,
+                &context,
+                Some("u-1")
+            )
+        );
+        assert_ne!(
+            first,
+            port_scope(
+                "http://127.0.0.1:3100",
+                "beacon",
+                &headers,
+                &context,
+                Some("u-1")
+            )
+        );
+        assert_ne!(
+            first,
+            port_scope("http://127.0.0.1:3100", "acme", &[], &context, Some("u-1"))
+        );
+        let other_headers = vec![("host".to_owned(), "other.example".to_owned())];
+        assert_ne!(
+            first,
+            port_scope(
+                "http://127.0.0.1:3100",
+                "acme",
+                &other_headers,
+                &context,
+                Some("u-1")
+            )
+        );
+        for changed in [
+            ctx("co-other", "as-7", 4, 2, Some("main"), Some("ops")),
+            ctx("co-acme", "as-9", 4, 2, Some("main"), Some("ops")),
+            ctx("co-acme", "as-7", 5, 2, Some("main"), Some("ops")),
+            ctx("co-acme", "as-7", 4, 3, Some("main"), Some("ops")),
+            ctx("co-acme", "as-7", 4, 2, Some("east"), Some("ops")),
+            ctx("co-acme", "as-7", 4, 2, None, Some("ops")),
+            ctx("co-acme", "as-7", 4, 2, Some("main"), Some("sales")),
+            ctx("co-acme", "as-7", 4, 2, Some("main"), None),
+        ] {
+            assert_ne!(
+                first,
+                port_scope(
+                    "http://127.0.0.1:3100",
+                    "acme",
+                    &headers,
+                    &changed,
+                    Some("u-1")
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn standalone_mount_memoizes_port_and_scopes_tenant_by_actor() {
+        let source = include_str!("crm.rs");
+        let start = source.find("pub fn CrmStandalone").expect("mount");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let mount = &source[start..tests_at];
+        let memo_at = mount.find("let mut memo = use_signal").expect("port memo");
+        let gate_return_at = mount
+            .find("let Gate::Open(context) = opened else")
+            .expect("denied return");
+        let build_at = mount
+            .find("current.0.as_ref() != Some(&scope)")
+            .expect("scope check");
+        let port_at = mount.find("HttpCrmPort::new").expect("port");
+        assert!(memo_at < gate_return_at && gate_return_at < build_at && build_at < port_at);
+        assert_eq!(mount.matches("Arc::new(http)").count(), 1);
+        assert!(
+            mount.contains("let port = memo.read().clone().1.expect(\"memoized crm port\");")
+        );
+        assert!(
+            mount.contains("stamp(&mut tenant, scope.user.as_deref().unwrap_or_default())")
+        );
+        assert_eq!(mount.matches("use_signal").count(), 9);
+        let helper = source.find("fn tenant_key").expect("tenant helper");
+        let scope_at = source.find("struct Scope").expect("scope struct");
+        let helper_body = &source[helper..scope_at];
+        assert!(!helper_body.contains("headers"));
     }
 }

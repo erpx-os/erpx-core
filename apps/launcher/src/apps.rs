@@ -1,24 +1,24 @@
 use std::sync::Arc;
 
+use crate::role_choice::{
+    CHANGED, FAIL, HttpRolePort, NO_ROLE, RoleError, RoleOption, RolePort, RoleWrap, go, is_current,
+    launch_path, pick_still_valid, roles_revoked, visible_options,
+};
+use crate::select::{Gate, gate};
+use crate::workspace_choice::{
+    ChoicePort, ChoiceWrap, EMPTY, HttpChoicePort, PreviewRole, direct_open_for, go_to, live_scope,
+    open_path, recovery_choices, visible_choices,
+};
 use dioxus::prelude::*;
 use erpx_apps_product_ui::screens::error_line;
 use erpx_apps_product_ui::{
     AnnouncementCompose, Announcements, AppointmentCompose, Appointments, AppsHome, AppsPort,
     Calendar, CalendarView, CalendarViewAt, Conversation, ConversationList, DailyPlan,
     ExecutiveList, ExecutiveRecord, HandbookCompose, HandbookEditorList, HandbookList,
-    HandbookRecord, HierarchyList, HttpAppsPort, MenuForm, NoticeCompose, NoticeList,
-    NoticeRecord, NotificationList, PeopleList, PostActions, PostComments, PostCompose,
-    PostList, PostRecord, RoomCompose, StaffTaskList, StoryCompose, StoryList, TeamCompose,
-    TeamScreen,
-    TopicFollowForm, valid_plan_date,
-};
-use crate::role_choice::{
-    CHANGED, FAIL, HttpRolePort, NO_ROLE, RoleError, RoleOption, RolePort, RoleWrap, go,
-    launch_path, pick_still_valid, roles_revoked, visible_options,
-};
-use crate::workspace_choice::{
-    ChoicePort, ChoiceWrap, EMPTY, HttpChoicePort, direct_open_for, go_to, live_scope, open_path,
-    recovery_choices, visible_choices,
+    HandbookRecord, HierarchyList, HttpAppsPort, MenuForm, NoticeCompose, NoticeList, NoticeRecord,
+    NotificationList, PeopleList, PostActions, PostComments, PostCompose, PostList, PostRecord,
+    RoomCompose, StaffTaskList, StoryCompose, StoryList, TeamCompose, TeamScreen, TopicFollowForm,
+    valid_plan_date,
 };
 
 #[derive(Clone)]
@@ -27,6 +27,31 @@ struct Port(Arc<dyn AppsPort>);
 impl PartialEq for Port {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PortScope {
+    base: String,
+    slug: String,
+    headers: Vec<(String, String)>,
+    user: Option<String>,
+    context: Option<erpx_client::Context>,
+}
+
+fn port_scope(
+    base: &str,
+    slug: &str,
+    headers: &[(String, String)],
+    context: Option<&erpx_client::Context>,
+    user: Option<&str>,
+) -> PortScope {
+    PortScope {
+        base: base.to_owned(),
+        slug: slug.to_owned(),
+        headers: headers.to_vec(),
+        user: user.map(str::to_owned),
+        context: context.cloned(),
     }
 }
 
@@ -235,8 +260,14 @@ enum Link {
     Conversation(String),
     Team(String),
     Handbook(String),
-    Executive(String),
+    Executive(String, &'static str),
     Plan(String),
+}
+
+const EXECUTIVE_SECTION: &str = "overview";
+
+fn executive_section(text: &str) -> Option<&'static str> {
+    (text == EXECUTIVE_SECTION).then_some(EXECUTIVE_SECTION)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -244,6 +275,63 @@ enum Entry {
     Nav,
     Link(Link),
     Unavailable,
+}
+
+fn authority_key(key: &str) -> String {
+    let bytes = key.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let pair = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap_or_default();
+            if let Ok(byte) = u8::from_str_radix(pair, 16) {
+                out.push(byte);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn authority_param_present(raw: &str) -> bool {
+    let query = raw
+        .split_once('?')
+        .map(|(_, query)| query)
+        .unwrap_or_default();
+    let fragment = raw
+        .split_once('#')
+        .map(|(_, fragment)| fragment)
+        .unwrap_or_default();
+    [query, fragment].iter().any(|params| {
+        params.split(['&', ';']).any(|pair| {
+            let name = authority_key(pair.split('=').next().unwrap_or(pair));
+            let name = name.trim().trim_start_matches('?');
+            matches!(
+                name.to_ascii_lowercase().as_str(),
+                "company"
+                    | "companyid"
+                    | "company_id"
+                    | "user"
+                    | "userid"
+                    | "user_id"
+                    | "actor"
+                    | "actorid"
+                    | "actor_id"
+                    | "role"
+                    | "assignment"
+                    | "assignmentid"
+                    | "assignment_id"
+                    | "principal"
+                    | "principalid"
+                    | "subject"
+                    | "tenant"
+                    | "tenantid"
+            )
+        })
+    })
 }
 
 fn entry_for(slug: &str, raw: Option<String>) -> Entry {
@@ -257,9 +345,27 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     if !erpx_ui::valid_return_path(&raw) || !erpx_ui::safe_nav_href(&raw) {
         return Entry::Unavailable;
     }
+    if authority_param_present(&raw) {
+        return Entry::Unavailable;
+    }
     let parts: Vec<&str> = path.split('/').collect();
     if parts.len() == 3 && parts[1] == "apps" && parts[2] == slug {
         return Entry::Nav;
+    }
+    if parts.len() == 6
+        && parts[0] == ""
+        && parts[1] == "apps"
+        && parts[2] == slug
+        && parts[3] == "executive"
+    {
+        let id = parts[4];
+        if id.trim() != id || !id_ok(id) {
+            return Entry::Unavailable;
+        }
+        return match executive_section(parts[5]) {
+            Some(section) => Entry::Link(Link::Executive(id.to_owned(), section)),
+            None => Entry::Unavailable,
+        };
     }
     if parts.len() != 5 || parts[0] != "" || parts[1] != "apps" || parts[2] != slug {
         return Entry::Unavailable;
@@ -276,15 +382,41 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         "conversation" => Entry::Link(Link::Conversation(id.to_owned())),
         "team" => Entry::Link(Link::Team(id.to_owned())),
         "handbook" => Entry::Link(Link::Handbook(id.to_owned())),
-        "executive" => Entry::Link(Link::Executive(id.to_owned())),
+        "executive" => Entry::Link(Link::Executive(id.to_owned(), EXECUTIVE_SECTION)),
         "plan" if valid_plan_date(id) => Entry::Link(Link::Plan(id.to_owned())),
         _ => Entry::Unavailable,
+    }
+}
+
+fn link_screen(link: &Link) -> Screen {
+    match link {
+        Link::Post(_) => Screen::Post,
+        Link::PostActions(_) => Screen::PostActions,
+        Link::PostComments(_) => Screen::PostComments,
+        Link::Notice(_) => Screen::Notice,
+        Link::Conversation(_) => Screen::Conversation,
+        Link::Team(_) => Screen::Team,
+        Link::Handbook(_) => Screen::HandbookRecord,
+        Link::Executive(..) => Screen::ExecutiveRecord,
+        Link::Plan(_) => Screen::DailyPlan,
+    }
+}
+
+fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
+    if prev == next {
+        return None;
+    }
+    match next {
+        Entry::Nav => Some((Screen::Home, None)),
+        Entry::Unavailable => None,
+        Entry::Link(link) => Some((link_screen(link), Some(link.clone()))),
     }
 }
 
 fn raw_route(slug: &str) -> Option<String> {
     #[cfg(target_arch = "wasm32")]
     {
+        let _ = slug;
         return_to()
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -296,6 +428,7 @@ fn raw_route(slug: &str) -> Option<String> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn synthesized_route(slug: &str) -> Option<String> {
     if slug.is_empty() {
         return None;
@@ -336,7 +469,11 @@ fn synthesized_route(slug: &str) -> Option<String> {
     if let Some(id) =
         crate::select::setting("ERPX_APPS_EXECUTIVE_ID").and_then(|value| clean_id(&value))
     {
-        return Some(format!("/apps/{slug}/executive/{id}"));
+        return match crate::select::setting("ERPX_APPS_EXECUTIVE_SECTION") {
+            Some(raw) => executive_section(raw.trim())
+                .map(|section| format!("/apps/{slug}/executive/{id}/{section}")),
+            None => Some(format!("/apps/{slug}/executive/{id}")),
+        };
     }
     crate::select::setting("ERPX_APPS_PLAN_DATE").and_then(|value| {
         let value = value.trim();
@@ -619,6 +756,17 @@ fn StaffTasksView(port: Port, slug: String) -> Element {
     StaffTaskList(port.0, slug)
 }
 
+fn role_key(company: &str, option: &RoleOption) -> String {
+    format!(
+        "{company}\u{1f}{}\u{1f}{}\u{1f}{}",
+        option.id, option.version, option.href
+    )
+}
+
+fn preview_role_key(role: &PreviewRole) -> String {
+    format!("{}\u{1f}{}", role.id, role.version)
+}
+
 #[component]
 fn RoleChoiceView(
     port: RoleWrap,
@@ -641,9 +789,7 @@ fn RoleChoiceView(
     use_effect(move || {
         if let Some(Ok(list)) = &*list.read() {
             let held_pick = pick.read().clone();
-            if held_pick.is_some()
-                && !pick_still_valid(list, &company_key, held_pick.as_ref())
-            {
+            if held_pick.is_some() && !pick_still_valid(list, &company_key, held_pick.as_ref()) {
                 pick.set(None);
             }
         }
@@ -687,9 +833,9 @@ fn RoleChoiceView(
                     },
                     Some(Ok(list)) => rsx! {
                         for option in shown_options.clone() {
-                            div { key: "{option.id}", class: "app-scope-row",
+                            div { key: "{role_key(&company, &option)}", class: "app-scope-row",
                                 strong { "{option.label}" }
-                                if list.selected.as_deref() == Some(option.id.as_str()) {
+                                if is_current(&list, &company, &option) {
                                     span { class: "app-muted", "Current role" }
                                 }
                                 button {
@@ -853,7 +999,7 @@ fn WorkspaceChoiceRow(
                     Some((_, Ok(preview))) => rsx! {
                         p { class: "app-muted", "Preview only — nothing is selected." }
                         for role in preview.roles.clone() {
-                            div { key: "{role.id}", class: "app-scope-row",
+                            div { key: "{preview_role_key(&role)}", class: "app-scope-row",
                                 strong { "{role.label}" }
                                 if role.selected {
                                     span { class: "app-muted", "Current role" }
@@ -887,7 +1033,8 @@ fn WorkspaceChoiceView(
         let _seen = epoch.read();
         async move { p.list() }
     });
-    let mut shown = use_signal(|| None::<(String, Result<crate::workspace_choice::Preview, String>)>);
+    let shown =
+        use_signal(|| None::<(String, Result<crate::workspace_choice::Preview, String>)>);
     let mut direct_done = use_signal(|| false);
     let effect_scope = scope.clone();
     let effect_grant = grant.clone();
@@ -949,68 +1096,31 @@ fn WorkspaceChoiceView(
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Gate {
-    Open(erpx_client::Context),
-    SignInRequired,
-}
-
-fn gate(context: Option<erpx_client::Context>) -> Gate {
-    match context {
-        Some(context) => Gate::Open(context),
-        None => Gate::SignInRequired,
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn company_selector() -> Option<String> {
-    crate::select::stored_company_selector()
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn company_selector() -> Option<String> {
-    None
-}
-
-fn live_context(
-    base: &str,
-    slug: &str,
-    headers: &[(String, String)],
-    fallback: Option<erpx_client::Context>,
-) -> (
-    Option<erpx_client::Context>,
-    Option<String>,
-    Option<erpx_client::WorkContext>,
-) {
-    let mut inbox = erpx_client::HttpInbox::new(
-        base.to_owned(),
-        slug.to_owned(),
-        headers.to_vec(),
-        erpx_ui::live_transport(),
-    )
-    .with_requested_company(company_selector());
-    let _ = inbox.bootstrap();
-    let user_id = inbox
-        .work_context()
-        .and_then(|work| work.user_id().map(str::to_owned));
-    let work = inbox.work_context().cloned();
-    (inbox.context().cloned().or(fallback), user_id, work)
-}
-
 fn live_nav(
     work: Option<&erpx_client::WorkContext>,
     context: &erpx_client::Context,
     now_ms: i64,
 ) -> (Option<erpx_ui::NavScope>, erpx_ui::NavGrant) {
+    live_nav_proven(work, context, false, now_ms)
+}
+
+fn live_nav_proven(
+    work: Option<&erpx_client::WorkContext>,
+    context: &erpx_client::Context,
+    branch_proven: bool,
+    now_ms: i64,
+) -> (Option<erpx_ui::NavScope>, erpx_ui::NavGrant) {
     let Some(work) = work.filter(|work| {
         work.valid()
             && work.company_id() == Some(context.company())
-            && work.branch_slug() == context.branch()
+            && (work.branch_slug() == context.branch()
+                || (branch_proven
+                    && work.branch_slug().is_none()
+                    && context.branch().is_some()))
     }) else {
         return (None, erpx_ui::NavGrant::dead());
     };
-    let grant =
-        erpx_ui::NavGrant::from_work(work, now_ms).unwrap_or_else(erpx_ui::NavGrant::dead);
+    let grant = erpx_ui::NavGrant::from_work(work, now_ms).unwrap_or_else(erpx_ui::NavGrant::dead);
     let role = work
         .role()
         .map(str::to_owned)
@@ -1076,13 +1186,76 @@ fn return_to() -> Option<String> {
 
 #[component]
 pub fn AppsStandalone() -> Element {
+    let route_tick = crate::select::use_route_tick();
+    let _seen_route = route_tick;
     let stand = crate::select::stand("APPS");
     let fallback = crate::select::context("APPS");
-    let held = use_signal(|| live_context(&stand.base, &stand.slug, &stand.headers, fallback));
-    let (held_context, held_user, held_work) = held.read().clone();
+    let held = use_signal(|| {
+        crate::select::live_window_context(&stand.base, &stand.slug, &stand.headers)
+    });
+    let (held_context, work, denied) = held.read().clone();
+    let work = if denied || held_context.is_none() { None } else { work };
+    let held_user = work.as_ref().and_then(|work| work.user_id().map(str::to_owned));
+    let canonical = held_context.clone();
+    let fallback = if work.is_some() { fallback } else { None };
+    let held_context = crate::select::resolve_context(held_context, fallback, denied)
+        .ok()
+        .flatten();
+    let scope = port_scope(
+        &stand.base,
+        &stand.slug,
+        &stand.headers,
+        held_context.as_ref(),
+        held_user.as_deref(),
+    );
+    let mut ports_memo = use_signal({
+        let scope = scope.clone();
+        move || {
+            (
+                Some(scope),
+                None::<Arc<dyn AppsPort>>,
+                None::<Arc<dyn RolePort>>,
+                None::<Arc<dyn ChoicePort>>,
+            )
+        }
+    });
+    let memo_now = ports_memo.read().clone();
+    if memo_now.0.as_ref() != Some(&scope) || memo_now.3.is_none() && scope.context.is_some() {
+        let built = match &scope.context {
+            Some(context) => {
+                let role: Arc<dyn RolePort> = Arc::new(HttpRolePort::new(
+                    scope.base.clone(),
+                    scope.slug.clone(),
+                    scope.headers.clone(),
+                    context.company().to_owned(),
+                    erpx_ui::live_transport(),
+                ));
+                let choice: Arc<dyn ChoicePort> = Arc::new(HttpChoicePort::new(
+                    scope.base.clone(),
+                    scope.headers.clone(),
+                    erpx_ui::live_transport(),
+                ));
+                let mut http = HttpAppsPort::new(
+                    scope.base.clone(),
+                    scope.slug.clone(),
+                    scope.headers.clone(),
+                    erpx_ui::live_transport(),
+                )
+                .with_context(context.clone());
+                if let Some(user_id) = scope.user.clone() {
+                    http = http.with_context_user(user_id);
+                }
+                let apps: Arc<dyn AppsPort> = Arc::new(http);
+                (Some(apps), Some(role), Some(choice))
+            }
+            None => (None, None, None),
+        };
+        ports_memo.set((Some(scope.clone()), built.0, built.1, built.2));
+    }
+    let (_, memo_apps, memo_role, memo_choice) = ports_memo.read().clone();
     let Gate::Open(context) = gate(held_context) else {
-        let front = crate::select::account_origin()
-            .and_then(|origin| erpx_ui::live_front_access(&origin));
+        let front =
+            crate::select::account_origin().and_then(|origin| erpx_ui::live_front_access(&origin));
         return match front {
             Some(port) => rsx! {
                 div { class: "app-root",
@@ -1108,34 +1281,21 @@ pub fn AppsStandalone() -> Element {
     let role_company = context.company().to_owned();
     let chrome_branch = context.branch().map(str::to_owned);
     let chrome_department = context.department().map(str::to_owned);
-    let role_next = return_to().unwrap_or_else(|| "/".to_owned());
-    let role_port: Arc<dyn RolePort> = Arc::new(HttpRolePort::new(
-        stand.base.clone(),
-        stand.slug.clone(),
-        stand.headers.clone(),
-        role_company.clone(),
-        erpx_ui::live_transport(),
-    ));
-    let choice_port: Arc<dyn ChoicePort> = Arc::new(HttpChoicePort::new(
-        stand.base.clone(),
-        stand.headers.clone(),
-        erpx_ui::live_transport(),
-    ));
+    let role_next = return_to()
+        .filter(|next| !authority_param_present(next))
+        .unwrap_or_else(|| "/".to_owned());
+    let role_port: Arc<dyn RolePort> = memo_role.expect("memoized role port");
+    let choice_port: Arc<dyn ChoicePort> = memo_choice.expect("memoized choice port");
     let choice_open = crate::select::launcher_open();
     let now_ms = erpx_client::now_ms().unwrap_or(i64::MAX);
-    let (nav_scope, nav_grant) = live_nav(held_work.as_ref(), &context, now_ms);
+    let (nav_context, branch_proven) = match &canonical {
+        Some(canonical) if canonical.branch().is_some() => (canonical, true),
+        _ => (&context, false),
+    };
+    let (nav_scope, nav_grant) =
+        live_nav_proven(work.as_ref(), nav_context, branch_proven, now_ms);
     let nav_live = nav_grant.is_live(now_ms);
-    let mut http = HttpAppsPort::new(
-        stand.base,
-        stand.slug.clone(),
-        stand.headers,
-        erpx_ui::live_transport(),
-    )
-    .with_context(context);
-    if let Some(user_id) = held_user {
-        http = http.with_context_user(user_id);
-    }
-    let port: Arc<dyn AppsPort> = Arc::new(http);
+    let port: Arc<dyn AppsPort> = memo_apps.expect("memoized apps port");
     let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let entry = if matches!(entry, Entry::Link(_)) && !nav_live {
         Entry::Unavailable
@@ -1151,7 +1311,7 @@ pub fn AppsStandalone() -> Element {
         Entry::Link(Link::Conversation(_)) => Screen::Conversation,
         Entry::Link(Link::Team(_)) => Screen::Team,
         Entry::Link(Link::Handbook(_)) => Screen::HandbookRecord,
-        Entry::Link(Link::Executive(_)) => Screen::ExecutiveRecord,
+        Entry::Link(Link::Executive(..)) => Screen::ExecutiveRecord,
         Entry::Link(Link::Plan(_)) => Screen::DailyPlan,
         Entry::Nav | Entry::Unavailable => Screen::Home,
     };
@@ -1188,7 +1348,7 @@ pub fn AppsStandalone() -> Element {
         _ => None,
     };
     let linked_executive = match &entry {
-        Entry::Link(Link::Executive(id)) => Some(id.clone()),
+        Entry::Link(Link::Executive(id, section)) => Some((id.clone(), *section)),
         _ => None,
     };
     let start_screen = match &entry {
@@ -1197,29 +1357,87 @@ pub fn AppsStandalone() -> Element {
         _ => linked_screen,
     };
     let mut screen = use_signal(|| start_screen);
-    let post_text = use_signal(|| linked_post.clone().unwrap_or_default());
-    let post_id = use_signal(|| linked_post.clone());
-    let actions_text = use_signal(|| linked_actions.clone().unwrap_or_default());
-    let actions_id = use_signal(|| linked_actions.clone());
-    let comments_text = use_signal(|| linked_comments.clone().unwrap_or_default());
-    let comments_id = use_signal(|| linked_comments.clone());
-    let notice_text = use_signal(|| linked_notice.clone().unwrap_or_default());
-    let notice_id = use_signal(|| linked_notice.clone());
-    let room_text = use_signal(|| linked_room.clone().unwrap_or_default());
-    let room_id = use_signal(|| linked_room.clone());
-    let team_text = use_signal(|| linked_team.clone().unwrap_or_default());
-    let team_id = use_signal(|| linked_team.clone());
+    let mut post_text = use_signal(|| linked_post.clone().unwrap_or_default());
+    let mut post_id = use_signal(|| linked_post.clone());
+    let mut actions_text = use_signal(|| linked_actions.clone().unwrap_or_default());
+    let mut actions_id = use_signal(|| linked_actions.clone());
+    let mut comments_text = use_signal(|| linked_comments.clone().unwrap_or_default());
+    let mut comments_id = use_signal(|| linked_comments.clone());
+    let mut notice_text = use_signal(|| linked_notice.clone().unwrap_or_default());
+    let mut notice_id = use_signal(|| linked_notice.clone());
+    let mut room_text = use_signal(|| linked_room.clone().unwrap_or_default());
+    let mut room_id = use_signal(|| linked_room.clone());
+    let mut team_text = use_signal(|| linked_team.clone().unwrap_or_default());
+    let mut team_id = use_signal(|| linked_team.clone());
     let mut plan_text = use_signal(|| linked_plan.clone().unwrap_or_default());
     let mut plan_date = use_signal(|| linked_plan.clone());
-    let handbook_text = use_signal(|| linked_handbook.clone().unwrap_or_default());
-    let handbook_id = use_signal(|| linked_handbook.clone());
-    let executive_text = use_signal(|| linked_executive.clone().unwrap_or_default());
-    let executive_id = use_signal(|| linked_executive.clone());
+    let mut handbook_text = use_signal(|| linked_handbook.clone().unwrap_or_default());
+    let mut handbook_id = use_signal(|| linked_handbook.clone());
+    let mut executive_text = use_signal(|| {
+        linked_executive
+            .clone()
+            .map(|(id, _)| id)
+            .unwrap_or_default()
+    });
+    let mut executive_id = use_signal(|| linked_executive.clone().map(|(id, _)| id));
+    let mut executive_open_section =
+        use_signal(|| linked_executive.clone().map(|(_, section)| section));
     let role_pick = use_signal(|| None::<RoleOption>);
     let role_revision = use_signal(|| 0i64);
     let role_epoch = use_signal(|| 0u64);
     let role_notice = use_signal(|| false);
     let choice_epoch = use_signal(|| 0u64);
+    let mut seen_entry = use_signal(|| entry.clone());
+    let effect_entry = entry.clone();
+    use_effect(move || {
+        let prev = seen_entry.read().clone();
+        if prev != effect_entry {
+            seen_entry.set(effect_entry.clone());
+            if let Some((target, link)) = follow(&prev, &effect_entry) {
+                screen.set(target);
+                match link {
+                    Some(Link::Post(id)) => {
+                        post_text.set(id.clone());
+                        post_id.set(Some(id));
+                    }
+                    Some(Link::PostActions(id)) => {
+                        actions_text.set(id.clone());
+                        actions_id.set(Some(id));
+                    }
+                    Some(Link::PostComments(id)) => {
+                        comments_text.set(id.clone());
+                        comments_id.set(Some(id));
+                    }
+                    Some(Link::Notice(id)) => {
+                        notice_text.set(id.clone());
+                        notice_id.set(Some(id));
+                    }
+                    Some(Link::Conversation(id)) => {
+                        room_text.set(id.clone());
+                        room_id.set(Some(id));
+                    }
+                    Some(Link::Team(id)) => {
+                        team_text.set(id.clone());
+                        team_id.set(Some(id));
+                    }
+                    Some(Link::Handbook(id)) => {
+                        handbook_text.set(id.clone());
+                        handbook_id.set(Some(id));
+                    }
+                    Some(Link::Executive(id, section)) => {
+                        executive_text.set(id.clone());
+                        executive_id.set(Some(id));
+                        executive_open_section.set(Some(section));
+                    }
+                    Some(Link::Plan(id)) => {
+                        plan_text.set(id.clone());
+                        plan_date.set(Some(id));
+                    }
+                    None => {}
+                }
+            }
+        }
+    });
     let shown_tabs = shown_screens(&nav_scope, &nav_grant, &slug, now_ms);
     let active_raw = *screen.read();
     let active = if shown_tabs.contains(&active_raw) {
@@ -1236,6 +1454,7 @@ pub fn AppsStandalone() -> Element {
     let open_plan = plan_date.read().clone();
     let open_handbook = handbook_id.read().clone();
     let open_executive = executive_id.read().clone();
+    let open_executive_section = executive_open_section.read().clone();
     let plan_value = plan_text.read().clone();
     let view = Port(port.clone());
     if entry == Entry::Unavailable {
@@ -1470,7 +1689,7 @@ pub fn AppsStandalone() -> Element {
         Screen::ExecutiveRecord => rsx! {
             { lookup("Executive report", "Report ID", executive_text, executive_id) }
             if let Some(id) = &open_executive {
-                div { key: "apps-executive-record-{id}",
+                div { key: "apps-executive-record-{id}-{open_executive_section.unwrap_or_default()}",
                     ExecutiveRecordView { port: view.clone(), slug: slug.clone(), id: id.clone() }
                 }
             }
@@ -1528,7 +1747,8 @@ pub fn AppsStandalone() -> Element {
 #[cfg(test)]
 mod screen_tests {
     use super::{
-        Entry, Gate, Link, Screen, clean_id, entry_for, gate, id_ok, live_nav, shown_screens,
+        Entry, Gate, Link, Screen, authority_param_present, clean_id, entry_for, follow, gate, id_ok,
+        live_nav, live_nav_proven, port_scope, preview_role_key, role_key, shown_screens,
     };
 
     #[test]
@@ -1558,6 +1778,75 @@ mod screen_tests {
     }
 
     #[test]
+    fn second_window_route_opens_in_its_window_and_fails_closed_in_the_first() {
+        assert_eq!(
+            entry_for("northstar", Some("/apps/northstar/post/post-9".to_owned())),
+            Entry::Link(Link::Post("post-9".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "northstar",
+                Some("/apps/northstar/handbook/handbook-9".to_owned())
+            ),
+            Entry::Link(Link::Handbook("handbook-9".to_owned()))
+        );
+        assert_eq!(
+            entry_for("northstar", Some("/apps/northstar/plan/2026-09-26".to_owned())),
+            Entry::Link(Link::Plan("2026-09-26".to_owned()))
+        );
+        assert_eq!(
+            entry_for("northstar", Some("/apps/northstar".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/northstar/post/post-9".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("northstar", Some("/apps/acme/post/post-9".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("", Some("/apps/northstar/post/post-9".to_owned())),
+            Entry::Unavailable
+        );
+        let live = erpx_client::Context::new(
+            "co-northstar",
+            "as-northstar-3",
+            9,
+            5,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context");
+        let fallback = erpx_client::Context::new(
+            "co-northstar",
+            "as-northstar-3",
+            9,
+            5,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context");
+        let resolved =
+            crate::select::resolve_context(Some(live), Some(fallback), false)
+                .ok()
+                .flatten();
+        let Gate::Open(open) = gate(resolved) else {
+            panic!("second window agreeing stamps must open the gate");
+        };
+        assert_eq!(open.company(), "co-northstar");
+        assert_eq!(open.assignment(), "as-northstar-3");
+        assert_eq!(open.revision(), 9);
+        assert_eq!(open.assignment_version(), 5);
+        let denied =
+            crate::select::resolve_context(Some(open.clone()), Some(open.clone()), true)
+                .ok()
+                .flatten();
+        assert_eq!(gate(denied), Gate::SignInRequired);
+    }
+
+    #[test]
     fn gate_requires_a_live_context_and_open_carries_the_four_stamps() {
         assert_eq!(gate(None), Gate::SignInRequired);
         let context =
@@ -1578,26 +1867,165 @@ mod screen_tests {
         let rest = &source[start..];
         let end = rest.find("#[cfg(test)]").expect("tests");
         let mount = &rest[..end];
-        let boot = mount.find("live_context").expect("bootstrap");
+        let boot = mount
+            .find("crate::select::live_window_context")
+            .expect("bootstrap");
         let gate_at = mount.find("Gate::Open").expect("gate");
         let port = mount.find("HttpAppsPort::new").expect("port");
         let view = mount.find("HomeView").expect("view");
-        assert!(boot < gate_at && gate_at < port && port < view);
-        assert!(mount.contains(".with_context(context)"));
+        let memo_at = mount.find("let mut ports_memo = use_signal").expect("port memo");
+        assert!(boot < memo_at && memo_at < port && port < gate_at && gate_at < view);
+        assert!(mount.contains("memo_now.0.as_ref() != Some(&scope)"));
+        assert!(mount.contains(".with_context(context.clone())"));
         assert!(mount.contains(".with_context_user(user_id)"));
+        assert!(mount.contains("if denied || held_context.is_none()"));
+        assert!(
+            mount.contains("work.as_ref().and_then(|work| work.user_id().map(str::to_owned))")
+        );
+        assert!(mount.contains("let canonical = held_context.clone();"));
+        assert!(mount.contains("if work.is_some() { fallback } else { None }"));
+        assert!(mount.contains("live_nav_proven(work.as_ref(), nav_context, branch_proven, now_ms)"));
+        assert!(!mount.contains("live_nav(None"));
         assert!(mount.contains("Sign in required"));
         let login = mount.find("erpx_ui::Login").expect("login");
-        assert!(gate_at < login && login < port);
+        assert!(gate_at < login);
         assert!(mount.contains("live_front_access"));
         assert!(mount.contains("account_origin()"));
         assert!(mount.contains("next: return_to()"));
     }
 
     #[test]
+    fn port_scope_stable_until_actor_scope_session_or_slug_changes() {
+        let context =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, Some("main".to_owned()), None)
+                .expect("context");
+        let headers = vec![("host".to_owned(), "acme.example".to_owned())];
+        let scope = port_scope(
+            "http://127.0.0.1:3100",
+            "acme",
+            &headers,
+            Some(&context),
+            Some("u-1"),
+        );
+        assert_eq!(
+            scope,
+            port_scope(
+                "http://127.0.0.1:3100",
+                "acme",
+                &headers,
+                Some(&context),
+                Some("u-1"),
+            )
+        );
+        assert_ne!(
+            scope,
+            port_scope(
+                "http://127.0.0.1:3100",
+                "acme",
+                &headers,
+                Some(&context),
+                Some("u-2"),
+            )
+        );
+        assert_ne!(
+            scope,
+            port_scope(
+                "http://127.0.0.1:3100",
+                "acme",
+                &headers,
+                Some(&context),
+                None,
+            )
+        );
+        for changed in [
+            erpx_client::Context::new("co-other", "as-7", 4, 2, Some("main".to_owned()), None)
+                .expect("context"),
+            erpx_client::Context::new("co-acme", "as-9", 4, 2, Some("main".to_owned()), None)
+                .expect("context"),
+            erpx_client::Context::new("co-acme", "as-7", 5, 2, Some("main".to_owned()), None)
+                .expect("context"),
+            erpx_client::Context::new("co-acme", "as-7", 4, 3, Some("main".to_owned()), None)
+                .expect("context"),
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, Some("north".to_owned()), None)
+                .expect("context"),
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context"),
+        ] {
+            assert_ne!(
+                scope,
+                port_scope(
+                    "http://127.0.0.1:3100",
+                    "acme",
+                    &headers,
+                    Some(&changed),
+                    Some("u-1"),
+                )
+            );
+        }
+        assert_ne!(
+            scope,
+            port_scope(
+                "http://127.0.0.1:3100",
+                "north",
+                &headers,
+                Some(&context),
+                Some("u-1"),
+            )
+        );
+        assert_ne!(
+            scope,
+            port_scope(
+                "http://127.0.0.1:3200",
+                "acme",
+                &headers,
+                Some(&context),
+                Some("u-1"),
+            )
+        );
+        let other_headers = vec![("host".to_owned(), "north.example".to_owned())];
+        assert_ne!(
+            scope,
+            port_scope(
+                "http://127.0.0.1:3100",
+                "acme",
+                &other_headers,
+                Some(&context),
+                Some("u-1"),
+            )
+        );
+        assert_ne!(
+            scope,
+            port_scope("http://127.0.0.1:3100", "acme", &headers, None, Some("u-1"))
+        );
+    }
+
+    #[test]
+    fn standalone_ports_rebuild_only_inside_the_scope_memo() {
+        let source = include_str!("apps.rs");
+        let start = source.find("pub fn AppsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let memo_at = mount.find("let mut ports_memo = use_signal").expect("port memo");
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        assert!(memo_at < gate_at, "port memo hook must precede the gate return");
+        for built in ["HttpAppsPort::new", "HttpRolePort::new", "HttpChoicePort::new"] {
+            assert_eq!(mount.matches(built).count(), 1, "{built}");
+            let at = mount.find(built).expect("built port");
+            assert!(memo_at < at && at < gate_at, "{built} must build inside the memo");
+        }
+        assert!(mount.contains("memo_now.0.as_ref() != Some(&scope)"));
+        assert!(mount.contains("memo_apps.expect(\"memoized apps port\")"));
+        assert!(mount.contains("memo_role.expect(\"memoized role port\")"));
+        assert!(mount.contains("memo_choice.expect(\"memoized choice port\")"));
+    }
+
+    #[test]
     fn return_path_accepts_local_paths_and_rejects_open_redirects() {
         assert!(erpx_ui::valid_return_path("/"));
         assert!(erpx_ui::valid_return_path("/applications"));
-        assert!(erpx_ui::valid_return_path("/front-access/login?next=%2Fhome"));
+        assert!(erpx_ui::valid_return_path(
+            "/front-access/login?next=%2Fhome"
+        ));
         assert!(!erpx_ui::valid_return_path("https://evil.example/login"));
         assert!(!erpx_ui::valid_return_path("//evil.example/login"));
         assert!(!erpx_ui::valid_return_path("/\\evil.example"));
@@ -1639,7 +2067,10 @@ mod screen_tests {
         assert_eq!(Screen::AppointmentCompose.label(), "New appointment");
         assert_eq!(Screen::Announcements.key(), "apps-announcements");
         assert_eq!(Screen::Announcements.label(), "Announcements");
-        assert_eq!(Screen::AnnouncementCompose.key(), "apps-announcement-compose");
+        assert_eq!(
+            Screen::AnnouncementCompose.key(),
+            "apps-announcement-compose"
+        );
         assert_eq!(Screen::AnnouncementCompose.label(), "New announcement");
     }
 
@@ -1743,6 +2174,82 @@ mod screen_tests {
     }
 
     #[test]
+    fn role_choice_keys_separate_same_role_across_company_branch_and_version() {
+        let base = crate::role_choice::RoleOption {
+            id: "as-1".to_owned(),
+            version: 2,
+            label: "Manager".to_owned(),
+            href: "/holdings/acme/branches/bangkok/home".to_owned(),
+        };
+        let branch = crate::role_choice::RoleOption {
+            href: "/holdings/acme/branches/new-york/home".to_owned(),
+            ..base.clone()
+        };
+        let version = crate::role_choice::RoleOption {
+            version: 3,
+            ..base.clone()
+        };
+        let key = role_key("co-acme", &base);
+        assert_eq!(key, role_key("co-acme", &base));
+        assert_ne!(key, role_key("co-acme", &branch));
+        assert_ne!(key, role_key("co-acme", &version));
+        assert_ne!(key, role_key("co-other", &base));
+        let source = include_str!("apps.rs");
+        let choice_at = source.find("fn RoleChoiceView").expect("chooser");
+        let confirm_at = source.find("fn RoleConfirmView").expect("confirm");
+        let chooser = &source[choice_at..confirm_at];
+        assert!(chooser.contains("role_key(&company, &option)"));
+        assert!(!chooser.contains("key: \"{option.id}\""));
+        let current = crate::role_choice::RoleOption {
+            href: "/holdings/acme/home".to_owned(),
+            ..base.clone()
+        };
+        let newer = crate::role_choice::RoleOption {
+            href: "/holdings/acme/branches/bangkok/home".to_owned(),
+            version: 3,
+            ..base.clone()
+        };
+        let versions = crate::role_choice::RoleList {
+            options: vec![current.clone(), newer.clone()],
+            revision: 1,
+            selected: Some("as-1".to_owned()),
+            selected_version: 2,
+            valid: true,
+            company: "co-acme".to_owned(),
+        };
+        let shown = crate::role_choice::visible_options(&versions, "co-acme");
+        assert_eq!(shown.len(), 2);
+        assert_eq!(
+            shown
+                .iter()
+                .filter(|row| crate::role_choice::is_current(&versions, "co-acme", row))
+                .count(),
+            1
+        );
+        assert!(crate::role_choice::is_current(&versions, "co-acme", &current));
+        assert!(!crate::role_choice::is_current(&versions, "co-acme", &newer));
+        assert!(chooser.contains("is_current(&list, &company, &option)"));
+        assert!(!chooser.contains("list.selected.as_deref() == Some(option.id.as_str())"));
+        let preview = crate::workspace_choice::PreviewRole {
+            id: "as-1".to_owned(),
+            label: "Manager".to_owned(),
+            version: "2".to_owned(),
+            selected: true,
+        };
+        let preview_newer = crate::workspace_choice::PreviewRole {
+            version: "3".to_owned(),
+            ..preview.clone()
+        };
+        assert_eq!(preview_role_key(&preview), preview_role_key(&preview));
+        assert_ne!(preview_role_key(&preview), preview_role_key(&preview_newer));
+        let row_at = source.find("fn WorkspaceChoiceRow").expect("preview row");
+        let view_at = source.find("fn WorkspaceChoiceView").expect("workspace view");
+        let row = &source[row_at..view_at];
+        assert!(row.contains("preview_role_key(&role)"));
+        assert!(!row.contains("key: \"{role.id}\""));
+    }
+
+    #[test]
     fn standalone_mounts_workspace_choice_behind_the_gate() {
         let source = include_str!("apps.rs");
         let start = source.find("pub fn AppsStandalone").expect("mount");
@@ -1751,13 +2258,16 @@ mod screen_tests {
         let mount = &rest[..end];
         let gate_at = mount.find("Gate::Open").expect("gate");
         let at = mount.find("WorkspaceChoiceView").expect("mounted view");
-        assert!(gate_at < at, "WorkspaceChoiceView must mount behind the gate");
+        assert!(
+            gate_at < at,
+            "WorkspaceChoiceView must mount behind the gate"
+        );
         assert!(mount.contains("crate::select::launcher_open()"));
         assert!(mount.contains("Screen::WorkspaceChoice"));
         assert_eq!(Screen::WorkspaceChoice.key(), "apps-workspace-choice");
         assert_eq!(Screen::WorkspaceChoice.label(), "Workspace");
         let choice_at = source.find("fn WorkspaceChoiceRow").expect("chooser");
-        let gate_at = source.find("enum Gate").expect("gate enum");
+        let gate_at = source.find("fn live_nav").expect("live nav");
         let chooser = &source[choice_at..gate_at];
         assert!(chooser.contains("p.list()"));
         assert!(chooser.contains(".preview(&key)"));
@@ -1857,7 +2367,7 @@ mod screen_tests {
         );
         assert_eq!(
             entry_for("acme", Some("/apps/acme/executive/e1".to_owned())),
-            Entry::Link(Link::Executive("e1".to_owned()))
+            Entry::Link(Link::Executive("e1".to_owned(), "overview"))
         );
         assert_eq!(
             entry_for("acme", Some("/apps/acme/plan/2026-09-26".to_owned())),
@@ -1882,6 +2392,42 @@ mod screen_tests {
             entry_for("acme", Some("/applications".to_owned())),
             Entry::Nav
         );
+    }
+
+    #[test]
+    fn executive_record_section_deep_link_validates_the_requested_section() {
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/executive/e1/overview".to_owned())),
+            Entry::Link(Link::Executive("e1".to_owned(), "overview"))
+        );
+        assert_eq!(
+            follow(
+                &Entry::Link(Link::Executive("e1".to_owned(), "overview")),
+                &Entry::Link(Link::Executive("e1".to_owned(), "overview"))
+            ),
+            None
+        );
+        assert_eq!(
+            follow(
+                &Entry::Link(Link::Executive("e1".to_owned(), "overview")),
+                &Entry::Nav
+            ),
+            Some((Screen::Home, None))
+        );
+        for raw in [
+            "/apps/acme/executive/e1/history",
+            "/apps/acme/executive/e1/bogus",
+            "/apps/acme/executive/e1/",
+            "/apps/acme/executive/e1/overview/extra",
+            "/apps/other/executive/e1/overview",
+            "/apps/acme/executive/e1/overview?companyId=co-other",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
     }
 
     #[test]
@@ -2015,21 +2561,59 @@ mod screen_tests {
     }
 
     #[test]
+    fn open_app_deep_links_cannot_override_resolved_company_or_actor() {
+        for raw in [
+            "/apps/acme/post/p1?companyId=co-other",
+            "/apps/acme/post/p1?company=co-other",
+            "/apps/acme/post/p1?userId=root",
+            "/apps/acme/post/p1?user=root",
+            "/apps/acme/post/p1?actor=root",
+            "/apps/acme/post/p1?role=admin",
+            "/apps/acme/post/p1?assignmentId=as-9",
+            "/apps/acme/post/p1?COMPANYID=co-other",
+            "/apps/acme/post/p1?tab=comments&companyId=co-other",
+            "/apps/acme/post/p1?tab=comments;userId=root",
+            "/apps/acme/post/p1#companyId=co-other",
+            "/apps/acme/post/p1#?actorId=root",
+            "/apps/acme/post/p1?company%49d=co-other",
+            "/apps/acme?companyId=co-other",
+            "/apps/acme?launcher=open&actor=root",
+        ] {
+            assert!(authority_param_present(raw), "{raw}");
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert!(!authority_param_present("/apps/acme/post/p1?tab=comments"));
+        assert!(!authority_param_present("/apps/acme/post/p1#comments"));
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post/p1?tab=comments".to_owned())),
+            Entry::Link(Link::Post("p1".to_owned()))
+        );
+        let source = include_str!("apps.rs");
+        let start = source.find("pub fn AppsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains(".filter(|next| !authority_param_present(next))"));
+    }
+
+    #[test]
     fn shown_screens_need_a_live_grant_beyond_remedy_tabs() {
-        let scope = erpx_ui::NavScope::new(
-            "u-1",
-            "co-acme",
-            Some("bangkok".to_owned()),
-            "manager",
-        )
-        .expect("scope");
+        let scope = erpx_ui::NavScope::new("u-1", "co-acme", Some("bangkok".to_owned()), "manager")
+            .expect("scope");
         let remedy = vec![Screen::Home, Screen::RoleChoice, Screen::WorkspaceChoice];
         assert_eq!(
             shown_screens(&None, &erpx_ui::NavGrant::dead(), "acme", 1000),
             remedy
         );
         let expired = erpx_ui::NavGrant::new(Vec::new(), true, Some(999));
-        assert_eq!(shown_screens(&Some(scope.clone()), &expired, "acme", 1000), remedy);
+        assert_eq!(
+            shown_screens(&Some(scope.clone()), &expired, "acme", 1000),
+            remedy
+        );
         let live = erpx_ui::NavGrant::live(Vec::new());
         let shown = shown_screens(&Some(scope), &live, "acme", 1000);
         assert_eq!(shown.len(), 39);
@@ -2040,15 +2624,9 @@ mod screen_tests {
     #[test]
     fn live_nav_revokes_on_company_branch_and_expiry_changes() {
         let now = 1_700_000_000_000;
-        let context = erpx_client::Context::new(
-            "co-acme",
-            "as-7",
-            4,
-            2,
-            Some("bangkok".to_owned()),
-            None,
-        )
-        .expect("context");
+        let context =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, Some("bangkok".to_owned()), None)
+                .expect("context");
         let work = |company: &str, branch: &str, role: Option<String>, expires: i64| {
             erpx_client::WorkContext::new(
                 true,
@@ -2067,7 +2645,12 @@ mod screen_tests {
             )
         };
         let (scope, grant) = live_nav(
-            Some(&work("co-acme", "bangkok", Some("manager".to_owned()), now + 60_000)),
+            Some(&work(
+                "co-acme",
+                "bangkok",
+                Some("manager".to_owned()),
+                now + 60_000,
+            )),
             &context,
             now,
         );
@@ -2079,21 +2662,36 @@ mod screen_tests {
         assert!(grant.is_live(now));
         assert!(!grant.is_live(now + 60_000));
         let (scope, grant) = live_nav(
-            Some(&work("co-other", "bangkok", Some("manager".to_owned()), now + 60_000)),
+            Some(&work(
+                "co-other",
+                "bangkok",
+                Some("manager".to_owned()),
+                now + 60_000,
+            )),
             &context,
             now,
         );
         assert!(scope.is_none());
         assert!(!grant.is_live(now));
         let (scope, grant) = live_nav(
-            Some(&work("co-acme", "north", Some("manager".to_owned()), now + 60_000)),
+            Some(&work(
+                "co-acme",
+                "north",
+                Some("manager".to_owned()),
+                now + 60_000,
+            )),
             &context,
             now,
         );
         assert!(scope.is_none());
         assert!(!grant.is_live(now));
         let (_, grant) = live_nav(
-            Some(&work("co-acme", "bangkok", Some("manager".to_owned()), now - 1)),
+            Some(&work(
+                "co-acme",
+                "bangkok",
+                Some("manager".to_owned()),
+                now - 1,
+            )),
             &context,
             now,
         );
@@ -2107,6 +2705,155 @@ mod screen_tests {
     }
 
     #[test]
+    fn sparse_work_branch_denies_fallback_filled_context() {
+        let now = 1_700_000_000_000;
+        let sparse =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context");
+        let fallback = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            4,
+            2,
+            Some("bangkok".to_owned()),
+            None,
+        )
+        .expect("context");
+        let resolved = crate::select::resolve_context(Some(sparse), Some(fallback), false)
+            .expect("resolved")
+            .expect("resolved");
+        assert_eq!(resolved.branch(), Some("bangkok"));
+        let work = erpx_client::WorkContext::new(
+            true,
+            vec!["payroll.read".to_owned()],
+            Vec::new(),
+            Some("manager".to_owned()),
+            None,
+            None,
+            Some(now + 60_000),
+        )
+        .with_user_id(Some("u-1".to_owned()))
+        .with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            Some("Acme Co".to_owned()),
+        );
+        let (scope, grant) = live_nav_proven(Some(&work), &resolved, false, now);
+        assert!(scope.is_none());
+        assert!(!grant.is_live(now));
+        let (scope, grant) = live_nav(Some(&work), &resolved, now);
+        assert!(scope.is_none());
+        assert!(!grant.is_live(now));
+    }
+
+    #[test]
+    fn canonical_live_branch_proves_sparse_work_navigation() {
+        let now = 1_700_000_000_000;
+        let canonical = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            4,
+            2,
+            Some("bangkok".to_owned()),
+            None,
+        )
+        .expect("context");
+        let sparse_work = |company: &str| {
+            erpx_client::WorkContext::new(
+                true,
+                vec!["payroll.read".to_owned()],
+                Vec::new(),
+                Some("manager".to_owned()),
+                None,
+                None,
+                Some(now + 60_000),
+            )
+            .with_user_id(Some("u-1".to_owned()))
+            .with_company(
+                Some(company.to_owned()),
+                Some("acme".to_owned()),
+                Some("Acme Co".to_owned()),
+            )
+        };
+        let work = sparse_work("co-acme");
+        let (scope, grant) = live_nav_proven(Some(&work), &canonical, true, now);
+        let scope = scope.expect("canonical scope");
+        assert_eq!(scope.user(), "u-1");
+        assert_eq!(scope.company(), "co-acme");
+        assert_eq!(scope.branch(), Some("bangkok"));
+        assert_eq!(scope.role(), "manager");
+        assert!(grant.is_live(now));
+        let (scope, grant) = live_nav_proven(Some(&work), &canonical, false, now);
+        assert!(scope.is_none());
+        assert!(!grant.is_live(now));
+        let other = sparse_work("co-other");
+        let (scope, grant) = live_nav_proven(Some(&other), &canonical, true, now);
+        assert!(scope.is_none());
+        assert!(!grant.is_live(now));
+    }
+
+    #[test]
+    fn real_link_available_only_with_live_work_and_revoked_on_expiry_or_mismatch() {
+        let now = 1_700_000_000_000;
+        let context =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, Some("bangkok".to_owned()), None)
+                .expect("context");
+        let work = |company: &str, valid: bool, expires: i64| {
+            erpx_client::WorkContext::new(
+                valid,
+                vec!["payroll.read".to_owned()],
+                Vec::new(),
+                Some("manager".to_owned()),
+                Some("bangkok".to_owned()),
+                None,
+                Some(expires),
+            )
+            .with_user_id(Some("u-1".to_owned()))
+            .with_company(
+                Some(company.to_owned()),
+                Some("acme".to_owned()),
+                Some("Acme Co".to_owned()),
+            )
+        };
+        let effective = |work: Option<&erpx_client::WorkContext>| {
+            let (scope, grant) = live_nav(work, &context, now);
+            let entry = entry_for("acme", Some("/apps/acme/post/p1".to_owned()));
+            let entry = if matches!(entry, Entry::Link(_)) && !grant.is_live(now) {
+                Entry::Unavailable
+            } else {
+                entry
+            };
+            (entry, scope, grant)
+        };
+        let live_work = work("co-acme", true, now + 60_000);
+        let (entry, scope, grant) = effective(Some(&live_work));
+        assert_eq!(entry, Entry::Link(Link::Post("p1".to_owned())));
+        assert!(scope.is_some());
+        assert!(grant.is_live(now));
+        assert_eq!(
+            effective(None).0,
+            Entry::Unavailable,
+            "fallback without live work must deny the link"
+        );
+        assert_eq!(
+            effective(Some(&work("co-acme", true, now - 1))).0,
+            Entry::Unavailable,
+            "expired work must revoke the link"
+        );
+        let (_, grant) = live_nav(Some(&work("co-acme", true, now - 1)), &context, now);
+        assert!(!grant.is_live(now));
+        assert_eq!(
+            effective(Some(&work("co-other", true, now + 60_000))).0,
+            Entry::Unavailable,
+            "company mismatch must revoke the link"
+        );
+        assert_eq!(
+            effective(Some(&work("co-acme", false, now + 60_000))).0,
+            Entry::Unavailable,
+            "invalid work must revoke the link"
+        );
+    }
+
+    #[test]
     fn revoked_shell_keeps_recovery_without_auto_open() {
         let source = include_str!("apps.rs");
         let choice_at = source.find("fn RoleChoiceView").expect("chooser");
@@ -2115,12 +2862,64 @@ mod screen_tests {
         assert!(chooser.contains("roles_revoked(list, &company)"));
         assert!(!chooser.contains("list.company.is_empty()"));
         let ws_at = source.find("fn WorkspaceChoiceView").expect("workspace");
-        let gate_at = source.find("enum Gate").expect("gate enum");
+        let gate_at = source.find("fn live_nav").expect("live nav");
         let ws = &source[ws_at..gate_at];
         assert!(ws.contains("recovery_choices(choices)"));
         assert!(ws.contains("visible_choices(choices, inner_scope, &grant, now_ms)"));
         let down_at = source.find("Record link unavailable").expect("unavailable");
         let down = &source[down_at..down_at + 600];
         assert!(down.contains("Choose a workspace or work role"));
+    }
+
+    #[test]
+    fn back_forward_route_tick_follows_entry_changes_without_repetitive_reset() {
+        assert_eq!(follow(&Entry::Nav, &Entry::Nav), None);
+        assert_eq!(
+            follow(
+                &Entry::Link(Link::Post("p1".to_owned())),
+                &Entry::Link(Link::Post("p1".to_owned()))
+            ),
+            None
+        );
+        assert_eq!(
+            follow(
+                &Entry::Link(Link::Post("p1".to_owned())),
+                &Entry::Link(Link::Notice("n1".to_owned()))
+            ),
+            Some((Screen::Notice, Some(Link::Notice("n1".to_owned()))))
+        );
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &Entry::Link(Link::Plan("2026-09-26".to_owned()))
+            ),
+            Some((
+                Screen::DailyPlan,
+                Some(Link::Plan("2026-09-26".to_owned()))
+            ))
+        );
+        assert_eq!(
+            follow(&Entry::Link(Link::Handbook("h1".to_owned())), &Entry::Nav),
+            Some((Screen::Home, None))
+        );
+        assert_eq!(follow(&Entry::Nav, &Entry::Unavailable), None);
+        assert_eq!(
+            follow(
+                &Entry::Link(Link::Team("t1".to_owned())),
+                &Entry::Unavailable
+            ),
+            None
+        );
+        let source = include_str!("apps.rs");
+        let start = source.find("pub fn AppsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let hook = mount
+            .find("crate::select::use_route_tick()")
+            .expect("route tick hook");
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        assert!(hook < gate_at);
+        assert!(!mount.contains("watch_popstate"));
     }
 }

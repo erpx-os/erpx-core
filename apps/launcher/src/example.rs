@@ -17,9 +17,9 @@ pub fn from_search(search: &str) -> bool {
 pub fn from_args(args: &[String]) -> bool {
     args.iter().any(|arg| {
         arg == "--example"
-            || arg.strip_prefix("--example=").is_some_and(|value| {
-                value == "1" || value.eq_ignore_ascii_case("true")
-            })
+            || arg
+                .strip_prefix("--example=")
+                .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
     })
 }
 
@@ -70,17 +70,10 @@ fn create_line(receipt: &PostedNotice) -> String {
     )
 }
 
-fn verdict_line(
-    want_id: &str,
-    want_title: &str,
-    want_body: &str,
-    got: Option<&Notice>,
-) -> String {
+fn verdict_line(want_id: &str, want_title: &str, want_body: &str, got: Option<&Notice>) -> String {
     match got {
         None => format!("read back: not found (id={want_id})"),
-        Some(got)
-            if got.id == want_id && got.title == want_title && got.body == want_body =>
-        {
+        Some(got) if got.id == want_id && got.title == want_title && got.body == want_body => {
             "read back: match (id, title and body agree with the created notice)".to_owned()
         }
         Some(got) => format!(
@@ -165,7 +158,7 @@ fn live_port() -> Arc<dyn AppsPort> {
         erpx_ui::live_transport(),
     )
     .with_requested_company(stored_selector());
-    let _ = inbox.bootstrap();
+    let denied = crate::select::bootstrap_denied(&mut inbox);
     let held = inbox.context().cloned();
     let mut http = HttpAppsPort::new(
         stand.base,
@@ -173,7 +166,11 @@ fn live_port() -> Arc<dyn AppsPort> {
         stand.headers,
         erpx_ui::live_transport(),
     );
-    if let Some(context) = held.or_else(|| crate::select::context("APPS")) {
+    if let Some(context) =
+        crate::select::resolve_context(held, crate::select::context("APPS"), denied)
+            .ok()
+            .flatten()
+    {
         http = http.with_context(context);
     }
     Arc::new(http)
@@ -204,7 +201,10 @@ fn ExamplePage() -> Element {
     let run = use_resource(move || async move {
         let p = port.read().clone();
         match intent.read().clone() {
-            Some(Step::List) => p.list_notices().await.map(|page| Some(Outcome::Listed(page.items))),
+            Some(Step::List) => p
+                .list_notices()
+                .await
+                .map(|page| Some(Outcome::Listed(page.items))),
             Some(Step::Create {
                 title,
                 body,
@@ -247,9 +247,7 @@ fn ExamplePage() -> Element {
                 let mut again = run;
                 again.restart();
             }
-            Some(Ok(Some(Outcome::ReadBack(got))))
-                if matches!(step, Step::ReadBack { .. }) =>
-            {
+            Some(Ok(Some(Outcome::ReadBack(got)))) if matches!(step, Step::ReadBack { .. }) => {
                 let Step::ReadBack { id, title, body } = step else {
                     return;
                 };
@@ -409,8 +407,8 @@ fn ExamplePage() -> Element {
 #[cfg(test)]
 mod tests {
     use super::{
-        create_line, from_args, from_search, list_line, ready, retry_hint, retry_label,
-        retry_step, running_line, verdict_line, Step,
+        Step, create_line, from_args, from_search, list_line, ready, retry_hint, retry_label,
+        retry_step, running_line, verdict_line,
     };
     use erpx_apps_product_ui::{AppsPort, HttpAppsPort, Notice, PostedNotice};
     use erpx_client::{Transport, TransportResponse};
@@ -467,7 +465,11 @@ mod tests {
     }
 
     impl Transport for Fake {
-        fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
             self.next("GET", url, headers, "")
         }
 
@@ -520,7 +522,11 @@ mod tests {
     #[test]
     fn ready_matches_the_notice_bounds() {
         assert!(ready("Fixture title", "Fixture body", "company-1"));
-        assert!(ready("  Fixture title  ", "  Fixture body  ", "  company-1  "));
+        assert!(ready(
+            "  Fixture title  ",
+            "  Fixture body  ",
+            "  company-1  "
+        ));
         assert!(!ready("", "Fixture body", "company-1"));
         assert!(!ready("   ", "Fixture body", "company-1"));
         assert!(!ready("Fixture title", "", "company-1"));
@@ -551,11 +557,15 @@ mod tests {
             "create: ok (id=notice-9, recipients=3)"
         );
         assert_eq!(Step::List.label(), "list");
-        assert_eq!(Step::ReadBack {
-            id: "n".to_owned(),
-            title: "t".to_owned(),
-            body: "b".to_owned(),
-        }.label(), "read back");
+        assert_eq!(
+            Step::ReadBack {
+                id: "n".to_owned(),
+                title: "t".to_owned(),
+                body: "b".to_owned(),
+            }
+            .label(),
+            "read back"
+        );
     }
 
     #[test]
@@ -608,7 +618,9 @@ mod tests {
     fn create_posts_once_with_key_and_read_back_matches() {
         let fake = Fake::new(vec![
             ok(r#"{"data":{"id":"notice-9","recipientCount":3}}"#),
-            ok(r#"{"data":{"id":"notice-9","title":"Fixture title","body":"Fixture body","acceptedCount":3,"completedCount":3,"created_at":1710000001}}"#),
+            ok(
+                r#"{"data":{"id":"notice-9","title":"Fixture title","body":"Fixture body","acceptedCount":3,"completedCount":3,"created_at":1710000001}}"#,
+            ),
         ]);
         let calls = fake.calls.clone();
         let port = HttpAppsPort::new("https://acme.example.test", "acme", vec![], fake);
@@ -644,9 +656,11 @@ mod tests {
             header(&calls[0].2, "idempotency-key"),
             Some("example-key-00000001")
         );
-        assert_eq!(header(&calls[0].2, "content-type"), Some("application/json"));
-        let sent: serde_json::Value =
-            serde_json::from_str(&calls[0].3).expect("sent body is json");
+        assert_eq!(
+            header(&calls[0].2, "content-type"),
+            Some("application/json")
+        );
+        let sent: serde_json::Value = serde_json::from_str(&calls[0].3).expect("sent body is json");
         assert_eq!(sent["title"], "Fixture title");
         assert_eq!(sent["body"], "Fixture body");
         assert_eq!(sent["audience"]["kind"], "company");
@@ -699,8 +713,7 @@ mod tests {
             audience_id: "company-1".to_owned(),
             key: "example-key-00000001".to_owned(),
         }))
-        .expect("create retry")
-        else {
+        .expect("create retry") else {
             panic!("create retry keeps the create step");
         };
         assert_eq!(key, "example-key-00000001");
@@ -709,10 +722,7 @@ mod tests {
             title: "Fixture title".to_owned(),
             body: "Fixture body".to_owned(),
         };
-        assert_eq!(
-            retry_step(&Some(read_back.clone())),
-            Some(read_back)
-        );
+        assert_eq!(retry_step(&Some(read_back.clone())), Some(read_back));
         assert_eq!(retry_step(&Some(Step::List)), Some(Step::List));
         assert_eq!(retry_step(&None), None);
     }
@@ -747,13 +757,15 @@ mod tests {
             }),
             "Retry reads the same notice again."
         );
-        assert!(retry_hint(&Step::Create {
-            title: "t".to_owned(),
-            body: "b".to_owned(),
-            audience_id: "company-1".to_owned(),
-            key: "k".to_owned(),
-        })
-        .contains("same idempotency key"));
+        assert!(
+            retry_hint(&Step::Create {
+                title: "t".to_owned(),
+                body: "b".to_owned(),
+                audience_id: "company-1".to_owned(),
+                key: "k".to_owned(),
+            })
+            .contains("same idempotency key")
+        );
     }
 
     #[test]
@@ -768,7 +780,9 @@ mod tests {
     #[test]
     fn mount_bootstraps_context_before_building_the_port() {
         let source = include_str!("example.rs");
-        let boot = source.find("inbox.bootstrap()").expect("bootstrap");
+        let boot = source
+            .find("crate::select::bootstrap_denied(&mut inbox)")
+            .expect("bootstrap");
         let build = source.find("HttpAppsPort::new").expect("port build");
         assert!(boot < build);
     }
