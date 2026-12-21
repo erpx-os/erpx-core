@@ -1,6 +1,7 @@
 pub mod command_json;
 pub mod default_workflow;
 pub mod graph_action;
+pub mod graph_approval;
 pub mod graph_branch;
 pub mod graph_checkpoint;
 pub mod graph_condition;
