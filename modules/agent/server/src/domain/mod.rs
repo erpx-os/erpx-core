@@ -15,3 +15,4 @@ pub mod workspace_components;
 pub mod workspace_document;
 pub mod workspace_impact;
 pub mod workspace_relation;
+pub mod workspace_template;
