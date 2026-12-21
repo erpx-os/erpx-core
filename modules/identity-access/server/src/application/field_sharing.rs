@@ -810,6 +810,7 @@ pub struct CommandTransportOutcome {
     pub status: CommandStatus,
     pub payload_hash: String,
     pub receipt: Option<CommandReceipt>,
+    pub held: Option<String>,
 }
 
 pub trait PairCommandRepository {
@@ -936,6 +937,7 @@ fn receipt_outcome(intent: &CommandIntent, receipt: CommandReceipt) -> CommandTr
         status,
         payload_hash: intent.payload_hash.clone(),
         receipt: Some(receipt),
+        held: None,
     }
 }
 
@@ -948,6 +950,7 @@ fn conflicted_outcome(
         status: CommandStatus::Conflicted,
         payload_hash: intent.payload_hash.clone(),
         receipt,
+        held: None,
     }
 }
 
@@ -1054,6 +1057,7 @@ where
                 },
                 payload_hash: payload_hash.clone(),
                 receipt: Some(receipt),
+                held: None,
             },
         });
     }
@@ -1116,6 +1120,7 @@ where
                     status: intent.status_without_receipt(),
                     payload_hash: intent.payload_hash.clone(),
                     receipt: None,
+                    held: None,
                 })
             } else {
                 Ok(conflicted_outcome(stored.as_ref().unwrap_or(&intent), None))
@@ -1166,40 +1171,45 @@ where
         .load_revocation_tombstones(pair.id.as_str())
         .await?;
     let held = require_intent_current(&pair, &intent, &policies, &tombstones, now);
+    let held_code = held.err().map(|error| error.code.to_owned());
     if let Some(receipt) = repository.load_command_receipt(command_id).await? {
-        held?;
-        return Ok(receipt_outcome(&intent, receipt));
+        let mut outcome = receipt_outcome(&intent, receipt);
+        outcome.held = held_code;
+        return Ok(outcome);
     }
     match transport.lookup_receipt(command_id).await {
         Ok(Some(mut receipt)) => {
             if !receipt_matches(&intent, &receipt) {
-                Ok(conflicted_outcome(&intent, Some(receipt)))
+                let mut outcome = conflicted_outcome(&intent, Some(receipt));
+                outcome.held = held_code;
+                Ok(outcome)
             } else {
                 let stored = repository.load_command_intent(command_id).await?;
                 if !stored
                     .as_ref()
                     .is_some_and(|row| intent_identity_matches(row, &intent))
                 {
-                    Ok(conflicted_outcome(&intent, Some(receipt)))
+                    let mut outcome = conflicted_outcome(&intent, Some(receipt));
+                    outcome.held = held_code;
+                    Ok(outcome)
                 } else {
                     if receipt.checked_at < now {
                         receipt.checked_at = now;
                     }
                     repository.save_command_receipt(&receipt).await?;
-                    held?;
-                    Ok(receipt_outcome(&intent, receipt))
+                    let mut outcome = receipt_outcome(&intent, receipt);
+                    outcome.held = held_code;
+                    Ok(outcome)
                 }
             }
         }
-        Ok(None) | Err(_) => {
-            held?;
-            Ok(CommandTransportOutcome {
-                command_id: intent.command_id.clone(),
-                status: intent.status_without_receipt(),
-                payload_hash: intent.payload_hash.clone(),
-                receipt: None,
-            })
-        }
+        Ok(None) | Err(_) => Ok(CommandTransportOutcome {
+            command_id: intent.command_id.clone(),
+            status: intent.status_without_receipt(),
+            payload_hash: intent.payload_hash.clone(),
+            receipt: None,
+            held: held_code,
+        }),
     }
 }
 
@@ -4123,10 +4133,10 @@ mod tests {
         repo.receipts = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
         repo.tombstones = vec![tombstone_for(&cmd_policy())];
         let mut transport = FakeTransport::new(FakeMode::Confirm);
-        let error = verify_pair_command(&mut repo, &mut transport, "cmd-0001", 400)
+        let outcome = verify_pair_command(&mut repo, &mut transport, "cmd-0001", 400)
             .await
-            .unwrap_err();
-        assert_eq!(error.code, "FIELD_SHARING_REVOKED");
+            .unwrap();
+        assert_eq!(outcome.held.as_deref(), Some("FIELD_SHARING_REVOKED"));
         assert_eq!(transport.sent.len(), 0);
 
         let mut repo = cmd_repo();
@@ -4135,10 +4145,10 @@ mod tests {
         repo.tombstones = vec![tombstone_for(&cmd_policy())];
         let mut transport = FakeTransport::new(FakeMode::Confirm);
         transport.dest = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
-        let error = verify_pair_command(&mut repo, &mut transport, "cmd-0001", 400)
+        let outcome = verify_pair_command(&mut repo, &mut transport, "cmd-0001", 400)
             .await
-            .unwrap_err();
-        assert_eq!(error.code, "FIELD_SHARING_REVOKED");
+            .unwrap();
+        assert_eq!(outcome.held.as_deref(), Some("FIELD_SHARING_REVOKED"));
         assert_eq!(repo.receipts.len(), 1);
         assert_eq!(transport.sent.len(), 0);
     }
@@ -4756,10 +4766,13 @@ mod tests {
         repo.receipts = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
         repo.pair.as_mut().unwrap().revoke(2, 500).unwrap();
         let mut transport = FakeTransport::new(FakeMode::Confirm);
-        let error = verify_pair_command(&mut repo, &mut transport, "cmd-0001", 600)
+        let outcome = verify_pair_command(&mut repo, &mut transport, "cmd-0001", 600)
             .await
-            .unwrap_err();
-        assert_eq!(error.code, "INSTALLATION_PAIR_REVOKED");
+            .unwrap();
+        assert_eq!(
+            outcome.held.as_deref(),
+            Some("INSTALLATION_PAIR_REVOKED")
+        );
         assert_eq!(transport.sent.len(), 0);
 
         let mut repo = cmd_repo();
@@ -4768,10 +4781,14 @@ mod tests {
         repo.policies[0].fresh_until = Some(300);
         let mut transport = FakeTransport::new(FakeMode::Confirm);
         transport.dest = vec![cmd_receipt(&intent, ReceiptOutcome::Confirmed)];
-        let error = verify_pair_command(&mut repo, &mut transport, "cmd-0001", 400)
+        let outcome = verify_pair_command(&mut repo, &mut transport, "cmd-0001", 400)
             .await
-            .unwrap_err();
-        assert_eq!(error.code, "FIELD_SHARING_POLICY_EXPIRED");
+            .unwrap();
+        assert_eq!(
+            outcome.held.as_deref(),
+            Some("FIELD_SHARING_POLICY_EXPIRED")
+        );
+        assert_eq!(repo.receipts.len(), 1);
         assert_eq!(transport.sent.len(), 0);
     }
 
