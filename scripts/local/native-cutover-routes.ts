@@ -161,7 +161,7 @@ export function respondToBrandingBrowserMethod(response: ServerResponse, method:
   return true;
 }
 
-const directHoldingResources = ['leave/calendar', 'people-public-directory', 'customer-reviews/counts', 'finance', 'agents', 'assets', 'maintenance', 'maintenance/plans', 'customer-access', 'procurement-rfqs', 'supplier-bills', 'stock-transit'] as const;
+const directHoldingResources = ['leave/calendar', 'people-public-directory', 'customer-reviews/counts', 'finance', 'agents', 'assets', 'maintenance', 'maintenance/plans', 'customer-access', 'procurement-rfqs', 'supplier-bills', 'stock-transit', 'inventory/native-transfer-list/read'] as const;
 export type DirectHoldingResource = (typeof directHoldingResources)[number] | 'attachment-link-withdraw' | 'staff-work' | 'customer-access-private' | 'finance-project-cost-sources' | 'finance-project-cost-sources-private';
 
 function staffWorkPath(path: string): string | null | undefined {
@@ -262,7 +262,8 @@ export function respondToDirectHoldingResourceMethod(res: ServerResponse, method
   }
   const allowsPost = resource === 'agents' || resource === 'staff-work' ||
     resource === 'maintenance' || resource === 'maintenance/plans' || resource === 'customer-access' ||
-    resource === 'procurement-rfqs' || resource === 'supplier-bills' || resource === 'stock-transit';
+    resource === 'procurement-rfqs' || resource === 'supplier-bills' || resource === 'stock-transit' ||
+    resource === 'inventory/native-transfer-list/read';
   if (method === 'GET' || method === 'HEAD' || (allowsPost && method === 'POST')) return false;
   if (resource !== 'leave/calendar') {
     if (method === 'OPTIONS') res.writeHead(204, { Allow: allowsPost ? 'GET, HEAD, OPTIONS, POST' : 'GET, HEAD, OPTIONS' });
