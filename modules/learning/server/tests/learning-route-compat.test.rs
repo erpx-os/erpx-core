@@ -207,6 +207,18 @@ async fn course_detail_get_dispatches_by_id_and_rejects_bad_id() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["data"]["id"], "learning-assignment-1");
 
+    let (status, body, _) = http(
+        addr,
+        get(
+            &format!(
+                "{BASE}/courses/learning-course-erpx-v1-06ec3a6881958c29fd6ba5006c844ef8babc0220b884ffc9955b7b88ce9b6fe5"
+            ),
+            HOST,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+
     let (status, _, _) = http(addr, get(&format!("{BASE}/courses/bad/id"), HOST)).await;
     assert_eq!(status, 404);
 
@@ -219,7 +231,10 @@ async fn course_detail_get_dispatches_by_id_and_rejects_bad_id() {
 
     assert_eq!(
         seen.lock().unwrap().as_slice(),
-        ["course-detail|learning-course-9"]
+        [
+            "course-detail|learning-course-9",
+            "course-detail|learning-course-erpx-v1-06ec3a6881958c29fd6ba5006c844ef8babc0220b884ffc9955b7b88ce9b6fe5",
+        ]
     );
 }
 

@@ -1808,6 +1808,100 @@ mod tests {
         assert_eq!(invalid.code, "LEARNING_COURSE_NOT_FOUND");
     }
 
+    struct WorkspaceCourseRead {
+        course: CourseRow,
+    }
+
+    impl LearningReadRepository for WorkspaceCourseRead {
+        type Error = BusinessError;
+
+        fn courses<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+        ) -> LearningFuture<'a, Vec<CourseRow>, Self::Error> {
+            let course = self.course.clone();
+            Box::pin(async move { Ok(vec![course]) })
+        }
+
+        fn assignments<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _personal: bool,
+        ) -> LearningFuture<'a, Vec<AssignmentRow>, Self::Error> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn people<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+        ) -> LearningFuture<'a, Vec<PersonRow>, Self::Error> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn assignment<'a>(
+            &'a mut self,
+            _actor: &'a LearningActor,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Option<AssignmentRow>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn events<'a>(
+            &'a mut self,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Vec<EventRow>, Self::Error> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn handoff<'a>(
+            &'a mut self,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Option<HandoffRow>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn certificate<'a>(
+            &'a mut self,
+            _id: &'a str,
+        ) -> LearningFuture<'a, Option<CertificateRow>, Self::Error> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    #[tokio::test]
+    async fn course_read_resolves_workspace_emitted_erpx_v1_id() {
+        let mut row = course_row();
+        row.id = "learning-course-erpx-v1-06ec3a6881958c29fd6ba5006c844ef8babc0220b884ffc9955b7b88ce9b6fe5".to_owned();
+        let mut stub = WorkspaceCourseRead { course: row };
+        let workspace = learning_workspace(&mut stub, &actor(), false, NOW)
+            .await
+            .expect("workspace read succeeds");
+        let emitted = workspace["courses"][0]["id"]
+            .as_str()
+            .expect("workspace course id is a string")
+            .to_owned();
+        assert_eq!(
+            emitted,
+            "learning-course-erpx-v1-06ec3a6881958c29fd6ba5006c844ef8babc0220b884ffc9955b7b88ce9b6fe5"
+        );
+        let detail = learning_course(&mut stub, &actor(), &emitted, NOW)
+            .await
+            .expect("workspace-emitted course id resolves through the detail read");
+        assert_eq!(detail["id"], json!(emitted));
+        assert_eq!(detail["status"], json!("draft"));
+
+        let absent = learning_course(
+            &mut stub,
+            &actor(),
+            "learning-course-erpx-v1-0000000000000000000000000000000000000000000000000000000000000000",
+            NOW,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(absent.code, "LEARNING_COURSE_NOT_FOUND");
+        assert_eq!(absent.kind, FailureKind::NotFound);
+    }
+
     #[tokio::test]
     async fn detail_read_fetches_assignment_by_id() {
         let mut stub = ByIdRead {
