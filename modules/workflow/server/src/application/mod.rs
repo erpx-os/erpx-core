@@ -1,3 +1,4 @@
+pub mod action_eligibility;
 pub mod approval_oversight;
 pub mod commands;
 pub mod flow_resolution;
