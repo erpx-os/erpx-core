@@ -2,6 +2,7 @@ import { getLocalProxy } from "../local/fixtures";
 import { moduleRegistry } from "@erpx/platform-catalogue/module-registry";
 import { businessRoles,type BusinessRole } from "@erpx/identity-access-ui/lib/business-roles";
 import { hashPassword } from "better-auth/crypto";
+import type { PostgresDatabase } from "@erpx/platform-runtime-server/public/runtime/postgres";
 const p=await getLocalProxy({configPath:"wrangler.jsonc",persist:true,remoteBindings:false});
 const now=Date.now();
 const personas=[
@@ -33,6 +34,18 @@ try {
   // The holding owner also has an explicitly scoped treasury assignment for the
   // demo payment handoff, keeping the payer independent from the preparer.
   await p.env.H001_DB.prepare("INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,scope_kind) VALUES('workflow_treasury','usr_mali','treasury','[\"finance\"]','acme-co',?,?,'holding') ON CONFLICT(id) DO UPDATE SET user_id=excluded.user_id,role=excluded.role,modules_json=excluded.modules_json,company_id=excluded.company_id,valid_from=excluded.valid_from,valid_until=excluded.valid_until,revoked_at=NULL").bind(now-1000,now+365*86400000).run();
+  const h001db=p.env.H001_DB as PostgresDatabase;
+  const projectsCosts={companyId:'acme-co',packageId:'projects-costs',packageVersion:1,state:'active' as const,startsAt:0,endsAt:null,version:1,reason:'Synthetic contributor Projects costs demonstration',evidence:'fixture:contributor-projects-costs-v1'};
+  const existingProjectsCosts=(await h001db.prepare("SELECT package_id,package_version,state,version FROM company_package_grants WHERE company_id=? AND package_id=?").bind('acme-co','projects-costs').all<{package_id:string;package_version:number;state:string;version:number}>()).results;
+  if(existingProjectsCosts.length)console.log(`ALREADY-PRESENT projects-costs v${existingProjectsCosts[0]!.package_version} state=${existingProjectsCosts[0]!.state} version=${existingProjectsCosts[0]!.version}`);
+  else{
+    await h001db.transaction(async tx=>{
+      await tx.prepare("INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,ends_at,version,reason,evidence,updated_at) VALUES(?,?,?,?,?,NULL::bigint,?,?,?,0)").bind('acme-co','projects-costs',1,'active',0,1,projectsCosts.reason,projectsCosts.evidence).run();
+      const after=JSON.stringify(projectsCosts);
+      await tx.prepare("INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) VALUES(?,?,?,?,?,NULL,?::jsonb,0)").bind('contributor_projects-costs_v1','acme-co','projects-costs','contributor-synthetic-seed','fixture',after).run();
+    });
+    console.log('SEEDED projects-costs v1 for acme-co');
+  }
   for(const [db,company,branch,currency] of [[p.env.H001_DB,"acme-co","bangkok","USD"],[p.env.H001_DB,"beacon-co","london","GBP"],[p.env.H002_DB,"northstar-co","rotterdam","EUR"]] as const) {
     const chart=`commerce-chart-${company}`;
     const accounts=[["1100","Operating bank","asset",1,"bank"],["1200","Trade receivables","asset",1,"receivable"],["1300","Inventory","asset",1,"none"],["1400","Recoverable input tax","asset",1,"none"],["2100","Trade payables","liability",1,"payable"],["2150","Goods received not invoiced","liability",1,"none"],["2200","Output tax payable","liability",1,"none"],["4000","Product revenue","revenue",0,"none"],["5000","Cost of goods sold","expense",0,"none"],["5100","Travel and transport","expense",0,"none"],["5200","Office supplies","expense",0,"none"],["5300","Professional development","expense",0,"none"],["5400","Stock count variance","expense",0,"none"]] as const;

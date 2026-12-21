@@ -166,3 +166,18 @@ it("binds history evidence to the capability revision while preserving scope and
   expect(capabilityRevisionSource("c1", [], now, history.map(right => ({ ...right, sourceEventId: "different-source" })))).not.toBe(current);
   expect(capabilityRevisionSource("c1", [], now - 1, [retained("support", { retainedAt: now })])).not.toBe(capabilityRevisionSource("c1", [], now, [retained("support", { retainedAt: now })]));
 });
+
+it("seeds the projects-costs addon grant for acme-co in the commercial seed", () => {
+  const seed = readFileSync(resolve(process.cwd(), "scripts/seed/seed-commerce.ts"), "utf8");
+  expect(seed).toContain("packageId:'projects-costs'");
+  expect(seed).toContain("INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,ends_at,version,reason,evidence,updated_at) VALUES(?,?,?,?,?,NULL::bigint,?,?,?,0)");
+  expect(seed).toContain("INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) VALUES(?,?,?,?,?,NULL,?::jsonb,0)");
+  expect(seed).toContain("ALREADY-PRESENT projects-costs");
+  const definition = commercialPackages.find(item => item.id === "projects-costs");
+  expect(definition?.version).toBe(1);
+  expect(definition?.dependencies).toEqual(["projects"]);
+  const seeded: CompanyPackageGrant = { companyId: "acme-co", packageId: "projects-costs", packageVersion: 1, state: "active", startsAt: 0, endsAt: null, version: 1, reason: "Synthetic contributor Projects costs demonstration", evidence: "fixture:contributor-projects-costs-v1" };
+  const base = grant("projects", { companyId: "acme-co" });
+  expect(purchasedCapability([base, seeded], "acme-co", "projects.costs", "history", now).allowed).toBe(true);
+  expect(purchasedCapability([seeded], "acme-co", "projects.costs", "history", now).allowed).toBe(false);
+});
