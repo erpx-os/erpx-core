@@ -737,12 +737,12 @@ async fn records_department_head_preserves_actual_typescript_seat_and_legacy_pre
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("src/adapters/department-authority-reads.ts"),
         ).unwrap();
-        let seat_prefix = "seat:(kind,scope)=>db.prepare('";
-        let legacy_prefix = "legacyHead:async(id)=>(await db.prepare('";
-        assert_eq!(source.matches(seat_prefix).count(), 1);
-        assert_eq!(source.matches(legacy_prefix).count(), 1);
-        let seat_sql = source.split_once(seat_prefix).unwrap().1.split_once('\'').unwrap().0;
-        let legacy_sql = source.split_once(legacy_prefix).unwrap().1.split_once('\'').unwrap().0;
+        assert_eq!(source.matches("'dept_auth_read_seat'").count(), 1);
+        assert_eq!(source.matches("'dept_auth_read_legacy_head'").count(), 1);
+        assert!(!source.contains("seat:(kind,scope)=>db.prepare('"));
+        assert!(!source.contains("legacyHead:async(id)=>(await db.prepare('"));
+        let seat_sql = erpx_organization_server::public::organization_owner_write::owner_statement("dept_auth_read_seat", &[serde_json::Value::from("company"), serde_json::Value::from("head"), serde_json::Value::from("department")]).unwrap().0;
+        let legacy_sql = erpx_organization_server::public::organization_owner_write::owner_statement("dept_auth_read_legacy_head", &[serde_json::Value::from("company"), serde_json::Value::from("department")]).unwrap().0;
         assert_eq!(seat_sql.matches('?').count(), 3);
         assert_eq!(legacy_sql.matches('?').count(), 2);
         let mut seat_index = 0;

@@ -816,7 +816,7 @@ mod tests {
              INSERT INTO attachment_sets(id,company_id,branch_id,department_id,target_type,target_id,component_kind,component_ref,purpose_key,expected_target_version,policy_version,classification,audience_json,retention_policy_key,retention_policy_version,retain_until,destruction_mode,required_count,max_files,state,created_by,created_at,updated_at,bound_at,bound_command_id) VALUES \
              ('set-1','company','branch-1','dept-a','expense_payment','draft-1','action','legacy-upload-adapter','payment_slip',1,1,'internal','{}','retain-1',1,NULL,NULL,1,10,'draft','acct-user',0,0,NULL,NULL);\
              INSERT INTO attachment_links(id,set_id,attachment_id,upload_intent_id,caption,state,supersedes_link_id,created_by,created_at,expires_at,bound_at,binding_type,binding_id,withdrawn_at,withdrawn_by,withdrawal_reason) VALUES \
-             ('link-bound','set-1','att-1','up-1','', 'bound',NULL,'acct-user',0,9999999999999,NULL,'payment_slip','draft-1',NULL,NULL,NULL),\
+             ('link-bound','set-1','att-1','up-1','', 'bound',NULL,'acct-user',0,9999999999999,0,'payment_slip','draft-1',NULL,NULL,NULL),\
              ('link-draft','set-1','att-2','up-2','', 'draft',NULL,'acct-user',0,9999999999999,NULL,'payment_slip','draft-1',NULL,NULL,NULL);",
         )
         .execute(pool.raw())
@@ -910,6 +910,7 @@ mod tests {
             let readable_ports = StubPorts {
                 payers: vec!["acct-user".into()],
                 modes: Some((true, false)),
+                removals: ports.removals.clone(),
                 ..Default::default()
             };
             let error = business(
