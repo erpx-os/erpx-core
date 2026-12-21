@@ -7632,7 +7632,11 @@ impl FetchError {
                 message,
             } => match status {
                 401 => ServiceError::Unauthorized,
-                403 if code.as_deref() == Some("FIELD_SERVICE_CONFIGURATION_SCOPE_CHANGED") => {
+                403 if matches!(
+                    code.as_deref(),
+                    Some("FIELD_SERVICE_CONFIGURATION_SCOPE_CHANGED" | "PACKAGE_REQUIRED")
+                ) =>
+                {
                     ServiceError::Unavailable(message)
                 }
                 403 => ServiceError::Forbidden,
@@ -14887,6 +14891,40 @@ mod tests {
         .get_parts_prerequisites())
         .expect_err("forbidden");
         assert_eq!(denied, ServiceError::Forbidden);
+    }
+
+    #[test]
+    fn http_package_required_is_unavailable_not_forbidden() {
+        let body = r#"{"error":{"code":"PACKAGE_REQUIRED","message":"Current Service purchase history is required."}}"#;
+        let stub = Stub::new(403, body);
+        let err = run(port(stub.clone()).get_parts_prerequisites()).expect_err("package");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable("Current Service purchase history is required.".to_owned())
+        );
+        assert_eq!(stub.calls().len(), 1);
+        let err = run(port(Stub::new(403, body)).list_jobs()).expect_err("package jobs");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        let err =
+            run(port(Stub::new(403, body)).get_customer_preparation()).expect_err("package prep");
+        assert!(matches!(err, ServiceError::Unavailable(_)));
+        for (code, message) in [
+            ("FORBIDDEN", "No permission."),
+            ("PERMISSION_REQUIRED", "Stock assignment required."),
+            (
+                "FIELD_SERVICE_OWNER_REQUIRED",
+                "The technician or an eligible reviewer must perform this action.",
+            ),
+            (
+                "MODULE_UNAVAILABLE",
+                "This module is unavailable for the current role.",
+            ),
+        ] {
+            let denied = format!(r#"{{"error":{{"code":"{code}","message":"{message}"}}}}"#);
+            let err =
+                run(port(Stub::new(403, &denied)).get_parts_prerequisites()).expect_err("denied");
+            assert_eq!(err, ServiceError::Forbidden, "{code}");
+        }
     }
 
     #[test]

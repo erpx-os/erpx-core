@@ -519,6 +519,7 @@ fn snapshot_of(value: &Value) -> Option<IdSnapshot> {
     };
     let address = match value.get("address") {
         Some(Value::Null) | None => None,
+        Some(Value::Object(object)) if object.is_empty() => None,
         Some(raw) => Some(address_of(raw)?),
     };
     let snapshot = IdSnapshot {
@@ -2133,6 +2134,25 @@ mod tests {
     }
 
     #[test]
+    fn workspace_parse_empty_address_snapshots() {
+        let mut empty = row_json("pending", true, false, 1);
+        empty["previous_json"]["address"] = serde_json::json!({});
+        empty["proposed_json"]["address"] = serde_json::json!({});
+        let workspace = id_workspace_of(&workspace_data(empty)).expect("workspace");
+        let parsed = &workspace.rows[0];
+        assert_eq!(parsed.previous.address, None);
+        assert_eq!(parsed.proposed.address, None);
+        assert_eq!(parsed.previous.name, "Acme");
+        assert_eq!(parsed.proposed.name, "Acme New");
+        let mut absent = row_json("pending", true, false, 1);
+        absent["previous_json"].as_object_mut().expect("object").remove("address");
+        absent["proposed_json"]["address"] = Value::Null;
+        let workspace = id_workspace_of(&workspace_data(absent)).expect("workspace");
+        assert_eq!(workspace.rows[0].previous.address, None);
+        assert_eq!(workspace.rows[0].proposed.address, None);
+    }
+
+    #[test]
     fn workspace_parse_failclosed() {
         let mut dup = workspace_data(row_json("pending", true, false, 1));
         dup["rows"] = serde_json::json!([row_json("pending", true, false, 1), row_json("pending", true, false, 1)]);
@@ -2157,6 +2177,12 @@ mod tests {
         let mut partial_address = workspace_data(row_json("pending", true, false, 1));
         partial_address["customers"][0]["address_json"] = serde_json::json!({"line1": "1 River Rd"});
         assert_eq!(id_workspace_of(&partial_address), Err(bad_id()));
+        let mut partial_snapshot = row_json("pending", true, false, 1);
+        partial_snapshot["proposed_json"]["address"] = serde_json::json!({"line1": "1 River Rd"});
+        assert_eq!(id_workspace_of(&workspace_data(partial_snapshot)), Err(bad_id()));
+        let mut bad_snapshot_address = row_json("pending", true, false, 1);
+        bad_snapshot_address["previous_json"]["address"] = serde_json::json!("1 River Rd");
+        assert_eq!(id_workspace_of(&workspace_data(bad_snapshot_address)), Err(bad_id()));
     }
 
     fn event_json(version: i64, action: &str) -> Value {
