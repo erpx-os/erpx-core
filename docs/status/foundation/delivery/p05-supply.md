@@ -271,3 +271,7 @@ Grounds, strictly from the records above: `-02` and `-03` are integrated and the
 #### Context-user strip verified DELIBERATE and load-bearing (lane 511, 2026-12-21)
 
 Lane 511 re-verified the lane 477 deliberate-strip classification leg-by-leg; Supply is DELIBERATE on every leg, no fix owed, and the strip is load-bearing. The port's `OWNER_HEADERS[8]` includes the user (`products/supply/ui-dioxus/src/port.rs:2317`) and never re-adds it, pinned by the forged-headers suite's user-absent assert. Live PDA proof: sending stamp5 alone breaks RFQ (`200`→`401`) and supplier-bills (`200`→`401`) because the header-present branch also demands permissions/modules/expires — exactly the OWNER set the port must never fabricate; availability is identical either way. Evidence: `.scratch/dev/ember-native/lane511/REPORT.md`.
+
+#### Rebuilt-bundle browser drive (lane 555, 2026-12-21)
+
+Lane 555 drove Supply on the lane 524 bundles: no traps/wedges recur (0 pageerrors, same-mount switching clean — lane 249 class clear); signed-out denied PASS; Shell + standalone render with policy/counts/quality reads `200`. Defect 1: authorized owner gets `401` on RFQ + supplier-bills list in both surfaces — the gateway injects `x-erpx-context-user` on those resources (absent from `directHoldingResources`), tripping the PDA header branch the stripped port correctly avoids (PDA-direct no-user = `200`); lane 557 fixing gateway-side. Stock movements `404`; inventory/commerce legs remain for current-binary re-judgment. Evidence: `.scratch/dev/ember-native/lane555/REPORT.md`.
