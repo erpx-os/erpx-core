@@ -1,0 +1,950 @@
+#[path = "../../support/rust-postgres.rs"]
+mod fixture;
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
+};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, UserId};
+use erpx_workflow_server::public::graph::GraphDocument;
+use erpx_workflow_server::public::graph_revision::{
+    GraphRevision, GraphRevisionInsert, PgGraphRevisionStore,
+};
+use erpx_workflow_server::public::graph_run::{GraphRunScope, PgGraphRunStore};
+use erpx_workflow_server::public::graph_subflow::{
+    GraphSubflowScope, GraphSubflowTransition, InputBinding, OutputBinding, PgGraphSubflowStore,
+    Port, Privilege, SubflowContract, SubflowInvocation, SubflowOperation, SubflowStack, ValueKind,
+};
+use serde_json::json;
+use sqlx::Connection;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+type Error = PgTransactionError<BusinessError>;
+
+const OWNER: &str = "owner-1-token-0001";
+const OTHER: &str = "owner-2-token-0002";
+const DOC: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"e\",\"kind\":\"next\"}]}";
+const PINNED_CHILD_DOC: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"task\",\"config\":{\"zz\":1,\"b\":2,\"nested\":{\"token\":\"x\",\"a\":true,\"zzTop\":3}}},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"e\",\"kind\":\"next\"}]}";
+const PINNED_CHILD_CHANGED_DOC: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"a\",\"kind\":\"task\",\"config\":{\"zz\":1,\"b\":99,\"nested\":{\"token\":\"x\",\"a\":true,\"zzTop\":3}}},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"a\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"a\",\"to\":\"e\",\"kind\":\"next\"}]}";
+
+fn business(error: Error) -> BusinessError {
+    match error {
+        Error::Business(error) => error,
+        Error::Persistence(error) => panic!("expected business error, got {error:?}"),
+    }
+}
+
+fn port(name: &str, kind: ValueKind, required: bool) -> Port {
+    Port::new(name, kind, required).unwrap()
+}
+
+fn subflow_scope(company_id: &str, run_key: &str) -> GraphSubflowScope {
+    GraphSubflowScope {
+        company: CompanyId::new(company_id).unwrap(),
+        product: "finance".to_owned(),
+        workflow: "approve".to_owned(),
+        run_key: run_key.to_owned(),
+    }
+}
+
+fn run_scope(run_key: &str) -> GraphRunScope {
+    GraphRunScope {
+        company: CompanyId::new("company-1").unwrap(),
+        product: "finance".to_owned(),
+        workflow: "approve".to_owned(),
+        run_key: run_key.to_owned(),
+    }
+}
+
+fn root_contract(digest: &str, privilege: Privilege) -> SubflowContract {
+    SubflowContract::new(
+        "approve",
+        1,
+        digest,
+        "company-1",
+        privilege,
+        vec![port("title", ValueKind::Text, true)],
+        vec![port("result", ValueKind::Text, true)],
+    )
+    .unwrap()
+}
+
+fn child_contract(version: u32, digest: &str) -> SubflowContract {
+    SubflowContract::new(
+        "child",
+        version,
+        digest,
+        "company-1",
+        Privilege::Operator,
+        vec![
+            port("title", ValueKind::Text, true),
+            port("count", ValueKind::Integer, true),
+        ],
+        vec![
+            port("result", ValueKind::Text, true),
+            port("done", ValueKind::Boolean, true),
+        ],
+    )
+    .unwrap()
+}
+
+fn child_invocation(version: u32, privilege: Privilege, digest: &str) -> SubflowInvocation {
+    SubflowInvocation {
+        workflow_id: "child".to_owned(),
+        version,
+        digest: digest.to_owned(),
+        tenant_id: "company-1".to_owned(),
+        privilege,
+        caller_node: "s".to_owned(),
+        input_bindings: vec![
+            InputBinding {
+                from: "title".to_owned(),
+                to: "title".to_owned(),
+            },
+            InputBinding {
+                from: "count".to_owned(),
+                to: "count".to_owned(),
+            },
+        ],
+        output_bindings: vec![
+            OutputBinding {
+                from: "result".to_owned(),
+                to: "outcome".to_owned(),
+            },
+            OutputBinding {
+                from: "done".to_owned(),
+                to: "finished".to_owned(),
+            },
+        ],
+    }
+}
+
+fn pinned_contract(digest: &str) -> SubflowContract {
+    SubflowContract::new(
+        "pinned-child",
+        1,
+        digest,
+        "company-1",
+        Privilege::Operator,
+        vec![
+            port("title", ValueKind::Text, true),
+            port("count", ValueKind::Integer, true),
+        ],
+        vec![
+            port("result", ValueKind::Text, true),
+            port("done", ValueKind::Boolean, true),
+        ],
+    )
+    .unwrap()
+}
+
+fn pinned_invocation(digest: &str) -> SubflowInvocation {
+    SubflowInvocation {
+        workflow_id: "pinned-child".to_owned(),
+        version: 1,
+        digest: digest.to_owned(),
+        tenant_id: "company-1".to_owned(),
+        privilege: Privilege::Operator,
+        caller_node: "s".to_owned(),
+        input_bindings: vec![
+            InputBinding {
+                from: "title".to_owned(),
+                to: "title".to_owned(),
+            },
+            InputBinding {
+                from: "count".to_owned(),
+                to: "count".to_owned(),
+            },
+        ],
+        output_bindings: vec![
+            OutputBinding {
+                from: "result".to_owned(),
+                to: "outcome".to_owned(),
+            },
+            OutputBinding {
+                from: "done".to_owned(),
+                to: "finished".to_owned(),
+            },
+        ],
+    }
+}
+
+fn simple_contract(workflow_id: &str, digest: &str) -> SubflowContract {
+    SubflowContract::new(
+        workflow_id,
+        1,
+        digest,
+        "company-1",
+        Privilege::Operator,
+        vec![port("title", ValueKind::Text, true)],
+        vec![port("result", ValueKind::Text, true)],
+    )
+    .unwrap()
+}
+
+fn simple_invocation(workflow_id: &str, digest: &str) -> SubflowInvocation {
+    SubflowInvocation {
+        workflow_id: workflow_id.to_owned(),
+        version: 1,
+        digest: digest.to_owned(),
+        tenant_id: "company-1".to_owned(),
+        privilege: Privilege::Operator,
+        caller_node: "s".to_owned(),
+        input_bindings: vec![InputBinding {
+            from: "title".to_owned(),
+            to: "title".to_owned(),
+        }],
+        output_bindings: vec![OutputBinding {
+            from: "result".to_owned(),
+            to: "outcome".to_owned(),
+        }],
+    }
+}
+
+fn root_stack(digest: &str) -> SubflowStack {
+    SubflowStack::new(
+        "company-1",
+        "approve",
+        1,
+        digest,
+        Privilege::Administrator,
+    )
+    .unwrap()
+}
+
+fn values() -> BTreeMap<String, serde_json::Value> {
+    BTreeMap::from([
+        ("title".to_owned(), json!("hello")),
+        ("count".to_owned(), json!(2)),
+    ])
+}
+
+fn outputs() -> BTreeMap<String, serde_json::Value> {
+    BTreeMap::from([
+        ("result".to_owned(), json!("ok")),
+        ("done".to_owned(), json!(true)),
+    ])
+}
+
+async fn migrate(pool: &DatabasePool) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let migrations = load_migrations(root, MigrationTrack::HoldingWrite)
+        .await
+        .unwrap();
+    migrate_database(pool, MigrationTrack::HoldingWrite, &migrations)
+        .await
+        .unwrap();
+}
+
+async fn db_now(pool: &DatabasePool) -> i64 {
+    sqlx::query_scalar("SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint")
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+}
+
+async fn prepare(pool: &DatabasePool, run_key: &str) -> GraphSubflowScope {
+    let company = CompanyId::new("company-1").unwrap();
+    let mut children = vec![("child".to_owned(), 3_i64)];
+    for index in 1..=16_u32 {
+        children.push((format!("child-{index:02}"), 1));
+    }
+    {
+        let mut connection = pool.raw().acquire().await.unwrap();
+        let mut tx = connection.begin().await.unwrap();
+        let revisions = PgGraphRevisionStore::new();
+        let root = GraphRevision {
+            company: company.clone(),
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+            version: 1,
+            document: GraphDocument::parse(DOC).unwrap(),
+            created_by: UserId::new("user-1").unwrap(),
+            created_at: 100,
+        };
+        assert_eq!(
+            revisions.insert_revision(&mut *tx, &root).await.unwrap(),
+            GraphRevisionInsert::Inserted
+        );
+        revisions
+            .activate(&mut *tx, &company, "finance", "approve", 1, 0, 100)
+            .await
+            .unwrap();
+        for (workflow, version) in children {
+            let revision = GraphRevision {
+                company: company.clone(),
+                product: "finance".to_owned(),
+                workflow,
+                version,
+                document: GraphDocument::parse(DOC).unwrap(),
+                created_by: UserId::new("user-1").unwrap(),
+                created_at: 100,
+            };
+            assert_eq!(
+                revisions.insert_revision(&mut *tx, &revision).await.unwrap(),
+                GraphRevisionInsert::Inserted
+            );
+        }
+        tx.commit().await.unwrap();
+    }
+    let now = db_now(pool).await;
+    {
+        let mut connection = pool.raw().acquire().await.unwrap();
+        let mut tx = connection.begin().await.unwrap();
+        PgGraphRunStore::new()
+            .start(&mut *tx, &run_scope(run_key), "s", now)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let now = db_now(pool).await;
+    {
+        let mut connection = pool.raw().acquire().await.unwrap();
+        let mut tx = connection.begin().await.unwrap();
+        PgGraphRunStore::new()
+            .acquire_lease(
+                &mut *tx,
+                &run_scope(run_key),
+                OWNER,
+                now,
+                now + 600_000,
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    subflow_scope("company-1", run_key)
+}
+
+async fn pin_digest(pool: &DatabasePool, workflow: &str, version: i64) -> String {
+    let stored: String = sqlx::query_scalar(
+        "SELECT graph_doc::text FROM workflow_graph_revisions \
+         WHERE company_id='company-1' AND product='finance' AND workflow=$1 AND version=$2",
+    )
+    .bind(workflow)
+    .bind(version)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap();
+    let digest = PgGraphSubflowStore::pin_digest(&stored).unwrap();
+    assert_ne!(stored, DOC);
+    assert_eq!(digest, PgGraphSubflowStore::pin_digest(DOC).unwrap());
+    digest
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn invoke_attempt(
+    pool: &DatabasePool,
+    scope: &GraphSubflowScope,
+    owner: &str,
+    root: &SubflowContract,
+    encoded_stack: &str,
+    key: &str,
+    contract: &SubflowContract,
+    invocation: &SubflowInvocation,
+    values: &BTreeMap<String, serde_json::Value>,
+) -> Result<(SubflowStack, GraphSubflowTransition), Error> {
+    let mut connection = pool.raw().acquire().await.unwrap();
+    let mut tx = connection.begin().await.unwrap();
+    let result = PgGraphSubflowStore::new()
+        .invoke(
+            &mut *tx, scope, owner, root, encoded_stack, key, contract, invocation, values,
+        )
+        .await;
+    match result {
+        Ok(restored) => {
+            tx.commit().await.unwrap();
+            Ok(restored)
+        }
+        Err(error) => {
+            tx.rollback().await.unwrap();
+            Err(error)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn complete_attempt(
+    pool: &DatabasePool,
+    scope: &GraphSubflowScope,
+    owner: &str,
+    root: &SubflowContract,
+    encoded_stack: &str,
+    key: &str,
+    contract: &SubflowContract,
+    outputs: &BTreeMap<String, serde_json::Value>,
+) -> Result<(SubflowStack, BTreeMap<String, serde_json::Value>, GraphSubflowTransition), Error> {
+    let mut connection = pool.raw().acquire().await.unwrap();
+    let mut tx = connection.begin().await.unwrap();
+    let result = PgGraphSubflowStore::new()
+        .complete(&mut *tx, scope, owner, root, encoded_stack, key, contract, outputs)
+        .await;
+    match result {
+        Ok(restored) => {
+            tx.commit().await.unwrap();
+            Ok(restored)
+        }
+        Err(error) => {
+            tx.rollback().await.unwrap();
+            Err(error)
+        }
+    }
+}
+
+async fn run_row(pool: &DatabasePool, run_key: &str) -> (i64, i64, String) {
+    sqlx::query_as(
+        "SELECT version,lease_fence,status FROM workflow_graph_runs \
+         WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key=$1",
+    )
+    .bind(run_key)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
+async fn run_state(pool: &DatabasePool, run_key: &str) -> (i64, i64, String, i64, serde_json::Value) {
+    sqlx::query_as(
+        "SELECT version,lease_fence,status,cursor_seq,output FROM workflow_graph_runs \
+         WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key=$1",
+    )
+    .bind(run_key)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn pinned_child_invocation_maps_io_and_replays() {
+    fixture::with_database_scoped(2, "graph_subflow_a", |pool| async move {
+        migrate(&pool).await;
+        let scope = prepare(&pool, "run-1").await;
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let revision = GraphRevision {
+                company: CompanyId::new("company-1").unwrap(),
+                product: "finance".to_owned(),
+                workflow: "pinned-child".to_owned(),
+                version: 1,
+                document: GraphDocument::parse(PINNED_CHILD_DOC).unwrap(),
+                created_by: UserId::new("user-1").unwrap(),
+                created_at: 100,
+            };
+            assert_eq!(
+                PgGraphRevisionStore::new()
+                    .insert_revision(&mut *tx, &revision)
+                    .await
+                    .unwrap(),
+                GraphRevisionInsert::Inserted
+            );
+            tx.commit().await.unwrap();
+        }
+        let stored: String = sqlx::query_scalar(
+            "SELECT graph_doc::text FROM workflow_graph_revisions \
+             WHERE company_id='company-1' AND product='finance' AND workflow='pinned-child' AND version=1",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_ne!(stored, PINNED_CHILD_DOC);
+        assert!(
+            PINNED_CHILD_DOC.find("\"zz\":").unwrap() < PINNED_CHILD_DOC.find("\"b\":").unwrap()
+        );
+        assert!(stored.find("\"b\":").unwrap() < stored.find("\"zz\":").unwrap());
+        let digest = PgGraphSubflowStore::pin_digest(PINNED_CHILD_DOC).unwrap();
+        assert_eq!(digest, PgGraphSubflowStore::pin_digest(&stored).unwrap());
+        let changed_digest = PgGraphSubflowStore::pin_digest(PINNED_CHILD_CHANGED_DOC).unwrap();
+        assert_ne!(changed_digest, digest);
+        let approve_digest = pin_digest(&pool, "approve", 1).await;
+        let root = root_contract(&approve_digest, Privilege::Administrator);
+        let before = run_row(&pool, "run-1").await;
+        let encoded_root = root_stack(&approve_digest).encode().unwrap();
+        let error = business(
+            invoke_attempt(
+                &pool,
+                &scope,
+                OWNER,
+                &root,
+                &encoded_root,
+                "k-changed-config",
+                &pinned_contract(&changed_digest),
+                &pinned_invocation(&changed_digest),
+                &values(),
+            )
+            .await
+            .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_SUBFLOW_PIN_MISMATCH");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        let (invoked, transition) = invoke_attempt(
+            &pool,
+            &scope,
+            OWNER,
+            &root,
+            &encoded_root,
+            "k-invoke",
+            &pinned_contract(&digest),
+            &pinned_invocation(&digest),
+            &values(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(transition, GraphSubflowTransition::Applied);
+        assert_eq!(invoked.depth(), 2);
+        assert_eq!(invoked.revision(), 1);
+        assert_eq!(invoked.last_key(), Some("k-invoke"));
+        assert_eq!(invoked.last_operation(), Some(SubflowOperation::Invoke));
+        let top = invoked.top().unwrap();
+        assert_eq!(top.workflow_id(), "pinned-child");
+        assert_eq!(top.version(), 1);
+        assert_eq!(top.digest(), digest.as_str());
+        assert_eq!(top.tenant_id(), "company-1");
+        assert_eq!(top.privilege(), Privilege::Operator);
+        assert_eq!(top.caller_node(), Some("s"));
+        assert_eq!(top.inputs(), &values());
+        assert_eq!(top.output_bindings().len(), 2);
+        let encoded_invoked = invoked.encode().unwrap();
+        let (replayed, transition) = invoke_attempt(
+            &pool,
+            &scope,
+            OWNER,
+            &root,
+            &encoded_invoked,
+            "k-invoke",
+            &pinned_contract(&digest),
+            &pinned_invocation(&digest),
+            &values(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(transition, GraphSubflowTransition::Replayed);
+        assert_eq!(replayed, invoked);
+        let mut changed = values();
+        changed.insert("title".to_owned(), json!("changed"));
+        let error = business(
+            invoke_attempt(
+                &pool,
+                &scope,
+                OWNER,
+                &root,
+                &encoded_invoked,
+                "k-invoke",
+                &pinned_contract(&digest),
+                &pinned_invocation(&digest),
+                &changed,
+            )
+            .await
+            .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_SUBFLOW_REVISION_CONFLICT");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let (done, mapped, transition) = complete_attempt(
+            &pool,
+            &scope,
+            OWNER,
+            &root,
+            &encoded_invoked,
+            "k-complete",
+            &pinned_contract(&digest),
+            &outputs(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(transition, GraphSubflowTransition::Applied);
+        assert_eq!(done.depth(), 1);
+        assert_eq!(done.revision(), 2);
+        assert_eq!(done.last_operation(), Some(SubflowOperation::Complete));
+        let expected = BTreeMap::from([
+            ("outcome".to_owned(), json!("ok")),
+            ("finished".to_owned(), json!(true)),
+        ]);
+        assert_eq!(mapped, expected);
+        let popped = done.last_frame().unwrap();
+        assert_eq!(popped.workflow_id(), "pinned-child");
+        assert_eq!(popped.version(), 1);
+        assert_eq!(popped.digest(), digest.as_str());
+        assert_eq!(popped.tenant_id(), "company-1");
+        let encoded_done = done.encode().unwrap();
+        let (replayed, mapped_again, transition) = complete_attempt(
+            &pool,
+            &scope,
+            OWNER,
+            &root,
+            &encoded_done,
+            "k-complete",
+            &pinned_contract(&digest),
+            &outputs(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(transition, GraphSubflowTransition::Replayed);
+        assert_eq!(replayed, done);
+        assert_eq!(mapped_again, expected);
+        let mut wrong = outputs();
+        wrong.insert("result".to_owned(), json!("changed"));
+        let error = business(
+            complete_attempt(
+                &pool,
+                &scope,
+                OWNER,
+                &root,
+                &encoded_done,
+                "k-complete",
+                &pinned_contract(&digest),
+                &wrong,
+            )
+            .await
+            .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_SUBFLOW_OUTPUT_INVALID");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(run_row(&pool, "run-1").await, before);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn pinned_child_rejects_stale_pin_recursion_privilege_and_depth() {
+    fixture::with_database_scoped(2, "graph_subflow_b", |pool| async move {
+        migrate(&pool).await;
+        let scope = prepare(&pool, "run-1").await;
+        let digest = pin_digest(&pool, "child", 3).await;
+        let approve_digest = pin_digest(&pool, "approve", 1).await;
+        let root = root_contract(&approve_digest, Privilege::Administrator);
+        let before = run_row(&pool, "run-1").await;
+        let encoded_root = root_stack(&approve_digest).encode().unwrap();
+        let error = business(
+            invoke_attempt(
+                &pool,
+                &scope,
+                OTHER,
+                &root,
+                &encoded_root,
+                "k-invoke",
+                &child_contract(3, &digest),
+                &child_invocation(3, Privilege::Operator, &digest),
+                &values(),
+            )
+            .await
+            .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_SUBFLOW_LEASE_STALE");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let foreign = subflow_scope("company-2", "run-1");
+        let error = business(
+            invoke_attempt(
+                &pool,
+                &foreign,
+                OWNER,
+                &root,
+                &encoded_root,
+                "k-invoke",
+                &child_contract(3, &digest),
+                &child_invocation(3, Privilege::Operator, &digest),
+                &values(),
+            )
+            .await
+            .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_SUBFLOW_RUN_NOT_FOUND");
+        assert_eq!(error.kind, FailureKind::NotFound);
+        let error = business(
+            invoke_attempt(
+                &pool,
+                &scope,
+                OWNER,
+                &root,
+                &encoded_root,
+                "k-stale",
+                &child_contract(99, &digest),
+                &child_invocation(99, Privilege::Operator, &digest),
+                &values(),
+            )
+            .await
+            .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_SUBFLOW_PIN_MISMATCH");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        let error = business(
+            invoke_attempt(
+                &pool,
+                &scope,
+                OWNER,
+                &root,
+                &encoded_root,
+                "k-recursive",
+                &root_contract(&digest, Privilege::Administrator),
+                &SubflowInvocation {
+                    workflow_id: "approve".to_owned(),
+                    version: 1,
+                    digest: digest.clone(),
+                    tenant_id: "company-1".to_owned(),
+                    privilege: Privilege::Operator,
+                    caller_node: "s".to_owned(),
+                    input_bindings: vec![InputBinding {
+                        from: "title".to_owned(),
+                        to: "title".to_owned(),
+                    }],
+                    output_bindings: vec![OutputBinding {
+                        from: "result".to_owned(),
+                        to: "outcome".to_owned(),
+                    }],
+                },
+                &BTreeMap::from([("title".to_owned(), json!("hello"))]),
+            )
+            .await
+            .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_SUBFLOW_RECURSIVE");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        let error = business(
+            invoke_attempt(
+                &pool,
+                &scope,
+                OWNER,
+                &root,
+                &encoded_root,
+                "k-escalate",
+                &child_contract(3, &digest),
+                &child_invocation(3, Privilege::Administrator, &digest),
+                &values(),
+            )
+            .await
+            .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_SUBFLOW_PRIVILEGE_INCREASE");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        let operator_root = root_contract(&approve_digest, Privilege::Operator);
+        let error = business(
+            invoke_attempt(
+                &pool,
+                &scope,
+                OWNER,
+                &operator_root,
+                &encoded_root,
+                "k-forged-root",
+                &child_contract(3, &digest),
+                &child_invocation(3, Privilege::Operator, &digest),
+                &values(),
+            )
+            .await
+            .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_SUBFLOW_PRIVILEGE_INCREASE");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        let mut encoded = encoded_root.clone();
+        for index in 1..=15_u32 {
+            let workflow = format!("child-{index:02}");
+            let step_values =
+                BTreeMap::from([("title".to_owned(), json!(format!("step-{index}")))]);
+            let (next, transition) = invoke_attempt(
+                &pool,
+                &scope,
+                OWNER,
+                &root,
+                &encoded,
+                &format!("k-{index}"),
+                &simple_contract(&workflow, &digest),
+                &simple_invocation(&workflow, &digest),
+                &step_values,
+            )
+            .await
+            .unwrap();
+            assert_eq!(transition, GraphSubflowTransition::Applied);
+            assert_eq!(next.depth(), index as usize + 1);
+            assert_eq!(next.revision(), u64::from(index));
+            encoded = next.encode().unwrap();
+        }
+        assert_eq!(SubflowStack::parse(&encoded).unwrap().depth(), 16);
+        let deepest_values = BTreeMap::from([("title".to_owned(), json!("step-16"))]);
+        let error = business(
+            invoke_attempt(
+                &pool,
+                &scope,
+                OWNER,
+                &root,
+                &encoded,
+                "k-16",
+                &simple_contract("child-16", &digest),
+                &simple_invocation("child-16", &digest),
+                &deepest_values,
+            )
+            .await
+            .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_SUBFLOW_DEPTH_EXCEEDED");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert_eq!(run_row(&pool, "run-1").await, before);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn resumed_child_rejects_changed_parent_version_and_negative_scopes() {
+    fixture::with_database_scoped(2, "graph_subflow_c", |pool| async move {
+        migrate(&pool).await;
+        let scope = prepare(&pool, "run-1").await;
+        let digest = pin_digest(&pool, "child", 3).await;
+        let approve_digest = pin_digest(&pool, "approve", 1).await;
+        let root = root_contract(&approve_digest, Privilege::Administrator);
+        let encoded_root = root_stack(&approve_digest).encode().unwrap();
+        let (invoked, transition) = invoke_attempt(
+            &pool,
+            &scope,
+            OWNER,
+            &root,
+            &encoded_root,
+            "k-invoke",
+            &child_contract(3, &digest),
+            &child_invocation(3, Privilege::Operator, &digest),
+            &values(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(transition, GraphSubflowTransition::Applied);
+        assert_eq!(invoked.depth(), 2);
+        assert_eq!(invoked.frames()[0].version(), 1);
+        assert_eq!(invoked.top().unwrap().version(), 3);
+        let resumed = SubflowStack::parse(&invoked.encode().unwrap())
+            .unwrap()
+            .encode()
+            .unwrap();
+        let before = run_state(&pool, "run-1").await;
+        let repinned_root = SubflowStack::new(
+            "company-1",
+            "approve",
+            2,
+            &approve_digest,
+            Privilege::Administrator,
+        )
+        .unwrap();
+        let repinned = repinned_root
+            .invoke(
+                0,
+                "k-invoke",
+                &child_contract(3, &digest),
+                &child_invocation(3, Privilege::Operator, &digest),
+                &values(),
+            )
+            .unwrap();
+        assert_eq!(repinned.frames()[0].version(), 2);
+        assert_eq!(
+            repinned.top().unwrap().output_bindings(),
+            invoked.top().unwrap().output_bindings()
+        );
+        let encoded_repinned = repinned.encode().unwrap();
+        let error = business(
+            complete_attempt(
+                &pool,
+                &scope,
+                OWNER,
+                &root,
+                &encoded_repinned,
+                "k-complete",
+                &child_contract(3, &digest),
+                &outputs(),
+            )
+            .await
+            .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_SUBFLOW_SOURCE_INVALID");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(run_state(&pool, "run-1").await, before);
+        let updated = sqlx::query(
+            "UPDATE workflow_graph_runs SET output=jsonb_set(output,'{pin,graphRevision}','2'::jsonb),cursor_seq=cursor_seq+1 \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(updated.rows_affected(), 1);
+        let changed = run_state(&pool, "run-1").await;
+        assert_ne!(changed, before);
+        assert_eq!(changed.0, before.0);
+        assert_eq!(changed.1, before.1);
+        assert_eq!(changed.2, before.2);
+        assert_eq!(changed.3, before.3 + 1);
+        assert_eq!(changed.4["pin"]["graphRevision"], json!(2));
+        for error in [
+            business(
+                complete_attempt(
+                    &pool,
+                    &scope,
+                    OWNER,
+                    &root,
+                    &resumed,
+                    "k-complete",
+                    &child_contract(3, &digest),
+                    &outputs(),
+                )
+                .await
+                .unwrap_err(),
+            ),
+            business(
+                invoke_attempt(
+                    &pool,
+                    &scope,
+                    OWNER,
+                    &root,
+                    &resumed,
+                    "k-invoke",
+                    &child_contract(3, &digest),
+                    &child_invocation(3, Privilege::Operator, &digest),
+                    &values(),
+                )
+                .await
+                .unwrap_err(),
+            ),
+        ] {
+            assert_eq!(error.code, "GRAPH_SUBFLOW_SOURCE_INVALID");
+            assert_eq!(error.kind, FailureKind::Unavailable);
+        }
+        assert_eq!(run_state(&pool, "run-1").await, changed);
+        for foreign in [
+            subflow_scope("company-2", "run-1"),
+            GraphSubflowScope {
+                product: "hr".to_owned(),
+                ..scope.clone()
+            },
+            GraphSubflowScope {
+                workflow: "payroll".to_owned(),
+                ..scope.clone()
+            },
+            subflow_scope("company-1", "run-2"),
+        ] {
+            let error = business(
+                complete_attempt(
+                    &pool,
+                    &foreign,
+                    OWNER,
+                    &root,
+                    &resumed,
+                    "k-complete",
+                    &child_contract(3, &digest),
+                    &outputs(),
+                )
+                .await
+                .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_SUBFLOW_RUN_NOT_FOUND");
+            assert_eq!(error.kind, FailureKind::NotFound);
+        }
+        let error = business(
+            complete_attempt(
+                &pool,
+                &scope,
+                OTHER,
+                &root,
+                &resumed,
+                "k-complete",
+                &child_contract(3, &digest),
+                &outputs(),
+            )
+            .await
+            .unwrap_err(),
+        );
+        assert_eq!(error.code, "GRAPH_SUBFLOW_LEASE_STALE");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(run_state(&pool, "run-1").await, changed);
+    })
+    .await;
+}

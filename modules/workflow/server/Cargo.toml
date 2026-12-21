@@ -128,6 +128,10 @@ name = "graph_loop_postgres"
 path = "../../../tests/integration/workflow/rust-graph-loop-postgres.test.rs"
 
 [[test]]
+name = "graph_subflow_postgres"
+path = "../../../tests/integration/workflow/rust-graph-subflow-postgres.test.rs"
+
+[[test]]
 name = "graph_branch_postgres"
 path = "../../../tests/integration/workflow/rust-graph-branch-postgres.test.rs"
 
