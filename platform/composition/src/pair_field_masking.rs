@@ -957,7 +957,7 @@ mod tests {
     }
 
     fn sender_key() -> erpx_catalog::SealKey {
-        RingSeal.from_seed(&[7u8; 32]).unwrap()
+        SealKey::from_seed(&[7u8; 32]).unwrap()
     }
 
     #[test]
@@ -992,7 +992,7 @@ mod tests {
             verify_sealed_envelope(&pair_registry(), &tampered, 200, &key.verifying_key())
                 .unwrap_err();
         assert_eq!(error.code, "PAIR_ENVELOPE_SEAL_INVALID");
-        let attacker = RingSeal.from_seed(&[8u8; 32]).unwrap();
+        let attacker = SealKey::from_seed(&[8u8; 32]).unwrap();
         let error =
             verify_sealed_envelope(&pair_registry(), &wire, 200, &attacker.verifying_key())
                 .unwrap_err();

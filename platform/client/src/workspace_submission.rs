@@ -392,6 +392,17 @@ fn fail(req: &Req, error: HttpError) -> Fail {
     }
 }
 
+pub struct SubmitArgs<'a, T: Transport> {
+    pub transport: &'a T,
+    pub base: &'a str,
+    pub headers: &'a [(String, String)],
+    pub context: &'a Context,
+    pub actor: &'a str,
+    pub req: &'a Req,
+    pub version: ReceiptVersion,
+    pub current: &'a dyn Fn() -> bool,
+}
+
 pub fn submit<T: Transport>(
     transport: &T,
     base: &str,
@@ -420,16 +431,16 @@ pub fn submit_if_current<T: Transport>(
     req: &Req,
     current: &dyn Fn() -> bool,
 ) -> Result<Receipt, Fail> {
-    run(
+    run(SubmitArgs {
         transport,
         base,
         headers,
         context,
         actor,
         req,
-        ReceiptVersion::V2,
+        version: ReceiptVersion::V2,
         current,
-    )
+    })
 }
 
 pub fn submit_with_version<T: Transport>(
@@ -441,20 +452,7 @@ pub fn submit_with_version<T: Transport>(
     req: &Req,
     version: ReceiptVersion,
 ) -> Result<Receipt, Fail> {
-    run(transport, base, headers, context, actor, req, version, &|| true)
-}
-
-pub fn submit_with_version_if_current<T: Transport>(
-    transport: &T,
-    base: &str,
-    headers: &[(String, String)],
-    context: &Context,
-    actor: &str,
-    req: &Req,
-    version: ReceiptVersion,
-    current: &dyn Fn() -> bool,
-) -> Result<Receipt, Fail> {
-    run(
+    run(SubmitArgs {
         transport,
         base,
         headers,
@@ -462,8 +460,14 @@ pub fn submit_with_version_if_current<T: Transport>(
         actor,
         req,
         version,
-        current,
-    )
+        current: &|| true,
+    })
+}
+
+pub fn submit_with_version_if_current<T: Transport>(
+    args: SubmitArgs<'_, T>,
+) -> Result<Receipt, Fail> {
+    run(args)
 }
 
 fn stale(req: &Req) -> Fail {
@@ -473,17 +477,17 @@ fn stale(req: &Req) -> Fail {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run<T: Transport>(
-    transport: &T,
-    base: &str,
-    headers: &[(String, String)],
-    context: &Context,
-    actor: &str,
-    req: &Req,
-    version: ReceiptVersion,
-    current: &dyn Fn() -> bool,
-) -> Result<Receipt, Fail> {
+fn run<T: Transport>(args: SubmitArgs<'_, T>) -> Result<Receipt, Fail> {
+    let SubmitArgs {
+        transport,
+        base,
+        headers,
+        context,
+        actor,
+        req,
+        version,
+        current,
+    } = args;
     if !req.valid() {
         return Err(fail(
             req,
@@ -547,7 +551,7 @@ fn run<T: Transport>(
 #[cfg(test)]
 mod tests {
     use super::{
-        ReceiptVersion, Req, body, key_for, receipt, receipt_legacy_v1, send_headers,
+        ReceiptVersion, Req, SubmitArgs, body, key_for, receipt, receipt_legacy_v1, send_headers,
         send_headers_with_version, submit, submit_if_current, submit_with_version,
         submit_with_version_if_current, url,
     };
@@ -601,13 +605,15 @@ mod tests {
         })
     }
 
+    type Call = (String, Vec<(String, String)>, String);
+
     #[derive(Default)]
     struct Fake {
         status: RefCell<u16>,
         reply: RefCell<String>,
         err: RefCell<Option<String>>,
         nav: RefCell<Option<Rc<Cell<bool>>>>,
-        seen: RefCell<Vec<(String, Vec<(String, String)>, String)>>,
+        seen: RefCell<Vec<Call>>,
     }
 
     impl Fake {
@@ -1148,16 +1154,16 @@ mod tests {
             nav: RefCell::new(Some(cur.clone())),
             ..Fake::ok(201, legacy_receipt())
         };
-        let fail = submit_with_version_if_current(
-            &fake,
-            "https://x.test",
-            &[],
-            &ctx(),
-            "editor-1",
-            &req(),
-            ReceiptVersion::V1,
-            &|| cur.get(),
-        )
+        let fail = submit_with_version_if_current(SubmitArgs {
+            transport: &fake,
+            base: "https://x.test",
+            headers: &[],
+            context: &ctx(),
+            actor: "editor-1",
+            req: &req(),
+            version: ReceiptVersion::V1,
+            current: &|| cur.get(),
+        })
         .unwrap_err();
         assert_eq!(fail.key, "submission-key-001");
         assert!(matches!(fail.error, HttpError::Malformed(_)));

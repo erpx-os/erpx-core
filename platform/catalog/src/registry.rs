@@ -328,11 +328,11 @@ impl Registry {
         let signer = match self.check(trust, &active) {
             Ok(signer) => signer,
             Err(error) => {
-                if let Some(record) = self.products.get_mut(product_id) {
-                    if record.active.is_some() {
-                        record.last_active = record.active.take();
-                        record.last_active_seal = record.active_seal.take();
-                    }
+                if let Some(record) = self.products.get_mut(product_id)
+                    && record.active.is_some()
+                {
+                    record.last_active = record.active.take();
+                    record.last_active_seal = record.active_seal.take();
                 }
                 return Err(error);
             }

@@ -8314,7 +8314,6 @@ fn pair_charge_backend(
     )>,
     &'static str,
 > {
-    use erpx_catalog::SealPort as _;
     const INVALID: &str = PAIR_PEER_CONFIGURATION_INVALID;
     let Some(verifier_bytes) = pins.verifier else {
         return Ok(None);
@@ -8344,8 +8343,7 @@ fn pair_charge_backend(
         .as_slice()
         .try_into()
         .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?;
-    let key = erpx_catalog::RingSeal
-        .from_seed(&seed)
+    let key = erpx_catalog::SealKey::from_seed(&seed)
         .map_err(|_| PAIR_PEER_CONFIGURATION_INVALID)?;
     if encode(&key.public_key()) != local.public_key()
         || key.fingerprint() != local.fingerprint()

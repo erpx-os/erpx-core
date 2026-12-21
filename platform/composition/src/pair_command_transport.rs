@@ -4550,8 +4550,7 @@ mod tests {
     }
 
     fn sender_key() -> SealKey {
-        use erpx_catalog::SealPort as _;
-        erpx_catalog::RingSeal.from_seed(&[7u8; 32]).unwrap()
+        SealKey::from_seed(&[7u8; 32]).unwrap()
     }
 
     fn sealed_transport_to(base: String) -> HttpPairCommandTransport {

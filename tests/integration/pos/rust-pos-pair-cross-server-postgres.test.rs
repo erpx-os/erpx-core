@@ -391,8 +391,7 @@ fn http_transport(port: u16, identity: PairInstallationIdentity) -> HttpPairComm
 }
 
 fn seal_key() -> erpx_catalog::SealKey {
-    use erpx_catalog::SealPort as _;
-    erpx_catalog::RingSeal.from_seed(&[7u8; 32]).unwrap()
+    erpx_catalog::SealKey::from_seed(&[7u8; 32]).unwrap()
 }
 
 fn sealed_transport(port: u16) -> HttpPairCommandTransport {

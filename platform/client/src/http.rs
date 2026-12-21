@@ -1091,10 +1091,10 @@ impl<T: Transport> HttpInbox<T> {
         let needs_flush = !self.pending.is_empty();
         let needs_fetch = self.loaded_once && self.has_more;
         if !needs_flush && !needs_fetch {
-            if let Some(probe) = &self.probe {
-                if !probe.compatible {
-                    return Err(HttpError::Blocked(probe.reason.clone()));
-                }
+            if let Some(probe) = &self.probe
+                && !probe.compatible
+            {
+                return Err(HttpError::Blocked(probe.reason.clone()));
             }
             return Ok(0);
         }
@@ -2060,6 +2060,11 @@ mod tests {
     use std::collections::VecDeque;
     use std::rc::Rc;
 
+    type Call = (String, Vec<(String, String)>, String);
+    type Calls = Rc<RefCell<Vec<Call>>>;
+    type Seen = (String, Vec<(String, String)>);
+    type Seens = Rc<RefCell<Vec<Seen>>>;
+
     struct Stub;
 
     impl Transport for Stub {
@@ -2253,7 +2258,7 @@ mod tests {
 
     struct Rec {
         reply: Rc<RefCell<VecDeque<Result<TransportResponse, String>>>>,
-        calls: Rc<RefCell<Vec<(String, Vec<(String, String)>, String)>>>,
+        calls: Calls,
     }
 
     impl Rec {
@@ -3107,13 +3112,13 @@ mod tests {
 
     struct Spy {
         queue: RefCell<VecDeque<TransportResponse>>,
-        seen: Rc<RefCell<Vec<(String, Vec<(String, String)>)>>>,
+        seen: Seens,
     }
 
     impl Spy {
         fn new(
             bodies: Vec<TransportResponse>,
-        ) -> (Self, Rc<RefCell<Vec<(String, Vec<(String, String)>)>>>) {
+        ) -> (Self, Seens) {
             let seen = Rc::new(RefCell::new(Vec::new()));
             (
                 Self {

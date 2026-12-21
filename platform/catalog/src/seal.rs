@@ -52,6 +52,33 @@ impl SealKey {
     pub fn fingerprint(&self) -> String {
         sha256_hex(&self.public)
     }
+
+    pub fn from_pkcs8(pkcs8: &[u8]) -> Result<Self, SealError> {
+        let pair = Ed25519KeyPair::from_pkcs8(pkcs8).map_err(|_| SealError::InvalidKey)?;
+        Ok(Self {
+            pkcs8: pkcs8.to_vec(),
+            public: public_of(&pair),
+        })
+    }
+
+    pub fn from_seed(seed: &[u8; 32]) -> Result<Self, SealError> {
+        if seed.iter().all(|byte| *byte == 0) {
+            return Err(SealError::InvalidKey);
+        }
+        let direct =
+            Ed25519KeyPair::from_seed_unchecked(seed).map_err(|_| SealError::InvalidKey)?;
+        let public = public_of(&direct);
+        let mut pkcs8 = Vec::with_capacity(PKCS8_PREFIX.len() + seed.len() + PKCS8_MID.len() + 32);
+        pkcs8.extend_from_slice(&PKCS8_PREFIX);
+        pkcs8.extend_from_slice(seed);
+        pkcs8.extend_from_slice(&PKCS8_MID);
+        pkcs8.extend_from_slice(&public);
+        let key = Self::from_pkcs8(&pkcs8)?;
+        if key.public != public {
+            return Err(SealError::InvalidKey);
+        }
+        Ok(key)
+    }
 }
 
 impl fmt::Debug for SealKey {
@@ -86,8 +113,6 @@ impl VerifyingKey {
 
 pub trait SealPort {
     fn generate(&self) -> Result<SealKey, SealError>;
-    fn from_pkcs8(&self, pkcs8: &[u8]) -> Result<SealKey, SealError>;
-    fn from_seed(&self, seed: &[u8; 32]) -> Result<SealKey, SealError>;
     fn sign(&self, key: &SealKey, domain: &[u8], message: &[u8]) -> Result<[u8; 64], SealError>;
     fn verify(
         &self,
@@ -105,35 +130,7 @@ impl SealPort for RingSeal {
     fn generate(&self) -> Result<SealKey, SealError> {
         let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
             .map_err(|_| SealError::Generate)?;
-        self.from_pkcs8(pkcs8.as_ref())
-            .map_err(|_| SealError::Generate)
-    }
-
-    fn from_pkcs8(&self, pkcs8: &[u8]) -> Result<SealKey, SealError> {
-        let pair = Ed25519KeyPair::from_pkcs8(pkcs8).map_err(|_| SealError::InvalidKey)?;
-        Ok(SealKey {
-            pkcs8: pkcs8.to_vec(),
-            public: public_of(&pair),
-        })
-    }
-
-    fn from_seed(&self, seed: &[u8; 32]) -> Result<SealKey, SealError> {
-        if seed.iter().all(|byte| *byte == 0) {
-            return Err(SealError::InvalidKey);
-        }
-        let direct =
-            Ed25519KeyPair::from_seed_unchecked(seed).map_err(|_| SealError::InvalidKey)?;
-        let public = public_of(&direct);
-        let mut pkcs8 = Vec::with_capacity(PKCS8_PREFIX.len() + seed.len() + PKCS8_MID.len() + 32);
-        pkcs8.extend_from_slice(&PKCS8_PREFIX);
-        pkcs8.extend_from_slice(seed);
-        pkcs8.extend_from_slice(&PKCS8_MID);
-        pkcs8.extend_from_slice(&public);
-        let key = self.from_pkcs8(&pkcs8)?;
-        if key.public != public {
-            return Err(SealError::InvalidKey);
-        }
-        Ok(key)
+        SealKey::from_pkcs8(pkcs8.as_ref()).map_err(|_| SealError::Generate)
     }
 
     fn sign(&self, key: &SealKey, domain: &[u8], message: &[u8]) -> Result<[u8; 64], SealError> {

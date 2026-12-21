@@ -1,6 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use erpx_catalog::{RingSeal, SealError, SealPort, VerifyingKey};
+use erpx_catalog::{RingSeal, SealError, SealKey, SealPort, VerifyingKey};
 use ring::digest::{SHA256, digest};
 
 const DOMAIN: &[u8] = b"erpx-seal-test-v1";
@@ -12,7 +12,7 @@ fn generated_pkcs8_key_signs_and_verifies_round_trip() {
     let key = RingSeal.generate().unwrap();
     assert_eq!(key.pkcs8().len(), 83);
     assert_ne!(key.public_key(), [0u8; 32]);
-    let reloaded = RingSeal.from_pkcs8(key.pkcs8()).unwrap();
+    let reloaded = SealKey::from_pkcs8(key.pkcs8()).unwrap();
     assert_eq!(reloaded.public_key(), key.public_key());
     assert_eq!(reloaded.pkcs8(), key.pkcs8());
     let signature = RingSeal.sign(&reloaded, DOMAIN, MESSAGE).unwrap();
@@ -89,12 +89,12 @@ fn domain_separation_produces_distinct_signatures() {
 #[test]
 fn seed_key_is_deterministic_and_pkcs8_round_trips() {
     let seed = [7u8; 32];
-    let key = RingSeal.from_seed(&seed).unwrap();
-    let again = RingSeal.from_seed(&seed).unwrap();
+    let key = SealKey::from_seed(&seed).unwrap();
+    let again = SealKey::from_seed(&seed).unwrap();
     assert_eq!(again.public_key(), key.public_key());
     assert_eq!(again.pkcs8(), key.pkcs8());
     assert_eq!(again.pkcs8().len(), 83);
-    let reloaded = RingSeal.from_pkcs8(key.pkcs8()).unwrap();
+    let reloaded = SealKey::from_pkcs8(key.pkcs8()).unwrap();
     assert_eq!(reloaded.public_key(), key.public_key());
     let signature = RingSeal.sign(&reloaded, DOMAIN, MESSAGE).unwrap();
     assert_eq!(
@@ -103,21 +103,21 @@ fn seed_key_is_deterministic_and_pkcs8_round_trips() {
             .unwrap(),
         ()
     );
-    let other = RingSeal.from_seed(&[8u8; 32]).unwrap();
+    let other = SealKey::from_seed(&[8u8; 32]).unwrap();
     assert_ne!(other.public_key(), key.public_key());
 }
 
 #[test]
 fn invalid_keys_are_rejected() {
-    assert_eq!(RingSeal.from_pkcs8(b""), Err(SealError::InvalidKey));
+    assert_eq!(SealKey::from_pkcs8(b""), Err(SealError::InvalidKey));
     assert_eq!(
-        RingSeal.from_pkcs8(b"not a pkcs8 der"),
+        SealKey::from_pkcs8(b"not a pkcs8 der"),
         Err(SealError::InvalidKey)
     );
-    let key = RingSeal.from_seed(&[9u8; 32]).unwrap();
+    let key = SealKey::from_seed(&[9u8; 32]).unwrap();
     let truncated = &key.pkcs8()[..key.pkcs8().len() - 1];
-    assert_eq!(RingSeal.from_pkcs8(truncated), Err(SealError::InvalidKey));
-    assert_eq!(RingSeal.from_seed(&[0u8; 32]), Err(SealError::InvalidKey));
+    assert_eq!(SealKey::from_pkcs8(truncated), Err(SealError::InvalidKey));
+    assert_eq!(SealKey::from_seed(&[0u8; 32]), Err(SealError::InvalidKey));
     assert_eq!(VerifyingKey::new([0u8; 32]), Err(SealError::InvalidKey));
     assert!(VerifyingKey::new([1u8; 32]).is_ok());
 }

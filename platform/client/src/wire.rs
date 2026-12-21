@@ -118,12 +118,12 @@ fn dup(body: &str) -> bool {
         match b[i] {
             b'"' => {
                 let (text, next) = raw_str(b, i + 1);
-                if let Some(Frame::Obj(keys, want)) = stack.last_mut() {
-                    if *want {
-                        *want = false;
-                        if !keys.insert(text) {
-                            return true;
-                        }
+                if let Some(Frame::Obj(keys, want)) = stack.last_mut()
+                    && *want
+                {
+                    *want = false;
+                    if !keys.insert(text) {
+                        return true;
                     }
                 }
                 i = next;

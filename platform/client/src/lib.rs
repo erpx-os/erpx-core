@@ -1517,58 +1517,97 @@ mod tests {
         assert_eq!(base.module(), Some("pos"));
         assert_eq!(base.destination(), Some("pos"));
         assert!(base.proof_present());
-        fn make(
-            company: &str,
-            assignment: &str,
+        struct Cfg {
+            company: &'static str,
+            assignment: &'static str,
             revision: u64,
             version: u64,
-            branch: Option<&str>,
-            department: Option<&str>,
-            module: &str,
-            destination: &str,
-            proof: Option<&str>,
-        ) -> Context {
+            branch: Option<&'static str>,
+            department: Option<&'static str>,
+            module: &'static str,
+            destination: &'static str,
+            proof: Option<&'static str>,
+        }
+        impl Default for Cfg {
+            fn default() -> Self {
+                Self {
+                    company: "co-acme",
+                    assignment: "as-7",
+                    revision: 42,
+                    version: 3,
+                    branch: Some("bangkok"),
+                    department: Some("payroll"),
+                    module: "pos",
+                    destination: "pos",
+                    proof: Some("proof-1"),
+                }
+            }
+        }
+        fn make(cfg: Cfg) -> Context {
             let context = Context::new(
-                company,
-                assignment,
-                revision,
-                version,
-                branch.map(str::to_owned),
-                department.map(str::to_owned),
+                cfg.company,
+                cfg.assignment,
+                cfg.revision,
+                cfg.version,
+                cfg.branch.map(str::to_owned),
+                cfg.department.map(str::to_owned),
             )
             .unwrap()
-            .with_module(module)
-            .with_destination(destination);
-            match proof {
+            .with_module(cfg.module)
+            .with_destination(cfg.destination);
+            match cfg.proof {
                 Some(proof) => context.with_proof(proof),
                 None => context,
             }
         }
-        let same = make(
-            "co-acme",
-            "as-7",
-            42,
-            3,
-            Some("bangkok"),
-            Some("payroll"),
-            "pos",
-            "pos",
-            Some("proof-1"),
-        );
+        let same = make(Cfg::default());
         assert_eq!(base, ContextIdentity::of(&same));
         assert!(base.matches(&same));
         let variants = [
-            make("co-other", "as-7", 42, 3, Some("bangkok"), Some("payroll"), "pos", "pos", Some("proof-1")),
-            make("co-acme", "as-8", 42, 3, Some("bangkok"), Some("payroll"), "pos", "pos", Some("proof-1")),
-            make("co-acme", "as-7", 43, 3, Some("bangkok"), Some("payroll"), "pos", "pos", Some("proof-1")),
-            make("co-acme", "as-7", 42, 4, Some("bangkok"), Some("payroll"), "pos", "pos", Some("proof-1")),
-            make("co-acme", "as-7", 42, 3, Some("sin"), Some("payroll"), "pos", "pos", Some("proof-1")),
-            make("co-acme", "as-7", 42, 3, None, Some("payroll"), "pos", "pos", Some("proof-1")),
-            make("co-acme", "as-7", 42, 3, Some("bangkok"), Some("ops"), "pos", "pos", Some("proof-1")),
-            make("co-acme", "as-7", 42, 3, Some("bangkok"), None, "pos", "pos", Some("proof-1")),
-            make("co-acme", "as-7", 42, 3, Some("bangkok"), Some("payroll"), "crm", "pos", Some("proof-1")),
-            make("co-acme", "as-7", 42, 3, Some("bangkok"), Some("payroll"), "pos", "crm", Some("proof-1")),
-            make("co-acme", "as-7", 42, 3, Some("bangkok"), Some("payroll"), "pos", "pos", None),
+            make(Cfg {
+                company: "co-other",
+                ..Cfg::default()
+            }),
+            make(Cfg {
+                assignment: "as-8",
+                ..Cfg::default()
+            }),
+            make(Cfg {
+                revision: 43,
+                ..Cfg::default()
+            }),
+            make(Cfg {
+                version: 4,
+                ..Cfg::default()
+            }),
+            make(Cfg {
+                branch: Some("sin"),
+                ..Cfg::default()
+            }),
+            make(Cfg {
+                branch: None,
+                ..Cfg::default()
+            }),
+            make(Cfg {
+                department: Some("ops"),
+                ..Cfg::default()
+            }),
+            make(Cfg {
+                department: None,
+                ..Cfg::default()
+            }),
+            make(Cfg {
+                module: "crm",
+                ..Cfg::default()
+            }),
+            make(Cfg {
+                destination: "crm",
+                ..Cfg::default()
+            }),
+            make(Cfg {
+                proof: None,
+                ..Cfg::default()
+            }),
         ];
         for variant in &variants {
             assert_ne!(base, ContextIdentity::of(variant));
@@ -2666,7 +2705,7 @@ mod tests {
                 .iter()
                 .any(|name| name.eq_ignore_ascii_case(REQUESTED_COMPANY_HEADER))
         );
-        let inherited = vec![
+        let inherited = [
             ("x-erpx-receipt-version".to_owned(), "1".to_owned()),
             ("X-ERPX-RECEIPT-VERSION".to_owned(), "2".to_owned()),
             ("x-erpx-context-user".to_owned(), "editor-1".to_owned()),
