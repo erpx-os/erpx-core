@@ -12,6 +12,9 @@ use erpx_workflow_server::public::graph::GraphDocument;
 use erpx_workflow_server::public::graph_revision::{
     GraphActivePointer, GraphRevision, GraphRevisionInsert, PgGraphRevisionStore,
 };
+use erpx_workflow_server::public::graph_run::{
+    CheckpointStatus, GraphRunScope, GraphRunStart, PgGraphRunStore,
+};
 use sqlx::{Connection, PgConnection};
 use std::future::Future;
 use std::path::Path;
@@ -1027,6 +1030,1918 @@ async fn graph_revision_store_round_trip() {
             Some((1, 3, 100, 300))
         );
         assert_eq!(graph_active_row(&pool, "company-2", "finance", "approve").await, None);
+    })
+    .await;
+}
+
+type GraphRunRow = (
+    i64,
+    String,
+    Option<String>,
+    i64,
+    String,
+    Option<String>,
+    i64,
+    Option<i64>,
+    i64,
+    i64,
+);
+
+type GraphRunStepRow = (i64, String, String, String, String, i64, i64);
+
+async fn insert_graph_run(
+    pool: &DatabasePool,
+    company_id: &str,
+    product: &str,
+    workflow: &str,
+    run_key: &str,
+    version: i64,
+    status: &str,
+    cursor_node: Option<&str>,
+    cursor_seq: i64,
+    output: &str,
+    lease_token: Option<&str>,
+    lease_fence: i64,
+    lease_until: Option<i64>,
+    created_at: i64,
+    updated_at: i64,
+) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO workflow_graph_runs(company_id,product,workflow,run_key,version,status,cursor_node,cursor_seq,output,lease_token,lease_fence,lease_until,created_at,updated_at) \
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14)",
+    )
+    .bind(company_id)
+    .bind(product)
+    .bind(workflow)
+    .bind(run_key)
+    .bind(version)
+    .bind(status)
+    .bind(cursor_node)
+    .bind(cursor_seq)
+    .bind(output)
+    .bind(lease_token)
+    .bind(lease_fence)
+    .bind(lease_until)
+    .bind(created_at)
+    .bind(updated_at)
+    .execute(pool.raw())
+    .await
+}
+
+async fn insert_pending_run(
+    pool: &DatabasePool,
+    company_id: &str,
+    product: &str,
+    workflow: &str,
+    run_key: &str,
+    version: i64,
+) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO workflow_graph_runs(company_id,product,workflow,run_key,version,lease_fence,created_at,updated_at) \
+         VALUES($1,$2,$3,$4,$5,1,100,100)",
+    )
+    .bind(company_id)
+    .bind(product)
+    .bind(workflow)
+    .bind(run_key)
+    .bind(version)
+    .execute(pool.raw())
+    .await
+}
+
+async fn insert_graph_run_step(
+    pool: &DatabasePool,
+    company_id: &str,
+    product: &str,
+    workflow: &str,
+    run_key: &str,
+    seq: i64,
+    step_key: &str,
+    node_id: &str,
+    status: &str,
+    output: &str,
+    lease_fence: i64,
+    created_at: i64,
+) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO workflow_graph_run_steps(company_id,product,workflow,run_key,seq,step_key,node_id,status,output,lease_fence,created_at) \
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11)",
+    )
+    .bind(company_id)
+    .bind(product)
+    .bind(workflow)
+    .bind(run_key)
+    .bind(seq)
+    .bind(step_key)
+    .bind(node_id)
+    .bind(status)
+    .bind(output)
+    .bind(lease_fence)
+    .bind(created_at)
+    .execute(pool.raw())
+    .await
+}
+
+async fn graph_run_row(
+    pool: &DatabasePool,
+    company_id: &str,
+    product: &str,
+    workflow: &str,
+    run_key: &str,
+) -> Option<GraphRunRow> {
+    sqlx::query_as(
+        "SELECT version,status,cursor_node,cursor_seq,output::text,lease_token,lease_fence,lease_until,created_at,updated_at \
+         FROM workflow_graph_runs \
+         WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4",
+    )
+    .bind(company_id)
+    .bind(product)
+    .bind(workflow)
+    .bind(run_key)
+    .fetch_optional(pool.raw())
+    .await
+    .unwrap()
+}
+
+async fn graph_run_step_row(
+    pool: &DatabasePool,
+    company_id: &str,
+    product: &str,
+    workflow: &str,
+    run_key: &str,
+    seq: i64,
+) -> Option<GraphRunStepRow> {
+    sqlx::query_as(
+        "SELECT seq,step_key,node_id,status,output::text,lease_fence,created_at \
+         FROM workflow_graph_run_steps \
+         WHERE company_id=$1 AND product=$2 AND workflow=$3 AND run_key=$4 AND seq=$5",
+    )
+    .bind(company_id)
+    .bind(product)
+    .bind(workflow)
+    .bind(run_key)
+    .bind(seq)
+    .fetch_optional(pool.raw())
+    .await
+    .unwrap()
+}
+
+async fn graph_run_count(pool: &DatabasePool, company_id: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM workflow_graph_runs WHERE company_id=$1")
+        .bind(company_id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+}
+
+async fn db_now(pool: &DatabasePool) -> i64 {
+    sqlx::query_scalar("SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint")
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+}
+
+async fn graph_run_step_count(pool: &DatabasePool, company_id: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM workflow_graph_run_steps WHERE company_id=$1")
+        .bind(company_id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn graph_run_pinned_revision_fk_rejects_wrong_scope() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        let claim_index: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_indexes WHERE indexname='workflow_graph_runs_claim'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(claim_index, 1);
+        insert_valid_graph_revision(&pool, "company-1", "finance", "approve", 1)
+            .await
+            .unwrap();
+        insert_valid_graph_revision(&pool, "company-1", "finance", "approve", 2)
+            .await
+            .unwrap();
+        insert_pending_run(&pool, "company-1", "finance", "approve", "run-1", 1)
+            .await
+            .unwrap();
+        insert_pending_run(&pool, "company-1", "finance", "approve", "run-2", 2)
+            .await
+            .unwrap();
+        assert_eq!(
+            graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await,
+            Some((
+                1,
+                "pending".to_owned(),
+                None,
+                0,
+                "{}".to_owned(),
+                None,
+                1,
+                None,
+                100,
+                100
+            ))
+        );
+        for (company_id, product, workflow, run_key, version) in [
+            ("company-2", "finance", "approve", "run-1", 1),
+            ("company-1", "hr", "approve", "run-1", 1),
+            ("company-1", "finance", "payroll", "run-1", 1),
+            ("company-1", "finance", "approve", "run-ghost", 99),
+            ("company-2", "finance", "approve", "run-2", 2),
+        ] {
+            let error =
+                insert_pending_run(&pool, company_id, product, workflow, run_key, version)
+                    .await
+                    .unwrap_err();
+            assert_graph_error(&error, "23503", "foreign key");
+            assert_eq!(
+                graph_run_row(&pool, company_id, product, workflow, run_key).await,
+                None
+            );
+        }
+        insert_valid_graph_revision(&pool, "company-2", "finance", "approve", 1)
+            .await
+            .unwrap();
+        insert_pending_run(&pool, "company-2", "finance", "approve", "run-1", 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            graph_run_row(&pool, "company-2", "finance", "approve", "run-1").await,
+            Some((
+                1,
+                "pending".to_owned(),
+                None,
+                0,
+                "{}".to_owned(),
+                None,
+                1,
+                None,
+                100,
+                100
+            ))
+        );
+        assert_eq!(graph_run_count(&pool, "company-1").await, 2);
+        assert_eq!(graph_run_count(&pool, "company-2").await, 1);
+        assert_eq!(graph_revision_count(&pool, "company-1").await, 2);
+        assert_eq!(graph_revision_count(&pool, "company-2").await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn graph_run_insert_checks_denied_without_writing() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        insert_valid_graph_revision(&pool, "company-1", "finance", "approve", 1)
+            .await
+            .unwrap();
+        let cases: [(&str, Option<&str>, i64, Option<&str>, Option<i64>, i64, i64); 5] = [
+            ("bogus", None, 0, None, None, 100, 100),
+            ("pending", Some("start"), 0, None, None, 100, 100),
+            ("pending", None, 0, Some("tok"), None, 100, 100),
+            ("pending", None, 0, None, Some(500), 100, 100),
+            ("pending", None, 0, None, None, 100, 99),
+        ];
+        for (status, cursor_node, cursor_seq, lease_token, lease_until, created, updated) in
+            cases
+        {
+            let error = insert_graph_run(
+                &pool,
+                "company-1",
+                "finance",
+                "approve",
+                "run-1",
+                1,
+                status,
+                cursor_node,
+                cursor_seq,
+                "{}",
+                lease_token,
+                0,
+                lease_until,
+                created,
+                updated,
+            )
+            .await
+            .unwrap_err();
+            assert_graph_error(&error, "23514", "violates check constraint");
+            assert_eq!(graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await, None);
+            assert_eq!(graph_run_count(&pool, "company-1").await, 0);
+        }
+        let empty_key =
+            insert_pending_run(&pool, "company-1", "finance", "approve", "", 1)
+                .await
+                .unwrap_err();
+        assert_graph_error(&empty_key, "23514", "violates check constraint");
+        assert_eq!(graph_run_count(&pool, "company-1").await, 0);
+        insert_pending_run(&pool, "company-1", "finance", "approve", "run-1", 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await,
+            Some((
+                1,
+                "pending".to_owned(),
+                None,
+                0,
+                "{}".to_owned(),
+                None,
+                1,
+                None,
+                100,
+                100
+            ))
+        );
+        assert_eq!(graph_run_count(&pool, "company-1").await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn graph_run_monotonic_fencing_guard() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        insert_valid_graph_revision(&pool, "company-1", "finance", "approve", 1)
+            .await
+            .unwrap();
+        insert_valid_graph_revision(&pool, "company-1", "finance", "approve", 2)
+            .await
+            .unwrap();
+        insert_pending_run(&pool, "company-1", "finance", "approve", "run-1", 2)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE workflow_graph_runs SET status='running',cursor_node='start',cursor_seq=1,lease_token='tok-1',lease_fence=1,lease_until=500,updated_at=200 \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await,
+            Some((
+                2,
+                "running".to_owned(),
+                Some("start".to_owned()),
+                1,
+                "{}".to_owned(),
+                Some("tok-1".to_owned()),
+                1,
+                Some(500),
+                100,
+                200
+            ))
+        );
+        sqlx::query(
+            "UPDATE workflow_graph_runs SET cursor_node='task',cursor_seq=2,lease_token='tok-2',lease_fence=2,lease_until=900,updated_at=300 \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE workflow_graph_runs SET updated_at=301 \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let current = graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await;
+        assert_eq!(
+            current,
+            Some((
+                2,
+                "running".to_owned(),
+                Some("task".to_owned()),
+                2,
+                "{}".to_owned(),
+                Some("tok-2".to_owned()),
+                2,
+                Some(900),
+                100,
+                301
+            ))
+        );
+        for cas_sql in [
+            "UPDATE workflow_graph_runs SET lease_fence=1,updated_at=400 WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1'",
+            "UPDATE workflow_graph_runs SET cursor_seq=1,cursor_node='start',updated_at=400 WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1'",
+            "UPDATE workflow_graph_runs SET cursor_node='other',updated_at=400 WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1'",
+            "UPDATE workflow_graph_runs SET updated_at=300 WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1'",
+        ] {
+            let error = sqlx::query(cas_sql).execute(pool.raw()).await.unwrap_err();
+            assert_graph_error(&error, "23514", "WORKFLOW_GRAPH_RUN_CAS_INVALID");
+            assert_eq!(
+                graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await,
+                current
+            );
+        }
+        for immutable_sql in [
+            "UPDATE workflow_graph_runs SET version=1,updated_at=400 WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1'",
+            "UPDATE workflow_graph_runs SET created_at=99,updated_at=400 WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1'",
+            "UPDATE workflow_graph_runs SET run_key='run-2',updated_at=400 WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1'",
+            "UPDATE workflow_graph_runs SET company_id='company-2',updated_at=400 WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1'",
+            "UPDATE workflow_graph_runs SET product='hr',updated_at=400 WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1'",
+            "UPDATE workflow_graph_runs SET workflow='payroll',updated_at=400 WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1'",
+        ] {
+            let error = sqlx::query(immutable_sql)
+                .execute(pool.raw())
+                .await
+                .unwrap_err();
+            assert_graph_error(&error, "23514", "WORKFLOW_GRAPH_RUN_IMMUTABLE");
+            assert_eq!(
+                graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await,
+                current
+            );
+        }
+        let delete = sqlx::query(
+            "DELETE FROM workflow_graph_runs WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap_err();
+        assert_graph_error(&delete, "23514", "WORKFLOW_GRAPH_RUN_DELETE_FORBIDDEN");
+        assert_eq!(
+            graph_run_row(&pool, "company-1", "finance", "approve", "run-1").await,
+            current
+        );
+        assert_eq!(graph_run_count(&pool, "company-1").await, 1);
+        assert_eq!(graph_revision_count(&pool, "company-1").await, 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn graph_run_step_stale_fence_duplicate_and_immutability() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        insert_valid_graph_revision(&pool, "company-1", "finance", "approve", 1)
+            .await
+            .unwrap();
+        insert_pending_run(&pool, "company-1", "finance", "approve", "run-1", 1)
+            .await
+            .unwrap();
+        insert_graph_run_step(
+            &pool, "company-1", "finance", "approve", "run-1", 1, "s1", "start", "completed",
+            "{}", 1, 100,
+        )
+        .await
+        .unwrap();
+        insert_graph_run_step(
+            &pool, "company-1", "finance", "approve", "run-1", 2, "s2", "task", "completed",
+            "{}", 1, 101,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            graph_run_step_row(&pool, "company-1", "finance", "approve", "run-1", 1).await,
+            Some((
+                1,
+                "s1".to_owned(),
+                "start".to_owned(),
+                "completed".to_owned(),
+                "{}".to_owned(),
+                1,
+                100
+            ))
+        );
+        assert_eq!(graph_run_step_count(&pool, "company-1").await, 2);
+        sqlx::query(
+            "UPDATE workflow_graph_runs SET lease_token='tok-1',lease_fence=1,lease_until=500,updated_at=200 \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let stale = insert_graph_run_step(
+            &pool, "company-1", "finance", "approve", "run-1", 3, "s3", "task", "completed",
+            "{}", 2, 200,
+        )
+        .await
+        .unwrap_err();
+        assert_graph_error(&stale, "23514", "WORKFLOW_GRAPH_RUN_STEP_STALE_FENCE");
+        assert_eq!(
+            graph_run_step_row(&pool, "company-1", "finance", "approve", "run-1", 3).await,
+            None
+        );
+        assert_eq!(graph_run_step_count(&pool, "company-1").await, 2);
+        insert_graph_run_step(
+            &pool, "company-1", "finance", "approve", "run-1", 3, "s3", "finish", "completed",
+            "{}", 1, 201,
+        )
+        .await
+        .unwrap();
+        assert_eq!(graph_run_step_count(&pool, "company-1").await, 3);
+        for (seq, step_key) in [(1, "s9"), (9, "s1")] {
+            let duplicate = insert_graph_run_step(
+                &pool, "company-1", "finance", "approve", "run-1", seq, step_key, "task",
+                "completed", "{}", 1, 202,
+            )
+            .await
+            .unwrap_err();
+            assert_graph_error(&duplicate, "23505", "duplicate key");
+            assert_eq!(graph_run_step_count(&pool, "company-1").await, 3);
+        }
+        assert_eq!(
+            graph_run_step_row(&pool, "company-1", "finance", "approve", "run-1", 9).await,
+            None
+        );
+        for (company_id, product, workflow, run_key) in [
+            ("company-2", "finance", "approve", "run-1"),
+            ("company-1", "hr", "approve", "run-1"),
+            ("company-1", "finance", "payroll", "run-1"),
+            ("company-1", "finance", "approve", "run-ghost"),
+        ] {
+            let error = insert_graph_run_step(
+                &pool, company_id, product, workflow, run_key, 7, "s7", "task", "completed",
+                "{}", 1, 203,
+            )
+            .await
+            .unwrap_err();
+            assert_graph_error(&error, "23503", "foreign key");
+            assert_eq!(
+                graph_run_step_row(&pool, company_id, product, workflow, run_key, 7).await,
+                None
+            );
+        }
+        assert_eq!(graph_run_step_count(&pool, "company-1").await, 3);
+        assert_eq!(graph_run_step_count(&pool, "company-2").await, 0);
+        let first = graph_run_step_row(&pool, "company-1", "finance", "approve", "run-1", 1).await;
+        let update_step = sqlx::query(
+            "UPDATE workflow_graph_run_steps SET output='{\"x\":1}'::jsonb \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1' AND seq=1",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap_err();
+        assert_graph_error(&update_step, "23514", "WORKFLOW_GRAPH_RUN_STEP_IMMUTABLE");
+        let delete_step = sqlx::query(
+            "DELETE FROM workflow_graph_run_steps \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1' AND seq=1",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap_err();
+        assert_graph_error(&delete_step, "23514", "WORKFLOW_GRAPH_RUN_STEP_IMMUTABLE");
+        assert_eq!(
+            graph_run_step_row(&pool, "company-1", "finance", "approve", "run-1", 1).await,
+            first
+        );
+        assert_eq!(graph_run_step_count(&pool, "company-1").await, 3);
+        assert_eq!(graph_run_count(&pool, "company-1").await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn graph_run_rollback_and_restart_visibility() {
+    fixture::with_database(3, |pool| async move {
+        migrate(&pool).await;
+        insert_valid_graph_revision(&pool, "company-1", "finance", "approve", 1)
+            .await
+            .unwrap();
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            sqlx::query(
+                "INSERT INTO workflow_graph_runs(company_id,product,workflow,run_key,version,lease_fence,created_at,updated_at) \
+                 VALUES('company-1','finance','approve','run-tx',1,1,100,100)",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO workflow_graph_run_steps(company_id,product,workflow,run_key,seq,step_key,node_id,status,output,lease_fence,created_at) \
+                 VALUES('company-1','finance','approve','run-tx',1,'s1','start','completed','{}'::jsonb,1,100)",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            assert_eq!(
+                graph_run_row(&pool, "company-1", "finance", "approve", "run-tx").await,
+                None
+            );
+            assert_eq!(graph_run_step_count(&pool, "company-1").await, 0);
+            tx.rollback().await.unwrap();
+        }
+        assert_eq!(
+            graph_run_row(&pool, "company-1", "finance", "approve", "run-tx").await,
+            None
+        );
+        assert_eq!(graph_run_count(&pool, "company-1").await, 0);
+        assert_eq!(graph_run_step_count(&pool, "company-1").await, 0);
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            sqlx::query(
+                "INSERT INTO workflow_graph_runs(company_id,product,workflow,run_key,version,lease_fence,created_at,updated_at) \
+                 VALUES('company-1','finance','approve','run-live',1,1,100,100)",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO workflow_graph_run_steps(company_id,product,workflow,run_key,seq,step_key,node_id,status,output,lease_fence,created_at) \
+                 VALUES('company-1','finance','approve','run-live',1,'s1','start','completed','{}'::jsonb,1,100)",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            assert_eq!(
+                graph_run_row(&pool, "company-1", "finance", "approve", "run-live").await,
+                None
+            );
+            tx.commit().await.unwrap();
+        }
+        let committed = graph_run_row(&pool, "company-1", "finance", "approve", "run-live").await;
+        assert_eq!(
+            committed,
+            Some((
+                1,
+                "pending".to_owned(),
+                None,
+                0,
+                "{}".to_owned(),
+                None,
+                1,
+                None,
+                100,
+                100
+            ))
+        );
+        assert_eq!(graph_run_step_count(&pool, "company-1").await, 1);
+        {
+            let mut fresh = pool.raw().acquire().await.unwrap();
+            let fence: i64 = sqlx::query_scalar(
+                "SELECT lease_fence FROM workflow_graph_runs \
+                 WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-live'",
+            )
+            .fetch_one(&mut *fresh)
+            .await
+            .unwrap();
+            assert_eq!(fence, 1);
+        }
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            sqlx::query(
+                "UPDATE workflow_graph_runs SET lease_token='tok-x',lease_fence=7,lease_until=900,updated_at=700 \
+                 WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-live'",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            tx.rollback().await.unwrap();
+        }
+        assert_eq!(
+            graph_run_row(&pool, "company-1", "finance", "approve", "run-live").await,
+            committed
+        );
+        sqlx::query(
+            "UPDATE workflow_graph_runs SET lease_token='tok-1',lease_fence=1,lease_until=500,updated_at=200 \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-live'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        {
+            let mut fresh = pool.raw().acquire().await.unwrap();
+            let fence: i64 = sqlx::query_scalar(
+                "SELECT lease_fence FROM workflow_graph_runs \
+                 WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-live'",
+            )
+            .fetch_one(&mut *fresh)
+            .await
+            .unwrap();
+            assert_eq!(fence, 1);
+        }
+        assert_eq!(
+            graph_run_row(&pool, "company-1", "finance", "approve", "run-live").await,
+            Some((
+                1,
+                "pending".to_owned(),
+                None,
+                0,
+                "{}".to_owned(),
+                Some("tok-1".to_owned()),
+                1,
+                Some(500),
+                100,
+                200
+            ))
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn graph_run_pg_store() {
+    fixture::with_database(3, |pool| async move {
+        migrate(&pool).await;
+        let base = db_now(&pool).await;
+        const DOC: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"t\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"t\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"t\",\"to\":\"e\",\"kind\":\"next\"}]}";
+        let scope = GraphRunScope {
+            company: company(),
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+            run_key: "run-1".to_owned(),
+        };
+        let revision = GraphRevision {
+            company: company(),
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+            version: 1,
+            document: GraphDocument::parse(DOC).unwrap(),
+            created_by: UserId::new("user-1").unwrap(),
+            created_at: 100,
+        };
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let revisions = PgGraphRevisionStore::new();
+            assert_eq!(
+                revisions.insert_revision(&mut *tx, &revision).await.unwrap(),
+                GraphRevisionInsert::Inserted
+            );
+            let pointer = revisions
+                .activate(&mut *tx, &company(), "finance", "approve", 1, 0, 100)
+                .await
+                .unwrap();
+            assert_eq!(pointer.version, 1);
+            assert_eq!(pointer.pointer_version, 1);
+            assert_eq!(pointer.created_at, 100);
+            assert_eq!(pointer.updated_at, 100);
+            tx.commit().await.unwrap();
+        }
+        let (started, start) = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let result = store.start(&mut *tx, &scope, "s", base + 1_000).await.unwrap();
+            tx.commit().await.unwrap();
+            result
+        };
+        assert_eq!(start, GraphRunStart::Started);
+        assert_eq!(started.company, company());
+        assert_eq!(started.product, "finance");
+        assert_eq!(started.workflow, "approve");
+        assert_eq!(started.run_key, "run-1");
+        assert_eq!(started.version, 1);
+        assert_eq!(started.status, "pending");
+        assert_eq!(started.cursor_node, None);
+        assert_eq!(started.cursor_seq, 0);
+        assert_eq!(started.lease_token, None);
+        assert_eq!(started.lease_fence, 0);
+        assert_eq!(started.lease_until, None);
+        assert_eq!(started.created_at, base + 1_000);
+        assert_eq!(started.updated_at, base + 1_000);
+        assert_eq!(started.checkpoint.status(), CheckpointStatus::Waiting);
+        assert_eq!(started.checkpoint.revision(), 0);
+        assert_eq!(started.checkpoint.lease_generation(), 0);
+        assert_eq!(started.checkpoint.current_node(), Some("s"));
+        assert_eq!(started.checkpoint.pin().graph_id(), "approve");
+        assert_eq!(started.checkpoint.pin().graph_revision(), 1);
+        assert!(started.checkpoint.steps().is_empty());
+        assert_eq!(graph_run_count(&pool, "company-1").await, 1);
+        let (replayed_start, start) = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let result = store.start(&mut *tx, &scope, "s", base + 2_000).await.unwrap();
+            tx.commit().await.unwrap();
+            result
+        };
+        assert_eq!(start, GraphRunStart::Replayed);
+        assert_eq!(replayed_start, started);
+        assert_eq!(graph_run_count(&pool, "company-1").await, 1);
+        let claimed = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let run = store
+                .acquire_lease(&mut *tx, &scope, "owner-1-token-0001", base + 3_000, base + 603_000)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            run
+        };
+        assert_eq!(claimed.status, "running");
+        assert_eq!(claimed.cursor_node.as_deref(), Some("s"));
+        assert_eq!(claimed.cursor_seq, 1);
+        assert_eq!(claimed.lease_token.as_deref(), Some("owner-1-token-0001"));
+        assert_eq!(claimed.lease_fence, 1);
+        assert_eq!(claimed.lease_until, Some(base + 603_000));
+        assert_eq!(claimed.created_at, base + 1_000);
+        assert_eq!(claimed.updated_at, base + 3_000);
+        assert_eq!(claimed.checkpoint.status(), CheckpointStatus::Running);
+        assert_eq!(claimed.checkpoint.revision(), 1);
+        assert_eq!(claimed.checkpoint.lease_generation(), 1);
+        assert_eq!(claimed.checkpoint.current_node(), Some("s"));
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let error = business(
+                store
+                    .acquire_lease(&mut *tx, &scope, "owner-2-token-0002", base + 4_000, base + 604_000)
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_RUN_LEASE_HELD");
+            assert_eq!(error.kind, FailureKind::Conflict);
+            tx.rollback().await.unwrap();
+        }
+        let row = graph_run_row(&pool, "company-1", "finance", "approve", "run-1")
+            .await
+            .unwrap();
+        assert_eq!(row.0, 1);
+        assert_eq!(row.1, "running");
+        assert_eq!(row.2.as_deref(), Some("s"));
+        assert_eq!(row.3, 1);
+        assert!(row.5.as_deref().is_some_and(|token| token.len() == 64 && token != "owner-1-token-0001"));
+        assert_eq!(row.6, 1);
+        assert_eq!(row.7, Some(base + 603_000));
+        assert_eq!(row.9, base + 3_000);
+        let stepped = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let run = store
+                .complete_step(
+                    &mut *tx,
+                    &scope,
+                    "owner-1-token-0001",
+                    claimed.checkpoint.revision(),
+                    "s",
+                    "step-1",
+                    "done-s",
+                    Some("t"),
+                    base + 5_000,
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            run
+        };
+        assert_eq!(stepped.status, "running");
+        assert_eq!(stepped.cursor_node.as_deref(), Some("t"));
+        assert_eq!(stepped.cursor_seq, 3);
+        assert_eq!(stepped.lease_token.as_deref(), Some("owner-1-token-0001"));
+        assert_eq!(stepped.lease_fence, 2);
+        assert_eq!(stepped.lease_until, Some(base + 603_000));
+        assert_eq!(stepped.created_at, base + 1_000);
+        assert_eq!(stepped.updated_at, base + 5_000);
+        assert_eq!(stepped.checkpoint.revision(), 3);
+        assert_eq!(stepped.checkpoint.lease_generation(), 2);
+        assert_eq!(stepped.checkpoint.current_node(), Some("t"));
+        assert_eq!(stepped.checkpoint.steps().len(), 1);
+        assert_eq!(stepped.checkpoint.steps()[0].node_id(), "s");
+        assert_eq!(stepped.checkpoint.steps()[0].key(), "step-1");
+        assert_eq!(stepped.checkpoint.steps()[0].output(), "done-s");
+        assert_eq!(
+            graph_run_step_row(&pool, "company-1", "finance", "approve", "run-1", 1).await,
+            Some((
+                1,
+                "step-1".to_owned(),
+                "s".to_owned(),
+                "completed".to_owned(),
+                "\"done-s\"".to_owned(),
+                2,
+                base + 5_000
+            ))
+        );
+        assert_eq!(graph_run_count(&pool, "company-1").await, 1);
+        assert_eq!(graph_run_step_count(&pool, "company-1").await, 1);
+        let loaded = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let run = store.load(&mut *tx, &scope).await.unwrap().unwrap();
+            let other = GraphRunScope {
+                company: CompanyId::new("company-2").unwrap(),
+                ..scope.clone()
+            };
+            assert_eq!(store.load(&mut *tx, &other).await.unwrap(), None);
+            tx.rollback().await.unwrap();
+            run
+        };
+        assert_eq!(loaded.status, "running");
+        assert_eq!(loaded.cursor_node.as_deref(), Some("t"));
+        assert_eq!(loaded.cursor_seq, 3);
+        assert_eq!(loaded.lease_token, None);
+        assert_eq!(loaded.lease_fence, 2);
+        assert_eq!(loaded.lease_until, Some(base + 603_000));
+        assert_eq!(loaded.created_at, base + 1_000);
+        assert_eq!(loaded.updated_at, base + 5_000);
+        assert_eq!(loaded.checkpoint.status(), CheckpointStatus::Waiting);
+        assert_eq!(loaded.checkpoint.revision(), 3);
+        assert_eq!(loaded.checkpoint.lease_generation(), 2);
+        assert_eq!(loaded.checkpoint.current_node(), Some("t"));
+        assert_eq!(loaded.checkpoint.steps().len(), 1);
+        assert_eq!(loaded.checkpoint.steps()[0].node_id(), "s");
+        assert_eq!(loaded.checkpoint.steps()[0].key(), "step-1");
+        assert_eq!(loaded.checkpoint.steps()[0].output(), "done-s");
+        let replayed_step = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let run = store
+                .complete_step(
+                    &mut *tx,
+                    &scope,
+                    "owner-1-token-0001",
+                    loaded.checkpoint.revision(),
+                    "s",
+                    "step-1",
+                    "done-s",
+                    Some("t"),
+                    base + 6_000,
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            run
+        };
+        assert_eq!(replayed_step, loaded);
+        assert_eq!(graph_run_step_count(&pool, "company-1").await, 1);
+        let row = graph_run_row(&pool, "company-1", "finance", "approve", "run-1")
+            .await
+            .unwrap();
+        assert_eq!(row.3, 3);
+        assert_eq!(row.6, 2);
+        assert_eq!(row.9, base + 5_000);
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let error = business(
+                store
+                    .complete_step(
+                        &mut *tx,
+                        &scope,
+                        "owner-2-token-0002",
+                        loaded.checkpoint.revision(),
+                        "t",
+                        "step-2",
+                        "done-t",
+                        Some("e"),
+                        base + 7_000,
+                    )
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_RUN_LEASE_STALE");
+            assert_eq!(error.kind, FailureKind::Conflict);
+            tx.rollback().await.unwrap();
+        }
+        sqlx::query(
+            "UPDATE workflow_graph_runs SET lease_until=$1,updated_at=$2 \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-1'",
+        )
+        .bind(base - 60_000)
+        .bind(base + 8_000)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        for attempt_now in [base + 9_000, base - 61_000] {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let error = business(
+                store
+                    .complete_step(
+                        &mut *tx,
+                        &scope,
+                        "owner-1-token-0001",
+                        loaded.checkpoint.revision(),
+                        "t",
+                        "step-2",
+                        "done-t",
+                        Some("e"),
+                        attempt_now,
+                    )
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_RUN_LEASE_STALE", "{attempt_now}");
+            assert_eq!(error.kind, FailureKind::Conflict);
+            tx.rollback().await.unwrap();
+        }
+        assert_eq!(graph_run_step_count(&pool, "company-1").await, 1);
+        let row = graph_run_row(&pool, "company-1", "finance", "approve", "run-1")
+            .await
+            .unwrap();
+        assert_eq!(row.3, 3);
+        assert!(row.5.as_deref().is_some_and(|token| token.len() == 64 && token != "owner-1-token-0001"));
+        assert_eq!(row.6, 2);
+        assert_eq!(row.7, Some(base - 60_000));
+        assert_eq!(row.9, base + 8_000);
+        let reclaimed = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let run = store
+                .acquire_lease(&mut *tx, &scope, "owner-2-token-0002", base + 10_000, base + 610_000)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            run
+        };
+        assert_eq!(reclaimed.status, "running");
+        assert_eq!(reclaimed.cursor_node.as_deref(), Some("t"));
+        assert_eq!(reclaimed.cursor_seq, 4);
+        assert_eq!(reclaimed.lease_token.as_deref(), Some("owner-2-token-0002"));
+        assert_eq!(reclaimed.lease_fence, 3);
+        assert_eq!(reclaimed.lease_until, Some(base + 610_000));
+        assert_eq!(reclaimed.created_at, base + 1_000);
+        assert_eq!(reclaimed.updated_at, base + 10_000);
+        assert_eq!(reclaimed.checkpoint.status(), CheckpointStatus::Running);
+        assert_eq!(reclaimed.checkpoint.revision(), 4);
+        assert_eq!(reclaimed.checkpoint.lease_generation(), 3);
+        assert_eq!(reclaimed.checkpoint.current_node(), Some("t"));
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let error = business(
+                store
+                    .complete_step(
+                        &mut *tx,
+                        &scope,
+                        "owner-1-token-0001",
+                        reclaimed.checkpoint.revision(),
+                        "t",
+                        "step-2",
+                        "done-t",
+                        Some("e"),
+                        base + 11_000,
+                    )
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_RUN_LEASE_STALE");
+            assert_eq!(error.kind, FailureKind::Conflict);
+            tx.rollback().await.unwrap();
+        }
+        assert_eq!(graph_run_step_count(&pool, "company-1").await, 1);
+        let row = graph_run_row(&pool, "company-1", "finance", "approve", "run-1")
+            .await
+            .unwrap();
+        assert_eq!(row.3, 4);
+        assert!(row.5.as_deref().is_some_and(|token| token.len() == 64 && token != "owner-2-token-0002"));
+        assert_eq!(row.6, 3);
+        assert_eq!(row.7, Some(base + 610_000));
+        assert_eq!(row.9, base + 10_000);
+        let stepped = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let run = store
+                .complete_step(
+                    &mut *tx,
+                    &scope,
+                    "owner-2-token-0002",
+                    reclaimed.checkpoint.revision(),
+                    "t",
+                    "step-2",
+                    "done-t",
+                    Some("e"),
+                    base + 12_000,
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            run
+        };
+        assert_eq!(stepped.status, "running");
+        assert_eq!(stepped.cursor_node.as_deref(), Some("e"));
+        assert_eq!(stepped.cursor_seq, 6);
+        assert_eq!(stepped.lease_token.as_deref(), Some("owner-2-token-0002"));
+        assert_eq!(stepped.lease_fence, 4);
+        assert_eq!(stepped.lease_until, Some(base + 610_000));
+        assert_eq!(stepped.created_at, base + 1_000);
+        assert_eq!(stepped.updated_at, base + 12_000);
+        assert_eq!(stepped.checkpoint.revision(), 6);
+        assert_eq!(stepped.checkpoint.lease_generation(), 4);
+        assert_eq!(stepped.checkpoint.current_node(), Some("e"));
+        assert_eq!(stepped.checkpoint.steps().len(), 2);
+        assert_eq!(stepped.checkpoint.steps()[0].node_id(), "s");
+        assert_eq!(stepped.checkpoint.steps()[0].key(), "step-1");
+        assert_eq!(stepped.checkpoint.steps()[0].output(), "done-s");
+        assert_eq!(stepped.checkpoint.steps()[1].node_id(), "t");
+        assert_eq!(stepped.checkpoint.steps()[1].key(), "step-2");
+        assert_eq!(stepped.checkpoint.steps()[1].output(), "done-t");
+        assert_eq!(
+            graph_run_step_row(&pool, "company-1", "finance", "approve", "run-1", 2).await,
+            Some((
+                2,
+                "step-2".to_owned(),
+                "t".to_owned(),
+                "completed".to_owned(),
+                "\"done-t\"".to_owned(),
+                4,
+                base + 12_000
+            ))
+        );
+        let loaded = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let run = store.load(&mut *tx, &scope).await.unwrap().unwrap();
+            tx.rollback().await.unwrap();
+            run
+        };
+        assert_eq!(loaded.status, "running");
+        assert_eq!(loaded.cursor_node.as_deref(), Some("e"));
+        assert_eq!(loaded.cursor_seq, 6);
+        assert_eq!(loaded.lease_token, None);
+        assert_eq!(loaded.lease_fence, 4);
+        assert_eq!(loaded.lease_until, Some(base + 610_000));
+        assert_eq!(loaded.created_at, base + 1_000);
+        assert_eq!(loaded.updated_at, base + 12_000);
+        assert_eq!(loaded.checkpoint.status(), CheckpointStatus::Waiting);
+        assert_eq!(loaded.checkpoint.revision(), 6);
+        assert_eq!(loaded.checkpoint.lease_generation(), 4);
+        assert_eq!(loaded.checkpoint.current_node(), Some("e"));
+        assert_eq!(loaded.checkpoint.steps().len(), 2);
+        assert_eq!(loaded.checkpoint.steps()[0].output(), "done-s");
+        assert_eq!(loaded.checkpoint.steps()[1].output(), "done-t");
+        assert_eq!(graph_revision_count(&pool, "company-1").await, 1);
+        assert_eq!(graph_run_count(&pool, "company-1").await, 1);
+        assert_eq!(graph_run_step_count(&pool, "company-1").await, 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn graph_run_nonalphabetical_replay_and_membership_guards() {
+    fixture::with_database(3, |pool| async move {
+        migrate(&pool).await;
+        let base = db_now(&pool).await;
+        const DOC: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"u\",\"kind\":\"task\"},{\"id\":\"t\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"u\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"u\",\"to\":\"t\",\"kind\":\"next\"},{\"id\":\"e3\",\"from\":\"t\",\"to\":\"e\",\"kind\":\"next\"}]}";
+        const OWNER: &str = "owner-1-token-0001";
+        const OTHER: &str = "owner-2-token-0002";
+        let scope = GraphRunScope {
+            company: company(),
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+            run_key: "run-nonalpha".to_owned(),
+        };
+        let revision = GraphRevision {
+            company: company(),
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+            version: 1,
+            document: GraphDocument::parse(DOC).unwrap(),
+            created_by: UserId::new("user-1").unwrap(),
+            created_at: 100,
+        };
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let revisions = PgGraphRevisionStore::new();
+            assert_eq!(
+                revisions.insert_revision(&mut *tx, &revision).await.unwrap(),
+                GraphRevisionInsert::Inserted
+            );
+            revisions
+                .activate(&mut *tx, &company(), "finance", "approve", 1, 0, 100)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let (run, start) = store.start(&mut *tx, &scope, "s", base + 1_000).await.unwrap();
+            tx.commit().await.unwrap();
+            assert_eq!(start, GraphRunStart::Started);
+            assert_eq!(run.start_node, "s");
+        }
+        for (token, until) in [
+            ("short", base + 602_000),
+            (OWNER, base + 2_000 + 3_600_001),
+        ] {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let error = business(
+                store
+                    .acquire_lease(&mut *tx, &scope, token, base + 2_000, until)
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_RUN_INVALID");
+            tx.rollback().await.unwrap();
+        }
+        let claimed = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let run = store
+                .acquire_lease(&mut *tx, &scope, OWNER, base + 2_000, base + 602_000)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            run
+        };
+        for (node, next) in [("u", Some("t")), ("s", Some("ghost"))] {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let error = business(
+                store
+                    .complete_step(
+                        &mut *tx,
+                        &scope,
+                        OWNER,
+                        claimed.checkpoint.revision(),
+                        node,
+                        "ghost-key",
+                        "out",
+                        next,
+                        base + 3_000,
+                    )
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_RUN_INVALID", "{node} -> {next:?}");
+            tx.rollback().await.unwrap();
+        }
+        let stepped_s = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let run = store
+                .complete_step(
+                    &mut *tx,
+                    &scope,
+                    OWNER,
+                    claimed.checkpoint.revision(),
+                    "s",
+                    "k-s",
+                    "out-s",
+                    Some("u"),
+                    base + 3_000,
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            run
+        };
+        assert_eq!(stepped_s.checkpoint.current_node(), Some("u"));
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let error = business(store.start(&mut *tx, &scope, "u", base + 4_000).await.unwrap_err());
+            assert_eq!(error.code, "GRAPH_RUN_START_CONFLICT");
+            tx.rollback().await.unwrap();
+        }
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let (run, start) = store.start(&mut *tx, &scope, "s", base + 4_000).await.unwrap();
+            tx.commit().await.unwrap();
+            assert_eq!(start, GraphRunStart::Replayed);
+            assert_eq!(run.start_node, "s");
+        }
+        let stepped_u = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let run = store
+                .complete_step(
+                    &mut *tx,
+                    &scope,
+                    OWNER,
+                    stepped_s.checkpoint.revision(),
+                    "u",
+                    "k-u",
+                    "out-u",
+                    Some("t"),
+                    base + 5_000,
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            run
+        };
+        assert_eq!(stepped_u.checkpoint.current_node(), Some("t"));
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let run = store
+                .complete_step(
+                    &mut *tx,
+                    &scope,
+                    OWNER,
+                    claimed.checkpoint.revision(),
+                    "s",
+                    "k-s",
+                    "out-s",
+                    Some("u"),
+                    base + 6_000,
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            assert_eq!(run.checkpoint.revision(), stepped_u.checkpoint.revision());
+            assert_eq!(run.checkpoint.steps().len(), 2);
+            assert_eq!(run.lease_token, None);
+        }
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let error = business(
+                store
+                    .complete_step(
+                        &mut *tx,
+                        &scope,
+                        OWNER,
+                        stepped_u.checkpoint.revision(),
+                        "s",
+                        "k-s",
+                        "out-s",
+                        Some("t"),
+                        base + 7_000,
+                    )
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_RUN_STEP_CONFLICT");
+            tx.rollback().await.unwrap();
+        }
+        let stepped_t = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let run = store
+                .complete_step(
+                    &mut *tx,
+                    &scope,
+                    OWNER,
+                    stepped_u.checkpoint.revision(),
+                    "t",
+                    "k-t",
+                    "out-t",
+                    Some("e"),
+                    base + 8_000,
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            run
+        };
+        assert_eq!(stepped_t.checkpoint.current_node(), Some("e"));
+        assert_eq!(stepped_t.checkpoint.steps()[0].node_id(), "s");
+        assert_eq!(stepped_t.checkpoint.steps()[1].node_id(), "t");
+        assert_eq!(stepped_t.checkpoint.steps()[2].node_id(), "u");
+        let loaded = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let run = store.load(&mut *tx, &scope).await.unwrap().unwrap();
+            tx.rollback().await.unwrap();
+            run
+        };
+        assert_eq!(loaded.start_node, "s");
+        assert_eq!(loaded.lease_token, None);
+        assert_eq!(loaded.checkpoint.step_output("s"), Some("out-s"));
+        assert_eq!(loaded.checkpoint.step_output("u"), Some("out-u"));
+        assert_eq!(loaded.checkpoint.step_output("t"), Some("out-t"));
+        let row = graph_run_row(&pool, "company-1", "finance", "approve", "run-nonalpha")
+            .await
+            .unwrap();
+        assert!(row.5.as_deref().is_some_and(|token| token.len() == 64 && token != OWNER));
+        let finished = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let run = store
+                .finish(
+                    &mut *tx,
+                    &scope,
+                    OWNER,
+                    loaded.checkpoint.revision(),
+                    "fin-1",
+                    base + 9_000,
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            run
+        };
+        assert!(finished.checkpoint.is_finished());
+        assert_eq!(finished.status, "completed");
+        let fin_loaded = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let run = store.load(&mut *tx, &scope).await.unwrap().unwrap();
+            tx.rollback().await.unwrap();
+            run
+        };
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let run = store
+                .finish(
+                    &mut *tx,
+                    &scope,
+                    OWNER,
+                    fin_loaded.checkpoint.revision(),
+                    "fin-1",
+                    base + 10_000,
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            assert!(run.checkpoint.is_finished());
+        }
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let error = business(
+                store
+                    .finish(
+                        &mut *tx,
+                        &scope,
+                        OWNER,
+                        fin_loaded.checkpoint.revision() - 1,
+                        "fin-1",
+                        base + 11_000,
+                    )
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_RUN_REVISION_CONFLICT");
+            tx.rollback().await.unwrap();
+        }
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let run = store
+                .complete_step(
+                    &mut *tx,
+                    &scope,
+                    OWNER,
+                    fin_loaded.checkpoint.revision(),
+                    "t",
+                    "k-t",
+                    "out-t",
+                    Some("e"),
+                    base + 12_000,
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            assert!(run.checkpoint.is_finished());
+        }
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let error = business(
+                store
+                    .complete_step(
+                        &mut *tx,
+                        &scope,
+                        OWNER,
+                        fin_loaded.checkpoint.revision() - 1,
+                        "t",
+                        "k-t",
+                        "out-t",
+                        Some("e"),
+                        base + 13_000,
+                    )
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_RUN_REVISION_CONFLICT");
+            tx.rollback().await.unwrap();
+        }
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let error = business(
+                store
+                    .acquire_lease(&mut *tx, &scope, OTHER, base + 14_000, base + 614_000)
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_RUN_TERMINATED");
+            tx.rollback().await.unwrap();
+        }
+        assert_eq!(graph_run_step_count(&pool, "company-1").await, 3);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn graph_run_terminal_status_and_db_guards() {
+    fixture::with_database(3, |pool| async move {
+        migrate(&pool).await;
+        let base = db_now(&pool).await;
+        const DOC: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"t\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"t\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"t\",\"to\":\"e\",\"kind\":\"next\"}]}";
+        const OWNER: &str = "owner-1-token-0001";
+        let scope = GraphRunScope {
+            company: company(),
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+            run_key: "run-term".to_owned(),
+        };
+        let revision = GraphRevision {
+            company: company(),
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+            version: 1,
+            document: GraphDocument::parse(DOC).unwrap(),
+            created_by: UserId::new("user-1").unwrap(),
+            created_at: 100,
+        };
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let revisions = PgGraphRevisionStore::new();
+            assert_eq!(
+                revisions.insert_revision(&mut *tx, &revision).await.unwrap(),
+                GraphRevisionInsert::Inserted
+            );
+            revisions
+                .activate(&mut *tx, &company(), "finance", "approve", 1, 0, 100)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            store.start(&mut *tx, &scope, "s", base + 1_000).await.unwrap();
+            let claimed = store
+                .acquire_lease(&mut *tx, &scope, OWNER, base + 2_000, base + 602_000)
+                .await
+                .unwrap();
+            store
+                .complete_step(
+                    &mut *tx,
+                    &scope,
+                    OWNER,
+                    claimed.checkpoint.revision(),
+                    "s",
+                    "k-s",
+                    "out-s",
+                    Some("t"),
+                    base + 3_000,
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let row = graph_run_row(&pool, "company-1", "finance", "approve", "run-term")
+            .await
+            .unwrap();
+        let duplicate_node = insert_graph_run_step(
+            &pool, "company-1", "finance", "approve", "run-term", 99, "dup-node", "s",
+            "completed", "{}", row.6, base + 4_000,
+        )
+        .await
+        .unwrap_err();
+        assert_graph_error(&duplicate_node, "23505", "duplicate key");
+        insert_graph_run(
+            &pool, "company-1", "finance", "approve", "run-zero", 1, "pending", None, 0, "{}",
+            None, 0, None, 100, 100,
+        )
+        .await
+        .unwrap();
+        let zero_fence = insert_graph_run_step(
+            &pool, "company-1", "finance", "approve", "run-zero", 1, "z1", "s", "completed",
+            "{}", 0, 100,
+        )
+        .await
+        .unwrap_err();
+        assert_graph_error(&zero_fence, "23514", "violates check constraint");
+        let output_rewrite = sqlx::query(
+            "UPDATE workflow_graph_runs SET output='{\"x\":1}'::jsonb,updated_at=$1 \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-term'",
+        )
+        .bind(row.9 + 4_000)
+        .execute(pool.raw())
+        .await
+        .unwrap_err();
+        assert_graph_error(&output_rewrite, "23514", "WORKFLOW_GRAPH_RUN_CAS_INVALID");
+        let start_rewrite = sqlx::query(
+            "UPDATE workflow_graph_runs SET start_node='t',updated_at=$1 \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-term'",
+        )
+        .bind(row.9 + 5_000)
+        .execute(pool.raw())
+        .await
+        .unwrap_err();
+        assert_graph_error(&start_rewrite, "23514", "WORKFLOW_GRAPH_RUN_IMMUTABLE");
+        sqlx::query(
+            "UPDATE workflow_graph_runs SET status='failed',updated_at=$1 \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-term'",
+        )
+        .bind(row.9 + 6_000)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let loaded = store.load(&mut *tx, &scope).await.unwrap().unwrap();
+            assert_eq!(loaded.status, "failed");
+            assert_eq!(loaded.lease_token, None);
+            let error = business(
+                store
+                    .acquire_lease(&mut *tx, &scope, OWNER, base + 700_000, base + 1_300_000)
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_RUN_TERMINATED");
+            let error = business(
+                store
+                    .complete_step(
+                        &mut *tx,
+                        &scope,
+                        OWNER,
+                        loaded.checkpoint.revision(),
+                        "t",
+                        "k-t",
+                        "out-t",
+                        Some("e"),
+                        base + 701_000,
+                    )
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_RUN_TERMINATED");
+            tx.rollback().await.unwrap();
+        }
+        let revival = sqlx::query(
+            "UPDATE workflow_graph_runs SET status='running',updated_at=$1 \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-term'",
+        )
+        .bind(row.9 + 7_000)
+        .execute(pool.raw())
+        .await
+        .unwrap_err();
+        assert_graph_error(&revival, "23514", "WORKFLOW_GRAPH_RUN_TERMINAL");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn graph_run_db_clock_rejects_backdated_lease_revival() {
+    fixture::with_database(3, |pool| async move {
+        migrate(&pool).await;
+        let base = db_now(&pool).await;
+        const DOC: &str = "{\"schemaVersion\":1,\"nodes\":[{\"id\":\"s\",\"kind\":\"start\"},{\"id\":\"t\",\"kind\":\"task\"},{\"id\":\"e\",\"kind\":\"end\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"s\",\"to\":\"t\",\"kind\":\"next\"},{\"id\":\"e2\",\"from\":\"t\",\"to\":\"e\",\"kind\":\"next\"}]}";
+        const OWNER: &str = "owner-1-token-0001";
+        const OTHER: &str = "owner-2-token-0002";
+        let scope = GraphRunScope {
+            company: company(),
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+            run_key: "run-db-clock".to_owned(),
+        };
+        let revision = GraphRevision {
+            company: company(),
+            product: "finance".to_owned(),
+            workflow: "approve".to_owned(),
+            version: 1,
+            document: GraphDocument::parse(DOC).unwrap(),
+            created_by: UserId::new("user-1").unwrap(),
+            created_at: 100,
+        };
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let revisions = PgGraphRevisionStore::new();
+            assert_eq!(
+                revisions.insert_revision(&mut *tx, &revision).await.unwrap(),
+                GraphRevisionInsert::Inserted
+            );
+            revisions
+                .activate(&mut *tx, &company(), "finance", "approve", 1, 0, 100)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            store.start(&mut *tx, &scope, "s", base + 1_000).await.unwrap();
+            tx.commit().await.unwrap();
+        }
+        let claimed = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let run = store
+                .acquire_lease(&mut *tx, &scope, OWNER, base + 2_000, base + 602_000)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            run
+        };
+        assert_eq!(claimed.lease_fence, 1);
+        assert_eq!(claimed.lease_until, Some(base + 602_000));
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let error = business(
+                store
+                    .acquire_lease(&mut *tx, &scope, OTHER, base - 3_600_000, base)
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_RUN_INVALID");
+            assert_eq!(error.kind, FailureKind::InvalidInput);
+            tx.rollback().await.unwrap();
+        }
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let error = business(
+                store
+                    .acquire_lease(&mut *tx, &scope, OTHER, base + 603_000, base + 1_203_000)
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_RUN_LEASE_HELD");
+            assert_eq!(error.kind, FailureKind::Conflict);
+            tx.rollback().await.unwrap();
+        }
+        let row = graph_run_row(&pool, "company-1", "finance", "approve", "run-db-clock")
+            .await
+            .unwrap();
+        assert_eq!(row.6, 1);
+        assert_eq!(row.7, Some(base + 602_000));
+        assert_eq!(row.9, base + 2_000);
+        sqlx::query(
+            "UPDATE workflow_graph_runs SET lease_until=$1,updated_at=$2 \
+             WHERE company_id='company-1' AND product='finance' AND workflow='approve' AND run_key='run-db-clock'",
+        )
+        .bind(base - 60_000)
+        .bind(base + 3_000)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let error = business(
+                store
+                    .complete_step(
+                        &mut *tx,
+                        &scope,
+                        OWNER,
+                        claimed.checkpoint.revision(),
+                        "s",
+                        "k-s",
+                        "out-s",
+                        Some("t"),
+                        base - 61_000,
+                    )
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_RUN_LEASE_STALE");
+            assert_eq!(error.kind, FailureKind::Conflict);
+            tx.rollback().await.unwrap();
+        }
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let error = business(
+                store
+                    .finish(
+                        &mut *tx,
+                        &scope,
+                        OWNER,
+                        claimed.checkpoint.revision(),
+                        "fin-1",
+                        base - 61_000,
+                    )
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_RUN_LEASE_STALE");
+            assert_eq!(error.kind, FailureKind::Conflict);
+            tx.rollback().await.unwrap();
+        }
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let error = business(
+                store
+                    .release_lease(&mut *tx, &scope, OWNER, base - 61_000)
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_RUN_LEASE_STALE");
+            assert_eq!(error.kind, FailureKind::Conflict);
+            tx.rollback().await.unwrap();
+        }
+        assert_eq!(graph_run_step_count(&pool, "company-1").await, 0);
+        let reclaimed = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let run = store
+                .acquire_lease(&mut *tx, &scope, OTHER, base + 4_000, base + 604_000)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            run
+        };
+        assert_eq!(reclaimed.lease_token.as_deref(), Some(OTHER));
+        assert_eq!(reclaimed.lease_fence, 2);
+        assert_eq!(reclaimed.lease_until, Some(base + 604_000));
+        assert_eq!(reclaimed.updated_at, base + 4_000);
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let error = business(
+                store
+                    .complete_step(
+                        &mut *tx,
+                        &scope,
+                        OWNER,
+                        reclaimed.checkpoint.revision(),
+                        "s",
+                        "k-s",
+                        "out-s",
+                        Some("t"),
+                        base + 5_000,
+                    )
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "GRAPH_RUN_LEASE_STALE");
+            assert_eq!(error.kind, FailureKind::Conflict);
+            tx.rollback().await.unwrap();
+        }
+        let stepped = {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let store = PgGraphRunStore::new();
+            let run = store
+                .complete_step(
+                    &mut *tx,
+                    &scope,
+                    OTHER,
+                    reclaimed.checkpoint.revision(),
+                    "s",
+                    "k-s",
+                    "out-s",
+                    Some("t"),
+                    base + 6_000,
+                )
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            run
+        };
+        assert_eq!(stepped.lease_fence, 3);
+        assert_eq!(stepped.lease_until, Some(base + 604_000));
+        assert_eq!(stepped.updated_at, base + 6_000);
+        assert_eq!(stepped.checkpoint.current_node(), Some("t"));
+        assert_eq!(
+            graph_run_step_row(&pool, "company-1", "finance", "approve", "run-db-clock", 1).await,
+            Some((
+                1,
+                "k-s".to_owned(),
+                "s".to_owned(),
+                "completed".to_owned(),
+                "\"out-s\"".to_owned(),
+                3,
+                base + 6_000
+            ))
+        );
     })
     .await;
 }
