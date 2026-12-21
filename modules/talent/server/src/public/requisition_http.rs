@@ -1,6 +1,7 @@
 //! Owner-local Talent requisition HTTP router.
 pub use crate::adapters::requisition_http::{
     PgTalentPlanBackend, TalentPlanExecuteFuture, TalentPlanExecutePort, TalentPlanExecuteRequest,
+    TalentPlanOnlyBackend,
     TalentRequisitionHttpBackend, TalentRequisitionHttpCommand, TalentRequisitionHttpFuture,
     TalentRequisitionHttpRequest, TalentRequisitionHttpResponse, TalentRequisitionHttpTarget,
     TalentRequisitionPlanRequest, talent_requisition_http_router,

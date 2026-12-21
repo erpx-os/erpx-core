@@ -161,6 +161,43 @@ impl<B: TalentRequisitionHttpBackend> TalentRequisitionHttpBackend for PgTalentP
     }
 }
 
+pub struct TalentPlanOnlyBackend {
+    inner: Arc<dyn TalentRequisitionHttpBackend>,
+}
+
+impl TalentPlanOnlyBackend {
+    pub fn new(inner: Arc<dyn TalentRequisitionHttpBackend>) -> Self {
+        Self { inner }
+    }
+}
+
+impl TalentRequisitionHttpBackend for TalentPlanOnlyBackend {
+    fn execute<'a>(
+        &'a self,
+        request: TalentRequisitionHttpRequest<'a>,
+    ) -> TalentRequisitionHttpFuture<'a, TalentRequisitionHttpResponse> {
+        self.inner.execute(request)
+    }
+
+    fn plan_execute<'a>(
+        &'a self,
+        request: TalentRequisitionPlanRequest<'a>,
+    ) -> TalentRequisitionHttpFuture<'a, TalentRequisitionHttpResponse> {
+        Box::pin(async move {
+            let resolved = crate::adapters::plan_execute::resolve_plan(
+                &request.kind,
+                &request.values,
+                request.guard,
+                request.write,
+            )?;
+            Ok(TalentRequisitionHttpResponse {
+                data: serde_json::json!({"statements": [{"sql": resolved.sql, "values": resolved.binds}]}),
+                context: serde_json::json!({}),
+            })
+        })
+    }
+}
+
 pub struct TalentRequisitionHttpTarget {
     pub host: String,
     pub holding_slug: String,
@@ -1288,5 +1325,111 @@ mod tests {
             registered.1["error"]["code"],
             "TALENT_COMMAND_PLAN_UNAVAILABLE"
         );
+    }
+
+    #[tokio::test]
+    async fn plan_only_backend_forwards_execute_and_plans_without_headers() {
+        struct Echo;
+        impl TalentRequisitionHttpBackend for Echo {
+            fn execute<'a>(
+                &'a self,
+                _request: TalentRequisitionHttpRequest<'a>,
+            ) -> TalentRequisitionHttpFuture<'a, TalentRequisitionHttpResponse> {
+                Box::pin(async move {
+                    Ok(TalentRequisitionHttpResponse {
+                        data: json!({"requisitions": []}),
+                        context: json!({"holding": "acme"}),
+                    })
+                })
+            }
+        }
+        let backend = TalentPlanOnlyBackend::new(Arc::new(Echo));
+        let headers = HeaderMap::new();
+        let reply = backend
+            .execute(TalentRequisitionHttpRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                command: TalentRequisitionHttpCommand::Workspace,
+            })
+            .await
+            .unwrap();
+        assert_eq!(reply.data, json!({"requisitions": []}));
+        let planned = backend
+            .plan_execute(TalentRequisitionPlanRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                kind: "talent_write_attachment_version_candidate".to_owned(),
+                values: vec![json!(1), json!("cand-1"), json!(1)],
+                sql: "SELECT forged".to_owned(),
+                guard: false,
+                write: true,
+            })
+            .await
+            .unwrap();
+        let statement = &planned.value()["data"]["statements"][0];
+        assert!(statement["sql"].as_str().unwrap().starts_with("UPDATE talent_candidates"));
+        assert_eq!(statement["values"], json!([1, "cand-1", 1]));
+        for (kind, values, guard, write) in [
+            ("SELECT * FROM talent_offers", vec![json!("app-1")], false, false),
+            ("talent_rd_offers_missing", vec![json!("app-1")], false, false),
+            ("talent_rd_offers", vec![], false, false),
+            ("talent_gd_hire_source", vec![json!("handoff-1")], true, true),
+        ] {
+            let error = backend
+                .plan_execute(plan_request(kind, values, guard, write))
+                .await
+                .expect_err("forged plan must fail closed before planning");
+            assert_eq!(error.code, "TALENT_REQUISITION_INVALID", "{kind}");
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_only_backend_serves_command_plan_through_the_plain_router() {
+        let backend: Arc<dyn TalentRequisitionHttpBackend> =
+            Arc::new(TalentPlanOnlyBackend::new(Arc::new(Noop)));
+        let router = talent_requisition_http_router(vec![target(backend)]).unwrap();
+        let (port, server) = serve_router(router).await;
+        for (body, sql_prefix) in [
+            (
+                r#"{"kind":"talent_rd_offers","values":["app-1"]}"#,
+                "SELECT * FROM talent_offers WHERE application_id=?",
+            ),
+            (
+                r#"{"kind":"talent_gd_hire_not_consumed","values":["handoff-1"],"guard":true}"#,
+                "NOT EXISTS",
+            ),
+            (
+                r#"{"kind":"talent_gd_candidate_source_image","values":["cand-1","company-1","witness"],"guard":true}"#,
+                "(SELECT ",
+            ),
+            (
+                r#"{"kind":"talent_write_attachment_version_candidate","values":[1,"cand-1",1],"write":true}"#,
+                "UPDATE talent_candidates",
+            ),
+        ] {
+            let (status, reply) = http(port, post(body, "acme.example.test")).await;
+            assert_eq!(status, 200, "{body}: {reply}");
+            let statement = &reply["data"]["statements"][0];
+            assert!(statement["sql"].as_str().unwrap().starts_with(sql_prefix), "{body}: {statement}");
+            assert!(reply["data"].get("rows").is_none(), "{body}");
+            assert!(reply["data"].get("affected").is_none(), "{body}");
+            assert!(reply["context"].as_object().is_some_and(|c| c.is_empty()), "{body}");
+        }
+        let (status, reply) = http(
+            port,
+            post(r#"{"kind":"bogus-kind-596","values":[]}"#, "acme.example.test"),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(reply["error"]["code"], "TALENT_REQUISITION_INVALID");
+        let (status, _) = http(
+            port,
+            post(r#"{"kind":"talent_rd_offers","values":["app-1"]}"#, "other.example.test"),
+        )
+        .await;
+        server.abort();
+        assert_eq!(status, 404);
     }
 }
