@@ -16,11 +16,13 @@ use erpx_support_product_ui::port::{
 };
 use erpx_support_product_ui::screens::{
     build_bind_evidence, build_portal_decision, build_portal_prepare, build_portal_respond,
-    build_revoke_evidence, build_service_team_input, case_tickets, desk_tickets, error_line,
+    build_create_general, build_revoke_evidence, build_service_team_input, case_tickets,
+    desk_tickets, error_line,
     evidence_ready, incident_actions, incident_event_row, incident_rows, is_case_ticket,
     is_desk_ticket, portal_actions, portal_ready, portal_row, retryable, same_portal_decision,
     same_portal_prepare, same_portal_respond, same_service_team_input, service_team_ready,
-    service_team_row, ticket_actions, ticket_event_row, ticket_rows,
+    service_team_row, ticket_actions, ticket_event_row, ticket_key_plan, TicketKeyPlan,
+    ticket_rows,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -4196,4 +4198,41 @@ fn http_service_team_write_forbidden_and_unknown() {
         SupportError::Unavailable("connection refused".to_owned())
     );
     assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn ticket_resubmit_after_reload_reuses_kept_key_for_identical_intent() {
+    let kept =
+        build_create_general("Printer down", "Branch printer is down").expect("kept intent builds");
+    let identical = build_create_general("  Printer down ", " Branch printer is down")
+        .expect("identical intent builds");
+    let plan = ticket_key_plan(
+        false,
+        "",
+        None,
+        "support-ticket-kept-1",
+        Some(&kept),
+        &identical,
+    );
+    assert_eq!(plan, TicketKeyPlan::ReuseKept);
+    let changed =
+        build_create_general("Printer down again", "Branch printer is down").expect("changed intent builds");
+    let plan = ticket_key_plan(
+        false,
+        "",
+        None,
+        "support-ticket-kept-1",
+        Some(&kept),
+        &changed,
+    );
+    assert_eq!(plan, TicketKeyPlan::Mint);
+    let plan = ticket_key_plan(
+        true,
+        "support-ticket-live-1",
+        Some(&kept),
+        "support-ticket-live-1",
+        Some(&kept),
+        &changed,
+    );
+    assert_eq!(plan, TicketKeyPlan::BlockEdit);
 }

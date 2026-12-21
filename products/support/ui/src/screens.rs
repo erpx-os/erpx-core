@@ -114,6 +114,34 @@ pub fn same_order_ticket(a: &CreateTicket, b: &CreateTicket) -> bool {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TicketKeyPlan {
+    BlockEdit,
+    ReuseLive,
+    ReuseKept,
+    Mint,
+}
+
+pub fn ticket_key_plan(
+    held_uncertain: bool,
+    live_key: &str,
+    live_intent: Option<&CreateTicket>,
+    kept_key: &str,
+    kept_intent: Option<&CreateTicket>,
+    input: &CreateTicket,
+) -> TicketKeyPlan {
+    if held_uncertain && !live_key.is_empty() && live_intent.is_some_and(|prev| prev != input) {
+        return TicketKeyPlan::BlockEdit;
+    }
+    if !live_key.is_empty() && live_intent == Some(input) {
+        return TicketKeyPlan::ReuseLive;
+    }
+    if !kept_key.is_empty() && kept_intent == Some(input) {
+        return TicketKeyPlan::ReuseKept;
+    }
+    TicketKeyPlan::Mint
+}
+
 pub fn same_incident_create(a: &CreateIncident, b: &CreateIncident) -> bool {
     a.ticket_id == b.ticket_id
         && a.ticket_version == b.ticket_version
@@ -7843,6 +7871,8 @@ fn ticket_create_panel(
     let mut g_intent = use_signal(|| None::<CreateTicket>);
     let mut g_validation = use_signal(|| None::<String>);
     let mut g_key = use_signal(String::new);
+    let mut g_kept_key = use_signal(String::new);
+    let mut g_kept_intent = use_signal(|| None::<CreateTicket>);
     let mut g_seq = use_signal(|| 0u64);
     let mut o_source = use_signal(String::new);
     let mut o_owner = use_signal(String::new);
@@ -7852,6 +7882,8 @@ fn ticket_create_panel(
     let mut o_intent = use_signal(|| None::<CreateTicket>);
     let mut o_validation = use_signal(|| None::<String>);
     let mut o_key = use_signal(String::new);
+    let mut o_kept_key = use_signal(String::new);
+    let mut o_kept_intent = use_signal(|| None::<CreateTicket>);
     let mut o_seq = use_signal(|| 0u64);
     let mut s_kind = use_signal(String::new);
     let mut s_id = use_signal(String::new);
@@ -7861,6 +7893,8 @@ fn ticket_create_panel(
     let mut s_intent = use_signal(|| None::<CreateTicket>);
     let mut s_validation = use_signal(|| None::<String>);
     let mut s_key = use_signal(String::new);
+    let mut s_kept_key = use_signal(String::new);
+    let mut s_kept_intent = use_signal(|| None::<CreateTicket>);
     let mut s_seq = use_signal(|| 0u64);
     let first = port.clone();
     let g_submit = use_resource(move || {
@@ -8029,10 +8063,10 @@ fn ticket_create_panel(
                                 class: "sup-btn sup-btn-ghost",
                                 type: "button",
                                 onclick: move |_| {
+                                    g_kept_key.set(g_key.read().clone());
+                                    g_kept_intent.set(g_intent.read().clone());
                                     g_intent.set(None);
                                     g_key.set(String::new());
-                                    g_title.set(String::new());
-                                    g_issue.set(String::new());
                                     g_validation.set(None);
                                     let mut s = g_submit;
                                     s.restart();
@@ -8050,32 +8084,44 @@ fn ticket_create_panel(
                                 match build_create_general(&g_title.read(), &g_issue.read()) {
                                     Ok(input) => {
                                         g_validation.set(None);
-                                        if g_key.read().is_empty()
-                                            || g_intent.read().as_ref() != Some(&input)
-                                        {
-                                            if g_held_uncertain
-                                                && !g_key.read().is_empty()
-                                                && g_intent
-                                                    .read()
-                                                    .as_ref()
-                                                    .is_some_and(|prev| prev != &input)
-                                            {
+                                        let live_key = g_key.read().clone();
+                                        let live_intent = g_intent.read().clone();
+                                        let kept_key = g_kept_key.read().clone();
+                                        let kept_intent = g_kept_intent.read().clone();
+                                        match ticket_key_plan(
+                                            g_held_uncertain,
+                                            &live_key,
+                                            live_intent.as_ref(),
+                                            &kept_key,
+                                            kept_intent.as_ref(),
+                                            &input,
+                                        ) {
+                                            TicketKeyPlan::BlockEdit => {
                                                 g_validation.set(Some(
                                                     EDIT_AFTER_UNCERTAIN.to_owned(),
                                                 ));
                                                 return;
                                             }
-                                            let next = g_seq.read().saturating_add(1);
-                                            match mint("ticket", next) {
-                                                Some(fresh) => {
-                                                    g_seq.set(next);
-                                                    g_key.set(fresh);
-                                                }
-                                                None => {
-                                                    g_validation.set(Some(
-                                                        ENTROPY_ERROR.to_owned(),
-                                                    ));
-                                                    return;
+                                            TicketKeyPlan::ReuseLive => {}
+                                            TicketKeyPlan::ReuseKept => {
+                                                g_key.set(kept_key);
+                                            }
+                                            TicketKeyPlan::Mint => {
+                                                let next = g_seq.read().saturating_add(1);
+                                                match mint("ticket", next) {
+                                                    Some(fresh) => {
+                                                        g_seq.set(next);
+                                                        g_key.set(fresh.clone());
+                                                        g_kept_key.set(fresh);
+                                                        g_kept_intent
+                                                            .set(Some(input.clone()));
+                                                    }
+                                                    None => {
+                                                        g_validation.set(Some(
+                                                            ENTROPY_ERROR.to_owned(),
+                                                        ));
+                                                        return;
+                                                    }
                                                 }
                                             }
                                         }
@@ -8179,10 +8225,10 @@ fn ticket_create_panel(
                                 class: "sup-btn sup-btn-ghost",
                                 type: "button",
                                 onclick: move |_| {
+                                    o_kept_key.set(o_key.read().clone());
+                                    o_kept_intent.set(o_intent.read().clone());
                                     o_intent.set(None);
                                     o_key.set(String::new());
-                                    o_title.set(String::new());
-                                    o_issue.set(String::new());
                                     o_validation.set(None);
                                     let mut s = o_submit;
                                     s.restart();
@@ -8215,6 +8261,13 @@ fn ticket_create_panel(
                                         if o_key.read().is_empty()
                                             || held.as_ref() != Some(&input)
                                         {
+                                            if !o_held_uncertain
+                                                && !o_kept_key.read().is_empty()
+                                                && o_kept_intent.read().as_ref() == Some(&input)
+                                            {
+                                                o_key.set(o_kept_key.read().clone());
+                                                o_intent.set(Some(input));
+                                            } else {
                                             match held {
                                                 Some(prev)
                                                     if o_held_uncertain
@@ -8237,7 +8290,10 @@ fn ticket_create_panel(
                                                     match mint("order", next) {
                                                         Some(fresh) => {
                                                             o_seq.set(next);
-                                                            o_key.set(fresh);
+                                                            o_key.set(fresh.clone());
+                                                            o_kept_key.set(fresh);
+                                                            o_kept_intent
+                                                                .set(Some(input.clone()));
                                                         }
                                                         None => {
                                                             o_validation.set(Some(
@@ -8248,6 +8304,7 @@ fn ticket_create_panel(
                                                     }
                                                     o_intent.set(Some(input));
                                                 }
+                                            }
                                             }
                                         } else {
                                             o_intent.set(Some(input));
@@ -8335,13 +8392,10 @@ fn ticket_create_panel(
                                 class: "sup-btn sup-btn-ghost",
                                 type: "button",
                                 onclick: move |_| {
+                                    s_kept_key.set(s_key.read().clone());
+                                    s_kept_intent.set(s_intent.read().clone());
                                     s_intent.set(None);
                                     s_key.set(String::new());
-                                    s_kind.set(String::new());
-                                    s_id.set(String::new());
-                                    s_version.set(String::new());
-                                    s_title.set(String::new());
-                                    s_issue.set(String::new());
                                     s_validation.set(None);
                                     let mut s = s_submit;
                                     s.restart();
@@ -8365,32 +8419,44 @@ fn ticket_create_panel(
                                 ) {
                                     Ok(input) => {
                                         s_validation.set(None);
-                                        if s_key.read().is_empty()
-                                            || s_intent.read().as_ref() != Some(&input)
-                                        {
-                                            if s_held_uncertain
-                                                && !s_key.read().is_empty()
-                                                && s_intent
-                                                    .read()
-                                                    .as_ref()
-                                                    .is_some_and(|prev| prev != &input)
-                                            {
+                                        let live_key = s_key.read().clone();
+                                        let live_intent = s_intent.read().clone();
+                                        let kept_key = s_kept_key.read().clone();
+                                        let kept_intent = s_kept_intent.read().clone();
+                                        match ticket_key_plan(
+                                            s_held_uncertain,
+                                            &live_key,
+                                            live_intent.as_ref(),
+                                            &kept_key,
+                                            kept_intent.as_ref(),
+                                            &input,
+                                        ) {
+                                            TicketKeyPlan::BlockEdit => {
                                                 s_validation.set(Some(
                                                     EDIT_AFTER_UNCERTAIN.to_owned(),
                                                 ));
                                                 return;
                                             }
-                                            let next = s_seq.read().saturating_add(1);
-                                            match mint("source", next) {
-                                                Some(fresh) => {
-                                                    s_seq.set(next);
-                                                    s_key.set(fresh);
-                                                }
-                                                None => {
-                                                    s_validation.set(Some(
-                                                        ENTROPY_ERROR.to_owned(),
-                                                    ));
-                                                    return;
+                                            TicketKeyPlan::ReuseLive => {}
+                                            TicketKeyPlan::ReuseKept => {
+                                                s_key.set(kept_key);
+                                            }
+                                            TicketKeyPlan::Mint => {
+                                                let next = s_seq.read().saturating_add(1);
+                                                match mint("source", next) {
+                                                    Some(fresh) => {
+                                                        s_seq.set(next);
+                                                        s_key.set(fresh.clone());
+                                                        s_kept_key.set(fresh);
+                                                        s_kept_intent
+                                                            .set(Some(input.clone()));
+                                                    }
+                                                    None => {
+                                                        s_validation.set(Some(
+                                                            ENTROPY_ERROR.to_owned(),
+                                                        ));
+                                                        return;
+                                                    }
                                                 }
                                             }
                                         }
@@ -12438,6 +12504,80 @@ mod tests {
         assert_eq!(ids(filter_sessions(&items, "", "so-9")), vec!["s1", "s2", "s3"]);
         assert_eq!(ids(filter_sessions(&items, "", "fern")), vec!["s1", "s2", "s3"]);
         assert!(filter_sessions(&items, "expired", "").is_empty());
+    }
+
+    fn kept_general() -> CreateTicket {
+        CreateTicket::General {
+            title: "Printer down".to_owned(),
+            issue: "Branch printer is down".to_owned(),
+        }
+    }
+
+    #[test]
+    fn ticket_key_plan_reuses_kept_after_reload_for_identical_intent() {
+        let kept = kept_general();
+        let plan = ticket_key_plan(false, "", None, "support-ticket-kept-1", Some(&kept), &kept);
+        assert_eq!(plan, TicketKeyPlan::ReuseKept);
+        let trimmed = build_create_general("  Printer down  ", " Branch printer is down ")
+            .unwrap_or_else(|message| panic!("trimmed intent rejected: {message}"));
+        let plan = ticket_key_plan(
+            false,
+            "",
+            None,
+            "support-ticket-kept-1",
+            Some(&kept),
+            &trimmed,
+        );
+        assert_eq!(plan, TicketKeyPlan::ReuseKept);
+    }
+
+    #[test]
+    fn ticket_key_plan_mints_fresh_for_changed_intent_after_reload() {
+        let kept = kept_general();
+        let other = CreateTicket::General {
+            title: "Printer down again".to_owned(),
+            issue: "Branch printer is down".to_owned(),
+        };
+        let plan = ticket_key_plan(
+            false,
+            "",
+            None,
+            "support-ticket-kept-1",
+            Some(&kept),
+            &other,
+        );
+        assert_eq!(plan, TicketKeyPlan::Mint);
+        let plan = ticket_key_plan(false, "", None, "", Some(&kept), &kept);
+        assert_eq!(plan, TicketKeyPlan::Mint);
+        let plan = ticket_key_plan(false, "", None, "support-ticket-kept-1", None, &kept);
+        assert_eq!(plan, TicketKeyPlan::Mint);
+    }
+
+    #[test]
+    fn ticket_key_plan_preserves_try_again_semantics() {
+        let kept = kept_general();
+        let other = CreateTicket::General {
+            title: "Printer down again".to_owned(),
+            issue: "Branch printer is down".to_owned(),
+        };
+        let plan = ticket_key_plan(
+            true,
+            "support-ticket-live-1",
+            Some(&kept),
+            "support-ticket-live-1",
+            Some(&kept),
+            &other,
+        );
+        assert_eq!(plan, TicketKeyPlan::BlockEdit);
+        let plan = ticket_key_plan(
+            true,
+            "support-ticket-live-1",
+            Some(&kept),
+            "support-ticket-live-1",
+            Some(&kept),
+            &kept,
+        );
+        assert_eq!(plan, TicketKeyPlan::ReuseLive);
     }
 
     #[test]
