@@ -21,7 +21,8 @@ use erpx_manufacturing_product_ui::port::{
 use erpx_manufacturing_product_ui::screens::{
     Pick, POSTING_ROLES, PREP_CATEGORIES, PREP_CONTROLS, PrepDone, PrepIntent,
     active_resource_count, allowed_order_actions, approved_specs, calendar_expected, calendar_for,
-    calendar_receipt_ok, can_cancel, can_cancel_order, can_scrap_order, create_note, date_ok,
+    calendar_receipt_ok, can_cancel, can_cancel_order, can_discard, can_scrap_order, create_note,
+    date_ok,
     draft_calculate, draft_calendar, draft_complete, draft_decide, draft_existing_confirm,
     draft_flow_assign, draft_initial_allocations, draft_master_product, draft_master_warehouse,
     draft_material_allocations, draft_output_allocations, draft_posting, draft_prep_account,
@@ -36,7 +37,8 @@ use erpx_manufacturing_product_ui::screens::{
     posting_account_name, posting_config_value, posting_note, posting_options, posting_receipt_ok,
     prep_note, prep_receipt_ok, profile_decision_actions, profile_options, profiles_note,
     proposed_count, qty, qty_text_ok, reason_ok, rec_review_actions, rec_review_note,
-    reserve_expiry, resource_access_ok, resource_create_receipt_ok, resource_note, resource_rows,
+    HOLD_BLOCKED_TEXT, HoldDecision, ambiguous, hold_decision, reserve_expiry, resource_access_ok,
+    resource_create_receipt_ok, resource_note, resource_rows,
     resource_update_receipt_ok, retryable, review_access_ok, review_actions, scenario_cancel_note,
     scenario_rows, scenario_totals, selection_draft, spec_review_note, spec_rows,
 };
@@ -1223,6 +1225,80 @@ fn error_lines_and_retry_flags() {
     assert!(error_line(&ManufacturingError::Forbidden).contains("permission"));
     assert!(!error_line(&ManufacturingError::Forbidden).contains("Sign-in required"));
     assert!(retryable(&ManufacturingError::Forbidden));
+}
+
+#[test]
+fn ambiguous_errors_hold_the_submitted_change() {
+    assert!(ambiguous(&ManufacturingError::Unavailable("down".to_owned())));
+    assert!(!ambiguous(&ManufacturingError::Unauthorized));
+    assert!(!ambiguous(&ManufacturingError::Forbidden));
+    assert!(!ambiguous(&ManufacturingError::NotFound));
+    assert!(!ambiguous(&ManufacturingError::Invalid("bad".to_owned())));
+    assert!(!ambiguous(&ManufacturingError::Conflict("version".to_owned())));
+    assert!(!HOLD_BLOCKED_TEXT.contains("discard"));
+    assert!(HOLD_BLOCKED_TEXT.contains("definite"));
+}
+
+#[test]
+fn hold_decision_retry_holds_and_deterministic_errors_release() {
+    let prior = Some("draft-a".to_owned());
+    let lost = ManufacturingError::Unavailable("lost".to_owned());
+    assert_eq!(
+        hold_decision(&prior, &"draft-a".to_owned(), "key-1", ambiguous(&lost)),
+        HoldDecision::Reuse
+    );
+    assert_eq!(
+        hold_decision(&prior, &"draft-b".to_owned(), "key-1", ambiguous(&lost)),
+        HoldDecision::Blocked
+    );
+    assert_eq!(
+        hold_decision(&prior, &"draft-a".to_owned(), "", ambiguous(&lost)),
+        HoldDecision::Blocked
+    );
+    let refused = ManufacturingError::Forbidden;
+    assert_eq!(
+        hold_decision(&prior, &"draft-a".to_owned(), "key-1", ambiguous(&refused)),
+        HoldDecision::Fresh
+    );
+    assert_eq!(
+        hold_decision(&prior, &"draft-b".to_owned(), "key-1", ambiguous(&refused)),
+        HoldDecision::Fresh
+    );
+    assert_eq!(
+        hold_decision(&None::<String>, &"draft-a".to_owned(), "key-1", ambiguous(&lost)),
+        HoldDecision::Fresh
+    );
+}
+
+#[test]
+fn discard_waits_for_definite_answer_before_new_key() {
+    let prior = Some("draft-a".to_owned());
+    let lost = ManufacturingError::Unavailable("lost".to_owned());
+    assert!(!can_discard(Some(&lost), false));
+    assert!(!can_discard(Some(&lost), true));
+    assert!(!can_discard(None, false));
+    assert_eq!(
+        hold_decision(&prior, &"draft-a".to_owned(), "key-1", ambiguous(&lost)),
+        HoldDecision::Reuse
+    );
+    assert_eq!(
+        hold_decision(&prior, &"draft-b".to_owned(), "key-1", ambiguous(&lost)),
+        HoldDecision::Blocked
+    );
+    for refused in [
+        ManufacturingError::Unauthorized,
+        ManufacturingError::Forbidden,
+        ManufacturingError::NotFound,
+        ManufacturingError::Invalid("bad".to_owned()),
+        ManufacturingError::Conflict("version".to_owned()),
+    ] {
+        assert!(can_discard(Some(&refused), false));
+        assert!(!can_discard(Some(&refused), true));
+        assert_eq!(
+            hold_decision(&prior, &"draft-b".to_owned(), "key-1", ambiguous(&refused)),
+            HoldDecision::Fresh
+        );
+    }
 }
 
 #[test]

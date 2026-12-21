@@ -2186,6 +2186,52 @@ pub fn retryable(error: &ManufacturingError) -> bool {
     )
 }
 
+pub fn ambiguous(error: &ManufacturingError) -> bool {
+    matches!(error, ManufacturingError::Unavailable(_))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldDecision {
+    Reuse,
+    Fresh,
+    Blocked,
+}
+
+pub const HOLD_BLOCKED_TEXT: &str =
+    "Retry the submitted change first. A new key is issued only after the server gives a definite answer.";
+
+pub fn can_discard(error: Option<&ManufacturingError>, busy: bool) -> bool {
+    !busy && error.is_some_and(|error| !ambiguous(error))
+}
+
+fn clear_hold<T: 'static>(
+    mut intent: Signal<Option<T>>,
+    mut key: Signal<String>,
+    mut problem: Signal<Option<String>>,
+) {
+    intent.set(None);
+    key.set(String::new());
+    problem.set(None);
+}
+
+pub fn hold_decision<T: PartialEq>(
+    prior: &Option<T>,
+    wanted: &T,
+    key: &str,
+    uncertain: bool,
+) -> HoldDecision {
+    if !uncertain {
+        return HoldDecision::Fresh;
+    }
+    if prior.as_ref() == Some(wanted) && !key.is_empty() {
+        return HoldDecision::Reuse;
+    }
+    if prior.is_some() {
+        return HoldDecision::Blocked;
+    }
+    HoldDecision::Fresh
+}
+
 pub fn spec_row(spec: &Spec) -> Row {
     Row {
         id: spec.id.clone(),
@@ -2537,6 +2583,19 @@ fn head(title: &str, slug: &str) -> Element {
         div { class: "mfg-head",
             p { class: "mfg-eyebrow", "Manufacturing · {slug}" }
             h1 { class: "mfg-title", "{title}" }
+        }
+    }
+}
+
+fn discard_block(on_discard: Callback<()>) -> Element {
+    rsx! {
+        div { class: "mfg-actions",
+            button {
+                class: "mfg-btn mfg-btn-ghost",
+                type: "button",
+                onclick: move |_| on_discard.call(()),
+                "Discard submitted change and start again"
+            }
         }
     }
 }
@@ -2960,6 +3019,32 @@ fn exec_action(kind: &ExecKind) -> &'static str {
     }
 }
 
+fn reserve_wanted(
+    prior: &Option<ExecIntent>,
+    id: &str,
+    version: i64,
+    reason: &str,
+    expires_at: i64,
+) -> ExecIntent {
+    let expires_at = match prior {
+        Some(held) if held.id == id && held.version == version && held.reason == reason => {
+            match held.kind {
+                ExecKind::Reserve {
+                    expires_at: held_expiry,
+                } => held_expiry,
+                _ => expires_at,
+            }
+        }
+        _ => expires_at,
+    };
+    ExecIntent {
+        id: id.to_owned(),
+        version,
+        reason: reason.to_owned(),
+        kind: ExecKind::Reserve { expires_at },
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn recommendation_panel(
     rec: Recommendation,
@@ -2982,6 +3067,7 @@ fn recommendation_panel(
     let receipt = if mine { receipt } else { None };
     let error = if mine { error } else { None };
     let busy = busy && mine;
+    let uncertain = busy || error.as_ref().is_some_and(ambiguous);
     let reason_now = reason_signal.read().clone();
     let problem_now = problem_signal.read().clone();
     let input_id = format!("mfg-rec-{}", rec.id);
@@ -2998,6 +3084,7 @@ fn recommendation_panel(
                     input {
                         id: "{input_id}",
                         class: "mfg-input",
+                        disabled: busy || uncertain,
                         value: "{reason_now}",
                         oninput: move |event| {
                             let mut reason_signal = reason_signal;
@@ -3013,6 +3100,12 @@ fn recommendation_panel(
                 }
                 if let Some(error) = &error {
                     {fail_block(error, retry)}
+                }
+                if can_discard(error.as_ref(), busy) {
+                    {discard_block(Callback::new(move |_: ()| {
+                        clear_hold(intent_signal, key_signal, problem_signal);
+                        restart.call(());
+                    }))}
                 }
                 if let Some(done) = &receipt {
                     div { class: "mfg-done", role: "status",
@@ -3058,19 +3151,26 @@ fn recommendation_panel(
                                     version: approve_version,
                                     reason,
                                 };
-                                let held = prior.as_ref() == Some(&wanted)
-                                    && !key_signal.read().is_empty();
-                                if !held {
-                                    match mint() {
+                                let held_key = key_signal.read().clone();
+                                let decision =
+                                    hold_decision(&prior, &wanted, &held_key, uncertain);
+                                let reuse = decision == HoldDecision::Reuse;
+                                match decision {
+                                    HoldDecision::Blocked => {
+                                        problem_signal.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                        return;
+                                    }
+                                    HoldDecision::Fresh => match mint() {
                                         Some(fresh) => key_signal.set(fresh),
                                         None => {
                                             problem_signal.set(Some(NONCE_TEXT.to_owned()));
                                             return;
                                         }
-                                    }
+                                    },
+                                    HoldDecision::Reuse => {}
                                 }
                                 intent_signal.set(Some(wanted));
-                                if held {
+                                if reuse {
                                     restart.call(());
                                 }
                             },
@@ -3099,19 +3199,26 @@ fn recommendation_panel(
                                     version: reject_version,
                                     reason,
                                 };
-                                let held = prior.as_ref() == Some(&wanted)
-                                    && !key_signal.read().is_empty();
-                                if !held {
-                                    match mint() {
+                                let held_key = key_signal.read().clone();
+                                let decision =
+                                    hold_decision(&prior, &wanted, &held_key, uncertain);
+                                let reuse = decision == HoldDecision::Reuse;
+                                match decision {
+                                    HoldDecision::Blocked => {
+                                        problem_signal.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                        return;
+                                    }
+                                    HoldDecision::Fresh => match mint() {
                                         Some(fresh) => key_signal.set(fresh),
                                         None => {
                                             problem_signal.set(Some(NONCE_TEXT.to_owned()));
                                             return;
                                         }
-                                    }
+                                    },
+                                    HoldDecision::Reuse => {}
                                 }
                                 intent_signal.set(Some(wanted));
-                                if held {
+                                if reuse {
                                     restart.call(());
                                 }
                             },
@@ -3315,6 +3422,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
         (None, None)
     };
     let review_busy = review_intent.read().is_some() && (*got_review).is_none();
+    let review_uncertain = review_busy || review_error.as_ref().is_some_and(ambiguous);
     let got_create = create_done.read();
     let (create_receipt, create_error) =
         match ((*got_create).as_ref(), create_intent.read().clone()) {
@@ -3333,6 +3441,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
             _ => (None, None),
         };
     let create_busy = create_intent.read().is_some() && (*got_create).is_none();
+    let create_uncertain = create_busy || create_error.as_ref().is_some_and(ambiguous);
     let created_id = create_receipt.as_ref().map(|done| done.id.clone()).unwrap_or_default();
     let reason_now = review_reason.read().clone();
     let review_problem_now = review_problem.read().clone();
@@ -3384,15 +3493,17 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                         class: "mfg-btn",
                         type: "button",
                         onclick: move |_| {
-                            create_intent.set(None);
-                            match mint() {
-                                Some(fresh) => {
-                                    create_key.set(fresh);
-                                    create_problem.set(None);
-                                }
-                                None => {
-                                    create_key.set(String::new());
-                                    create_problem.set(Some(NONCE_TEXT.to_owned()));
+                            if !create_uncertain {
+                                create_intent.set(None);
+                                match mint() {
+                                    Some(fresh) => {
+                                        create_key.set(fresh);
+                                        create_problem.set(None);
+                                    }
+                                    None => {
+                                        create_key.set(String::new());
+                                        create_problem.set(Some(NONCE_TEXT.to_owned()));
+                                    }
                                 }
                             }
                             form_open.set(true);
@@ -3452,6 +3563,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                                         input {
                                             id: "mfg-review-reason",
                                             class: "mfg-input",
+                                            disabled: review_busy || review_uncertain,
                                             value: "{reason_now}",
                                             oninput: move |event| review_reason.set(event.value()),
                                         }
@@ -3465,6 +3577,13 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                                     if let Some(error) = &review_error {
                                         {fail_block(error, retry_review)}
                                     }
+                                        if can_discard(review_error.as_ref(), review_busy) {
+                                            {discard_block(Callback::new(move |_: ()| {
+                                                clear_hold(review_intent, review_key, review_problem);
+                                                let mut r = review_done;
+                                                r.restart();
+                                            }))}
+                                        }
                                     if let Some(done) = &review_receipt {
                                         div { class: "mfg-done", role: "status",
                                             p { class: "mfg-empty-title", "Review recorded" }
@@ -3520,18 +3639,26 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                                                             version: current.version,
                                                             reason,
                                                         };
-                                                        let held = prior.as_ref() == Some(&wanted) && !review_key.read().is_empty();
-                                                        if !held {
-                                                            match mint() {
+                                                        let held_key = review_key.read().clone();
+                                                        let decision =
+                                                            hold_decision(&prior, &wanted, &held_key, review_uncertain);
+                                                        let reuse = decision == HoldDecision::Reuse;
+                                                        match decision {
+                                                            HoldDecision::Blocked => {
+                                                                review_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                                return;
+                                                            }
+                                                            HoldDecision::Fresh => match mint() {
                                                                 Some(fresh) => review_key.set(fresh),
                                                                 None => {
                                                                     review_problem.set(Some(NONCE_TEXT.to_owned()));
                                                                     return;
                                                                 }
-                                                            }
+                                                            },
+                                                            HoldDecision::Reuse => {}
                                                         }
-                                                        review_intent.set(Some(wanted.clone()));
-                                                        if held {
+                                                        review_intent.set(Some(wanted));
+                                                        if reuse {
                                                             let mut r = review_done;
                                                             r.restart();
                                                         }
@@ -3555,13 +3682,11 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                     aria_label: "Close new specification",
                     onclick: move |_| {
                         form_open.set(false);
-                        create_intent.set(None);
                         create_problem.set(None);
                     },
                     onkeydown: move |event| {
                         if event.key() == Key::Named(NamedKey::Escape) {
                             form_open.set(false);
-                            create_intent.set(None);
                             create_problem.set(None);
                         }
                     },
@@ -3570,7 +3695,6 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                     onkeydown: move |event| {
                         if event.key() == Key::Named(NamedKey::Escape) {
                             form_open.set(false);
-                            create_intent.set(None);
                             create_problem.set(None);
                         }
                     },
@@ -3581,7 +3705,6 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                             type: "button",
                             onclick: move |_| {
                                 form_open.set(false);
-                                create_intent.set(None);
                                 create_problem.set(None);
                             },
                             "Close"
@@ -3593,6 +3716,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                         input {
                             id: "mfg-name",
                             class: "mfg-input",
+                            disabled: create_busy || create_uncertain,
                             value: "{name_now}",
                             oninput: move |event| f_name.set(event.value()),
                         }
@@ -3602,6 +3726,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                         select {
                             id: "mfg-mode",
                             class: "mfg-input",
+                            disabled: create_busy || create_uncertain,
                             value: "{mode_now}",
                             onchange: move |event| f_mode.set(event.value()),
                             option { value: "bom", "BOM" }
@@ -3613,6 +3738,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                         input {
                             id: "mfg-output",
                             class: "mfg-input",
+                            disabled: create_busy || create_uncertain,
                             value: "{output_now}",
                             oninput: move |event| f_output.set(event.value()),
                         }
@@ -3622,6 +3748,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                         input {
                             id: "mfg-batch",
                             class: "mfg-input",
+                            disabled: create_busy || create_uncertain,
                             value: "{batch_now}",
                             oninput: move |event| f_batch.set(event.value()),
                         }
@@ -3631,6 +3758,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                         input {
                             id: "mfg-yield",
                             class: "mfg-input",
+                            disabled: create_busy || create_uncertain,
                             value: "{yield_now}",
                             oninput: move |event| f_yield.set(event.value()),
                         }
@@ -3640,6 +3768,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                         input {
                             id: "mfg-line-product",
                             class: "mfg-input",
+                            disabled: create_busy || create_uncertain,
                             value: "{line_product_now}",
                             oninput: move |event| f_line_product.set(event.value()),
                         }
@@ -3649,6 +3778,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                         input {
                             id: "mfg-line-qty",
                             class: "mfg-input",
+                            disabled: create_busy || create_uncertain,
                             value: "{line_qty_now}",
                             oninput: move |event| f_line_qty.set(event.value()),
                         }
@@ -3658,6 +3788,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                         input {
                             id: "mfg-line-group",
                             class: "mfg-input",
+                            disabled: create_busy || create_uncertain,
                             value: "{line_group_now}",
                             oninput: move |event| f_line_group.set(event.value()),
                         }
@@ -3667,6 +3798,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                         textarea {
                             id: "mfg-extra-lines",
                             class: "mfg-input",
+                            disabled: create_busy || create_uncertain,
                             rows: "3",
                             value: "{extra_lines_now}",
                             oninput: move |event| f_extra_lines.set(event.value()),
@@ -3678,6 +3810,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                         input {
                             id: "mfg-op-resource",
                             class: "mfg-input",
+                            disabled: create_busy || create_uncertain,
                             value: "{op_resource_now}",
                             oninput: move |event| f_op_resource.set(event.value()),
                         }
@@ -3687,6 +3820,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                         input {
                             id: "mfg-op-name",
                             class: "mfg-input",
+                            disabled: create_busy || create_uncertain,
                             value: "{op_name_now}",
                             oninput: move |event| f_op_name.set(event.value()),
                         }
@@ -3696,6 +3830,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                         input {
                             id: "mfg-op-setup",
                             class: "mfg-input",
+                            disabled: create_busy || create_uncertain,
                             value: "{op_setup_now}",
                             oninput: move |event| f_op_setup.set(event.value()),
                         }
@@ -3705,6 +3840,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                         input {
                             id: "mfg-op-run",
                             class: "mfg-input",
+                            disabled: create_busy || create_uncertain,
                             value: "{op_run_now}",
                             oninput: move |event| f_op_run.set(event.value()),
                         }
@@ -3714,6 +3850,7 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                         textarea {
                             id: "mfg-extra-ops",
                             class: "mfg-input",
+                            disabled: create_busy || create_uncertain,
                             rows: "3",
                             value: "{extra_ops_now}",
                             oninput: move |event| f_extra_ops.set(event.value()),
@@ -3725,6 +3862,13 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                     if let Some(error) = &create_error {
                         {fail_block(error, retry_create)}
                     }
+                        if can_discard(create_error.as_ref(), create_busy) {
+                            {discard_block(Callback::new(move |_: ()| {
+                                clear_hold(create_intent, create_key, create_problem);
+                                let mut r = create_done;
+                                r.restart();
+                            }))}
+                        }
                     if let Some(done) = &create_receipt {
                         div { class: "mfg-done", role: "status",
                             p { class: "mfg-empty-title", "Specification created" }
@@ -3812,20 +3956,26 @@ pub fn SpecList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Eleme
                                 ) {
                                     Ok(draft) => {
                                         let prior = create_intent.read().clone();
-                                        let held = prior.as_ref() == Some(&draft)
-                                            && !create_key.read().is_empty();
-                                        if !held {
-                                            match mint() {
+                                        let held_key = create_key.read().clone();
+                                        let decision =
+                                            hold_decision(&prior, &draft, &held_key, create_uncertain);
+                                        let reuse = decision == HoldDecision::Reuse;
+                                        match decision {
+                                            HoldDecision::Blocked => {
+                                                create_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                return;
+                                            }
+                                            HoldDecision::Fresh => match mint() {
                                                 Some(fresh) => create_key.set(fresh),
                                                 None => {
                                                     create_problem.set(Some(NONCE_TEXT.to_owned()));
                                                     return;
                                                 }
-                                            }
+                                            },
+                                            HoldDecision::Reuse => {}
                                         }
-                                        create_problem.set(None);
                                         create_intent.set(Some(draft));
-                                        if held {
+                                        if reuse {
                                             let mut r = create_done;
                                             r.restart();
                                         }
@@ -3961,6 +4111,7 @@ pub fn SpecRecord(
         _ => (None, None),
     };
     let review_busy = review_intent.read().is_some() && (*got_review).is_none();
+    let review_uncertain = review_busy || review_error.as_ref().is_some_and(ambiguous);
     let reason_now = review_reason.read().clone();
     let review_problem_now = review_problem.read().clone();
     let retry_review = Callback::new(move |_: ()| {
@@ -4000,6 +4151,7 @@ pub fn SpecRecord(
                                     input {
                                         id: "mfg-record-reason",
                                         class: "mfg-input",
+                                        disabled: review_busy || review_uncertain,
                                         value: "{reason_now}",
                                         oninput: move |event| review_reason.set(event.value()),
                                     }
@@ -4013,6 +4165,13 @@ pub fn SpecRecord(
                                 if let Some(error) = &review_error {
                                     {fail_block(error, retry_review)}
                                 }
+                                    if can_discard(review_error.as_ref(), review_busy) {
+                                        {discard_block(Callback::new(move |_: ()| {
+                                            clear_hold(review_intent, review_key, review_problem);
+                                            let mut r = review_done;
+                                            r.restart();
+                                        }))}
+                                    }
                                 if let Some(done) = &review_receipt {
                                     div { class: "mfg-done", role: "status",
                                         p { class: "mfg-empty-title", "Review recorded" }
@@ -4066,18 +4225,26 @@ pub fn SpecRecord(
                                                         version: current.version,
                                                         reason,
                                                     };
-                                                    let held = prior.as_ref() == Some(&wanted) && !review_key.read().is_empty();
-                                                    if !held {
-                                                        match mint() {
+                                                    let held_key = review_key.read().clone();
+                                                    let decision =
+                                                        hold_decision(&prior, &wanted, &held_key, review_uncertain);
+                                                    let reuse = decision == HoldDecision::Reuse;
+                                                    match decision {
+                                                        HoldDecision::Blocked => {
+                                                            review_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                            return;
+                                                        }
+                                                        HoldDecision::Fresh => match mint() {
                                                             Some(fresh) => review_key.set(fresh),
                                                             None => {
                                                                 review_problem.set(Some(NONCE_TEXT.to_owned()));
                                                                 return;
                                                             }
-                                                        }
+                                                        },
+                                                        HoldDecision::Reuse => {}
                                                     }
-                                                    review_intent.set(Some(wanted.clone()));
-                                                    if held {
+                                                    review_intent.set(Some(wanted));
+                                                    if reuse {
                                                         let mut r = review_done;
                                                         r.restart();
                                                     }
@@ -4459,8 +4626,8 @@ pub fn OrderPanel(
     let o_reason_now = o_reason.read().clone();
     let o_problem_now = o_problem.read().clone();
     let o_c_problem_now = o_c_problem.read().clone();
-    let o_uncertain = o_error.as_ref().is_some_and(retryable);
-    let o_s_uncertain = o_s_error.as_ref().is_some_and(retryable);
+    let o_uncertain = o_busy || o_error.as_ref().is_some_and(ambiguous);
+    let o_s_uncertain = o_s_busy || o_s_error.as_ref().is_some_and(ambiguous);
     let got_x_done = x_done.read();
     let x_intent_now = x_intent.read().clone();
     let x_mine = x_intent_now
@@ -4491,7 +4658,7 @@ pub fn OrderPanel(
         (None, None)
     };
     let x_busy = x_intent.read().is_some() && (*got_x_done).is_none();
-    let x_uncertain = x_error.as_ref().is_some_and(retryable);
+    let x_uncertain = x_busy || x_error.as_ref().is_some_and(ambiguous);
     let x_problem_now = x_problem.read().clone();
     let x_submit_id_reserve = o_loaded_id.clone().unwrap_or_default();
     let x_submit_id_issue = x_submit_id_reserve.clone();
@@ -4727,6 +4894,13 @@ pub fn OrderPanel(
                     if let Some(error) = &x_error {
                         {fail_block(error, retry_x_exec)}
                     }
+                        if can_discard(x_error.as_ref(), x_busy) {
+                            {discard_block(Callback::new(move |_: ()| {
+                                clear_hold(x_intent, x_key, x_problem);
+                                let mut r = x_done;
+                                r.restart();
+                            }))}
+                        }
                     if let Some(done) = &x_receipt {
                         div { class: "mfg-done", role: "status",
                             p { class: "mfg-empty-title", "{x_receipt_title} recorded" }
@@ -4807,30 +4981,33 @@ pub fn OrderPanel(
                                         };
                                         x_problem.set(None);
                                         let prior = x_intent.read().clone();
-                                        let wanted = ExecIntent {
-                                            id: x_submit_id_reserve.clone(),
-                                            version: o_version_now,
-                                            reason: x_r_reserve.read().trim().to_owned(),
-                                            kind: ExecKind::Reserve { expires_at },
-                                        };
-                                        if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
-                                            x_problem.set(Some(
-                                                "Retry the submitted change first, or reload progress to start again.".to_owned(),
-                                            ));
-                                            return;
-                                        }
-                                        let held = prior.as_ref() == Some(&wanted) && !x_key.read().is_empty();
-                                        if !held {
-                                            match mint() {
+                                        let wanted = reserve_wanted(
+                                            &prior,
+                                            &x_submit_id_reserve,
+                                            o_version_now,
+                                            x_r_reserve.read().trim(),
+                                            expires_at,
+                                        );
+                                        let held_key = x_key.read().clone();
+                                        let decision =
+                                            hold_decision(&prior, &wanted, &held_key, x_uncertain);
+                                        let reuse = decision == HoldDecision::Reuse;
+                                        match decision {
+                                            HoldDecision::Blocked => {
+                                                x_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                return;
+                                            }
+                                            HoldDecision::Fresh => match mint() {
                                                 Some(fresh) => x_key.set(fresh),
                                                 None => {
                                                     x_problem.set(Some(NONCE_TEXT.to_owned()));
                                                     return;
                                                 }
-                                            }
+                                            },
+                                            HoldDecision::Reuse => {}
                                         }
                                         x_intent.set(Some(wanted));
-                                        if held {
+                                        if reuse {
                                             let mut r = x_done;
                                             r.restart();
                                         }
@@ -4906,24 +5083,26 @@ pub fn OrderPanel(
                                                 tracked: o_materials_tracked,
                                             },
                                         };
-                                        if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
-                                            x_problem.set(Some(
-                                                "Retry the submitted change first, or reload progress to start again.".to_owned(),
-                                            ));
-                                            return;
-                                        }
-                                        let held = prior.as_ref() == Some(&wanted) && !x_key.read().is_empty();
-                                        if !held {
-                                            match mint() {
+                                        let held_key = x_key.read().clone();
+                                        let decision =
+                                            hold_decision(&prior, &wanted, &held_key, x_uncertain);
+                                        let reuse = decision == HoldDecision::Reuse;
+                                        match decision {
+                                            HoldDecision::Blocked => {
+                                                x_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                return;
+                                            }
+                                            HoldDecision::Fresh => match mint() {
                                                 Some(fresh) => x_key.set(fresh),
                                                 None => {
                                                     x_problem.set(Some(NONCE_TEXT.to_owned()));
                                                     return;
                                                 }
-                                            }
+                                            },
+                                            HoldDecision::Reuse => {}
                                         }
                                         x_intent.set(Some(wanted));
-                                        if held {
+                                        if reuse {
                                             let mut r = x_done;
                                             r.restart();
                                         }
@@ -5024,24 +5203,26 @@ pub fn OrderPanel(
                                             reason: x_r_complete.read().trim().to_owned(),
                                             kind: ExecKind::Complete { operation },
                                         };
-                                        if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
-                                            x_problem.set(Some(
-                                                "Retry the submitted change first, or reload progress to start again.".to_owned(),
-                                            ));
-                                            return;
-                                        }
-                                        let held = prior.as_ref() == Some(&wanted) && !x_key.read().is_empty();
-                                        if !held {
-                                            match mint() {
+                                        let held_key = x_key.read().clone();
+                                        let decision =
+                                            hold_decision(&prior, &wanted, &held_key, x_uncertain);
+                                        let reuse = decision == HoldDecision::Reuse;
+                                        match decision {
+                                            HoldDecision::Blocked => {
+                                                x_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                return;
+                                            }
+                                            HoldDecision::Fresh => match mint() {
                                                 Some(fresh) => x_key.set(fresh),
                                                 None => {
                                                     x_problem.set(Some(NONCE_TEXT.to_owned()));
                                                     return;
                                                 }
-                                            }
+                                            },
+                                            HoldDecision::Reuse => {}
                                         }
                                         x_intent.set(Some(wanted));
-                                        if held {
+                                        if reuse {
                                             let mut r = x_done;
                                             r.restart();
                                         }
@@ -5151,24 +5332,26 @@ pub fn OrderPanel(
                                             reason: x_r_report.read().trim().to_owned(),
                                             kind: ExecKind::Report { report, evidence },
                                         };
-                                        if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
-                                            x_problem.set(Some(
-                                                "Retry the submitted change first, or reload progress to start again.".to_owned(),
-                                            ));
-                                            return;
-                                        }
-                                        let held = prior.as_ref() == Some(&wanted) && !x_key.read().is_empty();
-                                        if !held {
-                                            match mint() {
+                                        let held_key = x_key.read().clone();
+                                        let decision =
+                                            hold_decision(&prior, &wanted, &held_key, x_uncertain);
+                                        let reuse = decision == HoldDecision::Reuse;
+                                        match decision {
+                                            HoldDecision::Blocked => {
+                                                x_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                return;
+                                            }
+                                            HoldDecision::Fresh => match mint() {
                                                 Some(fresh) => x_key.set(fresh),
                                                 None => {
                                                     x_problem.set(Some(NONCE_TEXT.to_owned()));
                                                     return;
                                                 }
-                                            }
+                                            },
+                                            HoldDecision::Reuse => {}
                                         }
                                         x_intent.set(Some(wanted));
-                                        if held {
+                                        if reuse {
                                             let mut r = x_done;
                                             r.restart();
                                         }
@@ -5264,24 +5447,26 @@ pub fn OrderPanel(
                                                 evidence,
                                             },
                                         };
-                                        if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
-                                            x_problem.set(Some(
-                                                "Retry the submitted change first, or reload progress to start again.".to_owned(),
-                                            ));
-                                            return;
-                                        }
-                                        let held = prior.as_ref() == Some(&wanted) && !x_key.read().is_empty();
-                                        if !held {
-                                            match mint() {
+                                        let held_key = x_key.read().clone();
+                                        let decision =
+                                            hold_decision(&prior, &wanted, &held_key, x_uncertain);
+                                        let reuse = decision == HoldDecision::Reuse;
+                                        match decision {
+                                            HoldDecision::Blocked => {
+                                                x_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                return;
+                                            }
+                                            HoldDecision::Fresh => match mint() {
                                                 Some(fresh) => x_key.set(fresh),
                                                 None => {
                                                     x_problem.set(Some(NONCE_TEXT.to_owned()));
                                                     return;
                                                 }
-                                            }
+                                            },
+                                            HoldDecision::Reuse => {}
                                         }
                                         x_intent.set(Some(wanted));
-                                        if held {
+                                        if reuse {
                                             let mut r = x_done;
                                             r.restart();
                                         }
@@ -5349,24 +5534,26 @@ pub fn OrderPanel(
                                             reason: x_r_fail.read().trim().to_owned(),
                                             kind: ExecKind::FailQc { evidence },
                                         };
-                                        if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
-                                            x_problem.set(Some(
-                                                "Retry the submitted change first, or reload progress to start again.".to_owned(),
-                                            ));
-                                            return;
-                                        }
-                                        let held = prior.as_ref() == Some(&wanted) && !x_key.read().is_empty();
-                                        if !held {
-                                            match mint() {
+                                        let held_key = x_key.read().clone();
+                                        let decision =
+                                            hold_decision(&prior, &wanted, &held_key, x_uncertain);
+                                        let reuse = decision == HoldDecision::Reuse;
+                                        match decision {
+                                            HoldDecision::Blocked => {
+                                                x_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                return;
+                                            }
+                                            HoldDecision::Fresh => match mint() {
                                                 Some(fresh) => x_key.set(fresh),
                                                 None => {
                                                     x_problem.set(Some(NONCE_TEXT.to_owned()));
                                                     return;
                                                 }
-                                            }
+                                            },
+                                            HoldDecision::Reuse => {}
                                         }
                                         x_intent.set(Some(wanted));
-                                        if held {
+                                        if reuse {
                                             let mut r = x_done;
                                             r.restart();
                                         }
@@ -5438,24 +5625,26 @@ pub fn OrderPanel(
                                             reason: x_r_rework.read().trim().to_owned(),
                                             kind: ExecKind::Rework { evidence },
                                         };
-                                        if prior.as_ref().is_some_and(|held_intent| held_intent != &wanted) && x_uncertain {
-                                            x_problem.set(Some(
-                                                "Retry the submitted change first, or reload progress to start again.".to_owned(),
-                                            ));
-                                            return;
-                                        }
-                                        let held = prior.as_ref() == Some(&wanted) && !x_key.read().is_empty();
-                                        if !held {
-                                            match mint() {
+                                        let held_key = x_key.read().clone();
+                                        let decision =
+                                            hold_decision(&prior, &wanted, &held_key, x_uncertain);
+                                        let reuse = decision == HoldDecision::Reuse;
+                                        match decision {
+                                            HoldDecision::Blocked => {
+                                                x_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                return;
+                                            }
+                                            HoldDecision::Fresh => match mint() {
                                                 Some(fresh) => x_key.set(fresh),
                                                 None => {
                                                     x_problem.set(Some(NONCE_TEXT.to_owned()));
                                                     return;
                                                 }
-                                            }
+                                            },
+                                            HoldDecision::Reuse => {}
                                         }
                                         x_intent.set(Some(wanted));
-                                        if held {
+                                        if reuse {
                                             let mut r = x_done;
                                             r.restart();
                                         }
@@ -5489,6 +5678,13 @@ pub fn OrderPanel(
                             if let Some(error) = &o_error {
                                 {fail_block(error, retry_o_cancel)}
                             }
+                                if can_discard(o_error.as_ref(), o_busy) {
+                                    {discard_block(Callback::new(move |_: ()| {
+                                        clear_hold(o_intent, o_key, o_c_problem);
+                                        let mut r = o_cancel_done;
+                                        r.restart();
+                                    }))}
+                                }
                             if let Some(done) = &o_receipt {
                                 div { class: "mfg-done", role: "status",
                                     p { class: "mfg-empty-title", "Work order cancelled" }
@@ -5526,28 +5722,26 @@ pub fn OrderPanel(
                                                 version: o_version_now,
                                                 reason,
                                             };
-                                            if prior
-                                                .as_ref()
-                                                .is_some_and(|held_intent| held_intent != &wanted)
-                                                && o_uncertain
-                                            {
-                                                o_c_problem.set(Some(
-                                                    "Retry the submitted cancellation first, or reload progress to start again.".to_owned(),
-                                                ));
-                                                return;
-                                            }
-                                            let held = prior.as_ref() == Some(&wanted) && !o_key.read().is_empty();
-                                            if !held {
-                                                match mint() {
+                                            let held_key = o_key.read().clone();
+                                            let decision =
+                                                hold_decision(&prior, &wanted, &held_key, o_uncertain);
+                                            let reuse = decision == HoldDecision::Reuse;
+                                            match decision {
+                                                HoldDecision::Blocked => {
+                                                    o_c_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                    return;
+                                                }
+                                                HoldDecision::Fresh => match mint() {
                                                     Some(fresh) => o_key.set(fresh),
                                                     None => {
                                                         o_c_problem.set(Some(NONCE_TEXT.to_owned()));
                                                         return;
                                                     }
-                                                }
+                                                },
+                                                HoldDecision::Reuse => {}
                                             }
                                             o_intent.set(Some(wanted));
-                                            if held {
+                                            if reuse {
                                                 let mut r = o_cancel_done;
                                                 r.restart();
                                             }
@@ -5582,6 +5776,13 @@ pub fn OrderPanel(
                             if let Some(error) = &o_s_error {
                                 {fail_block(error, retry_o_scrap)}
                             }
+                                if can_discard(o_s_error.as_ref(), o_s_busy) {
+                                    {discard_block(Callback::new(move |_: ()| {
+                                        clear_hold(o_s_intent, o_s_key, o_s_problem);
+                                        let mut r = o_scrap_done;
+                                        r.restart();
+                                    }))}
+                                }
                             if let Some(done) = &o_s_receipt {
                                 div { class: "mfg-done", role: "status",
                                     p { class: "mfg-empty-title", "Work order scrapped" }
@@ -5624,28 +5825,26 @@ pub fn OrderPanel(
                                                 version: o_version_now,
                                                 reason,
                                             };
-                                            if prior
-                                                .as_ref()
-                                                .is_some_and(|held_intent| held_intent != &wanted)
-                                                && o_s_uncertain
-                                            {
-                                                o_s_problem.set(Some(
-                                                    "Retry the submitted scrap change first, or reload progress to start again.".to_owned(),
-                                                ));
-                                                return;
-                                            }
-                                            let held = prior.as_ref() == Some(&wanted) && !o_s_key.read().is_empty();
-                                            if !held {
-                                                match mint() {
+                                            let held_key = o_s_key.read().clone();
+                                            let decision =
+                                                hold_decision(&prior, &wanted, &held_key, o_s_uncertain);
+                                            let reuse = decision == HoldDecision::Reuse;
+                                            match decision {
+                                                HoldDecision::Blocked => {
+                                                    o_s_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                    return;
+                                                }
+                                                HoldDecision::Fresh => match mint() {
                                                     Some(fresh) => o_s_key.set(fresh),
                                                     None => {
                                                         o_s_problem.set(Some(NONCE_TEXT.to_owned()));
                                                         return;
                                                     }
-                                                }
+                                                },
+                                                HoldDecision::Reuse => {}
                                             }
                                             o_s_intent.set(Some(wanted));
-                                            if held {
+                                            if reuse {
                                                 let mut r = o_scrap_done;
                                                 r.restart();
                                             }
@@ -5877,6 +6076,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
         (None, None)
     };
     let cancel_busy = cancel_intent.read().is_some() && (*got_cancel).is_none();
+    let cancel_uncertain = cancel_busy || cancel_error.as_ref().is_some_and(ambiguous);
     let got_calc = calc_done.read();
     let (calc_receipt, calc_error) = match ((*got_calc).as_ref(), calc_intent.read().clone()) {
         (Some(Some(Ok(done))), Some(_))
@@ -5894,6 +6094,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
         _ => (None, None),
     };
     let calc_busy = calc_intent.read().is_some() && (*got_calc).is_none();
+    let calc_uncertain = calc_busy || calc_error.as_ref().is_some_and(ambiguous);
     let created_id = calc_receipt.as_ref().map(|done| done.id.clone()).unwrap_or_default();
     let cancel_reason_now = cancel_reason.read().clone();
     let cancel_problem_now = cancel_problem.read().clone();
@@ -6015,15 +6216,17 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                         class: "mfg-btn",
                         type: "button",
                         onclick: move |_| {
-                            calc_intent.set(None);
-                            match mint() {
-                                Some(fresh) => {
-                                    calc_key.set(fresh);
-                                    calc_problem.set(None);
-                                }
-                                None => {
-                                    calc_key.set(String::new());
-                                    calc_problem.set(Some(NONCE_TEXT.to_owned()));
+                            if !calc_uncertain {
+                                calc_intent.set(None);
+                                match mint() {
+                                    Some(fresh) => {
+                                        calc_key.set(fresh);
+                                        calc_problem.set(None);
+                                    }
+                                    None => {
+                                        calc_key.set(String::new());
+                                        calc_problem.set(Some(NONCE_TEXT.to_owned()));
+                                    }
                                 }
                             }
                             form_open.set(true);
@@ -6095,6 +6298,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                         input {
                                             id: "mfg-cancel-reason",
                                             class: "mfg-input",
+                                            disabled: cancel_busy || cancel_uncertain,
                                             value: "{cancel_reason_now}",
                                             oninput: move |event| cancel_reason.set(event.value()),
                                         }
@@ -6108,6 +6312,13 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                     if let Some(error) = &cancel_error {
                                         {fail_block(error, retry_cancel)}
                                     }
+                                        if can_discard(cancel_error.as_ref(), cancel_busy) {
+                                            {discard_block(Callback::new(move |_: ()| {
+                                                clear_hold(cancel_intent, cancel_key, cancel_problem);
+                                                let mut r = cancel_done;
+                                                r.restart();
+                                            }))}
+                                        }
                                     if let Some(done) = &cancel_receipt {
                                         div { class: "mfg-done", role: "status",
                                             p { class: "mfg-empty-title", "Scenario cancelled" }
@@ -6162,18 +6373,26 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                                         version: current.version,
                                                         reason,
                                                     };
-                                                    let held = prior.as_ref() == Some(&wanted) && !cancel_key.read().is_empty();
-                                                    if !held {
-                                                        match mint() {
+                                                    let held_key = cancel_key.read().clone();
+                                                    let decision =
+                                                        hold_decision(&prior, &wanted, &held_key, cancel_uncertain);
+                                                    let reuse = decision == HoldDecision::Reuse;
+                                                    match decision {
+                                                        HoldDecision::Blocked => {
+                                                            cancel_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                            return;
+                                                        }
+                                                        HoldDecision::Fresh => match mint() {
                                                             Some(fresh) => cancel_key.set(fresh),
                                                             None => {
                                                                 cancel_problem.set(Some(NONCE_TEXT.to_owned()));
                                                                 return;
                                                             }
-                                                        }
+                                                        },
+                                                        HoldDecision::Reuse => {}
                                                     }
-                                                    cancel_intent.set(Some(wanted.clone()));
-                                                    if held {
+                                                    cancel_intent.set(Some(wanted));
+                                                    if reuse {
                                                         let mut r = cancel_done;
                                                         r.restart();
                                                     }
@@ -6197,13 +6416,11 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                     aria_label: "Close new planning scenario",
                     onclick: move |_| {
                         form_open.set(false);
-                        calc_intent.set(None);
                         calc_problem.set(None);
                     },
                     onkeydown: move |event| {
                         if event.key() == Key::Named(NamedKey::Escape) {
                             form_open.set(false);
-                            calc_intent.set(None);
                             calc_problem.set(None);
                         }
                     },
@@ -6212,7 +6429,6 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                     onkeydown: move |event| {
                         if event.key() == Key::Named(NamedKey::Escape) {
                             form_open.set(false);
-                            calc_intent.set(None);
                             calc_problem.set(None);
                         }
                     },
@@ -6223,7 +6439,6 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                             type: "button",
                             onclick: move |_| {
                                 form_open.set(false);
-                                calc_intent.set(None);
                                 calc_problem.set(None);
                             },
                             "Close"
@@ -6235,6 +6450,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                         input {
                             id: "mfg-calc-warehouse",
                             class: "mfg-input",
+                            disabled: calc_busy || calc_uncertain,
                             value: "{warehouse_now}",
                             oninput: move |event| c_warehouse.set(event.value()),
                         }
@@ -6248,6 +6464,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 select {
                                     id: "mfg-calc-spec",
                                     class: "mfg-input",
+                                    disabled: calc_busy || calc_uncertain,
                                     value: "{spec_value_now}",
                                     onchange: move |event| {
                                         let chosen = event.value();
@@ -6273,6 +6490,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                         input {
                             id: "mfg-calc-demand",
                             class: "mfg-input",
+                            disabled: calc_busy || calc_uncertain,
                             value: "{demand_now}",
                             oninput: move |event| c_demand.set(event.value()),
                         }
@@ -6282,6 +6500,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                         input {
                             id: "mfg-calc-due",
                             class: "mfg-input",
+                            disabled: calc_busy || calc_uncertain,
                             value: "{due_now}",
                             oninput: move |event| c_due.set(event.value()),
                         }
@@ -6291,6 +6510,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                         input {
                             id: "mfg-calc-start",
                             class: "mfg-input",
+                            disabled: calc_busy || calc_uncertain,
                             value: "{start_now}",
                             oninput: move |event| c_start.set(event.value()),
                         }
@@ -6300,6 +6520,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                         input {
                             id: "mfg-calc-capacity",
                             class: "mfg-input",
+                            disabled: calc_busy || calc_uncertain,
                             value: "{capacity_now}",
                             oninput: move |event| c_capacity.set(event.value()),
                         }
@@ -6310,6 +6531,13 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                     if let Some(error) = &calc_error {
                         {fail_block(error, retry_calc)}
                     }
+                        if can_discard(calc_error.as_ref(), calc_busy) {
+                            {discard_block(Callback::new(move |_: ()| {
+                                clear_hold(calc_intent, calc_key, calc_problem);
+                                let mut r = calc_done;
+                                r.restart();
+                            }))}
+                        }
                     if let Some(done) = &calc_receipt {
                         div { class: "mfg-done", role: "status",
                             p { class: "mfg-empty-title", "Scenario calculated" }
@@ -6393,20 +6621,26 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 ) {
                                     Ok(draft) => {
                                         let prior = calc_intent.read().clone();
-                                        let held = prior.as_ref() == Some(&draft)
-                                            && !calc_key.read().is_empty();
-                                        if !held {
-                                            match mint() {
+                                        let held_key = calc_key.read().clone();
+                                        let decision =
+                                            hold_decision(&prior, &draft, &held_key, calc_uncertain);
+                                        let reuse = decision == HoldDecision::Reuse;
+                                        match decision {
+                                            HoldDecision::Blocked => {
+                                                calc_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                return;
+                                            }
+                                            HoldDecision::Fresh => match mint() {
                                                 Some(fresh) => calc_key.set(fresh),
                                                 None => {
                                                     calc_problem.set(Some(NONCE_TEXT.to_owned()));
                                                     return;
                                                 }
-                                            }
+                                            },
+                                            HoldDecision::Reuse => {}
                                         }
-                                        calc_problem.set(None);
                                         calc_intent.set(Some(draft));
-                                        if held {
+                                        if reuse {
                                             let mut r = calc_done;
                                             r.restart();
                                         }
@@ -6575,6 +6809,7 @@ pub fn ScenarioRecord(
             _ => (None, None),
         };
     let cancel_busy = cancel_intent.read().is_some() && (*got_cancel).is_none();
+    let cancel_uncertain = cancel_busy || cancel_error.as_ref().is_some_and(ambiguous);
     let cancel_reason_now = cancel_reason.read().clone();
     let cancel_problem_now = cancel_problem.read().clone();
     let retry_cancel = Callback::new(move |_: ()| {
@@ -6691,6 +6926,7 @@ pub fn ScenarioRecord(
                                     input {
                                         id: "mfg-record-cancel-reason",
                                         class: "mfg-input",
+                                        disabled: cancel_busy || cancel_uncertain,
                                         value: "{cancel_reason_now}",
                                         oninput: move |event| cancel_reason.set(event.value()),
                                     }
@@ -6704,6 +6940,13 @@ pub fn ScenarioRecord(
                                 if let Some(error) = &cancel_error {
                                     {fail_block(error, retry_cancel)}
                                 }
+                                    if can_discard(cancel_error.as_ref(), cancel_busy) {
+                                        {discard_block(Callback::new(move |_: ()| {
+                                            clear_hold(cancel_intent, cancel_key, cancel_problem);
+                                            let mut r = cancel_done;
+                                            r.restart();
+                                        }))}
+                                    }
                                 if let Some(done) = &cancel_receipt {
                                     div { class: "mfg-done", role: "status",
                                         p { class: "mfg-empty-title", "Scenario cancelled" }
@@ -6756,18 +6999,26 @@ pub fn ScenarioRecord(
                                                     version: current.version,
                                                     reason,
                                                 };
-                                                let held = prior.as_ref() == Some(&wanted) && !cancel_key.read().is_empty();
-                                                if !held {
-                                                    match mint() {
+                                                let held_key = cancel_key.read().clone();
+                                                let decision =
+                                                    hold_decision(&prior, &wanted, &held_key, cancel_uncertain);
+                                                let reuse = decision == HoldDecision::Reuse;
+                                                match decision {
+                                                    HoldDecision::Blocked => {
+                                                        cancel_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                        return;
+                                                    }
+                                                    HoldDecision::Fresh => match mint() {
                                                         Some(fresh) => cancel_key.set(fresh),
                                                         None => {
                                                             cancel_problem.set(Some(NONCE_TEXT.to_owned()));
                                                             return;
                                                         }
-                                                    }
+                                                    },
+                                                    HoldDecision::Reuse => {}
                                                 }
-                                                cancel_intent.set(Some(wanted.clone()));
-                                                if held {
+                                                cancel_intent.set(Some(wanted));
+                                                if reuse {
                                                     let mut r = cancel_done;
                                                     r.restart();
                                                 }
@@ -6983,6 +7234,7 @@ pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -
         _ => (None, None),
     };
     let busy = intent.read().is_some() && (*got_init).is_none();
+    let uncertain = busy || init_error.as_ref().is_some_and(ambiguous);
     let problem_now = problem.read().clone();
     let chart_now = f_chart.read().clone();
     let currency_now = f_currency.read().clone();
@@ -7030,6 +7282,7 @@ pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -
                             select {
                                 id: "mfg-posting-chart",
                                 class: "mfg-input",
+                                disabled: busy || uncertain,
                                 value: "{chart_now}",
                                 onchange: move |event| {
                                     f_chart.set(event.value());
@@ -7046,6 +7299,7 @@ pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -
                             input {
                                 id: "mfg-posting-currency",
                                 class: "mfg-input",
+                                disabled: busy || uncertain,
                                 value: "{currency_now}",
                                 oninput: move |event| f_currency.set(event.value().to_uppercase()),
                             }
@@ -7055,6 +7309,7 @@ pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -
                             input {
                                 id: "mfg-posting-reason",
                                 class: "mfg-input",
+                                disabled: busy || uncertain,
                                 value: "{reason_now}",
                                 oninput: move |event| f_reason.set(event.value()),
                             }
@@ -7065,6 +7320,7 @@ pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -
                                 select {
                                     id: "mfg-posting-account-{index}",
                                     class: "mfg-input",
+                                    disabled: busy || uncertain,
                                     value: "{accounts_now[index]}",
                                     onchange: move |event| {
                                         let mut next = f_accounts.read().clone();
@@ -7086,6 +7342,15 @@ pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -
                         if let Some(error) = &init_error {
                             {fail_block(error, retry_init)}
                         }
+                            if can_discard(init_error.as_ref(), busy) {
+                                {discard_block(Callback::new(move |_: ()| {
+                                    clear_hold(intent, intent_key, problem);
+                                    let mut r = init_done;
+                                    r.restart();
+                                    let mut d = setup;
+                                    d.restart();
+                                }))}
+                            }
                         if let Some(done) = &receipt {
                             div { class: "mfg-done", role: "status",
                                 p { class: "mfg-empty-title", "Manufacturing posting configured" }
@@ -7131,19 +7396,27 @@ pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -
                                             }
                                         };
                                         problem.set(None);
-                                        let held = intent.read().as_ref() == Some(&draft)
-                                            && !intent_key.read().is_empty();
-                                        if !held {
-                                            match mint() {
+                                        let held_intent = intent.read().clone();
+                                        let held_key = intent_key.read().clone();
+                                        let decision =
+                                            hold_decision(&held_intent, &draft, &held_key, uncertain);
+                                        let reuse = decision == HoldDecision::Reuse;
+                                        match decision {
+                                            HoldDecision::Blocked => {
+                                                problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                return;
+                                            }
+                                            HoldDecision::Fresh => match mint() {
                                                 Some(fresh) => intent_key.set(fresh),
                                                 None => {
                                                     problem.set(Some(NONCE_TEXT.to_owned()));
                                                     return;
                                                 }
-                                            }
+                                            },
+                                            HoldDecision::Reuse => {}
                                         }
                                         intent.set(Some(draft));
-                                        if held {
+                                        if reuse {
                                             let mut r = init_done;
                                             r.restart();
                                         }
@@ -7303,6 +7576,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
         _ => (None, None),
     };
     let prep_busy = prep_intent.read().is_some() && (*got_prep).is_none();
+    let prep_uncertain = prep_busy || prep_error.as_ref().is_some_and(ambiguous);
     let got_wh = wh_done.read();
     let wh_now = wh_intent.read().clone();
     let (wh_receipt, wh_error) = match ((*got_wh).as_ref(), &wh_now) {
@@ -7323,6 +7597,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
         _ => (None, None),
     };
     let wh_busy = wh_intent.read().is_some() && (*got_wh).is_none();
+    let wh_uncertain = wh_busy || wh_error.as_ref().is_some_and(ambiguous);
     let got_prod = prod_done.read();
     let prod_now = prod_intent.read().clone();
     let (prod_receipt, prod_error) = match ((*got_prod).as_ref(), &prod_now) {
@@ -7343,6 +7618,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
         _ => (None, None),
     };
     let prod_busy = prod_intent.read().is_some() && (*got_prod).is_none();
+    let prod_uncertain = prod_busy || prod_error.as_ref().is_some_and(ambiguous);
     let retry_prep = Callback::new(move |_: ()| {
         prep_problem.set(None);
         let mut r = prep_done;
@@ -7460,6 +7736,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                                 input {
                                     id: "mfg-init-wh-code",
                                     class: "mfg-input",
+                                    disabled: wh_busy || wh_uncertain,
                                     value: "{f_wh_code.read()}",
                                     oninput: move |event| f_wh_code.set(event.value()),
                                 }
@@ -7469,6 +7746,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                                 input {
                                     id: "mfg-init-wh-name",
                                     class: "mfg-input",
+                                    disabled: wh_busy || wh_uncertain,
                                     value: "{f_wh_name.read()}",
                                     oninput: move |event| f_wh_name.set(event.value()),
                                 }
@@ -7478,6 +7756,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                                 select {
                                     id: "mfg-init-wh-branch",
                                     class: "mfg-input",
+                                    disabled: wh_busy || wh_uncertain,
                                     value: "{f_wh_branch.read()}",
                                     onchange: move |event| f_wh_branch.set(event.value()),
                                     option { value: "", "Choose actual branch" }
@@ -7492,6 +7771,13 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                             if let Some(error) = &wh_error {
                                 {fail_block(error, retry_wh)}
                             }
+                                if can_discard(wh_error.as_ref(), wh_busy) {
+                                    {discard_block(Callback::new(move |_: ()| {
+                                        clear_hold(wh_intent, wh_key, wh_problem);
+                                        let mut r = wh_done;
+                                        r.restart();
+                                    }))}
+                                }
                             if let Some(done) = &wh_receipt {
                                 div { class: "mfg-done", role: "status",
                                     p { class: "mfg-empty-title", "Warehouse created" }
@@ -7516,19 +7802,27 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                                                 }
                                             };
                                             wh_problem.set(None);
-                                            let held = wh_intent.read().as_ref() == Some(&draft)
-                                                && !wh_key.read().is_empty();
-                                            if !held {
-                                                match mint() {
+                                            let prior = wh_intent.read().clone();
+                                            let held_key = wh_key.read().clone();
+                                            let decision =
+                                                hold_decision(&prior, &draft, &held_key, wh_uncertain);
+                                            let reuse = decision == HoldDecision::Reuse;
+                                            match decision {
+                                                HoldDecision::Blocked => {
+                                                    wh_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                    return;
+                                                }
+                                                HoldDecision::Fresh => match mint() {
                                                     Some(fresh) => wh_key.set(fresh),
                                                     None => {
                                                         wh_problem.set(Some(NONCE_TEXT.to_owned()));
                                                         return;
                                                     }
-                                                }
+                                                },
+                                                HoldDecision::Reuse => {}
                                             }
                                             wh_intent.set(Some(draft));
-                                            if held {
+                                            if reuse {
                                                 let mut r = wh_done;
                                                 r.restart();
                                             }
@@ -7544,6 +7838,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                                 input {
                                     id: "mfg-init-p-sku",
                                     class: "mfg-input",
+                                    disabled: prod_busy || prod_uncertain,
                                     value: "{f_p_sku.read()}",
                                     oninput: move |event| f_p_sku.set(event.value()),
                                 }
@@ -7553,6 +7848,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                                 input {
                                     id: "mfg-init-p-name",
                                     class: "mfg-input",
+                                    disabled: prod_busy || prod_uncertain,
                                     value: "{f_p_name.read()}",
                                     oninput: move |event| f_p_name.set(event.value()),
                                 }
@@ -7562,6 +7858,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                                 input {
                                     id: "mfg-init-p-unit",
                                     class: "mfg-input",
+                                    disabled: prod_busy || prod_uncertain,
                                     value: "{f_p_unit.read()}",
                                     oninput: move |event| f_p_unit.set(event.value()),
                                 }
@@ -7571,6 +7868,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                                 input {
                                     id: "mfg-init-p-price",
                                     class: "mfg-input",
+                                    disabled: prod_busy || prod_uncertain,
                                     value: "{f_p_price.read()}",
                                     oninput: move |event| f_p_price.set(event.value()),
                                 }
@@ -7580,6 +7878,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                                 select {
                                     id: "mfg-init-p-track",
                                     class: "mfg-input",
+                                    disabled: prod_busy || prod_uncertain,
                                     value: "{f_p_track.read()}",
                                     onchange: move |event| f_p_track.set(event.value()),
                                     option { value: "none", "No lot or serial tracking" }
@@ -7592,6 +7891,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                                 input {
                                     id: "mfg-init-p-tax",
                                     class: "mfg-input",
+                                    disabled: prod_busy || prod_uncertain,
                                     value: "{f_p_tax.read()}",
                                     oninput: move |event| f_p_tax.set(event.value()),
                                 }
@@ -7602,6 +7902,13 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                             if let Some(error) = &prod_error {
                                 {fail_block(error, retry_prod)}
                             }
+                                if can_discard(prod_error.as_ref(), prod_busy) {
+                                    {discard_block(Callback::new(move |_: ()| {
+                                        clear_hold(prod_intent, prod_key, prod_problem);
+                                        let mut r = prod_done;
+                                        r.restart();
+                                    }))}
+                                }
                             if let Some(done) = &prod_receipt {
                                 div { class: "mfg-done", role: "status",
                                     p { class: "mfg-empty-title", "Stock item created" }
@@ -7629,19 +7936,27 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                                                 }
                                             };
                                             prod_problem.set(None);
-                                            let held = prod_intent.read().as_ref() == Some(&draft)
-                                                && !prod_key.read().is_empty();
-                                            if !held {
-                                                match mint() {
+                                            let prior = prod_intent.read().clone();
+                                            let held_key = prod_key.read().clone();
+                                            let decision =
+                                                hold_decision(&prior, &draft, &held_key, prod_uncertain);
+                                            let reuse = decision == HoldDecision::Reuse;
+                                            match decision {
+                                                HoldDecision::Blocked => {
+                                                    prod_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                    return;
+                                                }
+                                                HoldDecision::Fresh => match mint() {
                                                     Some(fresh) => prod_key.set(fresh),
                                                     None => {
                                                         prod_problem.set(Some(NONCE_TEXT.to_owned()));
                                                         return;
                                                     }
-                                                }
+                                                },
+                                                HoldDecision::Reuse => {}
                                             }
                                             prod_intent.set(Some(draft));
-                                            if held {
+                                            if reuse {
                                                 let mut r = prod_done;
                                                 r.restart();
                                             }
@@ -7656,6 +7971,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                             select {
                                 id: "mfg-init-sel-wh",
                                 class: "mfg-input",
+                                disabled: prep_busy || prep_uncertain,
                                 value: "{wh_sel_now}",
                                 onchange: move |event| f_wh_sel.set(event.value()),
                                 option { value: "", "Choose warehouse" }
@@ -7669,6 +7985,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                             select {
                                 id: "mfg-init-sel-prod",
                                 class: "mfg-input",
+                                disabled: prep_busy || prep_uncertain,
                                 value: "{prod_sel_now}",
                                 onchange: move |event| f_prod_sel.set(event.value()),
                                 option { value: "", "Choose stock item" }
@@ -7682,6 +7999,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                             input {
                                 id: "mfg-init-sel-date",
                                 class: "mfg-input",
+                                disabled: prep_busy || prep_uncertain,
                                 value: "{date_sel_now}",
                                 oninput: move |event| f_date_sel.set(event.value()),
                             }
@@ -7722,6 +8040,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                             input {
                                 id: "mfg-init-reason",
                                 class: "mfg-input",
+                                disabled: prep_busy || prep_uncertain,
                                 value: "{f_reason.read()}",
                                 oninput: move |event| f_reason.set(event.value()),
                             }
@@ -7732,6 +8051,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                                 textarea {
                                     id: "mfg-init-lots",
                                     class: "mfg-input",
+                                    disabled: prep_busy || prep_uncertain,
                                     value: "{f_lots.read()}",
                                     oninput: move |event| f_lots.set(event.value()),
                                 }
@@ -7742,6 +8062,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                                 input {
                                     id: "mfg-init-qty",
                                     class: "mfg-input",
+                                    disabled: prep_busy || prep_uncertain,
                                     value: "{f_qty.read()}",
                                     oninput: move |event| f_qty.set(event.value()),
                                 }
@@ -7751,6 +8072,7 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                                 input {
                                     id: "mfg-init-cost",
                                     class: "mfg-input",
+                                    disabled: prep_busy || prep_uncertain,
                                     value: "{f_cost.read()}",
                                     oninput: move |event| f_cost.set(event.value()),
                                 }
@@ -7762,6 +8084,13 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                         if let Some(error) = &prep_error {
                             {fail_block(error, retry_prep)}
                         }
+                            if can_discard(prep_error.as_ref(), prep_busy) {
+                                {discard_block(Callback::new(move |_: ()| {
+                                    clear_hold(prep_intent, prep_key, prep_problem);
+                                    let mut r = prep_done;
+                                    r.restart();
+                                }))}
+                            }
                         if let Some(done) = &prep_receipt {
                             div { class: "mfg-done", role: "status",
                                 p { class: "mfg-empty-title", "Initial count recorded" }
@@ -7810,19 +8139,27 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                                             }
                                         };
                                         prep_problem.set(None);
-                                        let held = prep_intent.read().as_ref() == Some(&draft)
-                                            && !prep_key.read().is_empty();
-                                        if !held {
-                                            match mint() {
+                                        let prior = prep_intent.read().clone();
+                                        let held_key = prep_key.read().clone();
+                                        let decision =
+                                            hold_decision(&prior, &draft, &held_key, prep_uncertain);
+                                        let reuse = decision == HoldDecision::Reuse;
+                                        match decision {
+                                            HoldDecision::Blocked => {
+                                                prep_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                return;
+                                            }
+                                            HoldDecision::Fresh => match mint() {
                                                 Some(fresh) => prep_key.set(fresh),
                                                 None => {
                                                     prep_problem.set(Some(NONCE_TEXT.to_owned()));
                                                     return;
                                                 }
-                                            }
+                                            },
+                                            HoldDecision::Reuse => {}
                                         }
                                         prep_intent.set(Some(draft));
-                                        if held {
+                                        if reuse {
                                             let mut r = prep_done;
                                             r.restart();
                                         }
@@ -7963,6 +8300,7 @@ pub fn InitialStockRecord(
         _ => (None, None),
     };
     let dec_busy = dec_intent.read().is_some() && (*got_dec).is_none();
+    let dec_uncertain = dec_busy || dec_error.as_ref().is_some_and(ambiguous);
     let got_assign = assign_done.read();
     let assign_now = flow_intent.read().clone();
     let (assign_receipt, assign_error) = match ((*got_assign).as_ref(), &assign_now) {
@@ -7982,6 +8320,7 @@ pub fn InitialStockRecord(
         _ => (None, None),
     };
     let assign_busy = flow_intent.read().is_some() && (*got_assign).is_none();
+    let assign_uncertain = assign_busy || assign_error.as_ref().is_some_and(ambiguous);
     let retry_dec = Callback::new(move |_: ()| {
         dec_problem.set(None);
         let mut r = dec_done;
@@ -8057,6 +8396,7 @@ pub fn InitialStockRecord(
                                 select {
                                     id: "mfg-init-dec-action",
                                     class: "mfg-input",
+                                    disabled: dec_busy || dec_uncertain,
                                     value: "{action_now}",
                                     onchange: move |event| f_action.set(event.value()),
                                     option { value: "", "Choose a decision" }
@@ -8071,6 +8411,7 @@ pub fn InitialStockRecord(
                                     input {
                                         id: "mfg-init-dec-attach",
                                         class: "mfg-input",
+                                        disabled: dec_busy || dec_uncertain,
                                         value: "{f_attach.read()}",
                                         oninput: move |event| f_attach.set(event.value()),
                                     }
@@ -8081,6 +8422,7 @@ pub fn InitialStockRecord(
                                     input {
                                         id: "mfg-init-dec-reason",
                                         class: "mfg-input",
+                                        disabled: dec_busy || dec_uncertain,
                                         value: "{f_dec_reason.read()}",
                                         oninput: move |event| f_dec_reason.set(event.value()),
                                     }
@@ -8092,6 +8434,13 @@ pub fn InitialStockRecord(
                             if let Some(error) = &dec_error {
                                 {fail_block(error, retry_dec)}
                             }
+                                if can_discard(dec_error.as_ref(), dec_busy) {
+                                    {discard_block(Callback::new(move |_: ()| {
+                                        clear_hold(dec_intent, dec_key, dec_problem);
+                                        let mut r = dec_done;
+                                        r.restart();
+                                    }))}
+                                }
                             if let Some(done) = &dec_receipt {
                                 div { class: "mfg-done", role: "status",
                                     p { class: "mfg-empty-title", "Count decision saved" }
@@ -8139,19 +8488,27 @@ pub fn InitialStockRecord(
                                                 }
                                             };
                                             dec_problem.set(None);
-                                            let held = dec_intent.read().as_ref() == Some(&draft)
-                                                && !dec_key.read().is_empty();
-                                            if !held {
-                                                match mint() {
+                                            let prior = dec_intent.read().clone();
+                                            let held_key = dec_key.read().clone();
+                                            let decision =
+                                                hold_decision(&prior, &draft, &held_key, dec_uncertain);
+                                            let reuse = decision == HoldDecision::Reuse;
+                                            match decision {
+                                                HoldDecision::Blocked => {
+                                                    dec_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                    return;
+                                                }
+                                                HoldDecision::Fresh => match mint() {
                                                     Some(fresh) => dec_key.set(fresh),
                                                     None => {
                                                         dec_problem.set(Some(NONCE_TEXT.to_owned()));
                                                         return;
                                                     }
-                                                }
+                                                },
+                                                HoldDecision::Reuse => {}
                                             }
                                             dec_intent.set(Some(draft));
-                                            if held {
+                                            if reuse {
                                                 let mut r = dec_done;
                                                 r.restart();
                                             }
@@ -8184,6 +8541,7 @@ pub fn InitialStockRecord(
                             select {
                                 id: "mfg-init-flow-step",
                                 class: "mfg-input",
+                                disabled: assign_busy || assign_uncertain,
                                 value: "{f_step.read()}",
                                 onchange: move |event| f_step.set(event.value()),
                                 option { value: "", "Choose flow step" }
@@ -8197,6 +8555,7 @@ pub fn InitialStockRecord(
                             input {
                                 id: "mfg-init-flow-user",
                                 class: "mfg-input",
+                                disabled: assign_busy || assign_uncertain,
                                 value: "{f_user.read()}",
                                 oninput: move |event| f_user.set(event.value()),
                             }
@@ -8206,6 +8565,7 @@ pub fn InitialStockRecord(
                             input {
                                 id: "mfg-init-flow-reason",
                                 class: "mfg-input",
+                                disabled: assign_busy || assign_uncertain,
                                 value: "{f_flow_reason.read()}",
                                 oninput: move |event| f_flow_reason.set(event.value()),
                             }
@@ -8216,6 +8576,13 @@ pub fn InitialStockRecord(
                         if let Some(error) = &assign_error {
                             {fail_block(error, retry_assign)}
                         }
+                            if can_discard(assign_error.as_ref(), assign_busy) {
+                                {discard_block(Callback::new(move |_: ()| {
+                                    clear_hold(flow_intent, flow_key, flow_problem);
+                                    let mut r = assign_done;
+                                    r.restart();
+                                }))}
+                            }
                         if let Some(done) = &assign_receipt {
                             div { class: "mfg-done", role: "status",
                                 p { class: "mfg-empty-title", "Flow assigned" }
@@ -8246,19 +8613,27 @@ pub fn InitialStockRecord(
                                             }
                                         };
                                         flow_problem.set(None);
-                                        let held = flow_intent.read().as_ref() == Some(&draft)
-                                            && !flow_key.read().is_empty();
-                                        if !held {
-                                            match mint() {
+                                        let prior = flow_intent.read().clone();
+                                        let held_key = flow_key.read().clone();
+                                        let decision =
+                                            hold_decision(&prior, &draft, &held_key, assign_uncertain);
+                                        let reuse = decision == HoldDecision::Reuse;
+                                        match decision {
+                                            HoldDecision::Blocked => {
+                                                flow_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                return;
+                                            }
+                                            HoldDecision::Fresh => match mint() {
                                                 Some(fresh) => flow_key.set(fresh),
                                                 None => {
                                                     flow_problem.set(Some(NONCE_TEXT.to_owned()));
                                                     return;
                                                 }
-                                            }
+                                            },
+                                            HoldDecision::Reuse => {}
                                         }
                                         flow_intent.set(Some(draft));
-                                        if held {
+                                        if reuse {
                                             let mut r = assign_done;
                                             r.restart();
                                         }
@@ -8473,6 +8848,7 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
         _ => (None, None),
     };
     let create_busy = create_intent_now.is_some() && (*got_create).is_none();
+    let create_uncertain = create_busy || create_error.as_ref().is_some_and(ambiguous);
     let got_update = update_done.read();
     let update_intent_now = update_intent.read().clone();
     let update_mine = update_intent_now
@@ -8500,6 +8876,7 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
         (None, None)
     };
     let update_busy = update_mine && (*got_update).is_none();
+    let update_uncertain = update_busy || update_error.as_ref().is_some_and(ambiguous);
     let got_cal = cal_done.read();
     let cal_intent_now = cal_intent.read().clone();
     let cal_mine = cal_intent_now
@@ -8527,6 +8904,7 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
         (None, None)
     };
     let cal_busy = cal_mine && (*got_cal).is_none();
+    let cal_uncertain = cal_busy || cal_error.as_ref().is_some_and(ambiguous);
     let access_ok = resource_access_ok(&list_access);
     let form_now = *form_open.read();
     let branch_now = c_branch.read().clone();
@@ -8565,15 +8943,17 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                         class: "mfg-btn",
                         type: "button",
                         onclick: move |_| {
-                            create_intent.set(None);
-                            match mint() {
-                                Some(fresh) => {
-                                    create_key.set(fresh);
-                                    create_problem.set(None);
-                                }
-                                None => {
-                                    create_key.set(String::new());
-                                    create_problem.set(Some(NONCE_TEXT.to_owned()));
+                            if !create_uncertain {
+                                create_intent.set(None);
+                                match mint() {
+                                    Some(fresh) => {
+                                        create_key.set(fresh);
+                                        create_problem.set(None);
+                                    }
+                                    None => {
+                                        create_key.set(String::new());
+                                        create_problem.set(Some(NONCE_TEXT.to_owned()));
+                                    }
                                 }
                             }
                             form_open.set(true);
@@ -8637,6 +9017,7 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                             input {
                                 id: "mfg-res-branch",
                                 class: "mfg-input",
+                                disabled: create_busy || create_uncertain,
                                 value: "{branch_now}",
                                 oninput: move |event| c_branch.set(event.value()),
                             }
@@ -8646,6 +9027,7 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                             input {
                                 id: "mfg-res-code",
                                 class: "mfg-input",
+                                disabled: create_busy || create_uncertain,
                                 value: "{code_now}",
                                 oninput: move |event| c_code.set(event.value()),
                             }
@@ -8655,6 +9037,7 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                             input {
                                 id: "mfg-res-name",
                                 class: "mfg-input",
+                                disabled: create_busy || create_uncertain,
                                 value: "{name_now}",
                                 oninput: move |event| c_name.set(event.value()),
                             }
@@ -8664,6 +9047,7 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                             input {
                                 id: "mfg-res-daily",
                                 class: "mfg-input",
+                                disabled: create_busy || create_uncertain,
                                 value: "{daily_now}",
                                 oninput: move |event| c_daily.set(event.value()),
                             }
@@ -8673,6 +9057,7 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                             input {
                                 id: "mfg-res-weekdays",
                                 class: "mfg-input",
+                                disabled: create_busy || create_uncertain,
                                 value: "{weekdays_now}",
                                 oninput: move |event| c_weekdays.set(event.value()),
                             }
@@ -8682,6 +9067,7 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                             select {
                                 id: "mfg-res-status",
                                 class: "mfg-input",
+                                disabled: create_busy || create_uncertain,
                                 value: "{status_now}",
                                 onchange: move |event| c_status.set(event.value()),
                                 option { value: "active", "Active" }
@@ -8694,6 +9080,13 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                         if let Some(error) = &create_error {
                             {fail_block(error, retry_create)}
                         }
+                            if can_discard(create_error.as_ref(), create_busy) {
+                                {discard_block(Callback::new(move |_: ()| {
+                                    clear_hold(create_intent, create_key, create_problem);
+                                    let mut r = create_done;
+                                    r.restart();
+                                }))}
+                            }
                         if let Some(done) = &create_receipt {
                             div { class: "mfg-done", role: "status",
                                 p { class: "mfg-empty-title", "Resource created" }
@@ -8738,19 +9131,27 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                             }
                                         };
                                         create_problem.set(None);
-                                        let held = create_intent.read().as_ref() == Some(&draft)
-                                            && !create_key.read().is_empty();
-                                        if !held {
-                                            match mint() {
+                                        let prior = create_intent.read().clone();
+                                        let held_key = create_key.read().clone();
+                                        let decision =
+                                            hold_decision(&prior, &draft, &held_key, create_uncertain);
+                                        let reuse = decision == HoldDecision::Reuse;
+                                        match decision {
+                                            HoldDecision::Blocked => {
+                                                create_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                return;
+                                            }
+                                            HoldDecision::Fresh => match mint() {
                                                 Some(fresh) => create_key.set(fresh),
                                                 None => {
                                                     create_problem.set(Some(NONCE_TEXT.to_owned()));
                                                     return;
                                                 }
-                                            }
+                                            },
+                                            HoldDecision::Reuse => {}
                                         }
                                         create_intent.set(Some(draft));
-                                        if held {
+                                        if reuse {
                                             let mut r = create_done;
                                             r.restart();
                                         }
@@ -8806,6 +9207,7 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 input {
                                     id: "mfg-res-u-code",
                                     class: "mfg-input",
+                                    disabled: update_busy || update_uncertain,
                                     value: "{u_code_now}",
                                     oninput: move |event| u_code.set(event.value()),
                                 }
@@ -8815,6 +9217,7 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 input {
                                     id: "mfg-res-u-name",
                                     class: "mfg-input",
+                                    disabled: update_busy || update_uncertain,
                                     value: "{u_name_now}",
                                     oninput: move |event| u_name.set(event.value()),
                                 }
@@ -8824,6 +9227,7 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 input {
                                     id: "mfg-res-u-daily",
                                     class: "mfg-input",
+                                    disabled: update_busy || update_uncertain,
                                     value: "{u_daily_now}",
                                     oninput: move |event| u_daily.set(event.value()),
                                 }
@@ -8833,6 +9237,7 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 input {
                                     id: "mfg-res-u-weekdays",
                                     class: "mfg-input",
+                                    disabled: update_busy || update_uncertain,
                                     value: "{u_weekdays_now}",
                                     oninput: move |event| u_weekdays.set(event.value()),
                                 }
@@ -8842,6 +9247,7 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 select {
                                     id: "mfg-res-u-status",
                                     class: "mfg-input",
+                                    disabled: update_busy || update_uncertain,
                                     value: "{u_status_now}",
                                     onchange: move |event| u_status.set(event.value()),
                                     option { value: "active", "Active" }
@@ -8854,6 +9260,13 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                             if let Some(error) = &update_error {
                                 {fail_block(error, retry_update)}
                             }
+                                if can_discard(update_error.as_ref(), update_busy) {
+                                    {discard_block(Callback::new(move |_: ()| {
+                                        clear_hold(update_intent, update_key, update_problem);
+                                        let mut r = update_done;
+                                        r.restart();
+                                    }))}
+                                }
                             if let Some(done) = &update_receipt {
                                 div { class: "mfg-done", role: "status",
                                     p { class: "mfg-empty-title", "Resource updated" }
@@ -8906,19 +9319,27 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                                     input: draft,
                                                     expected: rversion,
                                                 };
-                                                let held = update_intent.read().as_ref() == Some(&intent)
-                                                    && !update_key.read().is_empty();
-                                                if !held {
-                                                    match mint() {
+                                                let prior = update_intent.read().clone();
+                                                let held_key = update_key.read().clone();
+                                                let decision =
+                                                    hold_decision(&prior, &intent, &held_key, update_uncertain);
+                                                let reuse = decision == HoldDecision::Reuse;
+                                                match decision {
+                                                    HoldDecision::Blocked => {
+                                                        update_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                        return;
+                                                    }
+                                                    HoldDecision::Fresh => match mint() {
                                                         Some(fresh) => update_key.set(fresh),
                                                         None => {
                                                             update_problem.set(Some(NONCE_TEXT.to_owned()));
                                                             return;
                                                         }
-                                                    }
+                                                    },
+                                                    HoldDecision::Reuse => {}
                                                 }
                                                 update_intent.set(Some(intent));
-                                                if held {
+                                                if reuse {
                                                     let mut r = update_done;
                                                     r.restart();
                                                 }
@@ -8937,6 +9358,7 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 input {
                                     id: "mfg-res-k-date",
                                     class: "mfg-input",
+                                    disabled: cal_busy || cal_uncertain,
                                     value: "{k_date_now}",
                                     oninput: move |event| k_date.set(event.value()),
                                 }
@@ -8946,6 +9368,7 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 input {
                                     id: "mfg-res-k-minutes",
                                     class: "mfg-input",
+                                    disabled: cal_busy || cal_uncertain,
                                     value: "{k_minutes_now}",
                                     oninput: move |event| k_minutes.set(event.value()),
                                 }
@@ -8955,6 +9378,7 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 input {
                                     id: "mfg-res-k-reason",
                                     class: "mfg-input",
+                                    disabled: cal_busy || cal_uncertain,
                                     value: "{k_reason_now}",
                                     oninput: move |event| k_reason.set(event.value()),
                                 }
@@ -8965,6 +9389,13 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                             if let Some(error) = &cal_error {
                                 {fail_block(error, retry_cal)}
                             }
+                                if can_discard(cal_error.as_ref(), cal_busy) {
+                                    {discard_block(Callback::new(move |_: ()| {
+                                        clear_hold(cal_intent, cal_key, cal_problem);
+                                        let mut r = cal_done;
+                                        r.restart();
+                                    }))}
+                                }
                             if let Some(done) = &cal_receipt {
                                 div { class: "mfg-done", role: "status",
                                     p { class: "mfg-empty-title", "Calendar override saved" }
@@ -9019,19 +9450,27 @@ pub fn ResourceList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                                     id: rid.clone(),
                                                     input: draft,
                                                 };
-                                                let held = cal_intent.read().as_ref() == Some(&intent)
-                                                    && !cal_key.read().is_empty();
-                                                if !held {
-                                                    match mint() {
+                                                let prior = cal_intent.read().clone();
+                                                let held_key = cal_key.read().clone();
+                                                let decision =
+                                                    hold_decision(&prior, &intent, &held_key, cal_uncertain);
+                                                let reuse = decision == HoldDecision::Reuse;
+                                                match decision {
+                                                    HoldDecision::Blocked => {
+                                                        cal_problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                                        return;
+                                                    }
+                                                    HoldDecision::Fresh => match mint() {
                                                         Some(fresh) => cal_key.set(fresh),
                                                         None => {
                                                             cal_problem.set(Some(NONCE_TEXT.to_owned()));
                                                             return;
                                                         }
-                                                    }
+                                                    },
+                                                    HoldDecision::Reuse => {}
                                                 }
                                                 cal_intent.set(Some(intent));
-                                                if held {
+                                                if reuse {
                                                     let mut r = cal_done;
                                                     r.restart();
                                                 }
@@ -9231,6 +9670,7 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
         _ => (None, None),
     };
     let busy = intent_now.is_some() && (*got_done).is_none();
+    let uncertain = busy || done_error.as_ref().is_some_and(ambiguous);
     let kind_now = f_kind.read().clone();
     let problem_now = problem.read().clone();
     let can_chart = prep_now.as_ref().is_some_and(|page| page.can_create_chart);
@@ -9348,6 +9788,13 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                 if let Some(error) = &done_error {
                     {fail_block(error, retry_done)}
                 }
+                    if can_discard(done_error.as_ref(), busy) {
+                        {discard_block(Callback::new(move |_: ()| {
+                            clear_hold(intent, intent_key, problem);
+                            let mut r = done_res;
+                            r.restart();
+                        }))}
+                    }
                 if let Some(done) = &receipt {
                     div { class: "mfg-done", role: "status",
                         p { class: "mfg-empty-title", "Posting preparation saved" }
@@ -9383,11 +9830,11 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                         if kind_now == "charts" {
                             label { class: "mfg-label", for: "mfg-prep-chart-name",
                                 "Chart name"
-                                input { id: "mfg-prep-chart-name", class: "mfg-input", value: "{f_name.read()}", oninput: move |event| f_name.set(event.value()) }
+                                input { id: "mfg-prep-chart-name", class: "mfg-input", disabled: busy || uncertain, value: "{f_name.read()}", oninput: move |event| f_name.set(event.value()) }
                             }
                             label { class: "mfg-label", for: "mfg-prep-chart-basis",
                                 "Accounting basis"
-                                input { id: "mfg-prep-chart-basis", class: "mfg-input", value: "{f_basis.read()}", oninput: move |event| f_basis.set(event.value()) }
+                                input { id: "mfg-prep-chart-basis", class: "mfg-input", disabled: busy || uncertain, value: "{f_basis.read()}", oninput: move |event| f_basis.set(event.value()) }
                             }
                             p { class: "mfg-muted", "Functional currency · THB" }
                         }
@@ -9398,6 +9845,7 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                                     select {
                                         id: "mfg-prep-acct-chart",
                                         class: "mfg-input",
+                                        disabled: busy || uncertain,
                                         value: "{f_chart.read()}",
                                         onchange: move |event| f_chart.set(event.value()),
                                         option { value: "", "Choose an actual chart" }
@@ -9409,17 +9857,18 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                             }
                             label { class: "mfg-label", for: "mfg-prep-acct-code",
                                 "Account code"
-                                input { id: "mfg-prep-acct-code", class: "mfg-input", value: "{f_code.read()}", oninput: move |event| f_code.set(event.value()) }
+                                input { id: "mfg-prep-acct-code", class: "mfg-input", disabled: busy || uncertain, value: "{f_code.read()}", oninput: move |event| f_code.set(event.value()) }
                             }
                             label { class: "mfg-label", for: "mfg-prep-acct-name",
                                 "Account name"
-                                input { id: "mfg-prep-acct-name", class: "mfg-input", value: "{f_name.read()}", oninput: move |event| f_name.set(event.value()) }
+                                input { id: "mfg-prep-acct-name", class: "mfg-input", disabled: busy || uncertain, value: "{f_name.read()}", oninput: move |event| f_name.set(event.value()) }
                             }
                             label { class: "mfg-label", for: "mfg-prep-acct-category",
                                 "Account category"
                                 select {
                                     id: "mfg-prep-acct-category",
                                     class: "mfg-input",
+                                    disabled: busy || uncertain,
                                     value: "{f_category.read()}",
                                     onchange: move |event| f_category.set(event.value()),
                                     for category in PREP_CATEGORIES {
@@ -9429,13 +9878,14 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                             }
                             label { class: "mfg-label", for: "mfg-prep-acct-currency",
                                 "Account currency"
-                                input { id: "mfg-prep-acct-currency", class: "mfg-input", value: "{f_currency.read()}", oninput: move |event| f_currency.set(event.value().to_uppercase()) }
+                                input { id: "mfg-prep-acct-currency", class: "mfg-input", disabled: busy || uncertain, value: "{f_currency.read()}", oninput: move |event| f_currency.set(event.value().to_uppercase()) }
                             }
                             label { class: "mfg-label", for: "mfg-prep-acct-control",
                                 "Control role"
                                 select {
                                     id: "mfg-prep-acct-control",
                                     class: "mfg-input",
+                                    disabled: busy || uncertain,
                                     value: "{f_control.read()}",
                                     onchange: move |event| f_control.set(event.value()),
                                     for control in PREP_CONTROLS {
@@ -9447,33 +9897,33 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                         if kind_now == "periods" {
                             label { class: "mfg-label", for: "mfg-prep-period-name",
                                 "Period name"
-                                input { id: "mfg-prep-period-name", class: "mfg-input", value: "{f_name.read()}", oninput: move |event| f_name.set(event.value()) }
+                                input { id: "mfg-prep-period-name", class: "mfg-input", disabled: busy || uncertain, value: "{f_name.read()}", oninput: move |event| f_name.set(event.value()) }
                             }
                             label { class: "mfg-label", for: "mfg-prep-period-start",
                                 "Period start date"
-                                input { id: "mfg-prep-period-start", class: "mfg-input", value: "{f_start.read()}", oninput: move |event| f_start.set(event.value()) }
+                                input { id: "mfg-prep-period-start", class: "mfg-input", disabled: busy || uncertain, value: "{f_start.read()}", oninput: move |event| f_start.set(event.value()) }
                             }
                             label { class: "mfg-label", for: "mfg-prep-period-end",
                                 "Period end date"
-                                input { id: "mfg-prep-period-end", class: "mfg-input", value: "{f_end.read()}", oninput: move |event| f_end.set(event.value()) }
+                                input { id: "mfg-prep-period-end", class: "mfg-input", disabled: busy || uncertain, value: "{f_end.read()}", oninput: move |event| f_end.set(event.value()) }
                             }
                         }
                         if kind_now == "rates" {
                             label { class: "mfg-label", for: "mfg-prep-rate-currency",
                                 "Currency other than USD"
-                                input { id: "mfg-prep-rate-currency", class: "mfg-input", value: "{f_currency.read()}", oninput: move |event| f_currency.set(event.value().to_uppercase()) }
+                                input { id: "mfg-prep-rate-currency", class: "mfg-input", disabled: busy || uncertain, value: "{f_currency.read()}", oninput: move |event| f_currency.set(event.value().to_uppercase()) }
                             }
                             label { class: "mfg-label", for: "mfg-prep-rate-date",
                                 "Effective date"
-                                input { id: "mfg-prep-rate-date", class: "mfg-input", value: "{f_date.read()}", oninput: move |event| f_date.set(event.value()) }
+                                input { id: "mfg-prep-rate-date", class: "mfg-input", disabled: busy || uncertain, value: "{f_date.read()}", oninput: move |event| f_date.set(event.value()) }
                             }
                             label { class: "mfg-label", for: "mfg-prep-rate-amount",
                                 "Reviewed amount per USD"
-                                input { id: "mfg-prep-rate-amount", class: "mfg-input", value: "{f_amount.read()}", oninput: move |event| f_amount.set(event.value()) }
+                                input { id: "mfg-prep-rate-amount", class: "mfg-input", disabled: busy || uncertain, value: "{f_amount.read()}", oninput: move |event| f_amount.set(event.value()) }
                             }
                             label { class: "mfg-label", for: "mfg-prep-rate-note",
                                 "Note"
-                                input { id: "mfg-prep-rate-note", class: "mfg-input", value: "{f_note.read()}", oninput: move |event| f_note.set(event.value()) }
+                                input { id: "mfg-prep-rate-note", class: "mfg-input", disabled: busy || uncertain, value: "{f_note.read()}", oninput: move |event| f_note.set(event.value()) }
                             }
                         }
                         if kind_now == "profiles" {
@@ -9483,6 +9933,7 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                                     select {
                                         id: "mfg-prep-prof-chart",
                                         class: "mfg-input",
+                                        disabled: busy || uncertain,
                                         value: "{f_pchart.read()}",
                                         onchange: move |event| {
                                             f_pchart.set(event.value());
@@ -9503,6 +9954,7 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                                     select {
                                         id: "mfg-prep-prof-inv",
                                         class: "mfg-input",
+                                        disabled: busy || uncertain,
                                         value: "{f_inv.read()}",
                                         onchange: move |event| f_inv.set(event.value()),
                                         option { value: "", "Choose an actual account" }
@@ -9516,6 +9968,7 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                                     select {
                                         id: "mfg-prep-prof-wip",
                                         class: "mfg-input",
+                                        disabled: busy || uncertain,
                                         value: "{f_wip.read()}",
                                         onchange: move |event| f_wip.set(event.value()),
                                         option { value: "", "Choose an actual account" }
@@ -9529,6 +9982,7 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                                     select {
                                         id: "mfg-prep-prof-labor",
                                         class: "mfg-input",
+                                        disabled: busy || uncertain,
                                         value: "{f_labor.read()}",
                                         onchange: move |event| f_labor.set(event.value()),
                                         option { value: "", "Choose an actual account" }
@@ -9542,6 +9996,7 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                                     select {
                                         id: "mfg-prep-prof-overhead",
                                         class: "mfg-input",
+                                        disabled: busy || uncertain,
                                         value: "{f_overhead.read()}",
                                         onchange: move |event| f_overhead.set(event.value()),
                                         option { value: "", "Choose an actual account" }
@@ -9555,6 +10010,7 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                                     select {
                                         id: "mfg-prep-prof-scrap",
                                         class: "mfg-input",
+                                        disabled: busy || uncertain,
                                         value: "{f_scrap.read()}",
                                         onchange: move |event| f_scrap.set(event.value()),
                                         option { value: "", "Choose an actual account" }
@@ -9573,6 +10029,7 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                                     select {
                                         id: "mfg-prep-dec-profile",
                                         class: "mfg-input",
+                                        disabled: busy || uncertain,
                                         value: "{f_profile.read()}",
                                         onchange: move |event| f_profile.set(event.value()),
                                         option { value: "", "Choose a profile" }
@@ -9588,6 +10045,7 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                                     select {
                                         id: "mfg-prep-dec-action",
                                         class: "mfg-input",
+                                        disabled: busy || uncertain,
                                         value: "{f_action.read()}",
                                         onchange: move |event| f_action.set(event.value()),
                                         for action in profile_decision_actions(profile) {
@@ -9598,7 +10056,7 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                             }
                             label { class: "mfg-label", for: "mfg-prep-dec-reason",
                                 "Review reason"
-                                input { id: "mfg-prep-dec-reason", class: "mfg-input", value: "{f_reason.read()}", oninput: move |event| f_reason.set(event.value()) }
+                                input { id: "mfg-prep-dec-reason", class: "mfg-input", disabled: busy || uncertain, value: "{f_reason.read()}", oninput: move |event| f_reason.set(event.value()) }
                             }
                         }
                         div { class: "mfg-actions",
@@ -9646,19 +10104,27 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                                         }
                                     };
                                     problem.set(None);
-                                    let held = intent.read().as_ref() == Some(&claimed)
-                                        && !intent_key.read().is_empty();
-                                    if !held {
-                                        match mint() {
+                                    let held_intent = intent.read().clone();
+                                    let held_key = intent_key.read().clone();
+                                    let decision =
+                                        hold_decision(&held_intent, &claimed, &held_key, uncertain);
+                                    let reuse = decision == HoldDecision::Reuse;
+                                    match decision {
+                                        HoldDecision::Blocked => {
+                                            problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                            return;
+                                        }
+                                        HoldDecision::Fresh => match mint() {
                                             Some(fresh) => intent_key.set(fresh),
                                             None => {
                                                 problem.set(Some(NONCE_TEXT.to_owned()));
                                                 return;
                                             }
-                                        }
+                                        },
+                                        HoldDecision::Reuse => {}
                                     }
                                     intent.set(Some(claimed));
-                                    if held {
+                                    if reuse {
                                         let mut r = done_res;
                                         r.restart();
                                     }
@@ -9743,6 +10209,7 @@ pub fn ExistingPostingSetup(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
         _ => (None, None),
     };
     let busy = intent_now.is_some() && (*got_done).is_none();
+    let uncertain = busy || done_error.as_ref().is_some_and(ambiguous);
     let problem_now = problem.read().clone();
     let reason_now = f_reason.read().clone();
     let can_confirm = page_now.as_ref().is_some_and(|page| {
@@ -9811,6 +10278,15 @@ pub fn ExistingPostingSetup(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                     if let Some(error) = &done_error {
                         {fail_block(error, retry_done)}
                     }
+                        if can_discard(done_error.as_ref(), busy) {
+                            {discard_block(Callback::new(move |_: ()| {
+                                clear_hold(intent, intent_key, problem);
+                                let mut r = done_res;
+                                r.restart();
+                                let mut l = load;
+                                l.restart();
+                            }))}
+                        }
                     if let Some(done) = &receipt {
                         div { class: "mfg-done", role: "status",
                             p { class: "mfg-empty-title", "Existing accounts confirmed" }
@@ -9838,6 +10314,7 @@ pub fn ExistingPostingSetup(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                             input {
                                 id: "mfg-existing-reason",
                                 class: "mfg-input",
+                                disabled: busy || uncertain,
                                 value: "{reason_now}",
                                 oninput: move |event| f_reason.set(event.value()),
                             }
@@ -9859,19 +10336,27 @@ pub fn ExistingPostingSetup(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
                                         }
                                     };
                                     problem.set(None);
-                                    let held = intent.read().as_ref() == Some(&draft)
-                                        && !intent_key.read().is_empty();
-                                    if !held {
-                                        match mint() {
+                                    let held_intent = intent.read().clone();
+                                    let held_key = intent_key.read().clone();
+                                    let decision =
+                                        hold_decision(&held_intent, &draft, &held_key, uncertain);
+                                    let reuse = decision == HoldDecision::Reuse;
+                                    match decision {
+                                        HoldDecision::Blocked => {
+                                            problem.set(Some(HOLD_BLOCKED_TEXT.to_owned()));
+                                            return;
+                                        }
+                                        HoldDecision::Fresh => match mint() {
                                             Some(fresh) => intent_key.set(fresh),
                                             None => {
                                                 problem.set(Some(NONCE_TEXT.to_owned()));
                                                 return;
                                             }
-                                        }
+                                        },
+                                        HoldDecision::Reuse => {}
                                     }
                                     intent.set(Some(draft));
-                                    if held {
+                                    if reuse {
                                         let mut r = done_res;
                                         r.restart();
                                     }
@@ -10211,5 +10696,173 @@ mod tests {
             ],
         };
         assert_eq!(shortage_total_milli(&huge), None);
+    }
+
+    #[test]
+    fn hold_decision_reuses_same_intent_with_key() {
+        let prior = Some("draft-a".to_owned());
+        assert_eq!(
+            hold_decision(&prior, &"draft-a".to_owned(), "key-1", true),
+            HoldDecision::Reuse
+        );
+        assert_eq!(
+            hold_decision(&prior, &"draft-a".to_owned(), "key-1", false),
+            HoldDecision::Fresh
+        );
+    }
+
+    #[test]
+    fn hold_decision_blocks_changed_intent_when_uncertain() {
+        let prior = Some("draft-a".to_owned());
+        assert_eq!(
+            hold_decision(&prior, &"draft-b".to_owned(), "key-1", true),
+            HoldDecision::Blocked
+        );
+        assert_eq!(
+            hold_decision(&prior, &"draft-a".to_owned(), "", true),
+            HoldDecision::Blocked
+        );
+    }
+
+    #[test]
+    fn hold_decision_fresh_when_outcome_is_deterministic() {
+        let prior = Some("draft-a".to_owned());
+        assert_eq!(
+            hold_decision(&prior, &"draft-b".to_owned(), "key-1", false),
+            HoldDecision::Fresh
+        );
+        assert_eq!(
+            hold_decision(&None::<String>, &"draft-a".to_owned(), "", false),
+            HoldDecision::Fresh
+        );
+        assert!(!retryable(&ManufacturingError::Conflict("version".to_owned())));
+        assert!(!retryable(&ManufacturingError::Invalid("bad".to_owned())));
+        assert!(retryable(&ManufacturingError::Unavailable("lost".to_owned())));
+        assert!(retryable(&ManufacturingError::Unauthorized));
+        assert!(retryable(&ManufacturingError::Forbidden));
+    }
+
+    #[test]
+    fn hold_decision_blocks_edited_prep_profile_after_ambiguous_failure() {
+        let profile = |scrap: &str| PrepIntent::Profile(PrepProfileInput {
+            company_id: "company-1".to_owned(),
+            context_key: "a".repeat(64),
+            chart_id: "chart-1".to_owned(),
+            inventory_account_id: "inv-1".to_owned(),
+            wip_account_id: "wip-1".to_owned(),
+            labor_account_id: "labor-1".to_owned(),
+            overhead_account_id: "overhead-1".to_owned(),
+            scrap_account_id: scrap.to_owned(),
+        });
+        let prior = Some(profile("scrap-1"));
+        assert_eq!(
+            hold_decision(&prior, &profile("scrap-1"), "key-1", true),
+            HoldDecision::Reuse
+        );
+        assert_eq!(
+            hold_decision(&prior, &profile("scrap-2"), "key-1", true),
+            HoldDecision::Blocked
+        );
+        assert_eq!(
+            hold_decision(&prior, &profile("scrap-2"), "key-1", false),
+            HoldDecision::Fresh
+        );
+    }
+
+    #[test]
+    fn ambiguous_failure_holds_payload_until_deterministic_release() {
+        let prior = Some("draft-a".to_owned());
+        let lost = ManufacturingError::Unavailable("lost".to_owned());
+        assert!(ambiguous(&lost));
+        assert_eq!(
+            hold_decision(&prior, &"draft-a".to_owned(), "key-1", ambiguous(&lost)),
+            HoldDecision::Reuse
+        );
+        assert_eq!(
+            hold_decision(&prior, &"draft-b".to_owned(), "key-1", ambiguous(&lost)),
+            HoldDecision::Blocked
+        );
+        assert_eq!(
+            hold_decision(&None::<String>, &"draft-a".to_owned(), "key-1", ambiguous(&lost)),
+            HoldDecision::Fresh
+        );
+        for refused in [
+            ManufacturingError::Unauthorized,
+            ManufacturingError::Forbidden,
+            ManufacturingError::NotFound,
+            ManufacturingError::Invalid("bad".to_owned()),
+            ManufacturingError::Conflict("version".to_owned()),
+        ] {
+            assert!(!ambiguous(&refused));
+            assert_eq!(
+                hold_decision(&prior, &"draft-a".to_owned(), "key-1", ambiguous(&refused)),
+                HoldDecision::Fresh
+            );
+            assert_eq!(
+                hold_decision(&prior, &"draft-b".to_owned(), "key-1", ambiguous(&refused)),
+                HoldDecision::Fresh
+            );
+        }
+    }
+
+    #[test]
+    fn discard_releases_only_after_definite_answer() {
+        let lost = ManufacturingError::Unavailable("lost".to_owned());
+        assert!(!can_discard(Some(&lost), false));
+        assert!(!can_discard(Some(&lost), true));
+        assert!(!can_discard(None, false));
+        for refused in [
+            ManufacturingError::Unauthorized,
+            ManufacturingError::Forbidden,
+            ManufacturingError::NotFound,
+            ManufacturingError::Invalid("bad".to_owned()),
+            ManufacturingError::Conflict("version".to_owned()),
+        ] {
+            assert!(can_discard(Some(&refused), false));
+            assert!(!can_discard(Some(&refused), true));
+        }
+        assert!(!HOLD_BLOCKED_TEXT.contains("discard"));
+        assert!(HOLD_BLOCKED_TEXT.contains("definite"));
+    }
+
+    #[test]
+    fn reserve_wanted_retains_held_expiry_for_same_payload() {
+        let first = reserve_wanted(
+            &None,
+            "order-1",
+            3,
+            "hold stock",
+            reserve_expiry(1_000_000, 60).unwrap(),
+        );
+        assert_eq!(first.kind, ExecKind::Reserve { expires_at: 4_600_000 });
+        let retry = reserve_wanted(
+            &Some(first.clone()),
+            "order-1",
+            3,
+            "hold stock",
+            reserve_expiry(9_999_999, 60).unwrap(),
+        );
+        assert_eq!(retry, first);
+    }
+
+    #[test]
+    fn reserve_wanted_uses_fresh_expiry_for_changed_payload() {
+        let first = reserve_wanted(&None, "order-1", 3, "hold stock", 4_600_000);
+        let changed_reason = reserve_wanted(
+            &Some(first.clone()),
+            "order-1",
+            3,
+            "hold other stock",
+            9_999_999,
+        );
+        assert_eq!(
+            changed_reason.kind,
+            ExecKind::Reserve { expires_at: 9_999_999 }
+        );
+        let changed_version = reserve_wanted(&Some(first), "order-1", 4, "hold stock", 9_999_999);
+        assert_eq!(
+            changed_version.kind,
+            ExecKind::Reserve { expires_at: 9_999_999 }
+        );
     }
 }
