@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
@@ -763,4 +763,266 @@ async fn bound_router_returns_verdict_envelope() {
         .await;
     })
     .await;
+}
+
+fn ephemeral_loopback() -> std::net::SocketAddr {
+    loop {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        assert!(addr.ip().is_loopback());
+        if matches!(
+            addr.port(),
+            3000 | 3001 | 3100 | 3101 | 3103 | 5432 | 5433 | 5435 | 8080 | 3200..=3299
+        ) {
+            continue;
+        }
+        return addr;
+    }
+}
+
+struct CliChild {
+    child: std::process::Child,
+    stderr: Option<std::process::ChildStderr>,
+    reaped: bool,
+}
+
+impl CliChild {
+    fn spawn(manifest: &Path, package: &Path, trust: &Path, listen: std::net::SocketAddr) -> Self {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_erpx-server"))
+            .env_clear()
+            .args(["product-api", "--product", PRODUCT, "--manifest"])
+            .arg(manifest)
+            .args(["--package"])
+            .arg(package)
+            .args(["--trust"])
+            .arg(trust)
+            .args(["--listen"])
+            .arg(listen.to_string())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stderr = child.stderr.take();
+        Self {
+            child,
+            stderr,
+            reaped: false,
+        }
+    }
+
+    fn try_wait(&mut self) -> Option<std::process::ExitStatus> {
+        match self.child.try_wait() {
+            Ok(Some(status)) => {
+                self.reaped = true;
+                Some(status)
+            }
+            Ok(None) => None,
+            Err(error) => panic!("product-api CLI wait failed: {error}"),
+        }
+    }
+
+    fn stderr_text(&mut self) -> String {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        if let Some(stderr) = self.stderr.as_mut() {
+            let _ = stderr.read_to_end(&mut bytes);
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    async fn wait_exit(&mut self) -> std::process::ExitStatus {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = self.try_wait() {
+                return status;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "product-api CLI did not exit within 10s"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn stop(&mut self) -> (std::process::ExitStatus, String) {
+        if !self.reaped {
+            use nix::{sys::signal::Signal, unistd::Pid};
+            let pid = i32::try_from(self.child.id()).unwrap();
+            let _ = nix::sys::signal::kill(Pid::from_raw(pid), Signal::SIGTERM);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                if self.try_wait().is_some() {
+                    break;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    let _ = self.child.kill();
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        let status = match self.try_wait() {
+            Some(status) => status,
+            None => self.wait_exit().await,
+        };
+        let diagnostics = self.stderr_text();
+        (status, diagnostics)
+    }
+}
+
+impl Drop for CliChild {
+    fn drop(&mut self) {
+        if !self.reaped {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+async fn loopback_get(addr: std::net::SocketAddr, path: &str) -> Result<(u16, Value), String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let exchange = async {
+        let mut stream = tokio::net::TcpStream::connect(addr)
+            .await
+            .map_err(|error| error.to_string())?;
+        stream
+            .write_all(
+                format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut bytes = Vec::new();
+        stream
+            .take(32769)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|error| error.to_string())?;
+        if bytes.len() > 32768 {
+            Err::<(), String>("response too large".to_string())?;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        let status = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| "missing status".to_string())?;
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        Ok::<(u16, Value), String>((
+            status,
+            serde_json::from_str(body).unwrap_or(Value::Null),
+        ))
+    };
+    tokio::time::timeout(Duration::from_secs(10), exchange)
+        .await
+        .map_err(|_| "loopback request timed out".to_string())?
+}
+
+fn assert_scoped(modules: &Value) {
+    assert_eq!(modules["data"]["productId"], PRODUCT);
+    assert_eq!(modules["data"]["scope"], "signed-product");
+    assert_eq!(modules["data"]["businessReady"], false);
+    assert_eq!(modules["acceptance"], false);
+    assert!(modules["data"].get("compiledModules").is_none());
+    let ids: BTreeSet<&str> = modules["data"]["productModules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|module| module["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains("erpx-server-pos"), "{ids:?}");
+    assert!(ids.contains("erpx-server-runtime"), "{ids:?}");
+    assert!(!ids.contains("erpx-server-finance"), "{ids:?}");
+    assert!(!ids.contains("erpx-server-workflow"), "{ids:?}");
+    assert!(!ids.contains("erpx-server-legal"), "{ids:?}");
+}
+
+async fn wait_ready(child: &mut CliChild, addr: std::net::SocketAddr) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(status) = child.try_wait() {
+            panic!(
+                "product-api CLI exited with {status} before becoming ready: {}",
+                child.stderr_text()
+            );
+        }
+        if let Ok((status, _)) = loopback_get(addr, "/api/health").await {
+            if status == StatusCode::OK.as_u16() {
+                return;
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "product-api CLI did not become ready within 15s on {addr}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn assert_serving(addr: std::net::SocketAddr) -> Value {
+    let (status, health) = loopback_get(addr, "/api/health").await.expect("health");
+    assert_eq!(status, StatusCode::OK.as_u16());
+    assert_eq!(health["status"], "ok");
+    assert_eq!(health["businessReady"], false);
+    let (status, ready) = loopback_get(addr, "/api/ready").await.expect("ready");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE.as_u16());
+    assert_eq!(ready["error"]["code"], "RUST_MIGRATION_INCOMPLETE");
+    assert_eq!(ready["acceptance"], false);
+    let (status, modules) = loopback_get(addr, "/api/modules").await.expect("modules");
+    assert_eq!(status, StatusCode::OK.as_u16());
+    assert_scoped(&modules);
+    for path in ["/api/modules/example", "/does-not-exist"] {
+        let (status, _value) = loopback_get(addr, path).await.expect("404 probe");
+        assert_eq!(status, StatusCode::NOT_FOUND.as_u16(), "{path}");
+    }
+    modules
+}
+
+#[tokio::test]
+async fn signed_product_loopback_restart_keeps_scoped_routes_and_fails_closed() {
+    let (pair, _pkcs8, manifest) = fixture();
+    let (manifest_path, _manifest_file) = manifest_file(&manifest);
+    let (package_path, _package_file) = package_file(PACKAGE);
+    let (trust_path, _trust_file) = fresh(json!([entry_roots(&pair, &["pos"])]));
+    let (unknown_path, _unknown_file) = fresh(json!([]));
+
+    let failed_addr = ephemeral_loopback();
+    let mut failed = CliChild::spawn(&manifest_path, &package_path, &unknown_path, failed_addr);
+    let failed_status = failed.wait_exit().await;
+    assert!(!failed_status.success());
+    let failed_diagnostics = failed.stderr_text();
+    assert!(
+        failed_diagnostics.contains("PRODUCT_UNKNOWN"),
+        "{failed_diagnostics}"
+    );
+    assert!(tokio::net::TcpStream::connect(failed_addr).await.is_err());
+    drop(failed);
+
+    let first_addr = ephemeral_loopback();
+    let mut first = CliChild::spawn(&manifest_path, &package_path, &trust_path, first_addr);
+    wait_ready(&mut first, first_addr).await;
+    let modules = assert_serving(first_addr).await;
+    let (first_status, first_diagnostics) = first.stop().await;
+    assert!(first_status.success(), "{first_diagnostics}");
+    assert!(
+        first_diagnostics.contains(&format!("listening on {first_addr}")),
+        "{first_diagnostics}"
+    );
+    assert!(tokio::net::TcpStream::connect(first_addr).await.is_err());
+    drop(first);
+
+    let second_addr = ephemeral_loopback();
+    let mut second = CliChild::spawn(&manifest_path, &package_path, &trust_path, second_addr);
+    wait_ready(&mut second, second_addr).await;
+    assert_eq!(assert_serving(second_addr).await, modules);
+    let (second_status, second_diagnostics) = second.stop().await;
+    assert!(second_status.success(), "{second_diagnostics}");
+    assert!(
+        second_diagnostics.contains(&format!("listening on {second_addr}")),
+        "{second_diagnostics}"
+    );
+    assert!(tokio::net::TcpStream::connect(second_addr).await.is_err());
+    drop(second);
 }
