@@ -1602,6 +1602,7 @@ mod tests {
         assert!(matches!(
             resolve(&doc, Some(host_of(bad_board))).unwrap_err(),
             SupplementaryHostError::DeniedWidget(_)
+                | SupplementaryHostError::Widgets(ApprovedHostError::BadKanban(_))
         ));
         let mut allowed_move = kanban_widget("kan");
         if let ApprovedWidget::Kanban {

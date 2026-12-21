@@ -4293,11 +4293,11 @@ mod tests {
         ));
         let mut dup_dom = form_widget("frm");
         if let ApprovedWidget::Form { dom_id, .. } = &mut dup_dom {
-            *dom_id = "form-tbl".to_owned();
+            *dom_id = "table-tbl".to_owned();
         }
         assert_eq!(
             host(vec![table_widget("tbl"), dup_dom]).validate(&projected),
-            Err(ApprovedHostError::Duplicate("form-tbl".to_owned()))
+            Err(ApprovedHostError::Duplicate("table-tbl".to_owned()))
         );
         let mut node_clash = form_widget("frm");
         if let ApprovedWidget::Form { dom_id, .. } = &mut node_clash {
