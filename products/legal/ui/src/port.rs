@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -4020,6 +4020,31 @@ pub fn thailand_commit_key(owner: &str, digest: &str, nonce: &str) -> Option<Str
     ))
 }
 
+pub fn thailand_want_count(ids: &[String]) -> usize {
+    ids.iter()
+        .map(String::as_str)
+        .filter(|id| !id.is_empty())
+        .collect::<BTreeSet<&str>>()
+        .len()
+}
+
+pub fn thailand_found_count(ids: &[String], pages: &[RecordPage]) -> usize {
+    let want: BTreeSet<&str> = ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !id.is_empty())
+        .collect();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for page in pages {
+        for item in &page.items {
+            if want.contains(item.id.as_str()) {
+                seen.insert(item.id.as_str());
+            }
+        }
+    }
+    seen.len()
+}
+
 pub const LEGAL_RELEASE_SCOPE: &str = "legal-th-operations-v1";
 
 pub const LEGAL_RELEASE_CRITERIA: [&str; 7] = [
@@ -4504,6 +4529,32 @@ pub trait LegalPort: Send + Sync {
         let _ = (owner_id, rows, digest, key);
         Box::pin(async move {
             Err(LegalError::Invalid("thailand imports are unavailable".into()))
+        })
+    }
+
+    fn relist_thailand<'a>(&'a self, ids: &'a [String]) -> Fut<'a, usize> {
+        Box::pin(async move {
+            let want = thailand_want_count(ids);
+            if want == 0 {
+                return Ok(0);
+            }
+            let mut pages = Vec::new();
+            for kind in ["rule", "template"] {
+                let mut page = 1i64;
+                loop {
+                    let listed = self.list_kind(kind, page).await?;
+                    let more = listed.has_more;
+                    pages.push(listed);
+                    if thailand_found_count(ids, &pages) >= want || !more || page >= 20 {
+                        break;
+                    }
+                    page += 1;
+                }
+                if thailand_found_count(ids, &pages) >= want {
+                    break;
+                }
+            }
+            Ok(thailand_found_count(ids, &pages))
         })
     }
 
@@ -23646,6 +23697,290 @@ mod tests {
         assert_eq!(
             err,
             LegalError::Invalid("contract approvals are unavailable".into())
+        );
+    }
+
+    fn thailand_page(kind: &str, ids: &[&str], page: i64, has_more: bool) -> RecordPage {
+        RecordPage {
+            total: ids.len() as i64,
+            items: ids
+                .iter()
+                .map(|id| LegalRecord {
+                    id: (*id).to_owned(),
+                    kind: kind.to_owned(),
+                    title: format!("Draft {id}"),
+                    description: String::new(),
+                    classification: "confidential".to_owned(),
+                    jurisdiction: "Thailand".to_owned(),
+                    priority: "normal".to_owned(),
+                    due_date: String::new(),
+                    owner_id: "u1".to_owned(),
+                    state: "draft".to_owned(),
+                })
+                .collect(),
+            page,
+            has_more,
+        }
+    }
+
+    #[test]
+    fn thailand_found_count_dedupes_across_pages_and_kinds() {
+        let ids = vec![
+            "th1".to_owned(),
+            "th2".to_owned(),
+            "th3".to_owned(),
+            String::new(),
+        ];
+        let pages = vec![
+            thailand_page("rule", &["th1", "other"], 1, true),
+            thailand_page("rule", &["th1", "th2"], 2, false),
+            thailand_page("template", &["th3"], 1, false),
+        ];
+        assert_eq!(thailand_found_count(&ids, &pages), 3);
+        assert_eq!(thailand_found_count(&ids, &[]), 0);
+        assert_eq!(thailand_found_count(&[], &pages), 0);
+    }
+
+    #[test]
+    fn thailand_want_count_dedupes_and_drops_empty() {
+        let ids = vec![
+            "th1".to_owned(),
+            "th2".to_owned(),
+            "th1".to_owned(),
+            String::new(),
+            "th2".to_owned(),
+            String::new(),
+        ];
+        assert_eq!(thailand_want_count(&ids), 2);
+        assert_eq!(thailand_want_count(&[]), 0);
+        assert_eq!(thailand_want_count(&[String::new(), String::new()]), 0);
+        assert_eq!(
+            thailand_want_count(&["a".to_owned(), "b".to_owned(), "c".to_owned()]),
+            3
+        );
+    }
+
+    #[test]
+    fn relist_thailand_pages_rules_then_templates_until_all_found() {
+        struct RelistStub {
+            calls: Arc<Mutex<Vec<(String, i64)>>>,
+        }
+
+        impl LegalPort for RelistStub {
+            fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+                self.calls
+                    .lock()
+                    .expect("calls lock")
+                    .push((kind.to_owned(), page));
+                Box::pin(async move {
+                    match (kind, page) {
+                        ("rule", 1) => Ok(thailand_page("rule", &["th2"], 1, true)),
+                        ("rule", 2) => Ok(thailand_page("rule", &["th1"], 2, false)),
+                        ("template", 1) => Ok(thailand_page("template", &["th3"], 1, false)),
+                        _ => Ok(thailand_page(kind, &[], page, false)),
+                    }
+                })
+            }
+
+            fn get_kind<'a>(
+                &'a self,
+                _kind: &'a str,
+                _id: &'a str,
+            ) -> Fut<'a, Option<LegalDetail>> {
+                Box::pin(async move { Ok(None) })
+            }
+        }
+        let stub = RelistStub {
+            calls: Arc::new(Mutex::new(Vec::new())),
+        };
+        let ids = vec!["th1".to_owned(), "th2".to_owned(), "th3".to_owned()];
+        assert_eq!(run(stub.relist_thailand(&ids)).expect("relist"), 3);
+        assert_eq!(
+            stub.calls.lock().expect("calls lock").clone(),
+            vec![
+                ("rule".to_owned(), 1),
+                ("rule".to_owned(), 2),
+                ("template".to_owned(), 1),
+            ]
+        );
+        assert_eq!(run(stub.relist_thailand(&[])).expect("empty relist"), 0);
+        assert_eq!(stub.calls.lock().expect("calls lock").len(), 3);
+    }
+
+    #[test]
+    fn relist_thailand_stops_early_with_duplicate_and_empty_ids() {
+        struct DupStub {
+            calls: Arc<Mutex<Vec<(String, i64)>>>,
+        }
+
+        impl LegalPort for DupStub {
+            fn list_kind<'a>(&'a self, kind: &'a str, page: i64) -> Fut<'a, RecordPage> {
+                self.calls
+                    .lock()
+                    .expect("calls lock")
+                    .push((kind.to_owned(), page));
+                Box::pin(async move {
+                    match (kind, page) {
+                        ("rule", 1) => Ok(thailand_page("rule", &["th1"], 1, true)),
+                        ("rule", 2) => Ok(thailand_page("rule", &["th2"], 2, true)),
+                        _ => Ok(thailand_page(kind, &["th3"], page, false)),
+                    }
+                })
+            }
+
+            fn get_kind<'a>(
+                &'a self,
+                _kind: &'a str,
+                _id: &'a str,
+            ) -> Fut<'a, Option<LegalDetail>> {
+                Box::pin(async move { Ok(None) })
+            }
+        }
+        let stub = DupStub {
+            calls: Arc::new(Mutex::new(Vec::new())),
+        };
+        let ids = vec![
+            "th1".to_owned(),
+            "th1".to_owned(),
+            "th2".to_owned(),
+            String::new(),
+        ];
+        assert_eq!(run(stub.relist_thailand(&ids)).expect("relist"), 2);
+        assert_eq!(
+            stub.calls.lock().expect("calls lock").clone(),
+            vec![("rule".to_owned(), 1), ("rule".to_owned(), 2)]
+        );
+        assert_eq!(
+            run(stub.relist_thailand(&[String::new(), String::new()])).expect("empty relist"),
+            0
+        );
+        assert_eq!(stub.calls.lock().expect("calls lock").len(), 2);
+    }
+
+    #[test]
+    fn relist_thailand_propagates_list_error() {
+        struct FailStub;
+
+        impl LegalPort for FailStub {
+            fn list_kind<'a>(&'a self, _kind: &'a str, _page: i64) -> Fut<'a, RecordPage> {
+                Box::pin(async move { Err(LegalError::Forbidden) })
+            }
+
+            fn get_kind<'a>(
+                &'a self,
+                _kind: &'a str,
+                _id: &'a str,
+            ) -> Fut<'a, Option<LegalDetail>> {
+                Box::pin(async move { Ok(None) })
+            }
+        }
+        let ids = vec!["th1".to_owned()];
+        assert_eq!(
+            run(FailStub.relist_thailand(&ids)).expect_err("relist fails"),
+            LegalError::Forbidden
+        );
+    }
+
+    fn release_status_payload() -> Value {
+        let gates: Vec<Value> = LEGAL_RELEASE_CRITERIA
+            .iter()
+            .enumerate()
+            .map(|(index, id)| {
+                let passed = index == 0;
+                serde_json::json!({
+                    "id": id,
+                    "label": format!("Criterion {id}"),
+                    "owner": "legal",
+                    "permission": "legal.release.review",
+                    "state": if passed { "passed" } else { "pending" },
+                    "reviewerId": if passed { Value::String("u2".to_owned()) } else { Value::Null },
+                    "reason": if passed {
+                        Value::String("Evidence reviewed and accepted.".to_owned())
+                    } else {
+                        Value::Null
+                    },
+                    "reviewedAt": if passed { Value::from(123) } else { Value::Null },
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "state": "pending",
+            "inputs": {
+                "scopeVersion": LEGAL_RELEASE_SCOPE,
+                "softwareVersion": "release-abc",
+                "configurationRevision": 3,
+                "setupVersion": 2,
+                "setupAccepted": true,
+                "establishmentCount": 1,
+                "currencyCompatible": true,
+            },
+            "release": Value::Null,
+            "gates": gates,
+            "blockers": ["Scoped Legal UAT journeys: independent acceptance pending."],
+        })
+    }
+
+    #[test]
+    fn http_release_status_reads_data_context_wrap() {
+        let body = format!("{{\"data\":{},\"context\":{{}}}}", release_status_payload());
+        let echo = Echo::new(&body);
+        let status = run(echo_port(echo.clone()).release_status()).expect("wrapped status");
+        assert_eq!(status.state, "pending");
+        assert_eq!(status.inputs.scope_version, LEGAL_RELEASE_SCOPE);
+        assert_eq!(status.inputs.software_version, "release-abc");
+        assert_eq!(status.inputs.configuration_revision, 3);
+        assert_eq!(status.inputs.setup_version, 2);
+        assert!(status.inputs.setup_accepted);
+        assert!(status.release.is_none());
+        assert_eq!(status.gates.len(), LEGAL_RELEASE_CRITERIA.len());
+        assert_eq!(status.gates[0].id, LEGAL_RELEASE_CRITERIA[0]);
+        assert_eq!(status.gates[0].state, "passed");
+        assert_eq!(status.gates[0].reviewer_id.as_deref(), Some("u2"));
+        assert_eq!(status.gates[0].reviewed_at, Some(123));
+        assert_eq!(status.gates[1].state, "pending");
+        assert_eq!(status.blockers.len(), 1);
+        let calls = echo.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0].1.ends_with("/legal/release-acceptance"));
+        let http = echo_port(Echo::new(r#"{"data":{},"context":{}}"#));
+        assert_eq!(
+            run(http.release_status()).expect_err("empty wrapped status"),
+            LegalError::Unavailable("malformed release status in Legal response".into())
+        );
+    }
+
+    #[test]
+    fn http_runtime_health_reads_data_context_wrap() {
+        let echo = Echo::new(
+            r#"{"data":{"companyReady":true,"notice":"Legal jobs are running.","tasks":[{"task":"document_processing","failure_count":0,"last_error":null,"stale":false},{"task":"legal_worker","failure_count":2,"last_error":"boom","stale":true}]},"context":{}}"#,
+        );
+        let health = run(echo_port(echo.clone()).runtime_health()).expect("wrapped health");
+        assert!(health.company_ready);
+        assert_eq!(health.notice, "Legal jobs are running.");
+        assert_eq!(health.tasks.len(), 2);
+        assert_eq!(health.tasks[1].task, "legal_worker");
+        assert!(health.tasks[1].stale);
+        assert_eq!(health.tasks[1].failure_count, 2);
+        assert_eq!(health.tasks[1].last_error.as_deref(), Some("boom"));
+        let calls = echo.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.ends_with("/legal/runtime-health"));
+    }
+
+    #[test]
+    fn data_and_auxiliary_envelopes_wrap_or_stay_plain() {
+        let wrapped = r#"{"data":{"state":"pending"},"context":{}}"#;
+        let want = serde_json::json!({"state": "pending"});
+        assert_eq!(data_of(wrapped).expect("wrapped data"), want);
+        assert_eq!(auxiliary_of(wrapped).expect("wrapped auxiliary"), want);
+        assert_eq!(
+            auxiliary_of(r#"{"state":"pending"}"#).expect("plain auxiliary"),
+            want
+        );
+        assert_eq!(
+            data_of(r#"{}"#).expect_err("missing data envelope"),
+            LegalError::Unavailable("missing data envelope".into())
         );
     }
 }

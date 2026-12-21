@@ -32,7 +32,7 @@ pub use port::{
     law_revision_import_key, law_revision_retire_key, law_source_key, checked_revision_title,
     checked_reference_target_id, checked_template_values, hold_request_key, knowledge_import_key,
     link_key, next_states, reference_key, reference_people_required, reference_target_label,
-    release_review_key, text_review_approve_key, valid_reference_kind,
+    release_review_key, text_review_approve_key, thailand_found_count, valid_reference_kind,
     retention_assign_key, retention_assignable, retention_decide_key, retention_request_key,
     EXECUTED_CHECK_KEYS, ExecutedCopy, ExecutedReviewReceipt, ExecutedReviewRow,
     checked_executed_copy_id, checked_executed_reason, executed_checks_complete,

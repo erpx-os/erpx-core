@@ -38,7 +38,7 @@ use crate::port::{
     approval_decide_key, approval_decision_state, approval_open_key, approval_openable_state,
     approval_reroute_key, checked_approval_people, valid_approval_decision,
     checked_signing_consent, share_revoke_key, signing_action_key, signing_send_key, signing_view_key,
-    thailand_commit_key, transition_key, valid_citation_date, valid_relation,
+    thailand_commit_key, thailand_want_count, transition_key, valid_citation_date, valid_relation,
     IntakeFormField, authority_create_key, authority_decide_key, authority_decidable,
     authority_kind_applies, checked_authority_dates, checked_currency, checked_escalation_owner,
     checked_form_fields, checked_form_name, checked_governance_id, checked_intake_answers,
@@ -318,6 +318,13 @@ struct CreateRequest {
     key: String,
 }
 
+fn create_number(text: &str) -> Option<i64> {
+    text.trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|number| *number >= 0)
+}
+
 #[component]
 fn CreateForm(port: FormPort, kind: &'static str, on_saved: Callback<String>) -> Element {
     create_form(port.0, kind, on_saved)
@@ -588,12 +595,12 @@ fn create_form(port: Arc<dyn LegalPort>, kind: &'static str, on_saved: Callback<
                                 continue;
                             }
                             if spec.number {
-                                match text.trim().parse::<i64>() {
-                                    Ok(number) => data.push(CreateField {
+                                match create_number(&text) {
+                                    Some(number) => data.push(CreateField {
                                         key: spec.key.to_owned(),
                                         value: CreateValue::Number(number),
                                     }),
-                                    Err(_) => bad_number = true,
+                                    None => bad_number = true,
                                 }
                             } else {
                                 data.push(CreateField {
@@ -1769,12 +1776,12 @@ fn convert_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callbac
                                             continue;
                                         }
                                         if spec.number {
-                                            match text.trim().parse::<i64>() {
-                                                Ok(number) => data.push(CreateField {
+                                            match create_number(&text) {
+                                                Some(number) => data.push(CreateField {
                                                     key: spec.key.to_owned(),
                                                     value: CreateValue::Number(number),
                                                 }),
-                                                Err(_) => bad_number = true,
+                                                None => bad_number = true,
                                             }
                                         } else {
                                             data.push(CreateField {
@@ -9886,12 +9893,12 @@ fn edit_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<(
                                         continue;
                                     }
                                     if spec.number {
-                                        match text.trim().parse::<i64>() {
-                                            Ok(number) => data_fields.push(CreateField {
+                                        match create_number(&text) {
+                                            Some(number) => data_fields.push(CreateField {
                                                 key: spec.key.to_owned(),
                                                 value: CreateValue::Number(number),
                                             }),
-                                            Err(_) => bad_number = true,
+                                            None => bad_number = true,
                                         }
                                     } else {
                                         data_fields.push(CreateField {
@@ -19663,8 +19670,40 @@ pub fn ThailandList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
             }
         }
     });
+    let mut verify_want = use_signal(|| None::<Vec<String>>);
+    let verify_port = port.clone();
+    let listed = use_resource(move || {
+        let p = verify_port.clone();
+        async move {
+            match verify_want.read().clone() {
+                Some(ids) => p.relist_thailand(&ids).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let got = commit.read();
+        let intent = commit_intent.read().clone();
+        if let (Some(Ok(Some(done))), Some(intent)) = ((*got).as_ref(), intent.as_ref()) {
+            if done.digest == intent.digest && !done.ids.is_empty() {
+                let current = verify_want.read().clone();
+                if current.as_ref() != Some(&done.ids) {
+                    let mut want = verify_want;
+                    want.set(Some(done.ids.clone()));
+                    let mut r = listed;
+                    r.restart();
+                }
+            }
+        }
+    });
     let got_preview = preview.read();
     let got_commit = commit.read();
+    let got_listed = listed.read();
+    let verify_now = verify_want.read().clone();
+    let retry_listed = Callback::new(move |_: ()| {
+        let mut r = listed;
+        r.restart();
+    });
     let retry_preview = Callback::new(move |_: ()| {
         let mut r = preview;
         r.restart();
@@ -19741,6 +19780,7 @@ pub fn ThailandList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                             if !uncertain_commit {
                                 preview_want.set(None);
                                 commit_intent.set(None);
+                                verify_want.set(None);
                             }
                         },
                     }
@@ -19762,6 +19802,7 @@ pub fn ThailandList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                                 Some(owner) => {
                                     validation.set(None);
                                     commit_intent.set(None);
+                                    verify_want.set(None);
                                     preview_want.set(Some(owner));
                                     let mut r = preview;
                                     r.restart();
@@ -19816,6 +19857,7 @@ pub fn ThailandList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                                         }) {
                                             Some(key) => {
                                                 validation.set(None);
+                                                verify_want.set(None);
                                                 commit_intent.set(Some(ThailandCommitIntent {
                                                     owner,
                                                     rows,
@@ -19844,6 +19886,26 @@ pub fn ThailandList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                 }
                 if let Some(done) = &done {
                     p { class: "leg-muted", "Imported {done.ids.len()} Thailand drafts: {done.ids.join(\", \")}" }
+                    match view((*got_listed).as_ref()) {
+                        View::Wait => {
+                            if verify_now.is_some() {
+                                rsx! { p { class: "leg-muted", "Verifying imported drafts on re-read…" } }
+                            } else {
+                                rsx! {}
+                            }
+                        }
+                        View::Fail(error) if verify_now.is_some() => fail_block(error, retry_listed),
+                        View::Fail(_) => rsx! {},
+                        View::Ready(Some(found)) => {
+                            let want = thailand_want_count(&done.ids);
+                            if *found == want {
+                                rsx! { p { class: "leg-muted", "Verified on re-read: {found} of {want} Thailand drafts." } }
+                            } else {
+                                rsx! { p { class: "leg-error", role: "alert", "Imported drafts verified on re-read: {found} of {want}. Open the Rules and Templates lists to review the drafts." } }
+                            }
+                        }
+                        View::Ready(None) => rsx! {},
+                    }
                 }
             }
         }
@@ -22179,5 +22241,111 @@ mod tests {
         });
         assert_has(&texts, "Review NDA");
         assert_lacks(&texts, "Contract approval");
+    }
+
+    #[test]
+    fn create_number_rejects_negative_and_text() {
+        assert_eq!(create_number("0"), Some(0));
+        assert_eq!(create_number(" 125000 "), Some(125_000));
+        assert_eq!(create_number("-1"), None);
+        assert_eq!(create_number(" -1 "), None);
+        assert_eq!(create_number("-125000"), None);
+        assert_eq!(create_number("1.5"), None);
+        assert_eq!(create_number(""), None);
+        assert_eq!(create_number("abc"), None);
+    }
+
+    #[test]
+    fn thailand_want_count_dedupes_for_verified_line() {
+        let ids = vec![
+            "th1".to_owned(),
+            "th1".to_owned(),
+            String::new(),
+            "th2".to_owned(),
+        ];
+        assert_eq!(thailand_want_count(&ids), 2);
+        assert_eq!(thailand_want_count(&[]), 0);
+        assert_eq!(thailand_want_count(&[String::new()]), 0);
+    }
+
+    #[derive(Clone, PartialEq)]
+    struct CreateProps {
+        port: Port,
+        kind: &'static str,
+    }
+
+    fn create_root(props: CreateProps) -> Element {
+        KindCreate(props.port.0, "acme".to_owned(), props.kind)
+    }
+
+    fn render_create(kind: &'static str) -> Vec<String> {
+        let props = CreateProps {
+            port: Port(Arc::new(Fake {
+                activity: Ok(None),
+            })),
+            kind,
+        };
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(create_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn kind_create_renders_matter_fields() {
+        let texts = render_create("matter");
+        assert_has(&texts, "Matters");
+        assert_has(&texts, "Parties");
+        assert_has(&texts, "Exposure (minor currency units)");
+        assert_has(&texts, "Create Matter");
+        assert_lacks(&texts, "Question / advice requested");
+        let texts = render_create("request");
+        assert_has(&texts, "Question / advice requested");
+        assert_lacks(&texts, "Exposure (minor currency units)");
+    }
+
+    fn thailand_root(props: Props) -> Element {
+        ThailandList(props.port.0, "acme".to_owned())
+    }
+
+    fn render_thailand() -> Vec<String> {
+        let props = Props {
+            port: Port(Arc::new(Fake {
+                activity: Ok(None),
+            })),
+        };
+        let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(thailand_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn thailand_list_renders_pack_and_preview_form() {
+        let texts = render_thailand();
+        assert_has(&texts, "Thailand legal resources");
+        assert_has(&texts, "6 review topics");
+        assert_has(&texts, "4 contract templates");
+        assert_has(&texts, "Preview Thailand drafts");
+        assert_lacks(&texts, "Verified on re-read");
+        assert_lacks(&texts, "Imported 10 Thailand drafts");
     }
 }
