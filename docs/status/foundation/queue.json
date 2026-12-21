@@ -414,7 +414,7 @@
     {
       "id": "P05-POS-04",
       "title": "Verify correctness",
-      "status": "review",
+      "status": "done",
       "worker": "muse-lead",
       "evidence": "delivery/p05-pos.md",
       "resources": [
@@ -553,7 +553,7 @@
     {
       "id": "P05-PEOPLE-03",
       "title": "Open in ERPX",
-      "status": "review",
+      "status": "done",
       "worker": "muse-lead",
       "evidence": "delivery/p05-people.md",
       "resources": [
@@ -564,7 +564,7 @@
     {
       "id": "P05-PEOPLE-04",
       "title": "Verify correctness",
-      "status": "review",
+      "status": "done",
       "worker": "muse-lead",
       "evidence": "delivery/p05-people.md",
       "resources": [
@@ -841,7 +841,7 @@
     {
       "id": "P05-LEARN-02",
       "title": "Standalone use",
-      "status": "review",
+      "status": "done",
       "worker": "muse-lead",
       "evidence": "delivery/p05-learn.md",
       "resources": [
@@ -891,7 +891,7 @@
     {
       "id": "P05-SUPPORT-02",
       "title": "Standalone use",
-      "status": "review",
+      "status": "done",
       "worker": "muse-lead",
       "evidence": "delivery/p05-support.md",
       "resources": [
@@ -1041,7 +1041,7 @@
     {
       "id": "P05-MANUFACTURING-02",
       "title": "Standalone use",
-      "status": "review",
+      "status": "done",
       "worker": "muse-lead",
       "evidence": "delivery/p05-manufacturing.md",
       "resources": [
@@ -1091,7 +1091,7 @@
     {
       "id": "P05-IT-02",
       "title": "Standalone use",
-      "status": "review",
+      "status": "done",
       "worker": "muse-lead",
       "evidence": "delivery/p05-it.md",
       "resources": [
@@ -1191,7 +1191,7 @@
     {
       "id": "P05-CUSTOMER-02",
       "title": "Standalone use",
-      "status": "review",
+      "status": "done",
       "worker": "muse-lead",
       "evidence": "delivery/p05-customer.md",
       "resources": [
@@ -1214,7 +1214,7 @@
     {
       "id": "P05-CUSTOMER-04",
       "title": "Verify correctness",
-      "status": "review",
+      "status": "done",
       "worker": "muse-lead",
       "evidence": "delivery/p05-customer.md",
       "resources": [
