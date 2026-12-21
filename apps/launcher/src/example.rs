@@ -90,7 +90,7 @@ fn verdict_line(
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Step {
     List,
     Create {
@@ -114,6 +114,28 @@ impl Step {
             Step::ReadBack { .. } => "read back",
         }
     }
+}
+
+fn running_line(step: &Step) -> String {
+    format!("running {}…", step.label())
+}
+
+fn retry_label(step: &Step) -> String {
+    format!("Retry {}", step.label())
+}
+
+fn retry_hint(step: &Step) -> &'static str {
+    match step {
+        Step::List => "Retry loads the rows again.",
+        Step::Create { .. } => {
+            "Retry reuses the same idempotency key, so the notice is not posted twice."
+        }
+        Step::ReadBack { .. } => "Retry reads the same notice again.",
+    }
+}
+
+fn retry_step(failed: &Option<Step>) -> Option<Step> {
+    failed.clone()
 }
 
 #[derive(Clone, Debug)]
@@ -178,6 +200,7 @@ fn ExamplePage() -> Element {
     let mut audience_id = use_signal(|| audience0.clone());
     let mut rows = use_signal(Vec::<Notice>::new);
     let mut steps = use_signal(Vec::<String>::new);
+    let mut failed = use_signal(|| None::<Step>);
     let run = use_resource(move || async move {
         let p = port.read().clone();
         match intent.read().clone() {
@@ -207,6 +230,7 @@ fn ExamplePage() -> Element {
             Some(Ok(Some(Outcome::Listed(items)))) if matches!(step, Step::List) => {
                 steps.write().push(list_line(items.len()));
                 rows.set(items);
+                failed.set(None);
                 intent.set(None);
             }
             Some(Ok(Some(Outcome::Created(receipt)))) if matches!(step, Step::Create { .. }) => {
@@ -214,6 +238,7 @@ fn ExamplePage() -> Element {
                     return;
                 };
                 steps.write().push(create_line(&receipt));
+                failed.set(None);
                 intent.set(Some(Step::ReadBack {
                     id: receipt.id,
                     title,
@@ -231,10 +256,12 @@ fn ExamplePage() -> Element {
                 steps
                     .write()
                     .push(verdict_line(&id, &title, &body, got.as_ref()));
+                failed.set(None);
                 intent.set(None);
             }
             Some(Err(error)) => {
                 steps.write().push(format!("{}: {error}", step.label()));
+                failed.set(Some(step));
                 intent.set(None);
             }
             _ => {}
@@ -243,17 +270,34 @@ fn ExamplePage() -> Element {
     let title_now = title.read().clone();
     let body_now = body.read().clone();
     let audience_now = audience_id.read().clone();
-    let busy = intent.read().is_some() && run.read().is_none();
+    let busy_step = intent.read().clone();
+    let busy = busy_step.is_some() && run.read().is_none();
+    let running_now = busy_step.as_ref().map(running_line).unwrap_or_default();
+    let failed_now = failed.read().clone();
+    let retry_now = failed_now.as_ref().map(retry_label).unwrap_or_default();
+    let retry_hint_now = failed_now.as_ref().map(retry_hint).unwrap_or_default();
     let can_create = ready(&title_now, &body_now, &audience_now) && !busy;
     let rows_now = rows.read().clone();
     let steps_now = steps.read().clone();
     let load = move |_| {
+        failed.set(None);
         intent.set(Some(Step::List));
+        let mut again = run;
+        again.restart();
+    };
+    let retry = move |_| {
+        let held = failed.read().clone();
+        let Some(step) = retry_step(&held) else {
+            return;
+        };
+        failed.set(None);
+        intent.set(Some(step));
         let mut again = run;
         again.restart();
     };
     let create = move |_| {
         let key = erpx_client::new_intent_nonce().unwrap_or_default();
+        failed.set(None);
         intent.set(Some(Step::Create {
             title: title.read().trim().to_owned(),
             body: body.read().trim().to_owned(),
@@ -322,7 +366,28 @@ fn ExamplePage() -> Element {
                     "Create and read back"
                 }
                 if busy {
-                    span { class: "fx-muted", role: "status", "running…" }
+                    span {
+                        class: "fx-muted",
+                        role: "status",
+                        aria_live: "polite",
+                        aria_busy: "true",
+                        "{running_now}"
+                    }
+                }
+            }
+            if failed_now.is_some() {
+                div { class: "fx-row",
+                    button {
+                        id: "fx-example-retry-btn",
+                        class: "fx-btn fx-btn-primary",
+                        type: "button",
+                        disabled: busy,
+                        autofocus: true,
+                        aria_label: "{retry_now}",
+                        onclick: retry,
+                        "{retry_now}"
+                    }
+                    span { class: "fx-muted", role: "alert", "{retry_hint_now}" }
                 }
             }
             div { id: "fx-example-status", role: "status", aria_label: "Example steps",
@@ -344,7 +409,8 @@ fn ExamplePage() -> Element {
 #[cfg(test)]
 mod tests {
     use super::{
-        create_line, from_args, from_search, list_line, ready, verdict_line, Step,
+        create_line, from_args, from_search, list_line, ready, retry_hint, retry_label,
+        retry_step, running_line, verdict_line, Step,
     };
     use erpx_apps_product_ui::{AppsPort, HttpAppsPort, Notice, PostedNotice};
     use erpx_client::{Transport, TransportResponse};
@@ -616,6 +682,87 @@ mod tests {
             format!("create: {error}"),
             "create: invalid request: No recipients matched the audience."
         );
+    }
+
+    #[test]
+    fn retry_reuses_the_failed_step_verbatim() {
+        let create = Step::Create {
+            title: "Fixture title".to_owned(),
+            body: "Fixture body".to_owned(),
+            audience_id: "company-1".to_owned(),
+            key: "example-key-00000001".to_owned(),
+        };
+        assert_eq!(retry_step(&Some(create.clone())), Some(create));
+        let Step::Create { key, .. } = retry_step(&Some(Step::Create {
+            title: "Fixture title".to_owned(),
+            body: "Fixture body".to_owned(),
+            audience_id: "company-1".to_owned(),
+            key: "example-key-00000001".to_owned(),
+        }))
+        .expect("create retry")
+        else {
+            panic!("create retry keeps the create step");
+        };
+        assert_eq!(key, "example-key-00000001");
+        let read_back = Step::ReadBack {
+            id: "notice-9".to_owned(),
+            title: "Fixture title".to_owned(),
+            body: "Fixture body".to_owned(),
+        };
+        assert_eq!(
+            retry_step(&Some(read_back.clone())),
+            Some(read_back)
+        );
+        assert_eq!(retry_step(&Some(Step::List)), Some(Step::List));
+        assert_eq!(retry_step(&None), None);
+    }
+
+    #[test]
+    fn pending_and_retry_lines_name_the_failed_step() {
+        assert_eq!(running_line(&Step::List), "running list…");
+        assert_eq!(
+            running_line(&Step::Create {
+                title: "t".to_owned(),
+                body: "b".to_owned(),
+                audience_id: "company-1".to_owned(),
+                key: "k".to_owned(),
+            }),
+            "running create…"
+        );
+        assert_eq!(retry_label(&Step::List), "Retry list");
+        assert_eq!(
+            retry_label(&Step::ReadBack {
+                id: "notice-9".to_owned(),
+                title: "t".to_owned(),
+                body: "b".to_owned(),
+            }),
+            "Retry read back"
+        );
+        assert_eq!(retry_hint(&Step::List), "Retry loads the rows again.");
+        assert_eq!(
+            retry_hint(&Step::ReadBack {
+                id: "notice-9".to_owned(),
+                title: "t".to_owned(),
+                body: "b".to_owned(),
+            }),
+            "Retry reads the same notice again."
+        );
+        assert!(retry_hint(&Step::Create {
+            title: "t".to_owned(),
+            body: "b".to_owned(),
+            audience_id: "company-1".to_owned(),
+            key: "k".to_owned(),
+        })
+        .contains("same idempotency key"));
+    }
+
+    #[test]
+    fn failed_operations_offer_a_focusable_retry() {
+        let source = include_str!("example.rs");
+        assert!(source.contains("fx-example-retry-btn"));
+        assert!(source.contains("autofocus: true"));
+        assert!(source.contains("failed.set(Some(step))"));
+        assert!(source.contains("aria_live: \"polite\""));
     }
 
     #[test]

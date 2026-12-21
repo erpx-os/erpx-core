@@ -206,9 +206,141 @@ impl Screen {
     }
 }
 
-fn ready(text: &str) -> bool {
+fn id_ok(text: &str) -> bool {
     let text = text.trim();
-    !text.is_empty() && text.chars().count() <= 100
+    !text.is_empty()
+        && text != "."
+        && text != ".."
+        && text.chars().count() <= 100
+        && !text.contains('/')
+        && !text.contains('\\')
+        && !text.contains('%')
+        && !text
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+}
+
+fn clean_id(text: &str) -> Option<String> {
+    let text = text.trim();
+    id_ok(text).then(|| text.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Link {
+    Post(String),
+    PostActions(String),
+    PostComments(String),
+    Notice(String),
+    Conversation(String),
+    Team(String),
+    Handbook(String),
+    Executive(String),
+    Plan(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    Nav,
+    Link(Link),
+    Unavailable,
+}
+
+fn entry_for(slug: &str, raw: Option<String>) -> Entry {
+    let Some(raw) = raw else {
+        return Entry::Nav;
+    };
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if !path.starts_with("/apps/") {
+        return Entry::Nav;
+    }
+    if !erpx_ui::valid_return_path(&raw) {
+        return Entry::Unavailable;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() == 3 && parts[1] == "apps" && parts[2] == slug {
+        return Entry::Nav;
+    }
+    if parts.len() != 5 || parts[0] != "" || parts[1] != "apps" || parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    let id = parts[4];
+    if id.trim() != id || !id_ok(id) {
+        return Entry::Unavailable;
+    }
+    match parts[3] {
+        "post" => Entry::Link(Link::Post(id.to_owned())),
+        "post-actions" => Entry::Link(Link::PostActions(id.to_owned())),
+        "post-comments" => Entry::Link(Link::PostComments(id.to_owned())),
+        "notice" => Entry::Link(Link::Notice(id.to_owned())),
+        "conversation" => Entry::Link(Link::Conversation(id.to_owned())),
+        "team" => Entry::Link(Link::Team(id.to_owned())),
+        "handbook" => Entry::Link(Link::Handbook(id.to_owned())),
+        "executive" => Entry::Link(Link::Executive(id.to_owned())),
+        "plan" if valid_plan_date(id) => Entry::Link(Link::Plan(id.to_owned())),
+        _ => Entry::Unavailable,
+    }
+}
+
+fn raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return_to()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(route) = crate::select::setting("ERPX_APPS_ROUTE") {
+            return Some(route);
+        }
+        synthesized_route(slug)
+    }
+}
+
+fn synthesized_route(slug: &str) -> Option<String> {
+    if slug.is_empty() {
+        return None;
+    }
+    if let Some(id) = crate::select::setting("ERPX_APPS_POST_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/apps/{slug}/post/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_APPS_POST_ACTIONS_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/apps/{slug}/post-actions/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_APPS_POST_COMMENTS_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/apps/{slug}/post-comments/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_APPS_NOTICE_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/apps/{slug}/notice/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_APPS_CONVERSATION_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/apps/{slug}/conversation/{id}"));
+    }
+    if let Some(id) = crate::select::setting("ERPX_APPS_TEAM_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/apps/{slug}/team/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_APPS_HANDBOOK_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/apps/{slug}/handbook/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_APPS_EXECUTIVE_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/apps/{slug}/executive/{id}"));
+    }
+    crate::select::setting("ERPX_APPS_PLAN_DATE").and_then(|value| {
+        let value = value.trim();
+        valid_plan_date(value).then(|| format!("/apps/{slug}/plan/{value}"))
+    })
 }
 
 fn lookup(
@@ -232,8 +364,7 @@ fn lookup(
                         oninput: move |evt| text.set(evt.value()),
                         onkeydown: move |event| {
                             if event.key() == Key::Named(NamedKey::Enter) {
-                                let query = text.read().trim().to_owned();
-                                if ready(&query) {
+                                if let Some(query) = clean_id(&text.read()) {
                                     opened.set(Some(query));
                                 }
                             }
@@ -242,10 +373,9 @@ fn lookup(
                     button {
                         class: "app-btn app-btn-ghost",
                         type: "button",
-                        disabled: !ready(&value),
+                        disabled: clean_id(&value).is_none(),
                         onclick: move |_| {
-                            let query = text.read().trim().to_owned();
-                            if ready(&query) {
+                            if let Some(query) = clean_id(&text.read()) {
                                 opened.set(Some(query));
                             }
                         },
@@ -895,32 +1025,80 @@ pub fn AppsStandalone() -> Element {
         http = http.with_context_user(user_id);
     }
     let port: Arc<dyn AppsPort> = Arc::new(http);
+    let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug;
-    let mut screen = use_signal(|| {
-        if choice_open {
-            Screen::WorkspaceChoice
-        } else {
-            Screen::Home
-        }
-    });
-    let post_text = use_signal(String::new);
-    let post_id = use_signal(|| None::<String>);
-    let actions_text = use_signal(String::new);
-    let actions_id = use_signal(|| None::<String>);
-    let comments_text = use_signal(String::new);
-    let comments_id = use_signal(|| None::<String>);
-    let notice_text = use_signal(String::new);
-    let notice_id = use_signal(|| None::<String>);
-    let room_text = use_signal(String::new);
-    let room_id = use_signal(|| None::<String>);
-    let team_text = use_signal(String::new);
-    let team_id = use_signal(|| None::<String>);
-    let mut plan_text = use_signal(String::new);
-    let mut plan_date = use_signal(|| None::<String>);
-    let handbook_text = use_signal(String::new);
-    let handbook_id = use_signal(|| None::<String>);
-    let executive_text = use_signal(String::new);
-    let executive_id = use_signal(|| None::<String>);
+    let linked_screen = match &entry {
+        Entry::Link(Link::Post(_)) => Screen::Post,
+        Entry::Link(Link::PostActions(_)) => Screen::PostActions,
+        Entry::Link(Link::PostComments(_)) => Screen::PostComments,
+        Entry::Link(Link::Notice(_)) => Screen::Notice,
+        Entry::Link(Link::Conversation(_)) => Screen::Conversation,
+        Entry::Link(Link::Team(_)) => Screen::Team,
+        Entry::Link(Link::Handbook(_)) => Screen::HandbookRecord,
+        Entry::Link(Link::Executive(_)) => Screen::ExecutiveRecord,
+        Entry::Link(Link::Plan(_)) => Screen::DailyPlan,
+        Entry::Nav | Entry::Unavailable => Screen::Home,
+    };
+    let linked_post = match &entry {
+        Entry::Link(Link::Post(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_actions = match &entry {
+        Entry::Link(Link::PostActions(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_comments = match &entry {
+        Entry::Link(Link::PostComments(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_notice = match &entry {
+        Entry::Link(Link::Notice(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_room = match &entry {
+        Entry::Link(Link::Conversation(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_team = match &entry {
+        Entry::Link(Link::Team(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_plan = match &entry {
+        Entry::Link(Link::Plan(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_handbook = match &entry {
+        Entry::Link(Link::Handbook(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_executive = match &entry {
+        Entry::Link(Link::Executive(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let start_screen = match &entry {
+        Entry::Link(_) => linked_screen,
+        _ if choice_open => Screen::WorkspaceChoice,
+        _ => linked_screen,
+    };
+    let mut screen = use_signal(|| start_screen);
+    let post_text = use_signal(|| linked_post.clone().unwrap_or_default());
+    let post_id = use_signal(|| linked_post.clone());
+    let actions_text = use_signal(|| linked_actions.clone().unwrap_or_default());
+    let actions_id = use_signal(|| linked_actions.clone());
+    let comments_text = use_signal(|| linked_comments.clone().unwrap_or_default());
+    let comments_id = use_signal(|| linked_comments.clone());
+    let notice_text = use_signal(|| linked_notice.clone().unwrap_or_default());
+    let notice_id = use_signal(|| linked_notice.clone());
+    let room_text = use_signal(|| linked_room.clone().unwrap_or_default());
+    let room_id = use_signal(|| linked_room.clone());
+    let team_text = use_signal(|| linked_team.clone().unwrap_or_default());
+    let team_id = use_signal(|| linked_team.clone());
+    let mut plan_text = use_signal(|| linked_plan.clone().unwrap_or_default());
+    let mut plan_date = use_signal(|| linked_plan.clone());
+    let handbook_text = use_signal(|| linked_handbook.clone().unwrap_or_default());
+    let handbook_id = use_signal(|| linked_handbook.clone());
+    let executive_text = use_signal(|| linked_executive.clone().unwrap_or_default());
+    let executive_id = use_signal(|| linked_executive.clone());
     let role_pick = use_signal(|| None::<RoleOption>);
     let role_revision = use_signal(|| 0i64);
     let role_epoch = use_signal(|| 0u64);
@@ -938,6 +1116,16 @@ pub fn AppsStandalone() -> Element {
     let open_executive = executive_id.read().clone();
     let plan_value = plan_text.read().clone();
     let view = Port(port.clone());
+    if entry == Entry::Unavailable {
+        return rsx! {
+            div { class: "app-root",
+                section { class: "app-card", aria_label: "Apps record link unavailable",
+                    h2 { class: "app-h2", "Record link unavailable" }
+                    p { class: "app-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+                }
+            }
+        };
+    }
     let body = match active {
         Screen::Home => rsx! {
             div { key: "{Screen::Home.key()}",
@@ -1213,7 +1401,7 @@ pub fn AppsStandalone() -> Element {
 
 #[cfg(test)]
 mod screen_tests {
-    use super::{Gate, Screen, gate, ready};
+    use super::{Entry, Gate, Link, Screen, clean_id, entry_for, gate, id_ok};
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -1227,12 +1415,18 @@ mod screen_tests {
     }
 
     #[test]
-    fn lookup_ready_needs_short_nonblank_text() {
-        assert!(ready("post-1"));
-        assert!(ready("  post-1  "));
-        assert!(!ready(""));
-        assert!(!ready("   "));
-        assert!(!ready(&"x".repeat(101)));
+    fn manual_lookup_uses_the_deep_link_id_gate() {
+        assert_eq!(clean_id("post-1").as_deref(), Some("post-1"));
+        assert_eq!(clean_id("  post-1  ").as_deref(), Some("post-1"));
+        assert_eq!(clean_id(""), None);
+        assert_eq!(clean_id("   "), None);
+        assert_eq!(clean_id("post 1"), None);
+        assert_eq!(clean_id("post/1"), None);
+        assert_eq!(clean_id("post\\1"), None);
+        assert_eq!(clean_id("post%2f1"), None);
+        assert_eq!(clean_id("."), None);
+        assert_eq!(clean_id(".."), None);
+        assert_eq!(clean_id(&"x".repeat(101)), None);
     }
 
     #[test]
@@ -1478,5 +1672,201 @@ mod screen_tests {
         assert!(mount.contains("context.department()"));
         assert!(mount.contains("chrome_branch = context.branch()"));
         assert!(mount.contains("chrome_department = context.department()"));
+    }
+
+    #[test]
+    fn deep_link_id_gate_rejects_path_unsafe_text() {
+        assert!(id_ok("post-1"));
+        assert!(id_ok("  post-1  "));
+        assert!(!id_ok(""));
+        assert!(!id_ok("   "));
+        assert!(!id_ok("post 1"));
+        assert!(!id_ok("post/1"));
+        assert!(!id_ok("post\\1"));
+        assert!(!id_ok("post%2f1"));
+        assert!(!id_ok("."));
+        assert!(!id_ok(".."));
+        assert!(!id_ok("  ..  "));
+        assert!(!id_ok("%2e%2e"));
+        assert!(id_ok("post.v1"));
+        assert!(id_ok("a..b"));
+        assert!(!id_ok(&"x".repeat(101)));
+        assert_eq!(clean_id("  post-1  ").as_deref(), Some("post-1"));
+        assert_eq!(clean_id("post 1"), None);
+        assert_eq!(clean_id(".."), None);
+    }
+
+    #[test]
+    fn entry_links_open_typed_records_in_the_matching_workspace() {
+        assert_eq!(entry_for("acme", None), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post/p1".to_owned())),
+            Entry::Link(Link::Post("p1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post-actions/p1".to_owned())),
+            Entry::Link(Link::PostActions("p1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post-comments/p1".to_owned())),
+            Entry::Link(Link::PostComments("p1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/notice/n1".to_owned())),
+            Entry::Link(Link::Notice("n1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/conversation/r1".to_owned())),
+            Entry::Link(Link::Conversation("r1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/team/t1".to_owned())),
+            Entry::Link(Link::Team("t1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/handbook/h1".to_owned())),
+            Entry::Link(Link::Handbook("h1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/executive/e1".to_owned())),
+            Entry::Link(Link::Executive("e1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/plan/2026-09-26".to_owned())),
+            Entry::Link(Link::Plan("2026-09-26".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post/p1?tab=comments".to_owned())),
+            Entry::Link(Link::Post("p1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post/p1#comments".to_owned())),
+            Entry::Link(Link::Post("p1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post/post.v1".to_owned())),
+            Entry::Link(Link::Post("post.v1".to_owned()))
+        );
+        assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
+        assert_eq!(entry_for("acme", Some("/apps/acme".to_owned())), Entry::Nav);
+        assert_eq!(entry_for("acme", Some("/nowhere".to_owned())), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some("/applications".to_owned())),
+            Entry::Nav
+        );
+    }
+
+    #[test]
+    fn entry_fails_closed_on_unscoped_or_malformed_record_links() {
+        assert_eq!(
+            entry_for("acme", Some("/apps/other/post/p1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post/".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/bogus/record-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps//acme/post/p1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("//apps/acme/post/p1".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post/has space".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post/p%2f1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post/%2e%2e".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post/p\\1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/plan/2026-02-29".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some(format!("/apps/acme/post/{}", "x".repeat(101)))),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post/p1/extra".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post/..".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post/.".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post/.%2e".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post/%2e.".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post/p%5c1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post/p%zz".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post/p%".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/po%2fst/p1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/ac%2fme/post/p1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/apps/acme/post\\p1".to_owned())),
+            Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn standalone_mount_opens_entry_link_behind_the_gate() {
+        let source = include_str!("apps.rs");
+        let start = source.find("pub fn AppsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let entry_at = mount
+            .find("entry_for(&stand.slug, raw_route(&stand.slug))")
+            .expect("entry");
+        let unavailable_at = mount.find("Entry::Unavailable").expect("unavailable");
+        let view_at = mount.find("HomeView").expect("view");
+        assert!(gate_at < entry_at && entry_at < unavailable_at && unavailable_at < view_at);
+        assert!(mount.contains("Record link unavailable"));
+        assert!(mount.contains("Screen::WorkspaceChoice"));
     }
 }

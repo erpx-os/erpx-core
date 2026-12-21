@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_learn_product_ui::{
-    AssignmentList, AssignmentRecord, CourseList, CourseRecord, HttpLearnPort, LearnHome,
-    LearnPort, LearnerRecordPaneSection, LearnerSettings, MineList,
+    AssignmentList, AssignmentRecord, CourseList, CourseRecord, HttpLearnPort, LearnGuard,
+    LearnHome, LearnPort, LearnerRecord, LearnerSettings, MineList,
 };
 
 const CSS: &str = include_str!("../../../products/learn/ui-dioxus/src/learn.css");
@@ -70,17 +70,14 @@ impl Screen {
     }
 }
 
-fn lookup_ready(value: &str) -> bool {
-    let trimmed = value.trim();
-    !trimmed.is_empty()
-        && trimmed.chars().count() <= 200
-        && !trimmed.chars().any(char::is_control)
-}
-
 fn clean_id(text: &str) -> Option<String> {
     let text = text.trim();
     (!text.is_empty()
+        && text != "."
+        && text != ".."
         && text.chars().count() <= 200
+        && !text.contains('%')
+        && !text.contains('\\')
         && !text
             .chars()
             .any(|ch| ch.is_control() || ch.is_whitespace() || ch == '/' || ch == '?' || ch == '#'))
@@ -135,6 +132,9 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     let path = raw.split(['?', '#']).next().unwrap_or_default();
     if !path.starts_with("/learn/") {
         return Entry::Nav;
+    }
+    if !erpx_ui::valid_return_path(&raw) {
+        return Entry::Unavailable;
     }
     let parts: Vec<&str> = path.split('/').collect();
     if parts.len() == 3 && parts[1] == "learn" && parts[2] == slug {
@@ -287,7 +287,7 @@ fn SettingsView(port: Port, slug: String) -> Element {
 
 #[component]
 fn LearnerView(port: Port, slug: String, id: String) -> Element {
-    LearnerRecordPaneSection(port.0, slug, id, None)
+    LearnerRecord(port.0, slug, id)
 }
 
 #[component]
@@ -380,6 +380,30 @@ pub fn LearnStandalone() -> Element {
     let mut assignment_id = use_signal(|| linked_assignment.clone());
     let mut learner_text = use_signal(|| linked_learner.clone().unwrap_or_default());
     let mut learner_id = use_signal(|| linked_learner.clone());
+    let learn_dirty = use_signal(|| false);
+    let learn_pending = use_signal(|| false);
+    let learn_release = use_signal(|| 0u64);
+    let mut learn_guard = use_context_provider(|| LearnGuard {
+        dirty: learn_dirty,
+        pending: learn_pending,
+        release: learn_release,
+    });
+    let mut pending_screen = use_signal(|| None::<Screen>);
+    let go = Callback::new(move |target: Screen| {
+        if target != *screen.peek() && *learn_guard.dirty.peek() {
+            pending_screen.set(Some(target));
+            learn_guard.pending.set(true);
+        } else {
+            screen.set(target);
+        }
+    });
+    use_effect(move || {
+        if *learn_guard.release.read() > 0 {
+            if let Some(target) = pending_screen.write().take() {
+                screen.set(target);
+            }
+        }
+    });
     let active = *screen.read();
     let course_value = course_text.read().clone();
     let open_course = course_id.read().clone();
@@ -425,8 +449,7 @@ pub fn LearnStandalone() -> Element {
                             oninput: move |evt| course_text.set(evt.value()),
                             onkeydown: move |event| {
                                 if event.key() == Key::Named(NamedKey::Enter) {
-                                    let query = course_text.read().trim().to_owned();
-                                    if lookup_ready(&query) {
+                                    if let Some(query) = clean_id(&course_text.read()) {
                                         course_id.set(Some(query));
                                     }
                                 }
@@ -435,10 +458,9 @@ pub fn LearnStandalone() -> Element {
                         button {
                             class: "lrn-btn lrn-btn-ghost",
                             type: "button",
-                            disabled: !lookup_ready(&course_value),
+                            disabled: clean_id(&course_value).is_none(),
                             onclick: move |_| {
-                                let query = course_text.read().trim().to_owned();
-                                if lookup_ready(&query) {
+                                if let Some(query) = clean_id(&course_text.read()) {
                                     course_id.set(Some(query));
                                 }
                             },
@@ -473,8 +495,7 @@ pub fn LearnStandalone() -> Element {
                             oninput: move |evt| assignment_text.set(evt.value()),
                             onkeydown: move |event| {
                                 if event.key() == Key::Named(NamedKey::Enter) {
-                                    let query = assignment_text.read().trim().to_owned();
-                                    if lookup_ready(&query) {
+                                    if let Some(query) = clean_id(&assignment_text.read()) {
                                         assignment_id.set(Some(query));
                                     }
                                 }
@@ -483,10 +504,9 @@ pub fn LearnStandalone() -> Element {
                         button {
                             class: "lrn-btn lrn-btn-ghost",
                             type: "button",
-                            disabled: !lookup_ready(&assignment_value),
+                            disabled: clean_id(&assignment_value).is_none(),
                             onclick: move |_| {
-                                let query = assignment_text.read().trim().to_owned();
-                                if lookup_ready(&query) {
+                                if let Some(query) = clean_id(&assignment_text.read()) {
                                     assignment_id.set(Some(query));
                                 }
                             },
@@ -526,8 +546,7 @@ pub fn LearnStandalone() -> Element {
                             oninput: move |evt| learner_text.set(evt.value()),
                             onkeydown: move |event| {
                                 if event.key() == Key::Named(NamedKey::Enter) {
-                                    let query = learner_text.read().trim().to_owned();
-                                    if lookup_ready(&query) {
+                                    if let Some(query) = clean_id(&learner_text.read()) {
                                         learner_id.set(Some(query));
                                     }
                                 }
@@ -536,10 +555,9 @@ pub fn LearnStandalone() -> Element {
                         button {
                             class: "lrn-btn lrn-btn-ghost",
                             type: "button",
-                            disabled: !lookup_ready(&learner_value),
+                            disabled: clean_id(&learner_value).is_none(),
                             onclick: move |_| {
-                                let query = learner_text.read().trim().to_owned();
-                                if lookup_ready(&query) {
+                                if let Some(query) = clean_id(&learner_text.read()) {
                                     learner_id.set(Some(query));
                                 }
                             },
@@ -555,6 +573,11 @@ pub fn LearnStandalone() -> Element {
             }
         },
     };
+    let mut keep_pending = learn_pending;
+    let mut drop_pending = learn_pending;
+    let mut drop_dirty = learn_dirty;
+    let mut drop_release = learn_release;
+    let learn_pending_now = *learn_pending.read();
     rsx! {
         nav { class: "lrn-controls", aria_label: "Learn screens",
             for tab in Screen::all() {
@@ -563,8 +586,33 @@ pub fn LearnStandalone() -> Element {
                     class: if tab == active { "lrn-btn" } else { "lrn-btn lrn-btn-ghost" },
                     type: "button",
                     aria_pressed: if tab == active { "true" } else { "false" },
-                    onclick: move |_| screen.set(tab),
+                    onclick: move |_| go.call(tab),
                     "{tab.label()}"
+                }
+            }
+        }
+        if learn_pending_now {
+            div { class: "lrn-root",
+                section { class: "lrn-card", role: "alert", aria_label: "Discard changes",
+                    h2 { class: "lrn-h2", "Discard changes?" }
+                    p { class: "lrn-muted", "Your draft has unsaved changes. Leaving this screen will lose the draft." }
+                    button {
+                        class: "lrn-btn lrn-btn-ghost",
+                        type: "button",
+                        onclick: move |_| keep_pending.set(false),
+                        "Keep editing"
+                    }
+                    button {
+                        class: "lrn-btn",
+                        type: "button",
+                        onclick: move |_| {
+                            drop_pending.set(false);
+                            drop_dirty.set(false);
+                            let next = drop_release.peek().saturating_add(1);
+                            drop_release.set(next);
+                        },
+                        "Discard draft"
+                    }
                 }
             }
         }
@@ -575,8 +623,8 @@ pub fn LearnStandalone() -> Element {
 #[cfg(test)]
 mod tests {
     use super::{
-        Entry, Gate, Link, Screen, clean_id, entry_for, gate, holding_slug, lookup_ready,
-        path_slug, resolve_context, slug_ok,
+        Entry, Gate, Link, Screen, clean_id, entry_for, gate, holding_slug, path_slug,
+        resolve_context, slug_ok,
     };
 
     #[test]
@@ -591,21 +639,23 @@ mod tests {
     }
 
     #[test]
-    fn lookup_ready_needs_bounded_nonblank_text() {
-        assert!(!lookup_ready(""));
-        assert!(!lookup_ready("  "));
-        assert!(lookup_ready(" c1 "));
-        assert!(lookup_ready("a1"));
-        assert!(lookup_ready("  a1  "));
-        assert!(!lookup_ready("a\n1"));
-        assert!(!lookup_ready(&"x".repeat(201)));
-        assert!(lookup_ready(&"x".repeat(200)));
-        assert_eq!(clean_id("  c1  ").as_deref(), Some("c1"));
+    fn manual_lookup_uses_clean_id_bounds_for_all_records() {
+        assert_eq!(clean_id(" c1 ").as_deref(), Some("c1"));
+        assert_eq!(clean_id("a1").as_deref(), Some("a1"));
+        assert_eq!(clean_id(" p1 ").as_deref(), Some("p1"));
+        assert_eq!(clean_id("c.v1").as_deref(), Some("c.v1"));
         assert_eq!(clean_id(""), None);
         assert_eq!(clean_id("   "), None);
         assert_eq!(clean_id("a 1"), None);
         assert_eq!(clean_id("a\n1"), None);
         assert_eq!(clean_id("a/1"), None);
+        assert_eq!(clean_id("a\\1"), None);
+        assert_eq!(clean_id("a%2fb"), None);
+        assert_eq!(clean_id("%2e%2e"), None);
+        assert_eq!(clean_id("."), None);
+        assert_eq!(clean_id(".."), None);
+        assert_eq!(clean_id("a?b"), None);
+        assert_eq!(clean_id("a#b"), None);
         assert_eq!(clean_id(&"x".repeat(201)), None);
         assert_eq!(clean_id(&"x".repeat(200)).is_some(), true);
     }
@@ -628,6 +678,14 @@ mod tests {
         assert_eq!(
             entry_for("acme", Some("/learn/acme/course/c1?tab=pay".to_owned())),
             Entry::Link(Link::Course("c1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme/course/c1#details".to_owned())),
+            Entry::Link(Link::Course("c1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme/course/c.v1".to_owned())),
+            Entry::Link(Link::Course("c.v1".to_owned()))
         );
         assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
         assert_eq!(
@@ -668,6 +726,50 @@ mod tests {
                 "acme",
                 Some(format!("/learn/acme/assignment/{}", "x".repeat(201)))
             ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme/course/..".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme/course/.".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme/learner/%2e%2e".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme/learner/.%2e".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme/course/c%2f1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme/course/c%5c1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme/course/c\\1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme/course/%zz".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme/course/c%".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme/co%2frse/c1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme/course/c1/extra".to_owned())),
             Entry::Unavailable
         );
     }
@@ -729,6 +831,9 @@ mod tests {
         assert_eq!(holding_slug("", Some("/learn//course/c1")), None);
         assert_eq!(holding_slug("", Some("/learn/ACME/course/c1")), None);
         assert_eq!(holding_slug("", Some("/learn/ac.me/course/c1")), None);
+        assert_eq!(holding_slug("", Some("/learn/%2e%2e/course/c1")), None);
+        assert_eq!(holding_slug("", Some("/learn/ac%5cme/course/c1")), None);
+        assert_eq!(holding_slug("", Some("/learn/ac%2fme/course/c1")), None);
     }
 
     #[test]
